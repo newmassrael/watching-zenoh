@@ -83,7 +83,12 @@ struct Carried {
     recorded: Option<usize>,
     /// What the recorded transport's program was handed, by link, in order.
     handed: Vec<(zext_link_t, Handed)>,
+    /// What runs before each send of the recorded transport ([`Streams::before_each_send`]).
+    before_send: Option<BeforeSend>,
 }
+
+/// What a test runs inside a send of a transport, handed the send's bytes.
+type BeforeSend = Box<dyn FnMut(&[u8]) + Send>;
 
 impl Carried {
     /// Note that the program of `end`'s transport was handed `what` on its link, where that
@@ -194,6 +199,12 @@ impl Streams {
     /// ([`Self::handed`]).
     pub(crate) fn record_next(&self) {
         self.carried().record_next = true;
+    }
+
+    /// Run `act` inside each send of the recorded transport ([`Self::record_next`]), before its
+    /// bytes are carried: what another thread of the program does while the session sends.
+    pub(crate) fn before_each_send(&self, act: impl FnMut(&[u8]) + Send + 'static) {
+        self.carried().before_send = Some(Box::new(act));
     }
 
     /// What the program of the recorded transport ([`Self::record_next`]) was handed so far, by
@@ -363,6 +374,15 @@ impl Streams {
 
     /// Carry `bytes` from `from` to the other end of its stream: what the send answers.
     fn send(&self, from: End, bytes: &[u8]) -> zext_link_result_t {
+        let before = {
+            let mut carried = self.carried();
+            let recorded = carried.recorded == Some(from.transport);
+            recorded.then(|| carried.before_send.take()).flatten()
+        };
+        if let Some(mut act) = before {
+            act(bytes);
+            self.carried().before_send = Some(act);
+        }
         {
             let mut carried = self.carried();
             if carried.bare.contains(&from) {

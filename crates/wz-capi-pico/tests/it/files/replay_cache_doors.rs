@@ -629,6 +629,149 @@ fn the_publisher_doors_refuse_by_name() {
     }
 }
 
+/// What a side of the scenarios below wrote on a link, by what they read of it.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Told {
+    /// A subscriber declared on the key.
+    Subscriber(String),
+    /// A query.
+    Request,
+    /// A reply of a query.
+    Reply,
+    /// The end of a query's replies.
+    Final,
+    /// A live sample.
+    Put,
+}
+
+/// The network messages of the batches `bytes` carries, each batch behind its length in two
+/// bytes, little-endian; a batch of no frame (the handshake's, a keep-alive's) carries none.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+fn messages_in(bytes: &[u8]) -> Vec<wz_session_core::network_message::NetworkMessage> {
+    use wz_session_core::network_message::parse_frame_payload;
+    /// What follows the zenoh int at the start of `bytes`, and its value.
+    fn zint(bytes: &[u8]) -> (usize, &[u8]) {
+        let mut value = 0usize;
+        for (at, byte) in bytes.iter().enumerate() {
+            value |= usize::from(byte & 0x7f) << (7 * at);
+            if byte & 0x80 == 0 {
+                return (value, &bytes[at + 1..]);
+            }
+        }
+        (value, &[])
+    }
+    let mut messages = Vec::new();
+    let mut rest = bytes;
+    while let [low, high, tail @ ..] = rest {
+        let length = usize::from(u16::from_le_bytes([*low, *high]));
+        let (batch, after) = tail.split_at(length.min(tail.len()));
+        rest = after;
+        let Some((&header, body)) = batch.split_first() else {
+            continue;
+        };
+        if header & 0x1f != wz_codecs::wire_const::T_MID_FRAME {
+            continue;
+        }
+        let mut payload = zint(body).1;
+        let mut more = header & 0x80 != 0;
+        while let (true, [extension, after @ ..]) = (more, payload) {
+            payload = match (extension >> 5) & 0x3 {
+                1 => zint(after).1,
+                2 => {
+                    let (len, body) = zint(after);
+                    &body[len.min(body.len())..]
+                }
+                _ => after,
+            };
+            more = extension & 0x80 != 0;
+        }
+        messages.extend(parse_frame_payload(payload).expect("a frame the session wrote"));
+    }
+    messages
+}
+
+/// What the recorded transport of `streams` wrote on each of its links, the links in the order
+/// they were first written on.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+fn told(streams: &Streams) -> Vec<Vec<Told>> {
+    use crate::streams::Handed;
+    use wz_codecs::declare::DeclareOwnedVariant as Declared;
+    use wz_codecs::wireexpr::{WireexprOwned, WireexprOwnedVariant};
+    use wz_session_core::network_message::NetworkMessage;
+
+    fn named(key: &WireexprOwned) -> (u64, &str) {
+        let (id, suffix) = match &key.body {
+            WireexprOwnedVariant::WireexprLocal(arm) => (arm.id, arm.suffix.as_option()),
+            WireexprOwnedVariant::WireexprNonlocal(arm) => (arm.id, arm.suffix.as_option()),
+        };
+        let suffix = suffix.map_or("", |text| text.as_text().into_inner().as_str());
+        (u64::from(id), suffix)
+    }
+
+    let mut links: Vec<(u64, Vec<u8>)> = Vec::new();
+    for (link, handed) in streams.handed() {
+        let Handed::Bytes(sent) = handed else {
+            continue;
+        };
+        match links.iter_mut().find(|(at, _)| *at == link) {
+            Some((_, bytes)) => bytes.extend_from_slice(&sent),
+            None => links.push((link, sent)),
+        }
+    }
+    let of_link = |bytes: &[u8]| {
+        let mut keys = std::collections::HashMap::new();
+        let mut told = Vec::new();
+        for message in messages_in(bytes) {
+            told.push(match &message {
+                NetworkMessage::Declare(declare) => match &declare.body {
+                    Declared::CodecZenohDeclKexpr(key) => {
+                        keys.insert(key.id, named(&key.keyexpr).1.to_owned());
+                        continue;
+                    }
+                    Declared::CodecZenohDeclSubscriber(subscriber) => {
+                        let (id, suffix) = named(&subscriber.keyexpr);
+                        let prefix = keys.get(&id).map_or("", String::as_str);
+                        Told::Subscriber(format!("{prefix}{suffix}"))
+                    }
+                    _ => continue,
+                },
+                NetworkMessage::Request(_) => Told::Request,
+                NetworkMessage::Response(_) => Told::Reply,
+                NetworkMessage::ResponseFinal(_) => Told::Final,
+                NetworkMessage::Push(_) => Told::Put,
+                _ => continue,
+            });
+        }
+        told
+    };
+    links.iter().map(|(_, bytes)| of_link(bytes)).collect()
+}
+
+/// A config with each of `policies` stated, or `None` when the build's domain of one does not
+/// hold the value.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+unsafe fn config_under(policies: &[(&CStr, &CStr)]) -> Option<z_owned_config_t> {
+    let mut cfg = config();
+    for (policy, value) in policies {
+        let stated = wz_capi_pico::config_policy::zext_config_set_policy(
+            wz_capi_pico::z_config_loan_mut(&mut cfg),
+            policy.as_ptr(),
+            value.as_ptr(),
+        );
+        if stated != Z_OK {
+            wz_capi_pico::z_config_drop(wz_capi_pico::z_config_move(&mut cfg));
+            return None;
+        }
+    }
+    Some(cfg)
+}
+
+// What another thread puts while the cache answers: the host's threads are its subject, so it
+// runs apart from the file's other tests, which run on one thread.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+mod held_sends;
+
 /// A publisher whose link was lost and stood up again is asked again: what it sent while the link
 /// was down is in its ring and reached no one. The CONTROL is the first answer, and that nothing
 /// is handed on twice. Turned red by a round that holds the publisher for answered until its
