@@ -4279,6 +4279,17 @@ pub(crate) type AfterBringUp = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>
 
 #[cfg(test)]
 impl Takes {
+    /// Whether a test has the next read's gather of its wait do something of the test's
+    /// (`Self::input_held`, `Self::moves_at_waits`): a step then gathers it
+    /// (`direct::Session::step_asks`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) fn hooks_a_wait(&self) -> bool {
+        use core::sync::atomic::Ordering;
+        self.input_held.load(Ordering::Relaxed)
+            || self.input_held_for.load(Ordering::Relaxed) > 0
+            || self.moves_at_waits.load(Ordering::Relaxed) > 0
+    }
+
     /// Whether a read's wait finds its link's input held already, as a test set it: every wait
     /// while [`Self::input_held`] is set, or one of the [`Self::input_held_for`] reads left, which
     /// this counts down.
@@ -16841,13 +16852,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read task's wait is bounded by, so a program that sleeps for it and steps again serves each
     /// keep-alive, lease and dial again when the task would.
     pub fn step_reported(&self, most_ms: u32) -> Result<StepReport, StepRefused> {
-        let mut now_us = 0;
-        match self.step_at(most_ms, &mut now_us) {
+        let mut read = direct::StepRead::default();
+        match self.step_at(most_ms, &mut read) {
             // What the session is due and how many links are up are reported the same.
             Ok(()) | Err(StepRefused::ReadUnderWay) => {}
             Err(refused) => return Err(refused),
         }
-        let (next_due_ms, faces_up) = self.report_read(now_us);
+        let (next_due_ms, faces_up) = self.report_read(read);
         Ok(StepReport {
             next_due_ms,
             faces_up: faces_up.unwrap_or(0),
@@ -24827,7 +24838,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(())
             };
         }
-        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut 0)).map(|_| ())
+        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut direct::StepRead::default()))
+            .map(|_| ())
     }
 
     /// The session's [`Self::read`], answering what it came to ([`ReadTook`]), the most any
@@ -24844,7 +24856,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.told_link_up() {
             return Ok(ReadTook::NoLink);
         }
-        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut 0)).map(direct::Took::read)
+        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut direct::StepRead::default()))
+            .map(direct::Took::read)
     }
 
     /// The session's [`SessionDrive::send_keep_alive`].
@@ -24866,12 +24879,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionDrive::step_once`].
     pub fn step_once(&self, most_ms: u32) -> Result<(), StepRefused> {
-        self.step_at(most_ms, &mut 0)
+        self.step_at(most_ms, &mut direct::StepRead::default())
     }
 
-    /// [`Self::step_once`], leaving in `now_us` the clock as its read last read it
-    /// (`Self::read_direct`), for the step's report.
-    fn step_at(&self, most_ms: u32, now_us: &mut u64) -> Result<(), StepRefused> {
+    /// [`Self::step_once`], leaving in `at` what its read leaves the step's report
+    /// (`Self::read_direct`).
+    fn step_at(&self, most_ms: u32, at: &mut direct::StepRead) -> Result<(), StepRefused> {
         // The task steps the session itself; a step of the program's beside it would be a second
         // reader the program did not choose at the open. A start made while this step runs waits
         // for the reader's seat until the step stands up from it.
@@ -24881,7 +24894,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();
-        self.read_within(most_ms, now_us).map(|_| ())
+        self.read_within(most_ms, at).map(|_| ())
     }
 
     /// The session's [`SessionDrive::hold_transmit`].
@@ -26438,8 +26451,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`SessionDrive::step_once`]), which enters the read here (`step_bound_us`); the read task
     /// and `zp_read` read with no bound of their own ([`NO_STEP_BOUND_US`]).
     // The read steps its faces itself (`direct`).
-    fn read_within(&self, most_ms: u32, now_us: &mut u64) -> Result<direct::Took, StepRefused> {
-        self.read_direct(step_bound_us(most_ms), now_us)
+    fn read_within(
+        &self,
+        most_ms: u32,
+        at: &mut direct::StepRead,
+    ) -> Result<direct::Took, StepRefused> {
+        self.read_direct(step_bound_us(most_ms), at)
     }
 
     /// Sit in the reader's seat for a read that waits at most `most_us` microseconds

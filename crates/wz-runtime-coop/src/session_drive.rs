@@ -878,6 +878,21 @@ pub trait LinkWaits: Send + Sync {
         true
     }
 
+    /// Whether this stack ever answers [`Self::holds_nothing`]: a session over one that never does
+    /// leaves the asking out of its build. The provided form never does.
+    const TELLS: bool = false;
+
+    /// Whether `on`, a link, a port or an opening of this stack's, holds nothing to read now, told
+    /// with no lock, no call of the system's and no wake kept. What came to it before the look is
+    /// seen by it, and stays to be seen until a read left `on` with nothing, so a session that
+    /// looks at every step misses nothing that comes between two looks. `false` where something may
+    /// be there and for an entry the stack cannot tell of, which a wait is to find; the provided
+    /// form's answer.
+    fn holds_nothing(&self, on: WaitOn) -> bool {
+        let _ = on;
+        false
+    }
+
     /// A readiness set of this stack's, made for one thread that owns some of a session's links
     /// and waits on them alone ([`ReadySet`]): each link registered once, for as long as the
     /// thread owns it, rather than gathered into a wait at every pass. `None` for a stack that

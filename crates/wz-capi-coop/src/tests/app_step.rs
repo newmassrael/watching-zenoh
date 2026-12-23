@@ -44,6 +44,9 @@ const KEY: &str = "demo/held";
 /// The most steps a test takes for what it waits for: past them the run stalled.
 const STEPS: usize = 4_096;
 
+/// How long a peer waits before it dials a lost link again.
+const REDIAL_MS: u64 = 50;
+
 /// The place of the session reported on among the sessions of a [`Net`]; each peer's follows it.
 const SUBJECT: usize = 0;
 
@@ -56,11 +59,30 @@ struct Net {
     transports: Mutex<Vec<Option<Loose<AppTransport>>>>,
     port: Mutex<Option<LinkHandle>>,
     far: Mutex<HashMap<(usize, LinkHandle), (usize, LinkHandle)>>,
+    /// Whether the program leaves a dial it is asked unanswered, and the last it left so: the
+    /// session that asked and its link.
+    late: Mutex<(bool, Option<(usize, LinkHandle)>)>,
     /// The writes the program still takes of a session that is not here without bound.
     writes_left: Mutex<HashMap<usize, usize>>,
 }
 
 impl Net {
+    /// The far end of the dial `link` of `session`, accepted on the port of the session that
+    /// listens: whether that session took it.
+    fn joins(&self, session: usize, link: LinkHandle) -> bool {
+        let port = self.port.lock().unwrap().expect("the session listens");
+        let Ok(accepted) = self
+            .transport(SUBJECT)
+            .accepted(port, "tcp/198.51.100.3:50000")
+        else {
+            return false;
+        };
+        let mut far = self.far.lock().unwrap();
+        far.insert((session, link), (SUBJECT, accepted));
+        far.insert((SUBJECT, accepted), (session, link));
+        true
+    }
+
     fn transport(&self, session: usize) -> TransportHold {
         let transports = self.transports.lock().unwrap();
         // SAFETY: a session's place names its transport while its storage stands (`End`'s drop
@@ -123,17 +145,16 @@ impl AppPort for End {
                 ProgramOpen::Up
             }
             AppLinkKind::StreamDial => {
-                let port = net.port.lock().unwrap().expect("the session listens");
-                let Ok(accepted) = net
-                    .transport(SUBJECT)
-                    .accepted(port, "tcp/198.51.100.3:50000")
-                else {
-                    return ProgramOpen::Refused;
-                };
-                let mut far = net.far.lock().unwrap();
-                far.insert((*session, link), (SUBJECT, accepted));
-                far.insert((SUBJECT, accepted), (*session, link));
-                ProgramOpen::Up
+                let mut late = net.late.lock().unwrap();
+                if late.0 {
+                    late.1 = Some((*session, link));
+                    return ProgramOpen::Pending;
+                }
+                if net.joins(*session, link) {
+                    ProgramOpen::Up
+                } else {
+                    ProgramOpen::Refused
+                }
             }
             _ => ProgramOpen::Refused,
         }
@@ -306,6 +327,7 @@ struct World {
     net: Arc<Net>,
     subject: Driven,
     peers: Vec<Driven>,
+    clock: SetClock,
 }
 
 impl World {
@@ -343,6 +365,7 @@ impl World {
             net,
             subject,
             peers: Vec::new(),
+            clock: sim.clock(),
         };
         for peer in 0..peers {
             world.peers.push(Driven::open(
@@ -351,6 +374,7 @@ impl World {
                 client_config()
                     .with(|config| CoopConfig {
                         zid: config_zid(0xc1 + peer as u8),
+                        redial_ms: core::num::NonZeroU64::new(REDIAL_MS),
                         clock_moves: moves(),
                         ..config
                     })
@@ -693,4 +717,138 @@ fn a_step_of_a_quiet_session_turns_no_row_though_its_clock_moved_on() {
         turned.is_empty(),
         "the passes over the rows and the holds in {STEPS} steps: {turned:?}"
     );
+}
+
+/// What a session's steps came to since the counts were last read: the waits gathered, the holds of
+/// the session, and the rows its passes walked.
+fn step_counts(engine: &Engine) -> [usize; 3] {
+    let takes = &engine.takes;
+    [&takes.pass_gathers, &takes.core, &takes.face_passes].map(|count| count.load(Ordering::SeqCst))
+}
+
+/// What `steps` steps of `session` came to (`step_counts`), and the last one's due.
+fn counted(session: &Driven, steps: usize) -> ([usize; 3], u32) {
+    let before = step_counts(&session.engine);
+    let mut due_ms = 0;
+    for _ in 0..steps {
+        due_ms = session.step();
+    }
+    let after = step_counts(&session.engine);
+    (
+        core::array::from_fn(|at| after[at].saturating_sub(before[at])),
+        due_ms,
+    )
+}
+
+/// A step of a session with nothing to do gathers no wait, takes the session not once and walks no
+/// row, whether the session dialled or listens, and reports the due a report read off every row
+/// reports. The one that reads what was brought between two such steps gathers none either, and
+/// hands it out. The CONTROLs are the rows that step walks and a due that is neither now nor never.
+/// Turned red by a step that gathers its wait to find nothing (`Session::step_asks` left out, or
+/// answering `Asked::Untold`), by one that reads no mark of its links, whose sample never comes, and
+/// by one that leaves a due of the rows out of what it reports.
+#[test]
+fn a_step_with_nothing_to_do_gathers_no_wait_and_misses_nothing_brought_between_two() {
+    const STEPS: usize = 50;
+    let world = World::new(2, client_config().limits, SessionPolicy::defaults(), true);
+    let heard = world.subscribed();
+    // The wait that names what the session waits on beside its links' input is gathered once.
+    let _ = (world.subject.step(), world.peers[0].step());
+    for (who, session) in [("listens", &world.subject), ("dialled", &world.peers[0])] {
+        let (came, due_ms) = counted(session, STEPS);
+        assert_eq!(
+            came, [0; 3],
+            "{who}: waits, holds and rows in {STEPS} steps"
+        );
+        let (whole_ms, _) = session.engine.report_read(Default::default());
+        assert_eq!(due_ms, whole_ms, "{who}: the due read off every row");
+        assert!(
+            due_ms != 0 && due_ms != u32::MAX,
+            "CONTROL: {who}: a link is due its keep-alive: {due_ms}"
+        );
+    }
+    for sample in 1..=3_u8 {
+        world.peers[usize::from(sample) % 2].put(&[sample]);
+        let (came, _) = counted(&world.subject, 1);
+        assert_eq!(
+            heard.lock().unwrap().last(),
+            Some(&sample),
+            "the step after the put hands it out"
+        );
+        assert_eq!(came[0], 0, "and gathers no wait");
+        assert!(came[2] > 0, "CONTROL: it walks the rows");
+        world.settles("the sample's step to be over", |_| true);
+    }
+}
+
+/// A due that came is served by the step that finds it come, and no step before it walks a row:
+/// steps made a millisecond short of the reported due do nothing, and the one past it turns the
+/// rows. The CONTROL is the due the next report gives, which is later again. Turned red by a step
+/// that asks its links' marks alone (`Session::step_asks` without the rows' dues).
+#[test]
+fn a_step_serves_a_due_once_it_came_and_walks_no_row_before() {
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let _heard = world.subscribed();
+    let due_ms = world.subject.step();
+    assert!(due_ms > 1 && due_ms != u32::MAX, "CONTROL: {due_ms}");
+    let moves = |ms: u32| {
+        world
+            .clock
+            .0
+            .fetch_add(u64::from(ms) * 1_000, Ordering::SeqCst)
+    };
+    moves(due_ms - 1);
+    let (came, left_ms) = counted(&world.subject, 5);
+    assert_eq!((came, left_ms), ([0; 3], 1), "a millisecond short of it");
+    moves(1);
+    let (came, _) = counted(&world.subject, 1);
+    assert!(came[2] > 0, "the step past it turns no row");
+    world.subject.steps_until_not_due("the due to be served");
+}
+
+/// While a dial the program has not answered is under way, a step gathers no wait and walks no row,
+/// and the one after the program answers takes the link. The CONTROLs are the dial asked and the
+/// link down until then. Turned red by a step that gathers its wait anew for the dial's entry
+/// (`ReaderOwn::dials_named`), and by one that passes the entry over, whose dial is asked only at
+/// its own time, on a clock that stands still here.
+#[test]
+fn a_step_beside_a_dial_not_answered_gathers_no_wait_and_takes_the_answer() {
+    const STEPS: usize = 50;
+    const PEER: usize = 1;
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let peer = &world.peers[0];
+    world.net.late.lock().unwrap().0 = true;
+    let link = world
+        .net
+        .far
+        .lock()
+        .unwrap()
+        .keys()
+        .find(|(of, _)| *of == PEER)
+        .map(|(_, link)| *link)
+        .expect("the peer's link");
+    let _ = world.net.transport(PEER).event(link, ProgramEvent::Closed);
+    for _ in 0..STEPS {
+        let _ = peer.step();
+        world.clock.0.fetch_add(REDIAL_MS * 1_000, Ordering::SeqCst);
+        if world.net.late.lock().unwrap().1.is_some() {
+            break;
+        }
+    }
+    let asked = world.net.late.lock().unwrap().1;
+    let (session, link) = asked.expect("CONTROL: the lost link is dialled again");
+    assert_eq!(session, PEER, "CONTROL: by the peer");
+    peer.steps_until_not_due("the dial to be begun");
+    let _ = peer.step();
+    let (came, _) = counted(peer, STEPS);
+    assert_eq!(came, [0; 3], "waits, holds and rows in {STEPS} steps");
+    assert_eq!(peer.engine.faces_up(), 0, "CONTROL: the link is down");
+    assert!(world.net.joins(session, link), "the far end is taken");
+    let _ = world
+        .net
+        .transport(PEER)
+        .event(link, ProgramEvent::Connected);
+    world.settles("the link to come up again", |world| {
+        world.peers[0].engine.faces_up() == 1
+    });
 }

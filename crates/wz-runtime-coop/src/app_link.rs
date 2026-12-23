@@ -1454,6 +1454,17 @@ impl LinkWaits for AppWaits {
         )
     }
 
+    const TELLS: bool = true;
+
+    // By the link's mark, which its input, a link accepted on it, the answer to its open and its
+    // end raise and only a read that leaves it with none lowers (`AppTransport::marked`).
+    fn holds_nothing(&self, on: WaitOn) -> bool {
+        match on {
+            WaitOn::AppLink(handle) => !self.transport.marked(handle),
+            WaitOn::Wake(_) | WaitOn::Socket(_) | WaitOn::Event(_) => false,
+        }
+    }
+
     // The transport's one wake, which a wait beside it takes when it finds it woken. An image
     // has no thread to park, and no wake to give.
     fn wake(&self) -> Option<StackWake> {
@@ -4931,6 +4942,30 @@ mod tests {
         assert!(stream.holds_unread(), "the bytes marked it");
         assert!(matches!(stream.try_read(&mut buf), Ok(Some(3))));
         assert!(!stream.holds_unread(), "the read that took them lowered it");
+    }
+
+    /// The stack's waits tell a link that holds nothing by its mark: not while bytes wait on it,
+    /// and again once a read took them; and tell nothing of what is no link of the transport's.
+    /// The CONTROL is the read that takes the bytes. Turned red by an answer that does not read the
+    /// link's own mark, or one that answers for another stack's entry, whose input a step would
+    /// then never look for.
+    #[test]
+    fn the_waits_tell_a_link_that_holds_nothing_by_its_mark() {
+        let (_script, transport) = bindable();
+        let (stream, waits) = (dialled(&transport), AppWaits::new(transport.clone()));
+        let on = WaitOn::AppLink(stream.held.handle);
+        let mut buf = [0u8; 8];
+        assert!(matches!(stream.try_read(&mut buf), Ok(None)));
+        assert!(waits.holds_nothing(on), "a read left it with nothing");
+        transport
+            .received(stream.held.handle, b"abc", None)
+            .expect("taken");
+        assert!(!waits.holds_nothing(on), "bytes wait on it");
+        assert!(matches!(stream.try_read(&mut buf), Ok(Some(3))), "CONTROL");
+        assert!(waits.holds_nothing(on), "the read took them");
+        for other in [WaitOn::Socket(3), WaitOn::Event(3), WaitOn::Wake(0)] {
+            assert!(!waits.holds_nothing(other), "{other:?} is not its to tell");
+        }
     }
 
     /// On a transport bound to a drive thread, a frame its link is handed on another thread is
