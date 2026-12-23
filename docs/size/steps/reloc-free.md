@@ -758,6 +758,73 @@ A name hashed in place of its text (a perfect hash with a fingerprint) would tak
 of the doors too, but would admit an unknown name whose fingerprint matches; the doors keep the
 text and compare it exactly.
 
+#### 7.3.1 The open call: each value read once, where it is stated (RL-10, steps 3 to 6)
+
+Read on core 98dec28b606, session 2, self instructions: the open call is 70,552 against
+zenoh-pico's 41,437 and the reference's 41,269. Bodies that read the configuration are 22,128 of
+the 29,115 over zenoh-pico; `from_utf8`'s callers are not split there, so that is an upper
+bound. Step 1 is not in that core. The cell covers the program's calls that make the config, the
+doors of a document and of a policy among them, so moving a read from the open to a door gains
+nothing: only a read made once in place of several does.
+
+What the code does (read at the tip of step 1):
+
+- The doors find each name once and keep places. Then each door composes every layer to judge
+  its one statement (`amend` and `judge_document` through `resolve_snapshots`), and the open
+  composes them all again (`resolve_open`): with n doors called, n + 1 compositions, each a walk
+  of `POLICIES` for each layer and of `SESSION_LIMITS`.
+- An endpoint is text to the end. Whether it names a group, whether its link can be opened
+  (`endpoint::checked`), its TLS keys, the engine's open source and the dial (`locator_text`) each
+  cut it again with `read_endpoint`, and most read its pairs again with `read_link_config`.
+- Each key the open asks for walks the config's rows (`entries::Walk::next`).
+- A policy's name is found by comparing the table's names in turn (`PolicySet::state`).
+
+| Body | Ir | Step 1 | Left to |
+|---|---:|---|---|
+| `write_layer` | 2,502 | the ids and the second search of the value go; the walk stays | step 3 |
+| `write_limits` | 1,898 | the ids go; the walk stays | step 3 |
+| `PolicyEntry::id` | 1,863 | gone from the composition | none, but a refusal written out |
+| `ValueNames::position` | 975 | gone from the composition; the door's own search stays | step 6 |
+| `read_endpoint`, `read_link_config` | 4,890 | not reached | step 4 |
+| `entries::Walk::next` | 2,054 | not reached | step 5 |
+| `PolicySet::state` | 1,788 | not reached | step 6 |
+| `from_utf8` | 2,879 | not reached | step 6, its callers split first |
+| `walk_string_body`, `read_node` | 3,279 | not reached | none: the document's one reading |
+
+The steps. Step 2 is 7.3's (the names out of the refusals, the narrow rows): bytes, no Ir.
+
+3. One composed snapshot in the config. A config keeps the policies and the limits its layers
+   compose, and beside each the layer it came from, in place of the document's set, the caller's
+   set and the document's limits. A door judges the statements it is handed, each once, and
+   writes those no higher layer holds; a second document or profile first gives back what the
+   layer it replaces had written. The open copies the snapshot. Deleted: `resolve_placed_into`,
+   `PlacedLayers`, `write_policy_set`, `write_limit_set`, `write_placed_limits`, the
+   `resolve_snapshots` of `amend` and of `judge_document`, `compose_into`'s resolution. The
+   tables then leave the open, and the 123 rows with it: the 1,840 B of 7.3 go too. A refusal
+   keeps its code and its door. To settle before its code: a config must not grow by it.
+4. One reading of an endpoint. The open cuts and judges each endpoint once and hands the
+   readers after it the view and the pairs, not the text. Deleted: the `read_endpoint` and
+   `read_link_config` calls of the readers named above, the group tests' own among them.
+5. One walk of the config's rows, which fills `OpenConfig`. Deleted: the walk a key.
+6. The doors' search. A name found by halving a table in the order of its names, in place of
+   the comparison in turn, and text checked as UTF-8 once where it enters.
+
+| After | Open call, target Ir (estimate) | over the reference |
+|---|---:|---:|
+| today | 70,552 | 1.71 |
+| steps 1 and 3 | 64,000 | 1.55 |
+| step 4 | 60,000 | 1.45 |
+| step 5 | 58,500 | 1.42 |
+| step 6 | 55,000 | 1.33 |
+
+These are estimates from the self counts above, and no step is measured. They do not win the
+cell: were all 22,128 gone it would stand at 48,424, over both. The rest is outside RL-10 and
+has no step here: `memset` 3,666, `memcpy` 2,833 and `ArenaPlan::put` 2,113 are the largest.
+
+Tests: a statement of a lower layer leaves a higher one's value; a second document gives back
+what the first stated and no more; a refused door leaves the snapshot as it was; every order of
+the doors ends in the snapshot `resolve_layers_under` resolves, which stays the tests' oracle.
+
 ### 7.4 The rest of the cell, by owner
 
 | Item | Bytes | Owner, structure |
@@ -803,6 +870,8 @@ is marked so, and nothing is counted for it. Each column sums to its section.
 | alignment | 444 | 459 | follows the rest | 0 | -15 |
 | Mbed TLS | 5,807 | 6,008 | none | 0 | -201 |
 | sum | 34,543 | 13,796 | | -12,144 est. | 8,603 est. |
+
+7.10 reads this again with every item owned: about 17,343 B, 3,547 over, not 8,603.
 
 So .rodata does not win with the steps of RL-1 to RL-10: about 22,400 B against 13,796. The
 8.6 KB left are the lines marked not read, each now a step (7.6): the constants and strings of
@@ -981,7 +1050,7 @@ it in the source).
 
 | Owner | Items | Bytes | strings | constants | other |
 |---|---:|---:|---:|---:|---:|
-| RL-10: the names of the policies and the limits and their tables | 17 | 9,287 | 5,152 | 4,103 | 32 |
+| RL-10: the names of the policies and the limits and their tables | 18 | 10,339 | 5,152 | 5,155 | 32 |
 | RL-12: the diagnostics' sentences, the words a log names a cause by, the format pieces | 154 | 4,296 | 3,710 | 518 | 68 |
 | the initializers (another lane) | 20 | 3,176 | 124 | 2,960 | 92 |
 | the state machines' runtime and the code it generates (SCE) | 53 | 2,718 | 366 | 1,136 | 1,216 |
@@ -990,7 +1059,7 @@ it in the source).
 | the reference has the same: Mbed TLS | 114 | 5,973 | 1,080 | 4,277 | 616 |
 | the reference has the same: jump tables of a match | 101 | 3,832 | 0 | 0 | 3,832 |
 | the reference has the same: the code's literal pools and lookup tables | 118 | 1,216 | 0 | 1,216 | 0 |
-| the reference has the same: the encodings' names | 3 | 1,956 | 0 | 1,956 | 0 |
+| the reference has the same: the encodings' names | 2 | 904 | 0 | 904 | 0 |
 | the reference has the same: a locator's keys | 10 | 625 | 500 | 125 | 0 |
 | the reference has the same: the protocol's words | 26 | 112 | 112 | 0 | 0 |
 | total | 662 | 34,099 | | | |
@@ -998,7 +1067,8 @@ it in the source).
 What each holds:
 
 - RL-10: the policies' and the limits' ids (3,037 B and 1,671 B and 336 B of names), the limits'
-  rows (2,368 B), the places' tables (656 B, 512 B, 328 B) and the joined names' offsets.
+  rows (2,368 B), the places' tables (656 B, 512 B, 328 B), `CAPACITY_LIMITS` (1,052 B, packed as
+  the encodings' names are and first counted with them) and the joined names' offsets.
 - RL-12: every sentence of a `Display` or a `diag_*!` record, the words a refusal is logged by
   (`CloseReason::as_str`, `Refusal::cause`, `LinkCauseKind::name` and their lookup tables), the
   names of the host's calls a failure names, and the 139 B of pieces; each becomes an event's
@@ -1019,6 +1089,30 @@ What each holds:
 
 Nothing is left without an owner, so RL-11 opens no step of its own: it is folded into RL-10 and
 RL-12, and its other items are the steps' and the lanes' named above.
+
+### 7.10 What is over the reference once every step lands
+
+Read on 7.9's table, whose every byte has an owner; 7.5's 8,603 B counted the lines it had not
+read as staying whole. From 34,543 B: RL-10 steps 1 and 2 take 8,284 (7.3's 7,948 and the
+runtime ids 336), RL-12 4,296 and `core::fmt`'s 232, the SCE request 1,048, the initializers'
+lane 1,500. That leaves 19,183 B, 5,387 over the reference; RL-10 step 3 (7.3.1) takes 1,840
+more, which leaves 3,547. All of it is estimated.
+
+| Over the reference | Bytes | Covered by |
+|---|---:|---|
+| the initializers (`region` 1,064, `place_session` 632, a group's rows 224 and the rest) past the 1,500 | 1,676 | the initializers' lane, if it deletes them whole; not in its estimate |
+| the generated machines' jump tables (`sce_select`, `get_current_state`) | 1,216 | no step |
+| the machines' names | 366 | RL-12b, if the names leave with SCE's event seam |
+| `core` outside `core::fmt` | 421 | RL-13, not designed |
+| features the reference has not (7.9) | 255 | no step: they stay on |
+| RL-10's small items, SCE's pools and judged read | 303 | no step |
+| the kinds both carry (Mbed TLS, jump tables, pools, names, keys) | -675 | |
+| alignment | -15 | |
+| sum | 3,547 | |
+
+So with every step above at its fullest (1,676, 366 and 421) the section is still 1,084 B over.
+No step covers that share: it needs a design of its own, of the jump tables first, the
+generated machines' 1,216 B and the 3,832 B of wz's own matches.
 
 ## 8. The imports of the package library
 

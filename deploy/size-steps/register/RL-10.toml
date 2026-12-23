@@ -15,6 +15,10 @@ owner = "one-owner"
 # document's sets and the caller's, and a profile's limits as (place, value) rows the build
 # writes; a refusal holds its places and is named only when read. Step 2 leaves the names in the
 # doors (the readers of a document and of a name) alone, and deletes the Read arms.
+# Steps 3 to 6 (7.3.1) are the open call's (session 2: 70,552 Ir against zenoh-pico's 41,437 and
+# the reference's 41,269 at 98dec28b606): 3 one composed snapshot in the config, 4 one reading of
+# an endpoint, 5 one walk of the config's rows, 6 the doors' search. Targets, estimated: 64,000
+# after 3, 60,000 after 4, 58,500 after 5, 55,000 after 6. Step 3 also takes the 1,840 B left.
 estimate = [7900, 8100]
 deletes = [
     "resolve_profile_into, the open's second resolution beside resolve_layers_into (step 1)",
@@ -25,5 +29,9 @@ deletes = [
     "HELD_AT as a table beside POLICIES",
     "the &'static str of every Reason that names a policy or a limit",
     "LimitRow's three usize and its id_at and id_len",
+    "the composition each door and the open run again: resolve_placed_into, PlacedLayers (step 3)",
+    "the read_endpoint and read_link_config calls after the open's first reading (step 4)",
+    "the walk of the config's rows for each key the open asks (step 5)",
+    "PolicySet::state's comparison of the names in turn (step 6)",
 ]
 after = ["RL-4"]
