@@ -1,0 +1,18 @@
+title = "a router's face in four blocks of the heap, not eight: its marks in one, its facts in the table's entry"
+design = "docs/design/node-on-first-client.md"
+section = "10"
+status = "branch"
+branch = "router-faces-1223"
+change = "I76fcae5b26b4e8f43795728cbe7693e0d1984f2a"
+families = ["peers"]
+cases = ["*"]
+owner = "router-swap-1223"
+# Step 1 of 4 of the replacement node-on-first-client, its parts a and b, judged with the
+# replacement finished: a face takes no block of the heap. Of the four left beside the first of its
+# region, step 3 deletes FaceRuntime, FaceMarks and AliasRoutes, as routes name faces by place, and
+# the rows of the face table its entry. What it takes back is heap a face of a node, 624 bytes to 512 beside the
+# first of its region (the note, section 10), and no image of the verdict carries a router.
+deletes = [
+  "Queues::room, FaceRuntime::gate_wake and FaceRuntime::chain_in_flight, a block each",
+  "AssignedKeySet and the block of a RouterFaceState inside its map entry",
+]

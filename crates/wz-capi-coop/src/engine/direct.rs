@@ -10956,7 +10956,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(test)]
         self.takes.wait(!rows.is_empty());
-        wait_rows(self.rooms.waits(), rows, bound, sleep_idle);
+        let found = wait_rows(self.rooms.waits(), rows, bound, sleep_idle);
+        self.mark_dials_answered(&own.room, found);
         Ok(())
     }
 
@@ -11167,7 +11168,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ready,
         );
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        let _ = found;
+        self.mark_dials_answered(&own.room, found);
         // The pass's reading, made with nothing of the session held, as zenoh-pico's read task
         // reads its peers with no look at their leases. A session closed meanwhile turns no row.
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -11852,12 +11853,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the session's dials may name their answers to a wait
     /// (`PendingDial::NAMES_ANSWER`): known when compiled, so a build whose dials never do reads
     /// no entry as one.
-    #[cfg(any(feature = "listen", feature = "group"))]
     const DIALS_ANSWER: bool =
         <<L as SessionLinks<LinkCount>>::Dial as wz_runtime_coop::session_drive::PendingDial<
             <L as SessionLinks<LinkCount>>::Body,
             LinkCount,
         >>::NAMES_ANSWER;
+
+    /// Have the life of the face whose dial's answer the read's wait may have found looked at
+    /// (`Self::dial_answered`), `found` entries of `rows`, from the first: the entry is the one of the
+    /// face's row that waits for room alone and names no link the face holds. The one thing a read
+    /// that keeps no waits reads off what its wait found, which is every entry there (`wait_rows`):
+    /// the turn reads the face as it is, and nothing else tells it of an answer before the
+    /// life's own time.
+    #[cfg(not(any(feature = "listen", feature = "group")))]
+    #[inline(always)]
+    fn mark_dials_answered(&self, rows: &WaitRows, found: usize) {
+        if !Self::DIALS_ANSWER {
+            return;
+        }
+        for entry in rows.iter().take(found).filter(|entry| !entry.input) {
+            if let Some(at) = entry.face_row() {
+                self.dial_answered(at, entry.on);
+            }
+        }
+    }
 
     /// Have the life of the face in row `at` looked at now where the entry on `on` that the
     /// read's wait found waits for its dial's answer, and not for room on a link the face holds
@@ -11866,7 +11885,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// would wait on the answer again and find it at once. Armed no later than now, beside the
     /// holder of the row's read slot, as a cause on another thread arms it. Out of line: only a
     /// build whose dials name their answers reaches it.
-    #[cfg(any(feature = "listen", feature = "group"))]
     #[cold]
     #[inline(never)]
     fn dial_answered(&self, at: usize, on: wz_runtime_coop::session_drive::WaitOn) {
@@ -16642,11 +16660,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Number the take of a publish that holds `core`, and read the places of the faces whose
     /// link is up and that `reach` takes the publish to: the faces the publish's legs go to, read
     /// once under the take that decides it (`Self::put_on_faces`), a set the publish keeps on its
-    /// own stack and its number the set's mark, so no take reads another's. A reach that takes
-    /// every face up (`Reach::takes_every_face`) reads the set the last such take kept
-    /// (`handed::FacesUp`) and no face, until a change of a link moves the generation the set is
-    /// kept at; that take, and one whose reach states a set, a filter, a node or a gate, walks the
-    /// faces, one walk for both.
+    /// own stack and its number the set's mark, so no take reads another's. The faces up are the
+    /// set the last take kept (`handed::FacesUp`) until a change of a link moves the generation it
+    /// is kept at. A reach that takes every face up (`Reach::takes_every_face`) is that set and
+    /// reads no face; one that states a set, a filter, a node or a gate judges the faces the set
+    /// names alone. The one walk below does both: over the kept set's places, or over every place
+    /// of the table where the set is to be read again.
     #[cfg(wz_reached_faces)]
     pub(super) fn faces_reached(
         &self,
@@ -16656,30 +16675,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let take = self.next_put();
         let every = reach.takes_every_face();
         let generation = core.engine.transport.links.generation();
-        if every {
-            if let Some(up) = core.engine.faces_up.kept(generation) {
-                // Every change of a face's link moves the generation: a test build reads the faces
-                // anew at every take, and finds them as the kept set holds them.
-                #[cfg(all(test, feature = "std"))]
-                {
-                    let mut fresh = DroppedOn::none(generation);
-                    for (at, _) in core.up_wires_on(reach) {
-                        fresh.insert(at);
-                    }
-                    assert!(
-                        up == fresh,
-                        "the faces up moved under a generation that stands"
-                    );
+        let kept = core.engine.faces_up.kept(generation);
+        #[cfg(test)]
+        if kept.is_none() {
+            self.takes.faces_up_reads.fetch_add(1, Ordering::Relaxed);
+        }
+        // Every change of a face's link moves the generation: a test build reads the faces anew
+        // at every take, and finds them as the kept set holds them.
+        #[cfg(all(test, feature = "std"))]
+        if let Some(up) = &kept {
+            let mut fresh = DroppedOn::none(generation);
+            for (at, _) in core.up_wires_on(Reach::every()) {
+                fresh.insert(at);
+            }
+            assert!(
+                *up == fresh,
+                "the faces up moved under a generation that stands"
+            );
+        }
+        if let (true, Some(up)) = (every, kept) {
+            return up.stamped(take);
+        }
+        let mut up = DroppedOn::none(generation);
+        let mut reached = DroppedOn::none(take);
+        let places = core.faces.places();
+        let mut from = 0;
+        while let Some(at) = match &kept {
+            Some(kept) => kept.next_from(from),
+            None => (from < places).then_some(from),
+        } {
+            from = at.saturating_add(1);
+            let Some(face) = core.faces.face(at) else {
+                continue;
+            };
+            if kept.is_none() {
+                if FaceRec::up(face).is_none() {
+                    continue;
                 }
-                return up.stamped(take);
+                up.insert(at);
+            }
+            if every || core.reaches_face(&reach, face) {
+                reached.insert(at);
             }
         }
-        let mut reached = DroppedOn::none(take);
-        for (at, _) in core.up_wires_on(reach) {
-            reached.insert(at);
-        }
-        if every {
-            core.engine.faces_up.keep(reached.stamped(generation));
+        if kept.is_none() {
+            core.engine.faces_up.keep(up);
         }
         reached
     }
@@ -19137,13 +19177,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         self.let_go_links();
         #[cfg(all(test, feature = "std"))]
-        if let Some(run) = self
-            .takes
-            .seated_let_go
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(run) = self.takes.seated_let_go.take() {
             run(wz_capi_port::SessionDrive::as_any(self));
         }
     }

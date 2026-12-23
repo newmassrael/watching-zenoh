@@ -770,6 +770,12 @@ pub trait GroupSource<F: CellFlag>: Copy + Default {
     /// build whose groups are lent no table holds no lent buffer in its transports.
     type Lent: RxBytes;
 
+    /// This source for links whose records are their pipeline's
+    /// ([`Piped`](crate::link_cells::Piped)): the same buffers, and no table of rings, so the
+    /// length of a ring's frames is stated beside them and read off no table.
+    #[cfg(feature = "link-pipeline")]
+    type Piped: GroupSource<F>;
+
     /// The buffer of a group joined now: a claim of the table, where a table with none left
     /// refuses the join as [`LinkOpenError::Exhausted`](wz_session_core::transport_refusal::LinkOpenError)
     /// before the joiner is asked.
@@ -812,17 +818,13 @@ pub type GroupLent<N> = <<N as crate::link_cells::CountKind>::Groups as GroupSou
 ))]
 impl<F: CellFlag> GroupSource<F> for Option<(LentByteCells<F>, LentByteCells<F>)> {
     type Lent = ByteBuf<F>;
+    #[cfg(feature = "link-pipeline")]
+    type Piped = Option<(LentByteCells<F>, usize)>;
 
     fn buffer(
         &self,
     ) -> Result<GroupBuffer<ByteBuf<F>>, wz_session_core::transport_refusal::LinkOpenError> {
-        match self {
-            Some((read, _)) => read
-                .claim()
-                .map(GroupBuffer::Lent)
-                .ok_or(wz_session_core::transport_refusal::LinkOpenError::Exhausted),
-            None => Ok(GroupBuffer::Unsized),
-        }
+        lent_buffer(self.as_ref().map(|(read, _)| read))
     }
 
     fn slot_len(&self) -> usize {
@@ -834,6 +836,49 @@ impl<F: CellFlag> GroupSource<F> for Option<(LentByteCells<F>, LentByteCells<F>)
 
     fn rings(&self) -> Option<&LentByteCells<F>> {
         self.as_ref().map(|(_, rings)| rings)
+    }
+
+    fn lends(&self) -> bool {
+        self.is_some()
+    }
+}
+
+/// The buffer of a group joined now of the table `read`, or the transport's own while a session
+/// lent none.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+fn lent_buffer<F: CellFlag>(
+    read: Option<&LentByteCells<F>>,
+) -> Result<GroupBuffer<ByteBuf<F>>, wz_session_core::transport_refusal::LinkOpenError> {
+    match read {
+        Some(read) => read
+            .claim()
+            .map(GroupBuffer::Lent)
+            .ok_or(wz_session_core::transport_refusal::LinkOpenError::Exhausted),
+        None => Ok(GroupBuffer::Unsized),
+    }
+}
+
+/// The table a session lent of its groups' receive buffers, while it lent one, and the length of
+/// each frame of their links' rings, which are their pipelines', of the heap
+/// (`BufferSource::group_ring`): the source of a session that lays no table of rings out.
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+impl<F: CellFlag> GroupSource<F> for Option<(LentByteCells<F>, usize)> {
+    type Lent = ByteBuf<F>;
+    type Piped = Self;
+
+    fn buffer(
+        &self,
+    ) -> Result<GroupBuffer<ByteBuf<F>>, wz_session_core::transport_refusal::LinkOpenError> {
+        lent_buffer(self.as_ref().map(|(read, _)| read))
+    }
+
+    fn slot_len(&self) -> usize {
+        self.as_ref()
+            .map_or(usize::from(UDP_GROUP_DATAGRAM), |(_, slot)| *slot)
     }
 
     fn lends(&self) -> bool {
@@ -880,6 +925,8 @@ impl HeapGroups {
 ))]
 impl<F: CellFlag> GroupSource<F> for HeapGroups {
     type Lent = NoneLent;
+    #[cfg(feature = "link-pipeline")]
+    type Piped = Self;
 
     fn buffer(
         &self,
@@ -1765,6 +1812,31 @@ mod tests {
         let first = ring.lend_for(32, 0, lane).expect("a frame of the group's");
         assert_eq!(first.len, 32);
         assert!(ring.lend_for(1, 0, lane).is_some(), "and one behind it");
+    }
+
+    /// Where a session lends its groups' receive buffers and its links' records are their
+    /// pipeline's, a group's link has frames of the length the session states, though no table of
+    /// rings was lent. Turned red by a length read off a table of rings, which such a session lays
+    /// none of, so every frame of the group, its first JOIN among them, finds no room.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    #[test]
+    fn a_piped_groups_frames_are_as_long_as_its_session_states() {
+        use crate::link_cells::{CountKind, OnLent, OneTask, Piped};
+        use crate::link_storage::{BufferSource, PipelineBuffers};
+        use wz_session_core::link::records::TxLane;
+        use wz_session_core::qos::Priority;
+
+        type Groups = <Piped<OnLent<OneTask>> as CountKind>::Groups;
+        type Flag = <Piped<OnLent<OneTask>> as CountKind>::Flag;
+        let links = PipelineBuffers::<Flag>::sized(16);
+        let stated: Groups = Some((LentByteCells::none(), 32));
+        let ring = links.group_ring(&stated).expect("the heap's");
+        assert_eq!(ring.slot_len(), 32);
+        assert!(ring
+            .lend_for(32, 0, TxLane::of(Priority::DEFAULT))
+            .is_some());
+        let none = links.group_ring(&Groups::default()).expect("the heap's");
+        assert_eq!(none.slot_len(), usize::from(UDP_GROUP_DATAGRAM));
     }
 
     /// A kind whose sessions take their links' memory on use lends its groups no buffer, so a

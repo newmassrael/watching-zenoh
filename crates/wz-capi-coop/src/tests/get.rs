@@ -2378,7 +2378,7 @@ fn a_get_handed_out_between_its_issues_holds_stands_while_its_leg_is_owed() {
         let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
         let handed = Arc::new(AtomicUsize::new(0));
         let counts = Arc::clone(&handed);
-        *engine.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+        engine.takes.mid_issue.set(Box::new(move || {
             counts.fetch_add(1, Ordering::SeqCst);
         }));
         engine
