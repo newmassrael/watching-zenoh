@@ -66,7 +66,9 @@ use crate::program_storage::StorageHold;
 /// is bound to one.
 pub trait AppPort: Send + Sync {
     /// Open `link`, a link of `kind`, for `locator`, which is at most the
-    /// [`AppLinkKind::longest_locator`] of `kind` bytes ([`AppTransport::begin_open`]).
+    /// [`AppLinkKind::longest_locator`] of `kind` bytes ([`AppTransport::begin_open`]). A
+    /// dial of an endpoint is named by the endpoint's locator as it is written, its address not
+    /// written again (`wz-capi-core/include/zext/transport.h`, the program's transport).
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen;
     /// Send `bytes` on `link`.
     fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend;
