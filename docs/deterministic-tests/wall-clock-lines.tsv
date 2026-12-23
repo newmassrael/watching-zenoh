@@ -9,12 +9,10 @@ path	lines
 crates/wz-ap-demo/src/coop_demo.rs::tests	3
 crates/wz-ap-demo/src/sessions_coop.rs::tests	3
 crates/wz-ap-demo/src/sessions_run.rs::group_rejoin_tests	2
-crates/wz-capi-c/src/advanced_plane.rs::tests	3
 crates/wz-capi-c/src/handlers.rs::tests	2
 crates/wz-capi-c/src/log.rs::tests	3
 crates/wz-capi-c/src/offload.rs::tests	7
 crates/wz-capi-c/src/platform.rs::tests	1
-crates/wz-capi-c/src/publisher.rs::engine_tests	3
 crates/wz-capi-c/src/scout.rs::tests	1
 crates/wz-capi-c/src/session/coop_engine.rs::tests	76
 crates/wz-capi-c/src/session/coop_engine/tests/blocked_callback.rs	12
@@ -84,9 +82,9 @@ crates/wz-capi-core/src/scouting_node.rs::tests	1
 crates/wz-capi-dissect/src/lib.rs::tests	18
 crates/wz-capi-pico/src/drive_mode.rs::world_tests	1
 crates/wz-capi-pico/src/handlers.rs::tests	2
+crates/wz-capi-pico/src/link_stability_tests.rs	13
 crates/wz-capi-pico/src/os/windows.rs::tests	2
 crates/wz-capi-pico/src/sync.rs::tests	2
-crates/wz-capi-pico/src/three_peers_dial_once_tests.rs	31
 crates/wz-capi-pico/src/time_base.rs::tests	2
 crates/wz-capi-port/src/cancellation.rs::tests	3
 crates/wz-capture/src/agg.rs::tests	6
@@ -98,11 +96,7 @@ crates/wz-driver-tokio/src/lib.rs::tests	3
 crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs	2
 crates/wz-ext-pubsub/src/group/aggregate.rs::tests	2
 crates/wz-host-net/src/multicast/tests.rs	3
-crates/wz-host-sync/src/in_place.rs::tests	7
-crates/wz-host-sync/src/lib.rs::tests	28
-crates/wz-host-sync/src/once.rs::tests	1
-crates/wz-host-sync/src/turn.rs::tests	4
-crates/wz-host-sync/src/unix.rs::pairs	3
+crates/wz-host-sync/src/lib.rs::host_tests	8
 crates/wz-host-sync/src/windows.rs::tests	2
 crates/wz-host-test-support/src/lib.rs::port_tests	5
 crates/wz-integration-tests/src/bounded.rs::tests	2

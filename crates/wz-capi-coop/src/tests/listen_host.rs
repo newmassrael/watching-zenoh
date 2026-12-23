@@ -2913,6 +2913,17 @@ fn owned_at_rest() -> (Stepped, Stepped) {
     (listener, peer)
 }
 
+/// Wait until each step `listener`'s owners began before this call has ended
+/// (`Takes::owner_steps`): a put is heard inside the step that read it, so what the step tells
+/// after its walk may still be to come when the put is counted.
+#[cfg(wz_owners)]
+fn until_owner_steps_ended(listener: &Engine) {
+    let begun = listener.takes.owner_steps[0].load(Ordering::Acquire);
+    until("the owners' steps begun to end", || {
+        listener.takes.owner_steps[1].load(Ordering::Acquire) >= begun
+    });
+}
+
 /// How many waits `session`'s owners ended so far.
 #[cfg(wz_owners)]
 fn owner_waits_ended(session: &Engine) -> usize {
@@ -2992,6 +3003,9 @@ fn a_face_given_back_while_a_send_holds_its_link_is_stepped_by_the_seat_at_once(
     ));
     until_known(&peer);
     until_owned(&listener, &peer, &heard);
+    // The step that read the last put is over: it took input, and one still under way as the send
+    // is said to be under way would give the face back for that put.
+    until_owner_steps_ended(&listener);
     let at = (0..crate::arena::MAX_FACE_SETS)
         .find(|&at| listener.holding_the_send_place_of(at, || ()).is_some())
         .expect("the client's face holds its link");

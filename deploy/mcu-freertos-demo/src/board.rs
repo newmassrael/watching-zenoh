@@ -13,10 +13,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use cortex_m_semihosting::{debug, hprintln};
 
-use freertos_sys::{
-    pdPASS, vTaskStartScheduler, xTaskCreate, xTaskGetTickCount, BaseType_t, TaskFunction_t,
-};
-use wz::runtime_freertos::FreertosAllocator;
+use freertos_sys::{pdPASS, vTaskStartScheduler, xTaskCreate, BaseType_t, TaskFunction_t};
+use wz::runtime_coop::ClockSource;
+use wz::runtime_freertos::{FreertosAllocator, FreertosClock};
 
 /// FreeRTOS heap_4 backs every Rust allocation (the executor, the session
 /// bundles, the lwIP sockets' receive pools, the task stack). Sized by
@@ -25,7 +24,7 @@ use wz::runtime_freertos::FreertosAllocator;
 static ALLOC: FreertosAllocator = FreertosAllocator;
 
 /// `configTICK_RATE_HZ` in FreeRTOSConfig.h — the `FreertosClock` timebase.
-pub const TICK_HZ: u32 = 1000;
+pub const TICK_HZ: u32 = freertos_sys::tick_rate_hz!();
 
 /// Create the ONE application task and hand the core to the scheduler.
 /// `stack_words` is the task's stack in WORDS (the kernel's unit); it comes
@@ -146,15 +145,12 @@ pub extern "C" fn wzApplicationGetTimeSinceEpoch(secs: *mut u64, nanos: *mut u32
     1 // pdTRUE
 }
 
-/// lwIP NO_SYS=1 `sys_now()` — milliseconds since boot, from the FreeRTOS tick
-/// counter (the same timebase `FreertosClock` reads). lwIP's `timeouts.c` calls
+/// lwIP NO_SYS=1 `sys_now()` — milliseconds since boot, by the clock the session
+/// is timed by, their low 32 bits, whose return to 0 lwIP's timers expect. lwIP's `timeouts.c` calls
 /// this unconditionally; without it the link fails with "undefined sys_now".
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_now() -> u32 {
-    // ms = ticks * 1000 / TICK_HZ; with TICK_HZ = 1000, ms == ticks.
-    // SAFETY: reads the kernel tick counter; no preconditions.
-    let ticks = unsafe { xTaskGetTickCount() };
-    ticks / (TICK_HZ / 1000)
+    (FreertosClock::<TICK_HZ>.now_us() / 1000) as u32
 }
 
 /// FreeRTOS `configCHECK_FOR_STACK_OVERFLOW = 2` hook.

@@ -151,12 +151,10 @@ pub const UNITS: &[Unit] = &[
     unit("raw-lock", "wz-host-sync", "args")
         .lanes(MIRI)
         .filters(&[
-            "tests::a_contended_release_hands_the_lock_to_its_sleeper",
-            "tests::a_holder_that_takes_again_at_once_waits_behind_its_sleeper",
+            "interpreted::a_lock_handed_to_its_sleeper_and_taken_again_orders_every_write",
             "tests::a_sleeper_counts_itself_on_the_lock_and_its_release_wakes_it",
             "tests::an_uncontended_release_frees_the_word",
             "tests::a_waiter_wakes_on_the_notification_and_sees_the_write",
-            "in_place::tests::a_waiter_on_a_typed_lock_is_counted_and_the_guard_wakes_it",
         ]),
     unit("seat", "wz-capi-coop", "args")
         .lanes(MIRI)

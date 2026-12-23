@@ -9,8 +9,8 @@
 //! The wz mirror of zenoh-ext `advanced_publisher.rs`. On each
 //! `PublisherBlock::put_with` it (1) reads-and-increments a per-publisher
 //! sequence counter and stamps it onto the wire sample's `SourceInfo`
-//! (`(zid, eid, sn)`), (2) stamps a timestamp, (3) publishes, and (4)
-//! pushes the sample into its cache ring. A subscriber detects the
+//! (`(zid, eid, sn)`), (2) stamps a timestamp, (3) pushes the
+//! sample into its cache ring, and (4) publishes. A subscriber detects the
 //! publisher via the liveliness token on
 //! `<key_expr>/@adv/pub/<zid>/<eid|uhlc>/_` and recovers missed samples by
 //! `get`-ing the cache there with an `_sn` range (the
@@ -729,14 +729,14 @@ impl NumberOrder {
 }
 
 /// Where a publisher's samples are kept, as the one put body asks it: the room a sample will be
-/// kept in, before it takes a time or a number, and the sample with the stamps it went out with,
-/// in that room, once it was sent. A cache on the heap is one (`CacheStore`), and a cache in a
+/// kept in, before it takes a time or a number, and the sample with the stamps it goes out with,
+/// in that room, before it is sent. A cache on the heap is one (`CacheStore`), and a cache in a
 /// memory of them another ([`CacheIn`]).
 pub trait SampleKeep {
     /// Admit `body`: the room the cache will keep it in, or the refusal of a cache that cannot.
     fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError>;
 
-    /// Keep `body`, sent with `source_info` and `timestamp` (the stamps the put's options
+    /// Keep `body`, to be sent with `source_info` and `timestamp` (the stamps the put's options
     /// carried), in the room [`Self::check_room`] admitted it to.
     fn keep(
         &self,
@@ -746,8 +746,8 @@ pub trait SampleKeep {
         timestamp: &TimestampHint,
     );
 
-    /// Give back the room [`Self::check_room`] admitted a sample to, for a put that failed after
-    /// it and keeps nothing.
+    /// Give back the room [`Self::check_room`] admitted a sample to, for a put refused its
+    /// time after it, which keeps nothing.
     fn withdraw(&self, room: CacheRoom);
 }
 
@@ -799,9 +799,13 @@ impl SampleKeep for CacheIn {
 /// time word (the node clock's proposal, as the host's session orders it), and the number is taken
 /// after the time or before it as `stamps` says ([`NumberOrder`]). It goes out through `send` with
 /// `opts`, the options every publish of the host carries, lent by the caller and stamped where they
-/// lie, carrying the put's encoding and attachment, and is kept once it was sent, with the stamps
-/// those options carry after the send: the record takes the put's own and makes
-/// none, so a recovered sample carries the identity and the time the live one did. Options left
+/// lie, carrying the put's encoding and attachment. It is kept before it is sent, with the stamps
+/// those options carry, so a recovered sample carries the identity and the time the live one did,
+/// and one whose send fails is recovered by the number it took: zenoh-pico keeps the sample before
+/// it writes it (`vendor/zenoh-pico/src/api/api.c` @
+/// `res = _ze_advanced_cache_add(cache, &sample);`) and zenoh before it publishes it
+/// (`zenoh-ext/src/advanced_publisher.rs` @
+/// `cache.cache_sample(zenoh::sample::Sample::from(&self.builder));`). Options left
 /// with no time are not kept, as every kept sample is stamped. The timestamp and the source info
 /// are the publisher's and no caller's, as `ze_advanced_publisher_put` overwrites them
 /// (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`).
@@ -840,30 +844,30 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
         Some(keep) => Some((keep, keep.check_room(&body)?)),
         None => None,
     };
-    let sent = stamp_and_send(put, stamps, time, opts, send);
-    // The one end of an admission: what was sent is kept in its room, and a put refused after it
+    let stamped = stamp_sample(put, stamps, time, opts);
+    // The one end of an admission: a stamped sample is kept in its room, and one refused its time
     // gives the room back, so a cache that reserves room for what it admits loses none to a put
     // that sent nothing.
     if let Some((keep, room)) = admitted {
-        match (&sent, &opts.timestamp) {
-            (Ok(_), Some(timestamp)) => {
+        match (&stamped, &opts.timestamp) {
+            (Ok(()), Some(timestamp)) => {
                 keep.keep(room, &body, opts.source_info.as_ref(), timestamp);
             }
             _ => keep.withdraw(room),
         }
     }
-    sent
+    stamped?;
+    send(opts)
 }
 
-/// Stamp `opts` as [`publish_sample`] says, carrying `put`'s encoding and attachment, and send
-/// them: what was sent, or the refusal of the time or of the send.
-fn stamp_and_send<'a>(
+/// Stamp `opts` as [`publish_sample`] says, carrying `put`'s encoding and attachment, or answer
+/// the refusal of the time.
+fn stamp_sample<'a>(
     put: &'a OnePut<'a>,
     stamps: SampleStamps<'_>,
     time: impl FnOnce() -> Result<u64, PublishError>,
     opts: &mut PublishOptions<'a>,
-    send: impl FnOnce(&mut PublishOptions<'a>) -> Result<usize, PublishError>,
-) -> Result<usize, PublishError> {
+) -> Result<(), PublishError> {
     // The first sample carries 0 (zenoh advanced_publisher.rs:490-501).
     let number = || {
         stamps
@@ -904,7 +908,7 @@ fn stamp_and_send<'a>(
     if let Some(att) = &put.options.attachment {
         opts.set_attachment(att);
     }
-    send(opts)
+    Ok(())
 }
 
 /// What an advanced publisher adds to the plain publisher it is: the stamps every sample takes (a

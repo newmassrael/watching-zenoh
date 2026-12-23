@@ -205,14 +205,139 @@ in `row_turn`).
   next share (section 9); the reply's 4,152 B is LC-7's (`Session::send_on_place`) and the decode's
   frames are DEC's; whatever they take comes off this chain too, measured in their rows.
 
-Images: S2Q-1 reads +1,456 B of `.text` in the multi-threaded form **M** (the symbols that grew are
-asked, Q6); it adds the lend of one Request (`lend_left_request`, `lend_request` and a
+Images: S2Q-1 reads +1,456 B of `.text` in the multi-threaded form **M**, +1,426 of it in named
+bodies (the measuring session's symbol diff, Q6):
+
+| body | B | why |
+|---|---:|---|
+| `Session::row_turn` | -2,393 | `hand_kept` left it |
+| `Session::hand_kept_of` | +2,316 | `hand_kept` out of line: the store's walk, a kept Request read again by its own reader (`lend_kept_request`, the 672 B view), its hand and the answers owed after it |
+| the walk's body over `KnowsRepeats` | -1,539 | `keep_request` left it |
+| `DirectSink::keep_request` | +1,432 | out of line: the Request's key resolved into its room (`KeyexprBuf`), the Request written to the store, the Final of one refused |
+| a closure (2,009 to 2,702) and a new body of 528 B | +1,221 | their names are cut in the reading; read as the lend of one Request (`lend_left_request` and the reader of a Request it inlines), to be named at S2Q-1b's reading |
+| `frame_head_in_place`, `unit_walk::read_head` | +390, -383 | the frame's head read once by one body, at the walk and at the lend |
+| `walk_lent`, a rejoined chain's closure, two others | +225, +165, -8 | the walk's stop before a Request |
+
+`hand_kept_of` and `keep_request` do not split one job: the second writes a Request into the
+store while the link owes answers, the first reads the store once it owes none; moved out of line
+they cost 184 B less than where they were. What grew is the lend's own reader of a Request beside
+the two that stay: the walk's Request arm and the store's (`lend_kept_request`). S2Q-1b reads the
+store's Requests by the lend's body, which takes `lend_kept_request`'s reader out of
+`hand_kept_of`; S2Q-1c deletes the walk's Request arm in every build. They are what pays the
+1,456 B back.
+
+S2Q-1 adds the lend of one Request (`lend_left_request`, `lend_request` and a
 `lend_view` of the Request's reader for the lend's records); the walk's Request arm stays for the
 group's walk, a rejoined chain and the lean path until S2Q-1b and S2Q-1c. Read at the step's build.
 RAM: 0; nothing is added to a row or to the session's image. Instructions: a Request followed by
 another record in its `Frame` costs one stop, the frame's head read again and one walk entered
 again; a Request last in its unit costs the head read again. Read on the query speed run at S2Q-1's
 tip (Q3).
+
+Images at S2Q-1c (`74504243e93`), read by the measuring session against the merge base
+`7d37a7fe347` **M**: `.text` +5,040 B, S2Q-1's +1,456 not paid back. Of the +3,584 S2Q-1b and
+S2Q-1c add over S2Q-1, +2,616 is the lend of a Request, +680 the join's readers out of the
+group's step and +231 the dial's endpoint text (S2Q-5). The +2,616 by body, from S2Q-1's tip:
+
+| body | B | why |
+|---|---:|---|
+| `DirectSink`'s `walk_lent` | +1,055 | the walk's stop before a Request, and the lend of one in place where the walk does not hand it apart: `driver_loop::lend_request` is `inline(always)`, so its records, the namespace's wrapper, the counter and the call of the reader are written again here |
+| `walk_rejoined_records` | +647 | the same lend written again in a rejoined message's walk (`walk_lending_requests`, S2Q-1b) |
+| `lend_member_records`, `lend_member_request`, the group's step | +790, +395, -482 | the member's walk now has two callers, the step's and the kept datagram's lend (`KeptUnits`), so it is out of line, and its Request arm writes the lend again; it left the step's closure |
+| `lend_view` of the Request's reader | +1,221, -1,148, +433 | the lend's records are `KnowsNone` where S2Q-1's were `KnowsRepeats` (+73, the kept key's arm); one more copy for the store's hand of a kept Request (`KeptHand`, a sink of its own) |
+| `Session::hand_kept_of` | -306 | `lend_kept_request`'s read of a kept Request left it for that copy |
+| `read_request`, the chain's judging closure | +1,085, -1,096 | one body now: the closure had two callers and is inlined in its one |
+| `OnUnit::call`, `lend_left_request` | +16, +7 | |
+
+What grew is one body written again where it is reached: the lend of one Request, inlined in four
+walks (a link's, a rejoined message's, a member's, the store's) and instanced once more for the
+store's sink. The bodies the replacement deleted (the walk's Request arm, `lend_kept_request`'s
+reader) were smaller than those copies. What pays it back, as S2Q-1d (estimate -1,600 to -800 **E**,
+read at its tip):
+
+- the sink's lend of one Request one body for each sink (`EventSink::lend_request` out of line,
+  as `EventSink::walk_lent` is), which the four walks and the store call;
+- the store's kept Request lent through `DirectSink`'s own lend, its record handed to the sink's
+  hand of a kept Request (`EventSink::kept_request`, asked by `report_lent_record` of a kept
+  walk), which hands it to the queryables and to nothing else of a record's arm, as `KeptHand` did;
+- the walk's lend in place, for a sink that hands Requests apart where its caller set no stop,
+  is then a call of that one body, read at S2Q-1d's tip before it is taken further.
+
+Images at S2Q-2a with S2Q-5 and the calls a panic leaves ended (`3bb1d7749c0`), against the merge
+base `cd00a9bd7de` **M**: nostd +2,328 B of flash, RAM 0. S2Q-1d did not pay it back. By body, with
+S2Q-1e's target:
+
+| body | base | tip | why it grew | target |
+|---|---:|---:|---|---:|
+| `lend_view` of an Interest | 478 | 1,024 | `report_lent_record` asks each record whether it is a kept Request, and is inlined in the read of each kind: each kind got a second hand, of a record only a Request can be | 478 |
+| `lend_view` of a Declare, an Oam, a Push | 4,470 | 4,804 | the same | 4,470 |
+| `lend_view` of a Request | 393 | 505 | the same, with the kept key's write | about 450 |
+| `DirectSink::kept_request` | 0 | 411 | the default, the hand of a record of any kind, in a build that keeps no Request | 0 |
+| `DirectSink::walk_lent`, with `hand_records` | 635 | 889 | the lend in place, which a sink that hands Requests apart reaches only where a caller set no stop | about 650 |
+| `fragment_in_face` | 1,238 | 1,585 | `walk_lending_requests` inlined | about 1,250 |
+| `walk_lending_requests` | 0 | 0 | one body out of line, for a rejoined message, a lean batch, a member's frame and a dropped one | about 250 |
+| `DirectSink::lend_request`, `lend_left_request` | 306 | 437 | the lend of a Request a body of its own | 437 |
+| `pin_walk` and others | | +173 | the fence of S2Q-2a and the calls a panic leaves ended | read at the tip |
+
+No kind has an instance it had not: `lend_view` is one body for each kind's own reader, at the base
+as at the tip, and each reader decodes another view. One body for all of them would put the largest
+view under every hand, which is the stack S2Q-1 took. What is written again is the hand, not the
+read, and a hand of a kept record belongs to one kind. S2Q-1e leaves it there, and has every walk of
+a sink that hands Requests apart stop before each, whoever called it, so that sink's walk is built
+with no lend in place.
+
+The +680 is `join_patch`, `named_body`, `read_join` and `judge_join` read out of line from the
+group's step since the step's closure is smaller; their one caller is the step, and with its
+closure's -482 the move is +198. The +231 is S2Q-5's (`AppLinks::begin`). Stack: session 2's
+peak 11,800 to 9,816 (query and warm 9,816, open 9,672, recover 9,672); `walk_lent`'s frame
+976 to 1,072, which raises session 1's warm, query and declare and session 2's put by 96 B, none
+of them a session's peak.
+
+`inet_ntop` stays imported after S2Q-5: S2Q-5 takes the address's text off the dial only, and the
+text of an address is still written by `TextOut::push_ip` where the build names
+`host-address-text`: a group member's end (`face::member_end`), a group's destinations
+(`app_link_table`), the group's log line (`host_group`, `AddrText`) and a websocket's host
+(`ws_link`). The `sprintf` under it in the dial's chain was the C library's own, inside
+`inet_ntop` (`___sprintf_chk`); wz's Rust calls none, and the one call of the `printf` family wz's
+tree names is the C side's, Mbed TLS formatting a certificate's names (`snprintf`,
+`wz-tls-mbedtls`), no step of S2's.
+
+Images and stack at S2Q-1e (`42c44964a27`), against `cd00a9bd7de` **M**, static RAM +0 wherever an
+image was read:
+
+| what | S2Q-2a (`3bb1d7749c0`) | S2Q-1e | S2's target |
+|---|---:|---:|---:|
+| nostd, flash | +2,328 | +800 | 0 or less |
+| pdef, flash | +3,780 | +1,648 | 0 or less |
+| api, flash | +3,700 | not read | 0 or less |
+| ship, flash | +4,140 | not read | 0 or less |
+| the shared library with every feature on, `.text` | +15,648 | +4,480 | 0 or less |
+| session 2's stack peak in that library | -1,056 (9,608) | -1,056 (9,608) | below 9,776, held |
+
+In that library S2Q-1e left a Request's read (`lend_view`) at 2,566 B from 1,148. It keeps Requests,
+so the read hands one record to two hands: the hand of a kept one, by the record's address, and the
+sink's. Read by its calls, the second is there with the arm of every kind, a Push's, a Declare's, an
+Interest's and a Response's, where at the base it was a Request's alone; the likely cause **E** is
+that a record whose address went out has its kind read back out of memory. `Session::hand_push_apart`
+(3,190 B) stands out of a Push's read, 2,951 B smaller, since a Request's read calls it too, and
+`answer_member`, `keep_refused`, `dispatch_reply` and `awaits_answer` (658 B) stand out of line by the
+same second caller. S2Q-1f makes the kept Request's record a value of its own. By body, with its
+target:
+
+| body | base | S2Q-1e | target |
+|---|---:|---:|---:|
+| library: `lend_view` of a Request | 1,148 | 2,566 | about 1,150 |
+| library: `lend_view` of a Push with `hand_push_apart` | 3,718 | 3,957 | 3,718 |
+| library: the four hands out of line | 0 | 658 | 0, inlined in their one caller |
+| nostd: `walk_lending_requests` | 0 | 478 | about 390 |
+| nostd: `walk_lent`, with `hand_records` | 635 | 561 | 561 |
+| nostd: `lend_request`, with `lend_left_request` | 306 | 429 | the next step's |
+| nostd: `lend_view` of a Request, `pin_walk` | | +216 | the next step's |
+
+Left after S2Q-1f, for the steps after it: in the library `walk_lending_requests` (588), a group
+member's Requests (`lend_member_records`, `lend_member_request`: 950 less the group step's 482) and the
+readers of a JOIN (789); in nostd about 700 B, most of it the lend of a Request out of the walk.
+`read_request` (+1,085) is `ChainAdmission::judged`'s closure (-1,096) moved.
 
 ### 4.1 The chains that bound session 2 after S2Q-1
 
@@ -239,14 +364,34 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 
 - **S2Q-4: the look holds its loop.** Each effect of the engine's I/O is carried by a body of its
   own, so the dial's chain holds the carry loop and the dial's own frame, not every effect's
-  values at once. `SessionState::look` from 3,056 to about 600 with the dial's frame **E**
-  (-1,800 to -2,600): the recovery about 7,700 and the open's dial about 7,900 **E**. It shortens
-  the open's chain of a link's session as well, by the same frame.
-- **S2Q-5, only where S2Q-4 reads short: the dialled address handed as its endpoint's text.** A
-  dial of an endpoint that names a literal address hands the program the endpoint's own text, not
-  the address parsed and written again by the host library at the bottom of the chain (2,328 B
-  with the three frames above it). Written only if the reading of S2Q-4 leaves either chain over
-  8,900 B.
+  values at once. The measuring session read the frame slot by slot (Q5) **M**: 3,000 B of locals,
+  1,522 named; the dial's arm alone uses 1,920 of them and reaches the frame's end, all of it on a
+  group's join (`DirectIo::join`, `place_group_link`): `SessionInitParams` 1,088, two copies
+  of 584, the group's open answer 184. Next reach the dial's bound read (`life_times`, to 2,588)
+  and the bring-up (to 2,496). So S2Q-4 goes by those, each a step measured at its tip: the
+  group's join out of the look first (about -560 **E**), then `life_times` and the bring-up, then
+  the rest. `SessionState::look` to about 600 with the dial's frame at the end **E** (-1,800 to
+  -2,600): the recovery about 7,700 and the open's dial about 7,900 **E**, the address's text
+  still in them. It shortens the open's chain of a link's session as well, by the same frame. The
+  params value itself, read where it lies, is the ST lane's (ST-8d); S2Q-4 moves bodies only.
+- **S2Q-5: a dial hands the program its endpoint's own text.** Why the dial writes an address,
+  read by line: the program's transport opens a link it is handed by its locator's text
+  (`AppTransport::begin_open`, `app_transport.rs`, the port's `open` call); `AppLinks::begin`
+  reads the address of the endpoint (`kind_at`) and `begin_at` writes it back as text
+  (`Locator::text`, `EndpointText::write`, `address_text`, `write_ip`, the host library's
+  `inet_ntop` and its `sprintf`) to hand it. No log and no diagnosis reads that text. The program's
+  links resolve no name (`SessionLinks::RESOLVES` is false, so the dial's plan reads the endpoint
+  by `read_dial_address`), so the address written is always the one the endpoint's own text names:
+  the write turns the text into an address and back. zenoh-pico writes no address at a dial: its open
+  takes the locator's text (`vendor/zenoh-pico/src/link/link.c` @
+  `z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`)
+  and reads the address out of it; it writes one only for a peer's address it was handed by its
+  socket (`vendor/zenoh-pico/src/link/transport/common/address.c` @
+  `z_result_t _z_ip_port_to_endpoint(`) and for a debug line of a listen. S2Q-4 leaves these
+  2,328 B in the chain, at its bottom under every dial. So S2Q-5 is a condition of the completion,
+  not an option: the program is handed the endpoint's scheme and address as written, the address
+  still read for the link's ends; a listen and a group's join keep `begin_at`. About -2,328 on
+  both chains.
 
 ## 5. The steps
 
@@ -254,15 +399,20 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 |---|---|---|---|
 | S2Q-0 | withdrawn: the walk's place is read in every build of the engine (section 3.1) | | |
 | S2Q-1 | a link's Request handed apart: the walk of a link's `Frame` stops before each Request and returns; the walk of the datagram lends it by `lend_left_request` in the link's lend and goes on | the Request's hand under the walk of a link's `Frame` (`walk_lent` and the run of Pushes' hand under the callback); `hand_kept` and `lend_kept_request`'s view inlined in `row_turn`; `keep_request`'s key room in `lend_view`'s frame | query 11,800 to 9,800 **M**; s2 to 10,312 |
-| S2Q-1b | a rejoined chain's Request handed apart by the same body, and the store's lend read by it | the walk's Request arm under a rejoined chain | about 0 |
-| S2Q-1c | a group's Request handed apart: `multicast_rx`'s reader of `walk_units` lends by the same body | the walk's Request arm (`DirectSink::record` handing a Request from a walk) in every build | images down |
-| S2Q-2 | ST-8g: the pin's room a chunk, the walk fenced at its first pin; the key read where the lent record holds it | `PinnedRoom`'s bound by the kinds of rows (its `most` block); the key's room in `DirectSink::request` | -936 |
+| S2Q-1b | a rejoined message's Request lent apart from its walk (`walk_lending_requests`), and the store's kept Requests read by the lend's one read (`pull::lend_request`), the kept key written into the lent view (`LentView::name`, asked by `EachRecord::kept_key`) | the hand of a rejoined Request under the walk of its message; `lend_kept_request`'s own read of a Request (`read_request_view` inlined in `hand_kept_of`) and its rewrite of the key, `lend_kept_request` left the store's entry to the lend | images down |
+| S2Q-1c | every Request lent by the sink's one lend (`EventSink::lend_request`): the walk of a sink stops before each, unread, and lends it in its place, or leaves it to its caller where the sink hands Requests apart; a group's walk of a datagram its transport keeps lends its member's apart (`KeptUnits`, `lend_member_request`); the store lends its kept Requests by the same lend (`LentWalk::kept`, `KeptHand`) | the walk's Request arm in every build (`EachRecord::READS_REQUESTS`); the hand of a group member's Request under the walk of its frame; `lend_kept_request` and `KeptRequest` | images down |
+| S2Q-1d | the sink's lend of one Request one body for each sink (`EventSink::lend_request` out of line), which every walk and the store call; the store's kept Request lent through `DirectSink`, handed to its hand of a kept one (`EventSink::kept_request`) | the lend written again in `walk_lent`, `walk_rejoined_records`, `lend_member_records` and `lend_left_request`; `KeptHand` with its lend and its `lend_view` instance | -1,600 to -800 **E** |
+| S2Q-1e | a kept Request's hand in the Request's read alone, none in a build that keeps none; every walk of a sink that hands Requests apart stops before each, and one body lends them for the callers that hold the whole payload (`walk_lending_requests`) | the kept record's hand in every other kind's read; the lend in place in that sink's walk; `LentWalk::apart` | -2,300 to -1,300 **E**, stack unchanged |
+| S2Q-1f | a kept Request's record a value of its own, so a Request's read holds a Request's hand alone; a whole payload's walk makes what is left of it once | the hand of the other kinds in a Request's read; the second copy in `walk_lending_requests` | images -150 to -40 **E**; the library with every feature on -2,300 to -1,400 **E**; stack unchanged |
+| S2Q-2a | ST-8g: the pin's room a chunk of 8, no more than the most rows of a kind; a walk that fills it fenced at the last entity id handed out then, so its later pins reach the rows its first pin saw, as zenoh-pico's list taken under its lock; an aggregate's holders pinned a room at a time | the room of every row of a kind in each delivery's frame (808 to 80 B); `hand_routed_sample`'s one room for every holder | stack about -726 **E**, images +16 to +64 **E** |
+| S2Q-2b | the key read where the lent record holds it | the key's room in `DirectSink::request` | stack about -210 **E** |
 | S2Q-3 | ST-8h: each kind's call by its own body; the queryable's record lent | the kinds' arms inlined in `call_pinned`; `run_peer_queryable`'s copy of the record with its link's peer | -600 |
 | S2Q-4 | the look holds its loop: each effect of the engine's I/O a body of its own (section 4.1) | the effects of `DirectIo` inlined in `SessionState::look`'s carry | recovery and open about -2,300 |
-| S2Q-5 | only where S2Q-4 reads short: a literal endpoint's dial hands the program the endpoint's own text | the address parsed and written again under the dial (`begin_at`'s text) | about -2,300 |
+| S2Q-5 | a dial hands the program its endpoint's own text, as zenoh-pico's open takes its locator's | the address written again under the dial (`begin_at`'s text for a dial, with the host library's `inet_ntop` under it) | about -2,328 |
 
 Each step lands as it is ready and is read by the measuring session at its tip; its deltas go in
-the row.
+the row. Order: S2Q-5, then S2Q-1b, S2Q-1c and S2Q-1d, then S2Q-4 once the ST lane's steps that write the
+same files have landed, then S2Q-2 and S2Q-3.
 
 ### 5.4 ST-8i withdrawn
 
@@ -274,14 +424,19 @@ leaves as it is made, as zenoh-pico's does. The send's layers are LC-7's; S2 wri
 ## 6. What the replacement deletes
 
 - the hand of a Request under the walk of a link's `Frame`, with `walk_lent`'s frame under the
-  callback (S2Q-1); under a rejoined chain (S2Q-1b); under a group's walk, and with it the walk's
-  Request arm in every build (S2Q-1c);
+  callback (S2Q-1); under a rejoined chain, with `lend_kept_request`'s reader of a kept Request (S2Q-1b); under a group's walk, and with it the walk's
+  Request arm in every build, and `lend_kept_request` with its consumer `KeptRequest`, the store's
+  Requests lent by the sink's one lend of a Request (`LentWalk::kept`) (S2Q-1c);
 - `hand_kept` inlined in `Session::walk` with `lend_kept_request`'s view in `row_turn`'s frame (S2Q-1);
+- the lend of one Request written again in each walk that reaches it, and its instance for the
+  store's own sink (S2Q-1d);
 - `keep_request`'s key room (`KeyexprBuf`) in `lend_view`'s frame (S2Q-1);
-- `PinnedRoom`'s bound read off the kinds of rows, and the key's `KeyexprBuf` room in
-  `DirectSink::request` (S2Q-2);
+- the room of every row of a kind in each delivery's frame, with `hand_routed_sample`'s one
+  room for every holder (S2Q-2a), and the key's `KeyexprBuf` room in `DirectSink::request`
+  (S2Q-2b);
 - the kinds' arms inlined in `call_pinned`, and `run_peer_queryable`'s `QueryRef` copy (S2Q-3);
-- the effects of the engine's I/O inlined in `SessionState::look`'s carry (S2Q-4).
+- the effects of the engine's I/O inlined in `SessionState::look`'s carry (S2Q-4);
+- the address written as text under a dial (S2Q-5).
 
 The store (`parked`) and `leaves_request` stay: the store for a stream that owes answers (section
 3), `leaves_request` as what decides whether a link that keeps its unit lends the Request now or
@@ -289,9 +444,11 @@ keeps the unit at it.
 
 ## 7. Completion
 
-Judged at S2Q-4 (S2Q-5 where it is written): session 2 at most 8,900 B in every phase of the scene, under zenoh-pico's 8,960 B and the
-compared library's 9,776 B; no Request handed under a walk in any build; no old body beside its
-replacement; the four images not grown over the replacement; RAM not grown; every step's tests
+Judged at the last step: session 2 at most 8,900 B in every phase of the scene, under zenoh-pico's
+8,960 B and the compared library's 9,776 B; one reader of a Request, the lend's, with no
+`lend_kept_request` and no Request arm in the walk of any build (the three readers S2Q-1 leaves
+are a state between its steps, which S2Q-1b and S2Q-1c end next, after S2Q-5 and before S2Q-4);
+no old body beside its replacement; the four images not grown over the replacement; RAM not grown; every step's tests
 green.
 
 ### 7.1 Tests
@@ -307,8 +464,25 @@ green.
   second query's callback in that order, each query's reply before its Final, the first query's
   answers before the second's. The tests of `reader-stops-for-room.md`, of a fragmented query and
   of a query between Pushes run unchanged.
-- S2Q-1b: a fragmented query rejoined is lent apart and answered once, in order with what follows it.
-- S2Q-1c: a group's Request and Push in one `Frame` are handed in order, the Request apart.
+- S2Q-1b, `wz-session-core`, `a_rejoined_request_is_lent_apart_from_the_walk_of_its_message`: a
+  query sent as a chain and a put behind it; a sink that hands Requests apart is handed the query
+  once with no walk under the hand, then the put within its `Frame`'s walk; the CONTROL, a sink
+  that hands none apart, is handed the query within the walk. The kept Requests' tests of
+  `wz-capi-coop` (`reader-stops-for-room.md`, a fragmented query) run unchanged.
+- S2Q-1c, `wz-session-core`, `a_members_request_is_lent_apart_from_the_walk_of_its_frame`: a
+  query and a put in one `Frame` of a member are handed in order, the query lent apart, its
+  frame's records ended once it is lent and again after the put; a datagram kept at a query its
+  host leaves stops before it with nothing handed, and the next walk lends it and reads on; the
+  CONTROL, a host that hands no Request apart, is handed the query within the walk, the records
+  ended once. The group's query tests and the link's of `wz-capi-coop` run unchanged.
+- S2Q-1c, `wz-session-core`, `a_kept_request_is_lent_again_under_the_key_it_was_resolved_to`: a
+  kept query is lent once from its bytes under the key it was resolved to, on its channel at its
+  band, the lend reading all of it; the bytes of a put are lent to no one. The kept Requests'
+  tests of `wz-capi-coop` run unchanged.
+- S2Q-1d, `wz-session-core`, `a_kept_request_is_handed_to_the_hosts_hand_of_a_kept_one`: a kept
+  query is handed to its host's hand of a kept Request and not as a record; the CONTROL, the same
+  bytes lent as a Request read now, is a record. The kept Requests' tests of `wz-capi-coop` run
+  unchanged.
 - S2Q-2 and S2Q-3: `stack-paths.md` sections 4.1 and 4.2.
 - S2Q-4: what a look carries does not change; the life's tests (`link_life.rs`, `state_look_tests`)
   and the engine's open, redial and loss tests run unchanged.
@@ -322,10 +496,9 @@ green.
 - **Q3** (main session): the query speed run at S2Q-1's tip, the instructions a query takes beside
   zenoh-pico's.
 - **Q4** (measuring session): S2Q-1's tip read in the scene: answered, section 4 and 4.1.
-- **Q5** (measuring session): `SessionState::look`'s frame read value by value, as section 2 reads
-  the query's, so S2Q-4's estimate is one reading.
-- **Q6** (measuring session): the symbols whose bytes moved in S2Q-1's `.text` (+1,456 B), each
-  paired with the step that takes it back.
+- **Q5** (measuring session): `SessionState::look`'s frame read value by value: answered, section
+  4.1.
+- **Q6** (measuring session): the symbols whose bytes moved in S2Q-1's `.text`: answered, section 4.
 
 ## 9. The next share: the link's lend under the callback
 

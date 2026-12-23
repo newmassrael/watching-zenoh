@@ -81,9 +81,9 @@ use crate::kept::KeptHold;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxRegion};
 use crate::session_drive::{
-    BodyPlace, DialBegun, IpLocator, LentRows, LinkListener, LinkProto, LinkWait, LinkWaits,
-    Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
-    LOOK_US,
+    BodyPlace, DialBegun, IpLocator, LentRows, LinkHolds, LinkListener, LinkProto, LinkWait,
+    LinkWaits, Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn,
+    LONGEST_LOCATOR_LEN, LOOK_US,
 };
 use crate::session_runtime::{LinksEntropy, NoEntropy};
 use crate::stream_link::{Opening, StreamEnds, StreamSocket, Taken, STREAM_RX_CAPACITY};
@@ -866,17 +866,13 @@ fn handed_text(
     kind: AppLinkKind,
     text: &FixedText<LONGEST_LOCATOR_LEN>,
 ) -> Result<&str, LinkOpenError> {
-    handed_within(kind.longest_locator(), text)
+    handed_within(kind.longest_locator(), text.finish().ok())
 }
 
-/// [`handed_text`] against `bound` bytes.
-fn handed_within(
-    bound: usize,
-    text: &FixedText<LONGEST_LOCATOR_LEN>,
-) -> Result<&str, LinkOpenError> {
-    text.finish()
-        .ok()
-        .filter(|text| text.len() <= bound)
+/// `text` against `bound` bytes: a text the writer could not hold whole (`None`) and one past
+/// the bound name no link.
+fn handed_within(bound: usize, text: Option<&str>) -> Result<&str, LinkOpenError> {
+    text.filter(|text| text.len() <= bound)
         .ok_or(LinkOpenError::Unsupported)
 }
 
@@ -1456,6 +1452,18 @@ impl LinkWaits for AppWaits {
         )
     }
 
+    const TELLS: bool = true;
+
+    // By the link's mark, which its input, a link accepted on it, the answer to its open and its
+    // end raise and only a read that leaves it with none lowers (`AppTransport::marked`).
+    fn holds(&self, on: WaitOn) -> LinkHolds {
+        match on {
+            WaitOn::AppLink(handle) if self.transport.marked(handle) => LinkHolds::Something,
+            WaitOn::AppLink(_) => LinkHolds::Nothing,
+            WaitOn::Wake(_) | WaitOn::Socket(_) | WaitOn::Event(_) => LinkHolds::Untold,
+        }
+    }
+
     // The transport's one wake, which a wait beside it takes when it finds it woken. An image
     // has no thread to park, and no wake to give.
     fn wake(&self) -> Option<StackWake> {
@@ -1629,10 +1637,6 @@ where
         self.0.link_cells()
     }
 
-    fn answered_between_steps(&self) -> bool {
-        self.0.answered_between_steps()
-    }
-
     fn answer_wait(&self) -> Option<WaitOn> {
         self.0.answer_wait()
     }
@@ -1670,14 +1674,6 @@ where
 
     fn link_cells(&self) -> N::Cells {
         self.place.cells
-    }
-
-    // A bound transport's program reports the link up or refused on the drive thread alone,
-    // between two steps, and no wait of a step sees it come.
-    fn answered_between_steps(&self) -> bool {
-        self.asked
-            .as_ref()
-            .is_some_and(|(held, _)| held.transport.waits_are_looks())
     }
 
     // The program's report that the link is up or refused wakes what waits on the link's room
@@ -2381,12 +2377,23 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
     }
 
     /// Ask the program for the link a dial of `to` opens, its buffers claimed first, so a session
-    /// whose tables are full asks it for none; they go back with an open that ends refused.
+    /// whose tables are full asks it for none; they go back with an open that ends refused. The
+    /// link is named to the program by `named`, the locator's text as the endpoint dialled writes
+    /// it, or by zenoh's text of `to` where no endpoint names it (empty).
     #[inline(never)]
-    fn begin(&self, to: Locator) -> Result<(IpLocator, Held, LinkBuffers<N>), LinkOpenError> {
+    fn begin(
+        &self,
+        to: Locator,
+        named: &str,
+    ) -> Result<(IpLocator, Held, LinkBuffers<N>), LinkOpenError> {
         let (ip, kind) = kind_at(to, AppLinkKind::StreamDial, AppLinkKind::Datagram)?;
         let buffers = self.lent.buffers(self.rx_of(ip.proto), 0, 0)?;
-        let held = begin_at(&self.transport, &self.waits, kind, ip)?;
+        let held = if named.is_empty() {
+            begin_at(&self.transport, &self.waits, kind, ip)?
+        } else {
+            let named = handed_within(kind.longest_locator(), Some(named))?;
+            begin_link(&self.transport, &self.waits, kind, named)?
+        };
         Ok((ip, held, buffers))
     }
 }
@@ -2451,7 +2458,7 @@ where
         to: Locator,
         place: &mut dyn BodyPlace<Self::Body>,
     ) -> Result<(), LinkOpenError> {
-        let (ip, held, buffers) = self.begin(to)?;
+        let (ip, held, buffers) = self.begin(to, "")?;
         placed(&self.place, held.opened()?.up()?, ip, None, buffers, place)
     }
 
@@ -2467,9 +2474,34 @@ where
     fn begin_initiator_in(
         &self,
         to: Locator,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE, place)
+    }
+
+    /// A dial of an endpoint names its link to the program by the endpoint's own locator, as
+    /// zenoh-pico's open takes its locator's text and reads the address out of it
+    /// (`vendor/zenoh-pico/src/link/link.c` @
+    /// `z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`).
+    /// These links resolve no name, so `to` is the address that text names, and written again it
+    /// would only be spelled zenoh's way, by a writer at the bottom of every dial's stack.
+    fn begin_initiator_for(
+        &self,
+        to: Locator,
+        peer: crate::stream_link::DialPeer<'_>,
         _: &mut dyn BodyPlace<Self::Body>,
     ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        let (to, held, buffers) = self.begin(to)?;
+        crate::session_drive::refuse_unread_endpoint(peer.endpoint())?;
+        let named = wz_session_core::endpoint::read_endpoint(peer.endpoint()).locator;
+        debug_assert!(
+            named.is_empty()
+                || matches!(
+                    crate::locator_text::read_dial_address(peer.endpoint()),
+                    Ok(crate::locator_text::DialTarget::At(at)) if at == to
+                ),
+            "a dial of these links begins at the address its endpoint names"
+        );
+        let (to, held, buffers) = self.begin(to, named)?;
         Ok(DialBegun::Pending(AppDial(PendingAppLink {
             asked: Some((held, buffers)),
             to,
@@ -2723,12 +2755,12 @@ mod tests {
             let text = locator.text();
             let written = locator.to_string();
             assert_eq!(
-                handed_within(written.len(), &text),
+                handed_within(written.len(), text.finish().ok()),
                 Ok(written.as_str()),
                 "CONTROL: {written} within its own length"
             );
             assert_eq!(
-                handed_within(written.len() - 1, &text),
+                handed_within(written.len() - 1, text.finish().ok()),
                 Err(LinkOpenError::Unsupported),
                 "{written} a byte past the bound"
             );
@@ -3657,6 +3689,57 @@ mod tests {
         assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**opened.sink()));
         assert!(pending.poll().is_none(), "a dial answers once");
         assert!(script.closes.lock().unwrap().is_empty());
+    }
+
+    /// A dial of an endpoint names its link to the program by the endpoint's own locator, its
+    /// address not written again: an IPv6 address spelled with every group is handed as spelled,
+    /// byte for byte. One that names a NIC is refused before the program is asked. The CONTROL is
+    /// the same address dialled with no endpoint, handed as zenoh writes it. Turned red by a dial
+    /// of an endpoint that writes the address again (`tcp/[::1]:7447` handed for the spelled
+    /// text) and one that asks the program for a link its endpoint's NIC refuses.
+    #[test]
+    fn a_dial_of_an_endpoint_names_its_link_by_the_endpoints_own_text() {
+        use crate::stream_link::DialPeer;
+        use core::net::Ipv6Addr;
+        let (script, transport) = transport();
+        let links = AppLinks::new(session(&transport, 64)).woken();
+        let at = SocketAddr::from((Ipv6Addr::LOCALHOST, 7447));
+        let dial = |to: Locator, endpoint: &str| {
+            HeldDial::<_, _, OneTask>::begin(&links.link_cells(), |place| {
+                links.begin_initiator_for(to, DialPeer::of(endpoint), place)
+            })
+        };
+        let _named =
+            dial(Locator::tcp(at), "tcp/[0:0:0:0:0:0:0:1]:7447").expect("the program is asked");
+        let _written = links
+            .begin_initiator(Locator::tcp(at))
+            .expect("the program is asked");
+        let opens = || {
+            script
+                .opens
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, kind, locator)| (*kind, locator.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            opens(),
+            vec![
+                (
+                    AppLinkKind::StreamDial,
+                    String::from("tcp/[0:0:0:0:0:0:0:1]:7447")
+                ),
+                (AppLinkKind::StreamDial, String::from("tcp/[::1]:7447")),
+            ],
+            "the endpoint's own locator, then CONTROL: zenoh's text of an address no endpoint names"
+        );
+        assert_eq!(
+            dial(Locator::udp(PEER), "udp/192.0.2.9:7447#iface=lan7").err(),
+            Some(LinkOpenError::Unsupported),
+            "a NIC these links bind no socket to"
+        );
+        assert_eq!(opens().len(), 2, "the program is not asked for it");
     }
 
     /// A begun dial names its answer to a wait (`PendingDial::answer_wait`): the room of its link,
@@ -4942,6 +5025,30 @@ mod tests {
         assert!(!stream.holds_unread(), "the read that took them lowered it");
     }
 
+    /// The stack's waits tell what a link holds by its mark: something while bytes wait on it, and
+    /// nothing again once a read took them; and tell nothing of what is no link of the transport's.
+    /// The CONTROL is the read that takes the bytes. Turned red by an answer that does not read the
+    /// link's own mark, or one that answers for another stack's entry, whose input a step would
+    /// then never look for.
+    #[test]
+    fn the_waits_tell_what_a_link_holds_by_its_mark() {
+        let (_script, transport) = bindable();
+        let (stream, waits) = (dialled(&transport), AppWaits::new(transport.clone()));
+        let on = WaitOn::AppLink(stream.held.handle);
+        let mut buf = [0u8; 8];
+        assert!(matches!(stream.try_read(&mut buf), Ok(None)));
+        assert_eq!(waits.holds(on), LinkHolds::Nothing, "a read left it so");
+        transport
+            .received(stream.held.handle, b"abc", None)
+            .expect("taken");
+        assert_eq!(waits.holds(on), LinkHolds::Something, "bytes wait on it");
+        assert!(matches!(stream.try_read(&mut buf), Ok(Some(3))), "CONTROL");
+        assert_eq!(waits.holds(on), LinkHolds::Nothing, "the read took them");
+        for other in [WaitOn::Socket(3), WaitOn::Event(3), WaitOn::Wake(0)] {
+            assert_eq!(waits.holds(other), LinkHolds::Untold, "{other:?}");
+        }
+    }
+
     /// On a transport bound to a drive thread, a frame its link is handed on another thread is
     /// handed over and offered to no program: the program is not called, and the frame is owed in
     /// the link's send ring, the one place it is kept. The drive thread's next turn of the link
@@ -5033,48 +5140,6 @@ mod tests {
             !group_reads_whole(short_of(datagram.len())),
             "CONTROL: under the batch the datagram is refused whole"
         );
-    }
-
-    /// A dial under way over a transport bound to its drive thread is answered between the steps
-    /// that ask it, so each step asks it; unbound, the program may answer it while a step waits,
-    /// and a dial that answered is under way no more. The CONTROL is the same dial before the
-    /// transport is bound. Turned red by a bound transport's dial asked only at the pace of a dial
-    /// the stack gives no word of, which the step right after the program's answer does not ask.
-    #[test]
-    fn a_dial_over_a_bound_transport_is_answered_between_steps() {
-        let script = Arc::new(Script::default());
-        let transport = AppTransport::over_port(
-            AppLinkTable::new(),
-            Deferred(Arc::clone(&script)),
-            Some(this_thread),
-        );
-        let links = AppLinks::new(session(&transport, 64)).woken();
-        let mut pending = links
-            .begin_initiator(Locator::tcp(PEER))
-            .expect("the program is asked");
-        assert!(
-            !pending
-                .pending()
-                .is_some_and(PendingDial::answered_between_steps),
-            "CONTROL: unbound, a wait sees the answer come"
-        );
-        let word = transport.bind_drive().expect("the test's thread binds");
-        assert!(
-            pending
-                .pending()
-                .is_some_and(PendingDial::answered_between_steps),
-            "bound: asked at each step"
-        );
-        let handle = script.opens.lock().unwrap()[0].0;
-        transport.event(handle, ProgramEvent::Closed).unwrap();
-        assert!(matches!(pending.poll(), Some(Err(LinkOpenError::Refused))));
-        assert!(
-            !pending
-                .pending()
-                .is_some_and(PendingDial::answered_between_steps),
-            "a dial that answered is under way no more"
-        );
-        transport.release_drive(word);
     }
 
     /// On a bound transport a wait for a program event is a look: the program may hand its events

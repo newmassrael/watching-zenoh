@@ -2039,18 +2039,18 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
         (established, later_word(established, received))
     }
 
-    /// End the keepalive tick whose start the word `read` holds by starting the next at `now_ms`:
+    /// End the keepalive tick whose start the word `read` holds by starting the next at `began_ms`:
     /// `false`, and nothing written, when the tick running is no longer that one.
     #[cfg(feature = "transport-keepalive")]
-    fn end_tick(&self, read: u64, now_ms: u64) -> bool {
+    fn end_tick(&self, read: u64, began_ms: u64) -> bool {
         debug_assert!(
-            now_ms < FIRST_TICK,
+            began_ms < FIRST_TICK,
             "a clock does not reach the first tick's word"
         );
         self.keepalive_tick_at
             .compare_exchange(
                 read,
-                clock_word(now_ms),
+                clock_word(began_ms),
                 core::sync::atomic::Ordering::AcqRel,
                 core::sync::atomic::Ordering::Acquire,
             )
@@ -2118,12 +2118,12 @@ macro_rules! link_stamp_doors {
             }
 
             /// End the keepalive tick a judge read in the word `read`
-            /// ([`Self::keepalive_word`]), starting the next at `now_ms`: `false` when another
+            /// ([`Self::keepalive_word`]), starting the next at `began_ms`: `false` when another
             /// judge ended it first or the worker stopped since.
             #[cfg(feature = "transport-keepalive")]
             #[inline]
-            pub(crate) fn end_keepalive_tick(&self, read: u64, now_ms: u64) -> bool {
-                self.stamps.end_tick(read, now_ms)
+            pub(crate) fn end_keepalive_tick(&self, read: u64, began_ms: u64) -> bool {
+                self.stamps.end_tick(read, began_ms)
             }
         }
     };
@@ -8347,6 +8347,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// R2858 — the bound the peer announced on its Open, `None` for none.
     pub fn peer_remote_bound(&self) -> Option<crate::extbound::Bound> {
         self.fact_peer_remote_bound(|s| *s)
+    }
+
+    /// Whether the link's peer is a client this node holds south of it
+    /// ([`crate::extbound::LinkEnds::stands_north`]), which is told only what it asked for. A
+    /// client that announced this node south of itself, a gateway of its own south, is none: it
+    /// asks a node south of it for nothing (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+    /// `.then_some(INITIAL_INTEREST_ID)`), so it is told every declaration.
+    pub fn holds_client_south(&self) -> bool {
+        let own = self.params.whatami;
+        self.with_facts(|facts| {
+            let ends = facts.handshake.link_ends(own);
+            ends.peer == Some(crate::WhatAmI::Client) && ends.stands_north()
+        })
     }
 
     /// Whether this node and the remote of this link meet as the peer hat's two north-bound

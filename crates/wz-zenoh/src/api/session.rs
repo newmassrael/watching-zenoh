@@ -904,8 +904,8 @@ impl Engine {
         // mode: the plan resolves it there. What to dial is stated here, because the plan reads it
         // from the caller and an entry that names a strategy has to be refused by its key.
         let stated = StatedEndpoints {
-            connect: open_document::connect_endpoints(&expanded, expanded.mode())?,
-            listen: Vec::new(),
+            connect: open_document::connect_endpoints(&expanded, expanded.mode())?.into(),
+            listen: Default::default(),
         };
         let document = open_document::document_of(&expanded, role, &zid)?;
         open_document::refuse_repeated_ids(&document)?;
@@ -2643,6 +2643,7 @@ impl Engine {
 mod open_document {
     use wz_open_plan::open_plan::{key_state, EngineBuild, KeyState, OpenRefusal, SessionReach};
     use wz_open_plan::zenoh_config::SESSION_HONOURED_KEYS;
+    use wz_session_core::endpoint::ShownEndpoint;
     use wz_session_core::WhatAmI as EngineWhatAmI;
     use zenoh_config::{wrappers::ZenohId, ExpandedConfig, ModeDependent};
     use zenoh_protocol::core::{EndPoints, WhatAmI};
@@ -3010,13 +3011,19 @@ mod open_document {
     }
 
     /// The endpoints the configuration says to connect to as `mode`, as upstream writes them when it
-    /// says which it could not connect to.
+    /// says which it could not connect to, but for the keys their configs state, which are not
+    /// written.
     pub(super) fn peers_text(config: &ExpandedConfig, mode: WhatAmI) -> String {
-        config
-            .connect
-            .endpoints
-            .get(mode)
-            .map_or_else(|| "[]".to_owned(), |peers| format!("{peers:?}"))
+        config.connect.endpoints.get(mode).map_or_else(
+            || "[]".to_owned(),
+            |peers| {
+                let shown: Vec<String> = peers
+                    .iter()
+                    .map(|peer| ShownEndpoint(&format!("{peer:?}")).to_string())
+                    .collect();
+                format!("[{}]", shown.join(", "))
+            },
+        )
     }
 }
 
@@ -3091,7 +3098,7 @@ mod tokio_engine {
         callback: Callback<zenoh_config::wrappers::Hello>,
     ) -> ZResult<Box<dyn Send>> {
         use wz_capi_core::{
-            runtime::zenoh_config::ZenohNodeConfig,
+            runtime::zenoh_config::{SecretText, ZenohNodeConfig},
             scouting_node::{ScoutStream, ScoutingPlan},
         };
         use zenoh_protocol::{
@@ -3102,7 +3109,7 @@ mod tokio_engine {
         let expanded = config.0.clone().expanded();
         let document =
             super::open_document::document_of(&expanded, EngineWhatAmI::Peer, &expanded.id())?;
-        let node = ZenohNodeConfig::from_json5(&document.to_string())
+        let node = ZenohNodeConfig::from_json5(SecretText::of(&document).expose())
             .map_err(|error| zerror!("the configuration cannot be scouted with: {error:?}"))?
             .config;
         let asked = [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client]
