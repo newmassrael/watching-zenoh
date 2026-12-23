@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The one place a test whose subject is the host reads the wall clock, sleeps or bounds a wait
+//! The one place a test whose subject is the host reads the wall clock, sleeps or waits
 //! (`docs/design/flake-zero.md`, section 5.4; the gate `host_test_rule_gate` refuses every other).
 //!
-//! [`until`] returns what came and never that it did not: a caller is handed no time to judge and no
-//! answer a loaded host could change. An event that never comes ends the run as a stall, which names
-//! the event and is no outcome of the test. So the event is one the code under test says (a count it
-//! keeps, a message it sends, a child's end), and a test that holds that something comes at once
-//! reads the event that says so, never how long it took.
+//! [`until`] returns what came, and has no bound: a caller is handed no time to judge and no answer
+//! a loaded host could change, and none is made here. While it waits it says what for and where, so
+//! a run whose event never comes ends by whoever runs it, with no verdict and that line as its last
+//! word. So the event is one the code under test says (a count it keeps, a message it sends, a
+//! child's end), and a look at one that another thread or process owes fails where that one ended
+//! without it, or the wait outlives the one it waits for.
 
 use std::fmt::Display;
+use std::io::Write;
+use std::panic::Location;
 use std::time::{Duration, Instant};
 
-/// How long an event of the host may take before the run is called stalled: a guard against a hang,
-/// never a verdict.
-pub const STALL: Duration = Duration::from_secs(20);
+/// How often a wait says what it is for: words for whoever reads the log, never a verdict.
+const SAID_EVERY: Duration = Duration::from_secs(10);
 
 /// What one look finds: whether the event came, or what it brought.
 pub trait Look {
@@ -45,25 +47,42 @@ impl<T> Look for Option<T> {
 
 /// Look until the event `what` names came, and return what it brought:
 /// `until("the read's end", || read.is_finished())`, `until("the answer", || rx.try_recv().ok())`,
-/// `until("the child's exit", || child.try_wait().unwrap())`. Panics as a stall past [`STALL`];
+/// `until("the child's exit", || child.try_wait().unwrap())`. It ends with the event alone; every
+/// [`SAID_EVERY`] it writes `what`, the caller's place and the test's name to the standard error.
 /// `what` is written only then, so it can carry the state of the run.
 #[track_caller]
 pub fn until<L: Look>(what: impl Display, look: impl FnMut() -> L) -> L::Came {
-    until_within(STALL, what, look)
+    until_saying(SAID_EVERY, what, look, |line| {
+        // The handle and no `eprintln!`: the harness keeps what the macros print until the test ends,
+        // which one that hangs never does. A log that is gone is no reason to end the wait.
+        let _ = writeln!(std::io::stderr(), "{line}");
+    })
 }
 
 #[track_caller]
-fn until_within<L: Look>(
-    stall: Duration,
+fn until_saying<L: Look>(
+    every: Duration,
     what: impl Display,
     mut look: impl FnMut() -> L,
+    mut say: impl FnMut(String),
 ) -> L::Came {
-    let stalled = Instant::now() + stall;
+    let at = Location::caller();
+    let began = Instant::now();
+    let mut said = Duration::ZERO;
     loop {
         if let Some(came) = look().came() {
             return came;
         }
-        assert!(Instant::now() < stalled, "STALL: waiting for {what}");
+        let waited = began.elapsed();
+        if waited.saturating_sub(said) >= every {
+            said = waited;
+            let thread = std::thread::current();
+            say(format!(
+                "WAITING: {what}, at {at} in {}, {} s so far",
+                thread.name().unwrap_or("a thread with no name"),
+                waited.as_secs()
+            ));
+        }
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -83,15 +102,41 @@ mod tests {
         until("a fact", || true);
     }
 
-    /// An event there already is taken however little time is left for it.
+    /// Each look that finds nothing past the interval says the event and the caller's place, and the
+    /// wait goes on to the event. Turned red by a wait that ends at its interval, or says the place
+    /// of the guard in place of its caller's.
     #[test]
-    fn until_looks_before_it_reads_the_clock() {
-        assert_eq!(until_within(Duration::ZERO, "an answer", || Some(7)), 7);
+    fn until_says_what_it_waits_for_and_where_and_goes_on() {
+        let (mut looks, mut said) = (0, Vec::new());
+        let line = line!() + 1;
+        let came = until_saying(
+            Duration::ZERO,
+            "the third look",
+            || {
+                looks += 1;
+                (looks == 3).then_some(looks)
+            },
+            |line| said.push(line),
+        );
+        assert_eq!((came, said.len()), (3, 2));
+        let start = format!("WAITING: the third look, at {}:{line}:", file!());
+        assert!(said.iter().all(|one| one.starts_with(&start)), "{said:?}");
     }
 
+    /// A wait that has not lasted its interval says nothing. Turned red by one that writes at every
+    /// look.
     #[test]
-    #[should_panic(expected = "STALL: waiting for what never comes")]
-    fn until_calls_an_event_that_never_comes_a_stall() {
-        until_within(Duration::ZERO, "what never comes", || false);
+    fn until_says_nothing_before_its_interval() {
+        let (mut looks, mut said) = (0, 0);
+        until_saying(
+            Duration::MAX,
+            "the third look",
+            || {
+                looks += 1;
+                looks == 3
+            },
+            |_| said += 1,
+        );
+        assert_eq!((looks, said), (3, 0));
     }
 }

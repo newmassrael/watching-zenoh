@@ -18,6 +18,11 @@
 //! placed in the cargo target it is compiled into. A reach from a module not in the table, and a
 //! row for a module that reaches nothing or is gone, are findings.
 //!
+//! A crate's `tests/system/` is the system layer by its place
+//! (`docs/design/system-test-place.md`): a module there may reach the host, and has no row. What it
+//! may do there is `host_test_rule_gate`'s. A module outside it that takes a file of it by a
+//! `#[path]` reaches what the file reaches, and is refused as any other.
+//!
 //! A product file of a covered crate holds test modules of its own: each outermost
 //! inline module that a `cfg` naming `test` (and not as `not(test)`) compiles only into a test
 //! build is a module of the population. Its text is the module with the attributes on it, its path
@@ -98,6 +103,10 @@ const SYSTEM_CRATES: [&str; 2] = [
     "crates/wz-host-interop-tests",
 ];
 const CENSUS_REASON: &str = "census 2026-12-10: reached before the gate read it";
+
+/// Where a crate keeps its tests of the host, below its directory
+/// (`docs/design/system-test-place.md`): a module there is of the system layer by its path.
+const PLACE: &str = "tests/system/";
 
 const HEADER: [&str; 4] = ["path", "kind", "sources", "reason"];
 const KINDS: [&str; 2] = ["pending", "system"];
@@ -462,6 +471,11 @@ pub fn owner(path: &str, crates: &[String]) -> String {
 /// The part of `path` after its crate's directory and the slash.
 fn below<'p>(path: &'p str, krate: &str) -> &'p str {
     path.get(krate.len() + 1..).unwrap_or("")
+}
+
+/// Whether a module is of the system layer by where its file is.
+pub fn in_place(path: &str, crates: &[String]) -> bool {
+    below(path, &owner(path, crates)).starts_with(PLACE)
 }
 
 /// The directory of each manifest below `crates/` that declares a package.
@@ -1434,6 +1448,7 @@ fn parse_table(text: &str) -> (Vec<Row>, Vec<String>) {
 pub struct Counts {
     pub crates: usize,
     pub modules: usize,
+    pub placed: usize,
     pub unit: usize,
     pub rows: usize,
     pub pending: usize,
@@ -1465,10 +1480,10 @@ pub fn judge(
         *seen.entry(path).or_default() += 1;
     }
     for (path, sources) in &reach {
-        if !sources.is_empty() && !seen.contains_key(path.as_str()) {
+        if !sources.is_empty() && !seen.contains_key(path.as_str()) && !in_place(path, &known) {
             found.push(format!(
-                "`{path}` reaches {} and has no row: move it to the simulated world, or give it \
-                 a row whose reason says why the host is its subject",
+                "`{path}` reaches {} and has no row: move it to the simulated world, or to its \
+                 crate's `{PLACE}` where the host is its subject",
                 sources.join(", ")
             ));
         }
@@ -1476,6 +1491,11 @@ pub fn judge(
     for (path, n) in &seen {
         if *n > 1 {
             found.push(format!("`{path}` has {n} rows; give it one"));
+        }
+        if in_place(path, &known) {
+            found.push(format!(
+                "`{path}` is of the system layer by its place: take its row out"
+            ));
         }
         if !reach.contains_key(*path) {
             found.push(format!(
@@ -1540,7 +1560,11 @@ pub fn judge(
             .collect::<HashSet<_>>()
             .len(),
         modules: reach.len(),
-        unit: reach.values().filter(|s| s.is_empty()).count(),
+        placed: reach.keys().filter(|path| in_place(path, &known)).count(),
+        unit: reach
+            .iter()
+            .filter(|(path, sources)| sources.is_empty() && !in_place(path, &known))
+            .count(),
         rows: rows.len(),
         pending: rows.iter().filter(|r| r.1 == "pending").count(),
         system: rows.iter().filter(|r| r.1 == "system").count(),
@@ -1558,7 +1582,7 @@ pub fn census_rows(
     let have: HashSet<&str> = rows.iter().map(|r| r.0.as_str()).collect();
     let mut out = Vec::new();
     for (path, sources) in reach {
-        if !sources.is_empty() && !have.contains(path.as_str()) {
+        if !sources.is_empty() && !have.contains(path.as_str()) && !in_place(path, crates) {
             let kind = if SYSTEM_CRATES.contains(&owner(path, crates).as_str()) {
                 "system"
             } else {
@@ -1794,12 +1818,13 @@ fn check(corpus: &Corpus) -> Report {
     }
     report.out(format!(
         "deterministic-test-layer: ok -- {} test module(s) of {} crate(s): {} in the unit layer, \
-         {} system-layer row(s) ({} pending a move to the simulated world, {} whose subject is \
+         {} in a crate's {PLACE}, {} system-layer row(s) ({} pending a move to the simulated world, {} whose subject is \
          the host); {} line(s) of {} lib test module(s) read the wall clock or sleep, under the \
          ratchet",
         counts.modules,
         counts.crates,
         counts.unit,
+        counts.placed,
         counts.rows,
         counts.pending,
         counts.system,
@@ -2335,6 +2360,93 @@ fn judge_cases() -> Vec<Case> {
         Py::strs(&["an empty population", "a table of no row"]),
     ));
     cases
+}
+
+/// The system layer by its place: a crate with a module there, one beside it that takes a file of it,
+/// and two whose paths only look like it.
+fn place_cases() -> Vec<Case> {
+    const STAMP: &str = "pub fn stamp() {\n    let _ = std::time::Instant::now();\n}\n";
+    const TAKES: &str = "#[path = \"../system/files/clocked.rs\"]\nmod clocked;\n\n\
+        fn t() {\n    clocked::stamp();\n}\n";
+    let crates = vec!["crates/c".to_string()];
+    let placed = "crates/c/tests/system/files/clocked.rs";
+    let outside = [
+        ("crates/c/src/tests/system/near.rs", STAMP),
+        ("crates/c/tests/it/main.rs", TAKES),
+        ("crates/c/tests/systems.rs", STAMP),
+    ];
+    let mut texts = vec![
+        ("crates/c/tests/system/main.rs", "mod files;\n"),
+        ("crates/c/tests/system/files/mod.rs", "mod clocked;\n"),
+        (placed, STAMP),
+        ("crates/c/tests/quiet.rs", "fn t() {}\n"),
+    ];
+    texts.extend(outside);
+    let paths: Vec<String> = texts.iter().map(|(path, _)| path.to_string()).collect();
+    let corpus = Corpus::in_memory(texts);
+    let tree = Tree::new(&corpus, paths.clone());
+    let files = population(&tree, &paths).unwrap_or_default();
+    let header = HEADER.join("\t");
+    let rows: String = outside
+        .iter()
+        .map(|(path, _)| format!("{path}\tpending\tclock\tr\n"))
+        .collect();
+    let judged = |rows: &str| match judge(
+        &files,
+        &format!("{header}\n{rows}"),
+        &tree,
+        Some(&crates),
+        &[],
+    ) {
+        Ok(Ok((found, counts))) => (found, counts),
+        Ok(Err(LostSubject(why))) | Err(why) => (vec![why], Counts::default()),
+    };
+    let (found, counts) = judged(&rows);
+    let named = |found: &[String]| -> Vec<String> {
+        found
+            .iter()
+            .map(|f| f.split('`').nth(1).unwrap_or(f).to_string())
+            .collect()
+    };
+    let census: Vec<String> = match reach_of(&files, &tree, Some(&crates), &[]) {
+        Ok(reach) => census_rows(&reach, &header, &crates)
+            .iter()
+            .map(|row| row.split('\t').next().unwrap_or("").to_string())
+            .collect(),
+        Err(why) => vec![why],
+    };
+    let outside: Vec<&str> = outside.iter().map(|(path, _)| *path).collect();
+    vec![
+        (
+            "a module in the place reaches the host with no row",
+            Py::strs(&found),
+            Py::strs::<&str>(&[]),
+        ),
+        (
+            "the place's modules are counted apart from the unit layer's",
+            Py::strs(&[counts.placed, counts.unit].map(|n| n.to_string())),
+            Py::strs(&["3", "1"]),
+        ),
+        (
+            "a row for a module in the place is a finding",
+            Py::strs(&named(
+                &judged(&format!("{rows}{placed}\tsystem\tclock\tr\n")).0,
+            )),
+            Py::strs(&[placed]),
+        ),
+        (
+            "a module outside the place is owed a row, one that takes the place's file too",
+            Py::strs(&named(
+                &judged("crates/c/gone.rs\tpending\tclock\tr\n").0[..3],
+            )),
+            Py::strs(&outside),
+        ),
+        (
+            "the census writes no row for the place",
+            Py::strs(&census),
+            Py::strs(&outside),
+        ),
+    ]
 }
 
 /// The readers of a use tree, an impl head and a test path.
@@ -3050,6 +3162,7 @@ fn runtime_clock_cases() -> Vec<Case> {
 fn cases() -> Vec<Case> {
     let mut all = reach_cases();
     all.extend(judge_cases());
+    all.extend(place_cases());
     all.extend(syntax_cases());
     all.extend(placement_cases());
     all.extend(layout_reach_cases());

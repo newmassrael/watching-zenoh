@@ -14,23 +14,24 @@
 //! held in a variable, a wait made by a helper), so the rule is the other way round: one function,
 //! [`GUARD`], is where test code reads the wall clock, sleeps or bounds a wait, and every other read,
 //! sleep and bound is a site, whatever is done with its answer. The guard hands its caller no time and
-//! no "it did not come": it returns what came, or fails the run as a stall. A test that waits through it
+//! no "it did not come": it returns what came, and has no bound of its own. A test that waits through it
 //! alone cannot state a verdict that is a time.
 //!
 //! Each site has one of the rules of [`RULES`]. How many there may be is no table's: the count is
 //! the code's, and a second record of it would be edited beside it. The gate counts two trees with
 //! one reader, this one and the one it stands on ([`base_of`]), and refuses a crate that has more
 //! sites of a rule here than there. So a crate's sites only fall, a module that moves within its
-//! crate is no new site, and a crate made later starts at none. A base git does not have is a
+//! crate is no new site, and a crate made later starts at none. In a crate's `tests/system/`, the
+//! system layer's place (`docs/design/system-test-place.md`), there is no site at all, whatever the
+//! tree before had. A base git does not have is a
 //! failure, said as one: a gate that compared with nothing would pass everything.
 //!
 //! # What it does not read
 //!
 //! The grammar has no types and the reader follows no value out of its function: a clock handed in
 //! as an argument, a method of a helper whose type a file does not name, and what a macro's
-//! expansion makes are not seen. A guard shorter than the bound of what it waits for is a deadline
-//! that is the verdict and looks like a wait: where a test holds that something comes at once, it
-//! reads the event that says so.
+//! expansion makes are not seen. The guard has no bound, so it does not test that something comes at once:
+//! a test that holds so reads the event that says so.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
@@ -1586,6 +1587,25 @@ fn grown(here: (&Census, &[String]), base: (&Census, &[String])) -> Vec<String> 
     out
 }
 
+/// Each site of a module in a crate's place of the system layer (`layer::in_place`): there is none,
+/// whatever the tree before had, so a file that moves there moves clean.
+fn placed(found: &Census, crates: &[String]) -> Vec<String> {
+    found
+        .sites
+        .iter()
+        .filter(|((module, _), _)| layer::in_place(module, crates))
+        .map(|((module, rule), lines)| {
+            let what = rule_of(rule).map_or("", |(_, what)| what);
+            format!(
+                "`{module}` is of the system layer, which has no site, and has {} of {rule}: {what} \
+                 (line {})",
+                lines.len(),
+                listed(lines)
+            )
+        })
+        .collect()
+}
+
 /// The commit the tree at `root` stands on: where it left [`MAIN`], and on main itself its first
 /// parent, the main before it.
 fn base_of(root: &std::path::Path, tracer: &Tracer) -> Result<String, String> {
@@ -1679,12 +1699,14 @@ fn check(cx: &Context) -> Report {
         Ok(had) => had,
         Err(e) => return failed(format!("the base {commit}: {e}")),
     };
-    let findings = grown((&found, &crates), (&had, &had_crates));
+    let mut findings = placed(&found, &crates);
+    findings.extend(grown((&found, &crates), (&had, &had_crates)));
     let mut report = Report::default();
     if !findings.is_empty() {
         report.code = 1;
         report.err(format!(
-            "host-test-rule: FAIL -- the tests wait on the host in more places than at {commit}:"
+            "host-test-rule: FAIL -- the tests wait on the host where the layer has no site, or in \
+             more places than at {commit}:"
         ));
         for finding in &findings {
             report.err(format!("  - {finding}"));
@@ -2214,6 +2236,36 @@ fn selftest_failures() -> Vec<String> {
         failures.push("selftest FAIL: a file the grammar refuses is not said unread".to_string());
     }
     failures.extend(grown_failures());
+    failures.extend(placed_failures());
+    failures
+}
+
+/// The place of the system layer has no site, and what lies beside it is no part of it.
+fn placed_failures() -> Vec<String> {
+    const CLEAN: &str = "fn t() { stall::until(\"the end\", || child.try_wait().unwrap()); }";
+    const NAPS: &str = "fn t() { std::thread::sleep(D); }";
+    let crates = ["crates/a".to_string()];
+    let place = "crates/a/tests/system/files/a.rs";
+    let mut failures = Vec::new();
+    // Red when a clean module there, or a site outside it, is refused.
+    for (path, text) in [
+        (place, CLEAN),
+        ("crates/a/tests/it/files/a.rs", NAPS),
+        ("crates/a/tests/systems.rs", NAPS),
+    ] {
+        let found = placed(&fixture_census(&[(path, text)]), &crates);
+        if !found.is_empty() {
+            failures.push(format!("selftest FAIL: {path} is refused: {found:?}"));
+        }
+    }
+    // Red when a site there passes because the tree before had it, in the crate or in the file.
+    let found = placed(&fixture_census(&[(place, NAPS)]), &crates);
+    let says = format!("`{place}` is of the system layer, which has no site, and has 1 of sleep");
+    if !matches!(found.as_slice(), [one] if one.starts_with(&says)) {
+        failures.push(format!(
+            "selftest FAIL: a site in the place is not refused as {says:?} alone: {found:?}"
+        ));
+    }
     failures
 }
 

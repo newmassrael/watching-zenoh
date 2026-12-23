@@ -617,7 +617,7 @@ impl UnansweringPort {
 }
 
 /// A peer's open returns over a connect the host leaves unanswered, with its start window and
-/// without one. Turned red, as a stall, by an open or a dial that waits for that connect to end. That
+/// without one. Kept waiting for ever by an open or a dial that waits for that connect to end. That
 /// the open takes no time of its own is the simulated world's to say
 /// (`wz-capi-coop`'s `a_session_that_dials_behind_its_open_opens_with_no_link`): how long it took
 /// here is the host's.

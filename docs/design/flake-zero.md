@@ -259,9 +259,10 @@ release (60 stress runs, two green promotions) stay as RFC 0001 defines them.
 Which modules may reach the host is the layer gate's table; what they may do there is this rule. The
 table is to go, and the system layer to be a place in the tree: `docs/design/system-test-place.md`
 says which, what a file there may do, and where each kind of module left goes. A test on the host waits for an event through one function, `until` of
-`crates/wz-host-test-support/src/stall.rs`: it returns what came, or fails the run as a stall that
-names the event. It hands back no time and no "it did not come", so a test that waits through it
-alone has no verdict a loaded host can change.
+`crates/wz-host-test-support/src/stall.rs`: it returns what came, and has no bound. While it waits
+it says for what and where; a run whose event never comes is ended by whoever runs it, with no
+verdict. It hands back no time and no "it did not come", so a test that waits through it alone has
+no verdict a loaded host can change.
 
 Why one function and not a list of refused deadlines: a list is evaded by the next shape (the
 deadline in a variable, the wait in a helper, the answer of a bounded wait kept and asserted
@@ -288,7 +289,8 @@ searched test calls into is not seen.
 How many sites there are is no table's: the count is the code's, and a second record of it would
 make two changes that each take sites out contradict each other's rows. The gate counts two trees
 with one reader, this one and the commit it left main at (on main, its first parent), and refuses
-a crate that has more sites of a rule than before, naming the modules that grew. Fewer or as many
+a crate that has more sites of a rule than before, naming the modules that grew. In a crate's
+`tests/system/` it refuses any site, whatever the tree before had. Fewer or as many
 pass, a module that moves within its crate is no new site, and a crate made later starts at none.
 A clone in which git has no such commit fails the gate, which says so. The two trees take 29 s in
 the test profile on a build host where one took 16: a file both hold alike is parsed once.
@@ -297,9 +299,9 @@ move, and where. The
 `wall-clock-lines.tsv` ratchet stays as it is.
 
 What it does not see: it has no types and follows no value out of its function, so a clock handed
-in as an argument passes; and a stall bound shorter than the product's own bound still states a
-deadline. A test that holds something comes at once therefore reads the event that says so, and
-that part of the rule is the review's.
+in as an argument passes; and so does a claim that something came
+at once, which a wait with no bound does not test: the test reads the event that says so, and that
+part of the rule is the review's.
 
 ## 6. Stages
 

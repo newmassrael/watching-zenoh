@@ -58,11 +58,14 @@ still no time:
   it. None is written down, and none is picked, let go and bound again.
 - **A draw takes a seed** as in the unit layer, and the order two threads ran in is no answer.
 
-**The guard's bound.** `until` ends a wait after 20 s today, so a host slow enough turns it red: a
-time is still a verdict there, once. It is to say on the process's own standard error where it waits,
-every 20 s, and to end the process only after 10 minutes. Nothing that makes progress meets that, on
-any host that runs the lanes, and a hang is named by the last line it wrote. It is a guard of the
-machine's time and the one bound left.
+**The wait has no bound.** `until` ends with its event alone. Every 10 s it writes what it waits for,
+where, and in which test, to the process's own standard error (past the harness, which keeps what a
+test prints until the test ends). A run whose event never comes is ended by whoever runs it, and the
+last such line names the wait. Two things follow:
+
+- A look at an event that another thread or process owes fails where that one ended without it: a
+  child's line is waited for as `the line, or the child's end`. Else a peer's failure is a hang.
+- An end by the runner's limit is no answer, and must be recorded as none. Section 7 says where it is.
 
 ## 4. The gate
 
@@ -84,22 +87,26 @@ is `--census`, read from the code.
 
 ## 5. Order
 
-1. The gate takes the place: a module there needs no row, and any site in it is red. The guard takes
-   its bound of section 3 and a read of a pipe's line. From here a lane moves its rows
-   straight to the place, clean, and deletes their rows.
+1. The gate takes the place: a module there needs no row, and any site in it is red. The wait loses
+   its bound. From here a lane moves its rows straight to the place, clean, and deletes their rows.
+   Landed with this document's second change.
 2. The table goes: the count of two trees takes its part, and with it go
    `docs/deterministic-tests/system-layer.tsv`, `wall-clock-lines.tsv` and the kinds `pending` and
    `system`. It waits for the queued items that edit them.
 3. The interoperation suites. `wz-integration-tests` and `wz-host-interop-tests` hold 321 of the 506
-   `system` rows and are tests of the host whole. Their targets move to the place a file at a
-   time, each when it has no site left; until then the count of two trees holds them.
+   `system` rows and are tests of the host whole. They move to the place, a file at a time, each
+   when it has no site left. The gate does not learn the two crates by name in place of that: a crate
+   it knew would be a list, and its files would be of the layer with their sites in them. A leg
+   names its file by `wz_test_args`, which finds it in either folder, so a move changes no leg that
+   does. Until a file moves its row holds it, and after stage 2 the count of two trees does.
 4. The other 185 `system` rows, each judged again by section 2: 110 are modules in `src/`, of which
    51 have threads alone as their source and go to the checker or the world. A row that said
    `system` is not thereby right.
 5. The count of two trees reads none in every crate, and the comparison is deleted: a reach outside
    the place is red, whatever the tree it stands on had.
+6. The runners' own bounds of section 7 that are read as a red become no answer.
 
-Done is stage 5: no module owed, no table, and no place to write an exception.
+Done is stage 6: no module owed, no table, and no place to write an exception.
 
 ## 6. What it does not see
 
@@ -107,3 +114,19 @@ The gates have no types. A clock handed in as an argument passes, and so does a 
 macro's expansion. A product function that itself sleeps or reads the host's clock is called by a
 unit test unseen when the test names no source; the seeded runs at one digest
 (`docs/design/flake-zero.md`, 5.2 and 5.3) are what finds it.
+
+## 7. A run that did not end
+
+Read 2026-12-24, in the code of the readers and in the hosted runs of the two days before.
+
+| What ends the run | What is recorded | No answer? |
+|---|---|---|
+| a hosted job's `timeout-minutes` | the job and its open step conclude `cancelled`: the run of 2026-12-23 at 16:37 has two such jobs, 31 and 30 minutes long, each with a red `Budget margin` step beside the lane's, which judges the job's clock | yes: `lane_verdicts.py` takes no verdict and drops the pass its key held, `commit_verdict.py` says `unjudged`, `verdict_ledger.py` counts it as no word |
+| a person or a later run | `cancelled` | yes, the same |
+| a step's own `timeout-minutes` (two steps, zenoh-pico's programs on the DLL) | the step fails | no: a red |
+| `timeout` inside a lane of `scripts/run-ci.sh`: C1mq's two legs, Layer Ewirez's witnesses, the QEMU rows | exit 124, which its lane reports as FAIL; the QEMU rows alone say it was the time | no: a red |
+| a conclusion `timed_out` | `lane_verdicts.py`, `commit_verdict.py` and `hosted_ranges.py` read a fail, `verdict_ledger.py` none | the readers disagree; no run read had one |
+
+So a test that waits for ever in a hosted lane is recorded as no answer today, at the price of its
+job: what the job had not reached has no answer either. The three rows below the second are what
+stage 6 changes. Until then a file of the place is run by no leg that wraps it in `timeout`.
