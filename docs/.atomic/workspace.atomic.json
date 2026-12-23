@@ -10039,6 +10039,163 @@
       "carry_forward_bullets": [
         "The first structural steps of the receiving-session cell are one-read 4 and 5 (turn), rxs-L1 (link read copy) and rxs-T1 (declaration table walk); each is measured by d9 against the comparison target and pico."
       ]
+    },
+    "Round 6829": {
+      "decision_summary": "An owner could release a row of a session whose run its mark read as the same as another run's. Two runs of one session could then be registered at once, and a row could be released after its run had ended. Now an owner's pass reads the engine's whole run next to the row's mark. No two runs that the marks read as one are registered together, and a row is released only while its own run is registered. This is a defect fix and changes no image.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/owners.rs, engine.rs, engine/direct.rs: compare runs in full, register at most one run per mark, release only within a registered run",
+        "crates/wz-capi-coop/src/tests/host_group.rs: tests for the two runs"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib: only the 8 known failures",
+        "forms: 2 forms compile",
+        "size-verdict: all four images +0, RAM +0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6830": {
+      "decision_summary": "ST-7d builds the open's link parameters and plan in place and moves them down by value. It removes the clones and the second text writer, and keeps one row_text_into for every row's text. The branch also carries ST-8's design notes. This is a structural replacement step. Its images: nostd -48, pdef +224, api +176, ship +156, RAM +0. The step's rows record the measurements; the verdict is taken when ST-8 completes the replacement.",
+      "changes_bullets": [
+        "crates/wz-capi-coop open, arena, link and app-link: parameters built once and moved by value; plan built where it is kept; refusal kept where met",
+        "deploy/size-steps/register/ST-7d*.toml, ST-8.toml and docs/size notes"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib: only the 8 known failures",
+        "forms: the first 30 forms compile, and the remaining 74 are filed for after the landing",
+        "size-verdict: nostd -48, pdef +224, api +176, ship +156, RAM +0 (structural step)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ST-8 (place_link_session built in place) completes the replacement; its verdict covers ST-7d's growth."
+      ]
+    },
+    "Round 6831": {
+      "decision_summary": "S2Q-1 lends a link's Request after its frame's walk has returned, instead of reading it inside the walk. That takes the session 2 stack peak from 11,800 to 10,312. This is a structural replacement step. Its images: nostd +656, pdef +880, api +1,120, ship +1,240, RAM +0. Those are recorded in the S2Q-1 row. S2Q-1b and 1c, which follow, leave a single Request reader and delete the old ones.",
+      "changes_bullets": [
+        "crates/wz-session-core receive: Request lent once its frame's walk returned, one lend body, records ended after it",
+        "deploy/size-steps/register/S2.toml, S2Q-1.toml and docs/size/steps/session2-stack.md"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib: only the 8 known failures",
+        "forms: 17 forms compile",
+        "size-verdict: nostd +656, pdef +880, api +1,120, ship +1,240, RAM +0 (structural step)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S2Q-1b and S2Q-1c land next (one Request reader); S2Q-5 removes the dial's text rewrite; completion is every phase at or below 8,900 B."
+      ]
+    },
+    "Round 6832": {
+      "decision_summary": "GET S1 holds a get's query in its order, with one door per kind, and reads a get door's query with no panic path. That takes get op instructions down by 53. The host-bench stage table names the get door in its entry stage. This is a structural replacement step. Its images: nostd -16, pdef +880, api +1,760, ship +1,736, RAM +0. The GET-S1 row records them, and the verdict is GET-S4's completion condition: get op at or below pico.",
+      "changes_bullets": [
+        "crates/wz-capi-port and wz-capi-pico: get query held in order, one door a kind, no panic path",
+        "scripts/host-bench/op_stages.tsv: entry stage rule for the get door",
+        "deploy/size-steps/register/GET*.toml and docs"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib: only the 8 known failures",
+        "op_stages selftest: 107/107",
+        "forms: the first 30 forms compile, and the remaining 43 are filed for after the landing",
+        "size-verdict: nostd -16, pdef +880, api +1,760, ship +1,736, RAM +0 (structural step)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "GET-S4 (the set of faces that are up, kept per link change) follows; completion is get op at or below pico."
+      ]
+    },
+    "Round 6833": {
+      "decision_summary": "Pre-push gate 1l read a land-forms unit that bx never started (\"state\": \"not-measured\", \"exit\": null) as a failed compile. failed() in scripts/lib/leg_forms.py skipped only exit 0 and the runner's unmeasured statuses, so a null exit counted as a red, the gate returned 1 (refused) where its own contract says 2 (not judged), and the landing queue returned or held items whose code compiled. On 2026-12-23 the fleet started 1 of 30 forms within the set's bound; item 3407 was returned and the prefix up to item 3410 held for that reason alone. The fix: a row with no integer exit carries no verdict of the form, so it is skipped and the set's non-zero status makes land_judge return 2; the integrator judges the item again.",
+      "changes_bullets": [
+        "scripts/lib/leg_forms.py: failed() skips a results row whose exit is not an integer; its docstring names bx's not-measured row. The selftest adds a run whose chosen form has exit null and status 2, and asserts 2 and no FAIL line."
+      ],
+      "verification_bullets": [
+        "python3 -I -B scripts/lib/leg_forms.py --selftest: leg-forms selftest: OK (rc 0). The first attempt stopped at its 144 MB tool budget (181 MB with forks) before judging; the rerun passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "bx defects filed by the bx owner from the same day: 704b (a refused prefix's gate lines in the queue's output), 707 (memory lent instead of a run killed to learn its reservation), 708 (within a repository, deadline runs such as land-forms go first, EDF). The leg_forms selftest's 144 MB budget was exceeded once (181 MB) and passed on rerun; not judged here."
+      ]
+    },
+    "Round 6834": {
+      "decision_summary": "Notes are named by their subject everywhere: the ten design notes that still carried a lane code and the four whose names said release or shipping take subject names, and the one live store reason that cited the release proof note cites docs/pico-windows-proof.md.",
+      "changes_bullets": [
+        "Renamed docs/design c01, d2, d3, d7, d8, l3, t5, u1 (two) and u3 notes to subject names (like-for-like-size-path, multicast-one-transport, one-call-path, one-body-helpers, rust-only-residue, l3-session-owners, router-on-coop-engine, one-session-core, session-table-core, closed-link-set)",
+        "Renamed docs/release-proof-pico-windows.md to docs/pico-windows-proof.md, docs/design/capi-library-shipping.md to capi-library-build.md, and the two win-budget release-dll readings to all-doors-dll-by-crate and all-doors-dll-by-capability",
+        "Pointed every live reference at the new paths (126 files: docs, deploy registers, configs, workflows, scripts and code comments)",
+        "Reason of debt-hosted-main-ci-runs-cancelled-unjudged cites docs/pico-windows-proof.md through set-inventory-status; status unchanged"
+      ],
+      "verification_bullets": [
+        "mnemosyne-cli validate-workspace rc 0: T1 orphan total 14 (new +0), unchanged",
+        "reason_citation_gate, reason_review_pin_gate and wz-verify store_reason_citation_gate rc 0",
+        "size_register_gate --check rc 0 and pico_windows_fuzz --selftest 13/13 after the path change",
+        "No live reference to an old name is left outside docs/.atomic (git grep of the fourteen old stems is empty)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Frozen changelog entries keep the old paths as history (the store gates read only live reasons)",
+        "docs/feature_inventory.md keeps its name: the store holds it as the parent document of its section tree",
+        "The wording of deploy, scripts, workflows, code comments and docs follows in per-lane items"
+      ]
+    },
+    "Round 6835": {
+      "decision_summary": "Structural step ST-8 (session-two stack, clock opener): the clock opener's parameters are written in place and a place never written leaves its scope; the step's four images are recorded in register row ST-8e1. Kind: structural replacement step, landed as it is ready (owner 12-17).",
+      "changes_bullets": [
+        "crates/wz-runtime-coop (transport.rs and the opener's place), deploy/size-steps/register/ST-8e1.toml, and the lane's tests; branch c9-st8 merged with origin/main 7d37a7fe347."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib: 8 failed, all in the known list, none new; lane clippy of the 7 forms rc 0; pico tls ran=3, runtime-coop ran=1. size-verdict against merge base: nostd +803, pdef +839, api +727, ship +960, RAM 0 (recorded in ST-8e1)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ST-8d (params in place) and ST-8d2 (read_link_config_in as one body) follow on the lane's branch."
+      ]
+    },
+    "Round 6836": {
+      "decision_summary": "Structural replacement LC-7 (kept put sent on its face's place): steps 7a to 7c-5b. A kept put of one face is judged whole with no walk; a pass's leg is a type sent in its pass's frame; a send place's frames are numbered from one type; a link's lend and hand-over are one layer by callers. Kind: structural replacement steps, landed as they are ready (owner 12-17); completion is judged at the finished replacement by cycles, stores and locked operations of the 8 B put.",
+      "changes_bullets": [
+        "crates/wz-capi-coop (push/put, send place passes), crates/wz-session-core (send place numbering, push deadline), crates/wz-runtime-coop (send half let-go), crates/wz-capi-pico (put door), and the LC-7 design and register rows."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib: 2280 passed, 8 failed, all in the known list, none new. Measured put Ir 8 B 1,513.8 -> 1,494.8 and cycles 527 -> 518 over 7a..7c-5b (d9); store-queue stall counts rose but are the same waiting re-attributed, not a time cost."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "7c-3/4, 7c-3w, 7c-6 (conduit under the face place, option A with noted lent-batch move), 7c-7 and 7c-8 follow on the lane's branches."
+      ]
+    },
+    "Round 6837": {
+      "decision_summary": "Move the SCE submodule pin to d92d927eb4, the SCE commit the conformance suite's runner and ATS generation stand on; generated out/ is unchanged by the regeneration.",
+      "changes_bullets": [
+        "vendor/sce pointer moved; out/ regenerated with no difference."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib: 2276 passed, failures all in the known list; the three forms compile (rc 0); regeneration of out/ is byte-identical."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The conformance lane's branch (shares the pin commit's Change-Id) lands after this, merged with main."
+      ]
     }
   },
   "inventory_entries": {
