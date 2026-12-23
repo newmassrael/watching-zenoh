@@ -3485,8 +3485,10 @@ mod asked {
 
             let token = CancellationToken::new().expect("a token place is free");
             let cancels = token.clone();
-            *first.takes.mid_issue.lock().unwrap() =
-                Some(Box::new(move || cancels.cancel_without_waiting()));
+            first
+                .takes
+                .mid_issue
+                .set(Box::new(move || cancels.cancel_without_waiting()));
             let (issued, seen) = ask_under(
                 &first,
                 "demo/group/cancelled",
@@ -3582,7 +3584,7 @@ mod asked {
 
             let handed = Arc::new(AtomicUsize::new(0));
             let counts = Arc::clone(&handed);
-            *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+            first.takes.mid_issue.set(Box::new(move || {
                 counts.fetch_add(1, SeqCst);
             }));
             first.takes.hands_out_mid_issue.store(true, SeqCst);
@@ -3637,7 +3639,7 @@ mod asked {
 
         let left = Arc::new(AtomicBool::new(false));
         let (asker, tells) = (first.clone(), Arc::clone(&left));
-        *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+        first.takes.mid_issue.set(Box::new(move || {
             SessionDrive::close(&*third);
             eventually("the asker to lose the third", || {
                 asker.group_member_zids() == [vec![2u8; 4]]
@@ -3748,7 +3750,7 @@ mod asked {
             Arc::clone(&joined),
         );
         let (hook_clock, entropy) = (sim.clock(), sim.entropy());
-        *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+        first.takes.mid_issue.set(Box::new(move || {
             let third =
                 open_in_world(&stack, 3, hook_clock.clone(), entropy).expect("the third joins");
             third
@@ -6566,7 +6568,7 @@ mod woken {
         let (member, stack, _transport) = open_alone(host::Clock, 5_000);
         let base = stack.sent.lock().unwrap().len();
         let takes = member.takes.core.load(SeqCst);
-        member.takes.live_sites.lock().unwrap().clear();
+        member.takes.live_sites.lock().clear();
         member.takes.track_sites.store(true, SeqCst);
         assert!(
             wz_capi_port::SessionApi::has_transport(&*member),
@@ -6591,7 +6593,7 @@ mod woken {
         );
         let doors = if cfg!(wz_one_lock) { 4 } else { 0 };
         member.takes.track_sites.store(false, SeqCst);
-        let sites = std::mem::take(&mut *member.takes.live_sites.lock().unwrap());
+        let sites = std::mem::take(&mut *member.takes.live_sites.lock());
         assert_eq!(
             member.takes.core.load(SeqCst) - takes,
             1 + doors,
@@ -7742,11 +7744,6 @@ mod in_place {
 
             fn end_records(&mut self) {
                 self.ended.push(self.keys.len());
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}

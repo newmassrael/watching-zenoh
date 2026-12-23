@@ -24,5 +24,8 @@ deletes = [
     "every &dyn Fn(&Criterion) -> bool of the local half of a match",
     "CloseDrain::sleep_us's &mut dyn FnMut(u64)",
     "ffi::CallbackBody",
+    "reached's two &dyn Fn of the owner pool's SessionReach",
+    "the dyn closures of step_link_answer, refuse_with_reason and lend_push",
+    "Run::each's closure table left and its call_once address",
 ]
 after = ["RL-1"]

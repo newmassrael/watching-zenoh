@@ -1,0 +1,25 @@
+title = "one walk of the faces of a take, for a take that keeps the set and one that judges faces"
+design = "docs/size/steps/get.md"
+section = "10.2.3"
+status = "branch"
+branch = "get-fr-1223"
+change = "Ib02b0411e29736371cb0b07b96b53320555104e7"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+after = ["GET-S4"]
+# Step S4c of GET: the payback of S4a's image. faces_reached grew by 751 (pdef), 727 (api) and 723
+# (ship) bytes, and it was one body already: it held three walks of the placed faces, the refill of
+# the kept set and the judging walk compiled once for each answer of its every-face test. One walk
+# is left. Every reach reads the kept set; a reach that states a set, a filter, a node or a gate
+# judges the faces of it by that walk, which runs over the placed faces where the set is stale.
+# Its first form gave the kept set up for such a reach, and a get on a set of links paid 88 Ir for it
+# (faces_reached 158.0 to 246.0); the kept set came back in a commit of its own after it landed.
+# The first form's images against its merge base 8a91d32cad9: nostd -16, pdef -688, api -608, ship
+# -608, RAM 0; faces_reached itself pdef -623, api -605, ship -611. Its Ir against main bd712704361:
+# a get asks 11,117.6 to 11,103.6 (get.md 10.9). The second form's images and Ir are not here yet.
+deletes = [
+  "FacesUp::at and the walk that refilled the kept set in it",
+  "FaceWires::faces_up",
+  "the second compiled copy of faces_reached's judging walk",
+]

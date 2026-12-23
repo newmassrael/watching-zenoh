@@ -1,0 +1,23 @@
+title = "a kept Request's hand in the Request's read alone, and one walk that lends Requests"
+design = "docs/size/steps/session2-stack.md"
+section = "5"
+status = "branch"
+branch = "s2q1e-1223"
+change = "Ifb93f23bbf82b5ca179dbec079bb6824ec9cbd7d"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Pays back what S2Q-1b to S2Q-2a and S2Q-5 added: nostd +2,328 B of flash, RAM 0, at 3bb1d7749c0
+# against cd00a9bd7de. The target is all of it, body by body in the design note (section 4, S2Q-1e);
+# this step's estimate leaves about 640 B, which is read by symbol at its tip and taken next. No
+# stack of a Request is given back: it is lent once the walk of its records returned, as before.
+estimate = [-2300, -1300]
+deletes = [
+    "the hand of a kept record in the read of every kind but a Request's (report_lent_record)",
+    "a kept Request's hand in a build that keeps none (EventSink::kept_request's record hand)",
+    "the lend in place, in the walk of a sink that hands Requests apart (walk_lent_into's loop)",
+    "walk_lending_requests inlined in the receive of a fragment",
+    "LentWalk::apart and LentWalk::with_requests_apart",
+]
+adds = []
+after = ["S2Q-2a"]

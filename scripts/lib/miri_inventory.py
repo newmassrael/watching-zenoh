@@ -95,7 +95,7 @@ from lane_graph import TomlError, read_toml  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 
 #: The unread modules of unsafe code this tree holds; see "The count".
-UNREAD_CEILING = 120
+UNREAD_CEILING = 114
 
 #: The unit of a crate's tests that need no feature past its default ones, and the prefix of one
 #: that needs more.

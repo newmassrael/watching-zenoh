@@ -9229,12 +9229,12 @@ int wz_dissect_pcap_local_options_of_link_type(
  * caller that asks in turn under no more selectors than the handle keeps
  * memories for pays that for each of them from its second call on. The planes
  * begin again, over what is held (T back to 0), only where a fold cannot go on
- * at all: a flow that appeared in front of the datagram flows or left a flow
- * table, a message decoded after a packet that followed it, a handshake that
- * changes who owns a message already folded (see below), a selector whose
- * memory was given up to make room for another (with the default of one
- * memory, every change of selector), a call the progress callback stopped,
- * and exchanges still open that alone outgrow four times the messages held.
+ * at all: a flow that left a flow table, a message decoded after a packet
+ * that followed it, a handshake that changes who owns a message already folded
+ * (see below), a selector whose memory was given up to make room for another
+ * (with the default of one memory, every change of selector), a call the
+ * progress callback stopped, and exchanges still open that alone outgrow four
+ * times the messages held.
  * The node plane begins again with the others and they with it, so every plane
  * of one document covers the messages its "observed" names. What the planes
  * keep per row is given up for the rows no list holds as it doubles, so it
@@ -9262,13 +9262,15 @@ int wz_dissect_pcap_local_options_of_link_type(
  * WHAT STILL FOLDS AGAIN, AND WHY. The planes begin again where a handshake
  * changes the owner of a message already folded: one that arrives after its
  * flow's traffic (a capture that began mid-session and sees the handshake
- * again), one on a list before lists already given a session (which renumbers
- * their sessions), a flow whose front a ceiling trimmed before its session was
+ * again), a flow whose front a ceiling trimmed before its session was
  * known, and, for a selector with a `zid`, `zids` or `session` term, every
  * handshake that names a node, since the term is read against the nodes the
  * capture names.
  *
- * What no longer folds again. Each scouting list is read once as it grows, and
+ * What no longer folds again. A flow that appears in front of others, as every
+ * TCP connection does in front of the UDP flows, and a session named on it
+ * number the ones behind them again; the planes keep what they folded of those
+ * under the new numbers. Each scouting list is read once as it grows, and
  * again only when the ceiling trims its front; what it named is applied to the
  * census at every call. Each exchange still open is judged once, when the walk
  * that took it ends, and keeps its verdict until a response to it arrives, so a
@@ -9657,7 +9659,7 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  * declaration text. A different `declarations` text empties it, so ask from 0
  * after changing it. The comparison is of whole rows, and it is made only when
  * it could find something: a capture that only grew (the same message lists and
- * new ones after them, every new message after the last one seen, the same
+ * new ones, every new message after the last one seen, the same
  * capture origin, and no session given to a flow that had carried a network
  * message) cannot have moved a row held, because a row is a function of
  * its own frame and of the capture's PREFIX up to it, and the list is empty
@@ -9678,9 +9680,9 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  * when all of these hold, and is otherwise the whole capture's, exactly as it
  * was before:
  *   - the capture is the last one plus messages that sort after it: no list
- *     that appeared or left in front of another (a stream flow in front of the
- *     datagram flows), no message decoded after a packet that followed it (a
- *     stream segment held behind a gap). A list trimmed at its FRONT is not a
+ *     that left (one that appeared is no reason, wherever it stands among the
+ *     others), no message decoded after a packet that followed it (a stream
+ *     segment held behind a gap). A list trimmed at its FRONT is not a
  *     reason: the walk goes on from the first message it did not see;
  *   - the capture's origin is unchanged, and so is the session of every flow
  *     that has carried a network message. A session that opens on a flow whose
@@ -10465,20 +10467,20 @@ int wz_dissect_live_selection(wz_dissect_live *h, const char *selector,
  * ceiling took 20 times and never beginning again after the first call.
  * The folds begin again from the first message, and every row is read, when:
  *   - the capture is not the last one plus messages that sort after it: a list
- *     that appeared or left in front of another (a stream flow in front of the
- *     datagram flows), a message decoded after a packet that followed it (a
- *     stream segment held behind a gap);
+ *     that left (one that appeared is no reason, wherever it stands among the
+ *     others), a message decoded after a packet that followed it (a stream
+ *     segment held behind a gap);
  *   - the capture's origin moved, or a handshake changed the session of a
- *     message already folded: one that arrives after its flow's traffic, or on
- *     a list before lists already given a session. A session that opens on a
- *     flow whose messages so far are its handshake's changes nothing folded and
- *     is NOT a reason, so a peer that reconnects costs each time what arrived
- *     with it;
+ *     message already folded: one that arrives after its flow's traffic. A
+ *     session that opens on a flow whose messages so far are its handshake's
+ *     changes nothing folded and is NOT a reason, so a peer that reconnects
+ *     costs each time what arrived with it;
  *   - the selector has a `zid`, `zids` or `session` term and a message named
  *     another node or gave a flow its session, or it has a `zenoh` term and a
  *     flow's zenoh word moved;
- *   - the selector is another one, or a `flow` term in it names a list id the
- *     handle had not numbered;
+ *   - the selector is another one, or it has a `flow` or a `row` term and what
+ *     the term picks moved: a `flow` term names a list id the handle had not
+ *     numbered, or a flow appeared in front of one it picks;
  *   - what the folds keep that is not a row's (the exchanges still open) is
  *     more than four entries per message the handle holds, and a thousand
  *     more. What they keep of the rows a ceiling took is given up before that,

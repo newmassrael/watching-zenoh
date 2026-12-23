@@ -197,7 +197,7 @@ pub(crate) fn tls_material_ending(
     wz_platform::tls_material::CapiTlsConfig {
         root_ca_pem: Some(ca.pem().into_bytes()),
         listen_cert_pem: Some(cert.pem().into_bytes()),
-        listen_key_pem: Some(key.serialize_pem().into_bytes()),
+        listen_key_pem: Some(key.serialize_pem().into_bytes().into()),
         verify_name_on_connect: true,
         ..wz_platform::tls_material::CapiTlsConfig::default()
     }
@@ -344,6 +344,11 @@ fn levels_to(destination: Locality) -> wz_session_core::qos::QosLevels {
 
 /// The id of the declaration the loan at `words` is lent with; `0` for none.
 // Every loan a test reads is of a record that test holds standing past the read.
+#[cfg(any(
+    not(wz_on_use),
+    feature = "link-sets",
+    all(feature = "push", feature = "threads")
+))]
 fn lent_id(
     words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
 ) -> wz_session_core::wire_id::ExprId {
@@ -7789,6 +7794,9 @@ mod face_rejoin;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+// The close's hand-over of the rows to a reader that stands up between its mark and its release.
+#[cfg(all(feature = "connectivity", feature = "listen", feature = "threads"))]
+mod close_mark;
 mod node_dial;
 #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
 mod walk_lookup;
@@ -8163,13 +8171,7 @@ mod listen_locators;
 mod listen_host;
 // The one place a test whose subject is the host's threads reads the wall clock or sleeps: the
 // guard against a hang its waits share.
-#[cfg(all(
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "threads"
-))]
-#[cfg(feature = "push")]
+#[cfg(all(feature = "push", feature = "threads"))]
 mod host_guard;
 // A jump of a client's reliable channel under `reliable-gap-reconnect`'s
 // `until-declarations-synced`, before and after its peer ended its initial declarations.
@@ -8389,6 +8391,12 @@ mod peer_interests;
 // nothing held.
 #[cfg(all(feature = "push", not(wz_in_place)))]
 mod reader_room;
+// Two sessions whose program threads fill each other's links, each read going on all along.
+#[cfg(all(feature = "push", feature = "listen", feature = "threads"))]
+mod mutual_room;
+// One program thread's declaration and put reach the wire in its order beside another thread.
+#[cfg(all(feature = "push", feature = "threads"))]
+mod program_order;
 // A client's rounds of a put and its answer through a router, its read task beside its thread.
 #[cfg(all(feature = "push", feature = "threads"))]
 mod routed_ping;

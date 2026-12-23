@@ -27,7 +27,7 @@ use wz_session_core::ws_link::{MaskKeys, KEY_LEN, MAX_HEAD_LEN};
 
 use super::handshake::{answer_request, client_keys, read_answer, send_request, OPEN_WAIT_US};
 use super::{WsFraming, WsSource, WS_MTU};
-use crate::erased_socket::HoldsSocket;
+use crate::erased_socket::{ErasedSocket, HoldsSocket};
 use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
@@ -164,9 +164,10 @@ impl<N: CountKind> WsPlace<N> {
         #[cfg(feature = "handshake-sieve")]
         let reads_through = self.reads_through;
         let fits = stream_ends_fit(&stream);
+        let stream = ErasedSocket::stream(stream).ok_or(LinkOpenError::Unsupported)?;
         T::place(place, &self.cells, fits, |place| {
             let framing = StreamFraming::Ws(framing);
-            let link = WsDriverOf::<T::Place, N>::framed_in(place, stream, rx, held, tx, framing);
+            let link = WsDriverOf::<T::Place, N>::erased_in(place, stream, rx, held, tx, framing);
             if owner_waits {
                 link.wait_by_owner();
             }
@@ -287,13 +288,6 @@ where
         match self {
             Self::Links(dial) => dial.link_cells(),
             Self::Ws(dial) => dial.link_cells(),
-        }
-    }
-
-    fn answered_between_steps(&self) -> bool {
-        match self {
-            Self::Links(dial) => dial.answered_between_steps(),
-            Self::Ws(dial) => dial.answered_between_steps(),
         }
     }
 

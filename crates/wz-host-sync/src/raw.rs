@@ -417,31 +417,25 @@ mod tests {
         const _: () = assert!(!<Flag as RawMutex>::WAITS && <Threads as RawMutex>::WAITS);
     }
 
-    /// A take on the thread that holds the flag fails a debug build at once, where a release build
-    /// would wait on itself. Turned red by a take that does not look at the flag first.
+    /// A take of a held flag fails a debug build at once, where a release build would wait on
+    /// itself, and leaves the hold as it was. Turned red by a take that does not look at the flag
+    /// first, or one that clears it as it fails.
     #[cfg(debug_assertions)]
     #[test]
-    #[should_panic(expected = "taken while it is held")]
-    fn a_take_while_held_fails_a_debug_build() {
-        let flag = Flag::new();
-        flag.lock();
-        flag.lock();
-    }
-
-    /// A second thread that takes the flag while the first holds it fails a debug build, the first
-    /// thread's hold left as it was. Turned red by a take that waits instead.
-    #[cfg(debug_assertions)]
-    #[test]
-    fn a_take_on_a_second_thread_while_held_fails_a_debug_build() {
-        let lock = std::sync::Arc::new(Mutex::const_new(Flag::new(), 0_u8));
+    fn a_take_while_held_fails_a_debug_build_and_leaves_the_hold() {
+        let lock = Mutex::const_new(Flag::new(), 0_u8);
         let held = lock.lock();
-        let other = std::sync::Arc::clone(&lock);
-        let taken = std::thread::spawn(move || {
-            let _taken = other.lock();
-        })
-        .join();
-        assert!(taken.is_err(), "the second thread's take failed");
+        let taken = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            drop(lock.lock());
+        }));
+        let said = taken.expect_err("the take of a held flag failed");
+        assert!(
+            said.downcast_ref::<&str>()
+                .is_some_and(|said| said.contains("taken while it is held")),
+            "and said why"
+        );
         assert!(lock.try_lock().is_none(), "the first hold still stands");
         drop(held);
+        assert!(lock.try_lock().is_some(), "and lets go as before");
     }
 }

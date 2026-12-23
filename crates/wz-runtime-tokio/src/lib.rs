@@ -540,6 +540,10 @@ pub use wz_session_core::locality;
 /// so naming it never depends on a `transport-link-*` feature.
 pub use wz_session_core::locator;
 
+/// An endpoint's text as a log line shows it, for a facade consumer that logs the endpoints it
+/// dials and binds.
+pub use wz_session_core::endpoint::ShownEndpoint;
+
 /// The group endpoint reader every engine opens a multicast group from, for a facade consumer
 /// that joins a group named by an endpoint (wz-ap-demo's `--multicast-locator`).
 pub use wz_session_core::group_locator;
