@@ -994,21 +994,40 @@ mod over_memory {
         const ROOM: usize = 64;
         const SENT: &[u8] = &[0xa5; 80];
 
-        /// A stream lent to the test's threads.
-        struct Lent<'a>(&'a TlsStream<End>);
+        /// The two streams of one connection, opened once and lent to the threads of every run: a
+        /// handshake is one thread's work, which adds no schedule and costs each run far more than
+        /// what is searched. A run leaves nothing in the pipes, so each starts from the same one.
+        struct Opened {
+            client: TlsStream<End>,
+            server: TlsStream<End>,
+        }
 
-        impl Lent<'_> {
-            fn stream(&self) -> &TlsStream<End> {
-                self.0
+        impl Opened {
+            fn client(&self) -> &TlsStream<End> {
+                &self.client
+            }
+
+            fn server(&self) -> &TlsStream<End> {
+                &self.server
             }
         }
 
-        // SAFETY: the threads reach the stream as a link's read and a send on it do, one reading and
-        // one writing: the session through its lock (`SessionCell`), and the ends' pipes through
-        // their own.
-        unsafe impl Send for Lent<'_> {}
+        // SAFETY: a run's threads reach a stream as a link's read and a send on it do, one reading
+        // and one writing: the session through its lock (`SessionCell`), and the ends' pipes
+        // through their own. One run ends before the next starts.
+        unsafe impl Send for Opened {}
         // SAFETY: as `Send`.
-        unsafe impl Sync for Lent<'_> {}
+        unsafe impl Sync for Opened {}
+
+        /// A connection whose directions hold at most `room` bytes once its handshake is done.
+        fn connection(room: usize) -> Opened {
+            let (client_end, server_end, to_server, to_client) = End::pair();
+            let (client, server) = opened((client_end, server_end), identities());
+            for pipe in [&to_server, &to_client] {
+                pipe.hold(room);
+            }
+            Opened { client, server }
+        }
 
         /// `len` bytes read off `stream`, waiting for them as a link's receive does.
         fn read_exactly(stream: &TlsStream<End>, len: usize) -> Vec<u8> {
@@ -1031,22 +1050,19 @@ mod over_memory {
         #[test]
         fn a_write_beside_a_read_carries_every_byte() {
             let _library = crate::tests::library();
-            let ids = identities();
+            let ends = connection(usize::MAX);
             model::check(move || {
-                let (client_end, server_end, ..) = End::pair();
-                let (client, server) = opened((client_end, server_end), ids);
-                let lent = Lent(&client);
                 let (read, written) = model::scope(|scope| {
                     let reader = scope.spawn(|| {
                         let mut buf = [0u8; 64];
-                        lent.stream().try_read(&mut buf)
+                        ends.client().try_read(&mut buf)
                     });
-                    let written = lent.stream().write(SENT);
+                    let written = ends.client().write(SENT);
                     (reader.join(), written)
                 });
                 assert_eq!(written, Ok(SENT.len()), "the write carried every byte");
                 assert_eq!(read, Ok(None), "the peer sent nothing to read");
-                assert_eq!(read_now(&server), SENT);
+                assert_eq!(read_now(ends.server()), SENT);
             });
         }
 
@@ -1062,20 +1078,14 @@ mod over_memory {
         #[test]
         fn two_ends_that_fill_each_others_stream_at_once_both_finish() {
             let _library = crate::tests::library();
-            let ids = identities();
+            let ends = connection(ROOM);
             let back: Vec<u8> = (0..80).collect();
             model::check(move || {
-                let (client_end, server_end, to_server, to_client) = End::pair();
-                let (client, server) = opened((client_end, server_end), ids);
-                for pipe in [&to_server, &to_client] {
-                    pipe.hold(ROOM);
-                }
-                let lent = Lent(&client);
                 let (at_client, at_server) = model::scope(|scope| {
-                    let writer = scope.spawn(|| lent.stream().write_all(SENT));
-                    let reader = scope.spawn(|| read_exactly(lent.stream(), back.len()));
-                    server.write_all(&back).expect("the server's write");
-                    let at_server = read_exactly(&server, SENT.len());
+                    let writer = scope.spawn(|| ends.client().write_all(SENT));
+                    let reader = scope.spawn(|| read_exactly(ends.client(), back.len()));
+                    ends.server().write_all(&back).expect("the server's write");
+                    let at_server = read_exactly(ends.server(), SENT.len());
                     writer.join().expect("the client's write");
                     (reader.join(), at_server)
                 });
