@@ -36,7 +36,8 @@
 pub use log as __log;
 
 /// The target of the records of a link's end and of an endpoint that came to no link, with their
-/// causes, which a program's sink may keep apart from the rest.
+/// causes, and of a message that may not be dropped lost for its link's want of room, which a
+/// program's sink may keep apart from the rest.
 pub const LINK_TARGET: &str = "link";
 
 /// The target of every diagnostic written without one: a record of the session's own work. A
