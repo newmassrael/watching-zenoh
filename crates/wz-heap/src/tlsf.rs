@@ -165,15 +165,19 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             #[cfg(test)]
             steps: 0,
         };
-        let words = first_levels as usize + ((first_levels as usize) << SLI);
-        for word in 0..words {
-            let value = if word < first_levels as usize {
-                0
-            } else {
-                NONE
-            };
-            // SAFETY: the control's words, `control_bytes` of the area, aligned (checked above).
-            unsafe { tlsf.control.as_ptr().add(word).write(value) };
+        const {
+            assert!(
+                NONE == u32::MAX,
+                "a list of no block is a word of bytes of 0xff"
+            )
+        };
+        let bitmaps = first_levels as usize;
+        // SAFETY: the control's words, `control_bytes` of the area, aligned (checked above): a
+        // bitmap of each first level, no list free, then the lists' heads, none with a block.
+        unsafe {
+            let words = tlsf.control.as_ptr();
+            words.write_bytes(0, bitmaps);
+            words.add(bitmaps).write_bytes(0xff, bitmaps << SLI);
         }
         Some(tlsf)
     }

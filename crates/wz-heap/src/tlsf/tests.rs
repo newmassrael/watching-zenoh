@@ -487,6 +487,30 @@ fn the_block_that_ends_the_area_is_written_no_tag() {
     assert_eq!(last_word(&tlsf), marked);
 }
 
+/// The control laid over other bytes is a bitmap of no list for each first level and then lists of
+/// no block, and the area after it is not written. Turned red by a word of either left as it was,
+/// or by one past the control written over.
+#[test]
+fn a_control_over_other_bytes_holds_no_block() {
+    let (_memory, at) = span(4096);
+    // SAFETY: the span is the test's, 4,096 bytes of it.
+    unsafe { at.as_ptr().write_bytes(0xA5, 4096) };
+    // SAFETY: as above, alive to the test's end.
+    let tlsf = unsafe { laid::<3, 0>(at, 4096) }.expect("an allocator");
+    let bitmaps = tlsf.first_levels as usize;
+    let words = bitmaps + (bitmaps << 3);
+    // SAFETY: the words of the control, written when it was laid, and the area's first after it.
+    let word = |n: usize| unsafe { tlsf.control.as_ptr().add(n).read() };
+    assert!(
+        bitmaps > 1,
+        "a control of one first level tells nothing apart"
+    );
+    assert!((0..bitmaps).all(|n| word(n) == 0));
+    assert!((bitmaps..words).all(|n| word(n) == NONE));
+    // SAFETY: the area's first byte, inside the span.
+    assert_eq!(unsafe { tlsf.area().as_ptr().read() }, 0xA5);
+}
+
 /// A small generator of the tests' sequences: SplitMix64, the same numbers on every machine.
 pub(super) struct Draw(pub(super) u64);
 
