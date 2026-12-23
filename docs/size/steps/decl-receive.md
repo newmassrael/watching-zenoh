@@ -240,7 +240,17 @@ finds its own face reaching the filter by another row, before and after, moves n
 a put's legs. It is read off the rows that stand, at one walk of that face's rows. Whether the
 measured cell is such a case is the next thing to read, before either form is started.
 
-### 6.1 Order with the other lanes
+### 6.1 The rows taken over
+
+- **rxs-T1** (`rx-session.md` 4.3) is this lane's from here. It waits for LG-2
+  (`let-go-verdicts.md` 6), and LG-2 for LG-1. Both are `one-owner-1218`'s and not started, and
+  LG-1 has an experiment to pass first (`let-go-verdicts.md` 5). The narrowed form above needs
+  neither: both judges read a filter's answer through one body, `SessionTables::peers_answer`, so a
+  rule for when that answer stands reaches both.
+- **rxs-T3** (`rx-session.md` 4.3) is a step of the tables too, and is this note's DRX-3. Its row is
+  on `rxs-w1-1223` and is not on main; its owner moves once that branch lands.
+
+### 6.2 Order with the other lanes
 
 | lane | branch | what it moves | order |
 |---|---|---|---|
