@@ -1400,7 +1400,7 @@ fn census<'t>(
                         (m, reached, read)
                     });
                     let kept = Kept {
-                        text: *text,
+                        text,
                         whole: *whole,
                         modelled,
                         modules: modules.collect(),
