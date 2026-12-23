@@ -1024,6 +1024,15 @@ every reader of the open takes its rows. Measured at 783cb3c1e25: the call of se
 and of session 1 59,549, so 7,316 and 9,091 less than RL-10's step 1, against the 7,300 estimated.
 The one-session stack grew by 392 B with them and is over the reference; that is paid back before F.
 
+D, H, I and K are made in one change (RL-10dhik), each work left out and none moved. A key's row is
+found by one search, which its read, its walk and its insert take, and the walk of a key the config
+does not hold ends there: that is D without a filled structure, as nine keys of an open are left
+once H is made. H asks once whether the config states any of the twelve TLS keys and reads none of
+them where it does not. The endpoints' kinds are not asked: a node learnt after the open can be
+dialled over `tls/` with the session's material, and a file the config names and the open cannot
+read refuses the open as before. I reads the id a byte at a time. K looks for a group before the
+declared row is read.
+
 The end is 38,500 (estimate), 5 % under the reference, which is less than these estimates can
 promise. So each step is measured at its tip, the call of both sessions and the images, and a step
 that saves less than its line stops the list until the table is corrected. Step 1 of RL-10 was not

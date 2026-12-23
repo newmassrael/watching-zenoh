@@ -2092,28 +2092,21 @@ pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<SessionZid>, ZResu
 // Out of line: the open and the scout each inlined the walk of the digits.
 #[inline(never)]
 fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
-    let digits = text.as_bytes();
-    if digits.len() != 36 {
+    if text.len() != 36 {
         return None;
     }
     let mut bytes = [0u8; 16];
-    let mut out = bytes.iter_mut();
-    // The high digit of the byte being read, held until its low digit comes. Walked byte by byte
-    // at fixed places: a `str` pattern search would pull its searcher into a no_std build.
-    let mut high = None;
-    for (at, digit) in digits.iter().enumerate() {
+    // Walked a byte of the id at a time, at fixed places: a `str` pattern search would pull its
+    // searcher into a no_std build.
+    let mut digits = text.bytes();
+    for (at, byte) in bytes.iter_mut().enumerate() {
         // The dashes part the digits into groups of 8, 4, 4, 4 and 12.
-        if matches!(at, 8 | 13 | 18 | 23) {
-            if *digit != b'-' {
-                return None;
-            }
-            continue;
+        if matches!(at, 4 | 6 | 8 | 10) && digits.next()? != b'-' {
+            return None;
         }
-        let nibble = char::from(*digit).to_digit(16)?;
-        match high.take() {
-            None => high = Some(nibble),
-            Some(hi) => *out.next()? = ((hi << 4) | nibble) as u8,
-        }
+        let high = char::from(digits.next()?).to_digit(16)?;
+        let low = char::from(digits.next()?).to_digit(16)?;
+        *byte = ((high << 4) | low) as u8;
     }
     // The id of zero bytes is refused.
     SessionZid::new(&bytes).ok()
