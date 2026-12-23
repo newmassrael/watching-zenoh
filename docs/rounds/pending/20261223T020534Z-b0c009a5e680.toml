@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Move the SCE submodule pin to d92d927eb4, the SCE commit the conformance suite's runner and ATS generation stand on; generated out/ is unchanged by the regeneration.
+'''
+changes = '''
+vendor/sce pointer moved; out/ regenerated with no difference.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib: 2276 passed, failures all in the known list; the three forms compile (rc 0); regeneration of out/ is byte-identical.
+'''
+carry = '''
+The conformance lane's branch (shares the pin commit's Change-Id) lands after this, merged with main.
+'''
