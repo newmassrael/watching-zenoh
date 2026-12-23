@@ -430,7 +430,7 @@ store_selftest() {
     half_written() {
         until [[ -n "$(find "$store" -type f ! -name '*.lock' -size +0)" ]]; do sleep 0.02; done
     }
-    sources=fixture-sources
+    sources="fixture-sources"
     names=$'#!/bin/sh\n[ "$1" != sources ] || { echo fixture-sources; exit; }\n'
     whole="$names"$'echo first half\necho second half\n'
     other="$names"$'echo another build\n'
@@ -597,6 +597,7 @@ binary="$target/release/$package"
 # its words, and a package named through a variable leaves every lane that runs a gate reading the
 # whole tree (opaque), which a presubmit lane may not.
 build_here() {
+    local root="$1"
     case "$package" in
     wz-verify)
         cargo build --release --locked -q -p wz-verify --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
@@ -622,7 +623,7 @@ build_sources() {
     fi
     rm -rf -- "$at"
     cp -R -- "$from" "$at"
-    (cd "$at" && root="$at" && export WZ_VERIFY_SOURCES="$sources" && build_here 7>&-)
+    (cd "$at" && WZ_VERIFY_SOURCES="$sources" build_here "$at" 7>&-)
 }
 bx_bin() {
     command -v bx || { [[ -x "${HOME:-}/.local/bin/bx" ]] && printf '%s\n' "$HOME/.local/bin/bx"; }
@@ -670,7 +671,7 @@ fi
 # Marked as used before it is looked for, so no pruning takes it between the look and the start.
 [[ -z "$entry" ]] || touch -c -- "$entry"
 if [[ -z "$entry" ]]; then
-    build_here
+    build_here "$root"
 elif ! of_sources "$entry"; then
     how=local
     # The push hook's binary is built in seconds, sooner than bx could place it.
