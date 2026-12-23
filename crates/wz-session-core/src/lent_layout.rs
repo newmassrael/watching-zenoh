@@ -150,10 +150,10 @@ impl<'w> Layout<'w> {
         Some(run)
     }
 
-    /// Whether a message of `len` bytes is answered with nothing laid: a count counts it, and a
-    /// window too short for it counts it past its end and takes no store after it, as it does once
-    /// the message's first store that does not fit is made. `false`, with nothing changed, where
-    /// the message is to be laid: the window holds it, or a sink takes its stores.
+    /// Whether a message of `len` bytes that found no run ([`Self::run`]) is answered with nothing
+    /// laid: a count counts it, and the window too short for it counts it past its end and takes no
+    /// store after it, as it does once the message's first store that does not fit is made.
+    /// `false`, with nothing changed, for a sink, which takes the message's stores.
     ///
     /// A sender asks a batch it is filling for the room of each message, and a batch that is full
     /// refuses one for every batch it sends, so the refusal is part of a stream of long messages.
@@ -161,7 +161,8 @@ impl<'w> Layout<'w> {
     #[inline(never)]
     pub(crate) fn passes(&mut self, len: usize) -> bool {
         let room = self.rest.len();
-        if len <= room || self.sink.is_some() {
+        debug_assert!(len > room, "a message the window holds is laid in its run");
+        if self.sink.is_some() {
             return false;
         }
         self.whole = self.whole.saturating_sub(room);
@@ -513,8 +514,6 @@ mod tests {
         let mut out = Layout::window(&mut small);
         assert!(out.run(3).is_none());
         assert_eq!(out.left(), Some(2), "a refused run takes nothing");
-        assert!(!out.passes(2), "a message the window holds is laid");
-        assert_eq!(out.left(), Some(2));
         assert!(out.passes(3));
         out.byte(0x11);
         assert_eq!(out.stored(), Err(CodecError::BufferOverflow));

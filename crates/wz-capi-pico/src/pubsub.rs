@@ -88,27 +88,35 @@ use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
 /// that was gone or failed the write, is pico's failed send as well, the code pico's put answers
 /// where its link failed the send of its batch
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`).
+#[inline]
 pub(crate) fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     match sent {
         Ok(_) => Z_OK,
-        Err(
-            FanoutError::HeldConduit
-            | FanoutError::Expired
-            | FanoutError::NoRoom
-            | FanoutError::LinkLost,
-        ) => Z_ERR_TRANSPORT_TX_FAILED,
+        Err(refused) => refused_code(refused),
+    }
+}
+
+/// [`publish_code`] of a publication that was refused, one body for the doors that answer it.
+#[cold]
+#[inline(never)]
+fn refused_code(refused: FanoutError) -> ZResult {
+    match refused {
+        FanoutError::HeldConduit
+        | FanoutError::Expired
+        | FanoutError::NoRoom
+        | FanoutError::LinkLost => Z_ERR_TRANSPORT_TX_FAILED,
         // A write to a set of nodes one of which nothing reached is sent to none, which its report
         // says (`ZEXT_SEND_NO_ROUTE`), and answered as a write to one node no link reaches is.
         #[cfg(feature = "publication-targets")]
-        Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => Z_OK,
+        FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached) => Z_OK,
         // Only a write that states a retry is answered so: its passes are spent and nothing took
         // it, which the program may act on where pico's congestion drop tells it nothing.
         #[cfg(feature = "publish-retry")]
-        Err(FanoutError::RetrySpent) => crate::result::ZEXT_ERR_BUSY,
-        Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush) => {
+        FanoutError::RetrySpent => crate::result::ZEXT_ERR_BUSY,
+        FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
-        Err(_) => Z_ERR_GENERIC,
+        _ => Z_ERR_GENERIC,
     }
 }
 
