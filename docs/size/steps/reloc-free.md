@@ -1238,7 +1238,7 @@ So with every step above at its fullest (1,676, 366 and 421) the section is stil
 At main 28cedd4587 it was 36,015 B; the pools' payback, landed since, was measured at 34,415 B,
 128 over the library this table stands on, so 1,212 B are left with no step. 7.11 covers them.
 
-### 7.11 The share no step covered: a match in one body, a key's bytes by a mask (RL-14)
+### 7.11 The share no step covered: a match in one body, a key's bytes by a mask (RL-tables)
 
 Read by a scan of the disassembly of the package library at 28cedd4587 for a jump through a table
 of 32-bit offsets, none left unresolved: 178 tables in 137 functions, 5,776 B (488 of them the TLS
