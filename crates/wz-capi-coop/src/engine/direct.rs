@@ -16364,27 +16364,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Number the take of a publish that holds `core`, and read the places of the faces whose
     /// link is up and that `reach` takes the publish to: the faces the publish's legs go to, read
     /// once under the take that decides it (`Self::put_on_faces`), a set the publish keeps on its
-    /// own stack and its number the set's mark, so no take reads another's. The faces up are the
-    /// set the links' last change left (`FaceWires::faces_up`); a reach that takes every one of
-    /// them reads no face, and one that states a set, a filter, a node or a gate reads those alone.
+    /// own stack and its number the set's mark, so no take reads another's. A reach that takes
+    /// every face up (`Reach::takes_every_face`) reads the set the last such take kept
+    /// (`handed::FacesUp`) and no face, until a change of a link moves the generation the set is
+    /// kept at; that take, and one whose reach states a set, a filter, a node or a gate, walks the
+    /// faces, one walk for both.
     #[cfg(wz_reached_faces)]
     pub(super) fn faces_reached(
         &self,
         core: &EngineState<L, C, Abi>,
         reach: Reach<'_>,
     ) -> DroppedOn {
-        let up = core.faces_up();
-        let mut reached = up.stamped(self.next_put());
-        if !reach.takes_every_face() {
-            let mut from = 0;
-            while let Some(at) = up.next_from(from) {
-                from = at.saturating_add(1);
-                let goes = core
-                    .faces
-                    .face(at)
-                    .is_some_and(|face| core.reaches_face(&reach, face));
-                reached.set(at, goes);
+        let take = self.next_put();
+        let every = reach.takes_every_face();
+        let generation = core.engine.transport.links.generation();
+        if every {
+            if let Some(up) = core.engine.faces_up.kept(generation) {
+                // Every change of a face's link moves the generation: a test build reads the faces
+                // anew at every take, and finds them as the kept set holds them.
+                #[cfg(all(test, feature = "std"))]
+                {
+                    let mut fresh = DroppedOn::none(generation);
+                    for (at, _) in core.up_wires_on(reach) {
+                        fresh.insert(at);
+                    }
+                    assert!(
+                        up == fresh,
+                        "the faces up moved under a generation that stands"
+                    );
+                }
+                return up.stamped(take);
             }
+        }
+        let mut reached = DroppedOn::none(take);
+        for (at, _) in core.up_wires_on(reach) {
+            reached.insert(at);
+        }
+        if every {
+            core.engine.faces_up.keep(reached.stamped(generation));
         }
         reached
     }
@@ -16460,7 +16477,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// no parts, or a link it was given after the take, is not handed to `leg`. A pass made again
     /// for the faces `again` names passes over every other. What the last leg that failed came
     /// to, else `Ok(0)`. What a test counts the legs of a publish by.
-    #[cfg(all(wz_face_places, test, feature = "std"))]
+    #[cfg(all(wz_face_writes, test, feature = "std"))]
     #[inline(always)]
     pub(super) fn on_face_legs<P: ?Sized>(
         &self,
@@ -17979,7 +17996,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Tell each row whose link is up whether that link holds input, as the row's read tells it.
-    #[cfg(all(test, feature = "std", feature = "listen"))]
+    #[cfg(all(test, feature = "std", feature = "listen", feature = "push"))]
     pub(crate) fn tell_input_held(&self, holds_input: bool) {
         for face in self.direct.walked() {
             let facts = face.site.facts();

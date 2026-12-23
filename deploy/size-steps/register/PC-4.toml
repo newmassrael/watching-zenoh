@@ -6,6 +6,8 @@ families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "rx-session-1223"
 # put/8 -3,300 Ir, recv/8 -1,900 Ir estimated (note 3.4); named exactly once one-drive has landed.
+# A get's executor cell (get.md 10.8): row_turn is 177 Ir of the asking side's 391. With l3-W2's
+# pump the two end at most at 165, zenoh-pico's being 173.
 estimate = [500, 4000]
 deletes = ["Session::lead_read's walk of its faces", "Session::step_once", "Session::walk_lent_legs's own walk", "Session::walk_read as a body apart", "Held::flush's settle", "AppWaits::wait's settle", "AppWaits::any_ready's settle"]
 after = ["PC-5", "one-drive"]
