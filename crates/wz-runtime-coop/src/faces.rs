@@ -10851,6 +10851,29 @@ mod tests {
         assert!(facts.look_row().told.is_some_and(|told| told > placed));
     }
 
+    /// A row's count only rises, over every link the row is given, one after another: what a read's
+    /// wait is kept by (`FacesNamed`) sums the rows' counts, and a count set back would let the
+    /// sum come to what it was with another link in the row. Turned red by a place cleared, a wait
+    /// ended or a link placed that writes the count anew.
+    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+    #[test]
+    fn a_rows_count_only_rises_over_the_links_it_is_given() {
+        let facts = SiteFacts::new();
+        let count = |facts: &SiteFacts| facts.look_row().told.expect("an entry its count tells");
+        let mut last = count(&facts);
+        for handle in [3, 4, 3] {
+            facts.tell_wait(Some(WaitOn::Socket(handle)));
+            let placed = count(&facts);
+            assert!(placed > last, "the link of {handle} moves the count on");
+            facts.end_wait();
+            let ended = count(&facts);
+            assert!(ended > placed, "so does its end");
+            facts.clear();
+            last = count(&facts);
+            assert!(last >= ended, "a place cleared for its next link keeps it");
+        }
+    }
+
     /// A link's node told twice fails a debug build: it is told once for each link the place is
     /// given. Turned red by a `SiteFacts::tell_node` that writes over a node told.
     #[cfg(debug_assertions)]
