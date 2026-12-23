@@ -13867,6 +13867,9 @@ pub(crate) mod tests {
         // And the documents that carry `payload_size` (revision 55) under each
         // of its three words, `at_most_bytes` among them.
         rendered.extend(crate::payload_size_tests::pin_documents());
+        // And the documents that carry `declined` and `declined_by` (revision
+        // 104), which only a row whose body went has.
+        rendered.extend(crate::let_go_tests::pin_documents());
         let states = PayloadDecoding::all();
         assert_eq!(
             states.len(),
@@ -14057,7 +14060,7 @@ pub(crate) mod tests {
         // against a rename and against each other and against NOTHING a
         // consumer could read.
         let mut failures: Vec<String> = Vec::new();
-        let live: [(&str, &str, Vec<&'static str>); 132] = [
+        let live: [(&str, &str, Vec<&'static str>); 135] = [
             // The node a `payload` range is the span of: the walk over the
             // closed set its writer's word comes from.
             (
@@ -14076,6 +14079,15 @@ pub(crate) mod tests {
                 crate::field_values::state_names(),
             ),
             // On what grounds a session parameter's value is known.
+            // Why a content a document would have read is not there: the one
+            // constant every writer of the word takes it from.
+            (rev::FIELDS, "declined_by", alloc::vec![crate::RETIRED]),
+            (rev::SELECTION, "undecided_by", alloc::vec![crate::RETIRED]),
+            (
+                rev::SELECTION_SINCE,
+                "undecided_by",
+                alloc::vec![crate::RETIRED],
+            ),
             (rev::FIELDS, "basis", BasisWord::names()),
             // The session's per-frame verdicts, each held to the
             // walk its emitter's exhaustive match is bound to.
@@ -15354,6 +15366,8 @@ pub(crate) mod tests {
         closes_docs.extend(crate::payload_size_tests::datagram_pin_documents());
         // Revision 63 — a flow's `ended_chains`, with two of its endings.
         closes_docs.extend(crate::unresolved_chain_tests::ended_chain_documents());
+        // Revision 104 — the rows whose body went, on both links.
+        closes_docs.extend(crate::let_go_tests::pin_documents());
         let mut fields_docs: Vec<&String> = alloc::vec![
             &with,
             &without,
@@ -15601,7 +15615,12 @@ pub(crate) mod tests {
         // The description document, over a schema with every type word, label
         // and syntax, and one of each shape of refusal.
         let describe_docs = crate::proto_describe_tests::documents_for_the_carries_gate();
-        let since_docs = crate::selection_json::tests::since_documents_for_the_gates();
+        let mut since_docs = crate::selection_json::tests::since_documents_for_the_gates();
+        // The rows that are undecided because their body went, in both the
+        // documents that say so.
+        let [verdict, since] = crate::let_go_tests::selection_documents_for_the_gates();
+        verdict_docs.push(verdict);
+        since_docs.push(since);
         let field_list = crate::filter::selector_fields_json();
         let transfer_docs = crate::transfers_tests::documents_for_the_gates();
         // The values document, one per record state.
@@ -16244,7 +16263,7 @@ pub(crate) mod tests {
         // Keep far fewer bytes than the stream holds, so the early messages'
         // bytes are gone while their frames remain.
         let limits = crate::DissectionLimits {
-            stream_bytes_per_direction: Some(16),
+            stream_bytes_total: Some(16),
             ..Default::default()
         };
         let d = crate::Dissection::from_capture_bounded(&file, limits).expect("the capture reads");

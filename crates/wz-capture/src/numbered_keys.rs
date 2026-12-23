@@ -210,6 +210,7 @@ const ROW_FACTS_KEYS: &[&str] = &[
     "datagram_flows",
     "declaration_checked",
     "declared",
+    "declined",
     "declined_by",
     "depth",
     "description",

@@ -190,6 +190,9 @@ mod transfer_ledger_tests;
 pub mod transfer_part;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod transfer_row_tests;
+// What every document says of a message whose body the byte ceiling took.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod let_go_tests;
 // Where a row says its transfer began, whole, in windows and after a trim.
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod transfer_begun_tests;
@@ -2031,6 +2034,11 @@ impl messages::UnitBytes for Plaintexts<'_> {
             .packet_of(offset)
             .map(|packet| packet as u64)
     }
+
+    #[cfg(test)]
+    fn filler(&self) -> u8 {
+        FILLER.get()
+    }
 }
 
 impl messages::UnitBytes for QuicStreamDissection {
@@ -2041,6 +2049,11 @@ impl messages::UnitBytes for QuicStreamDissection {
         to: usize,
     ) -> Option<alloc::borrow::Cow<'_, [u8]>> {
         self.plaintext[dir_index(direction)].get(from, to)
+    }
+
+    #[cfg(test)]
+    fn filler(&self) -> u8 {
+        FILLER.get()
     }
 }
 
@@ -2197,6 +2210,22 @@ impl QuicStreamDissection {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// What a body that was let go of reads as: a byte of no meaning, which a
+    /// test moves to show that nothing is read off it.
+    static FILLER: core::cell::Cell<u8> = const { core::cell::Cell::new(0) };
+}
+
+/// What `read` finds when every body let go of reads as `filler`.
+#[cfg(test)]
+pub(crate) fn with_filler<T>(filler: u8, read: impl FnOnce() -> T) -> T {
+    let before = FILLER.replace(filler);
+    let found = read();
+    FILLER.set(before);
+    found
+}
+
 /// A datagram flow is the source of its own lists: it holds no stream, and
 /// lends the container it is lent.
 impl messages::UnitBytes for DatagramDissection {
@@ -2211,6 +2240,11 @@ impl messages::UnitBytes for DatagramDissection {
 
     fn container(&self) -> Option<&dyn wz_session_core::byte_log::LentBytes> {
         lent_bytes(&self.lent)
+    }
+
+    #[cfg(test)]
+    fn filler(&self) -> u8 {
+        FILLER.get()
     }
 }
 
@@ -3605,6 +3639,11 @@ impl messages::UnitBytes for Streams<'_> {
             .packet_for_offset(offset)
             .map(|packet| packet as u64)
     }
+
+    #[cfg(test)]
+    fn filler(&self) -> u8 {
+        FILLER.get()
+    }
 }
 
 /// [`Streams`] of a flow whose plaintext is being framed: its messages stand at
@@ -3628,6 +3667,11 @@ impl messages::UnitBytes for Decrypting<'_> {
     fn packet_of(&self, direction: Direction, offset: usize) -> Option<u64> {
         self.streams
             .packet_of(direction, (self.record_of)(direction, offset))
+    }
+
+    #[cfg(test)]
+    fn filler(&self) -> u8 {
+        FILLER.get()
     }
 }
 
@@ -3669,6 +3713,11 @@ impl messages::UnitBytes for FlowDissection {
                 .assembler(direction)
                 .bytes(from, to, lent_bytes(&self.lent)),
         }
+    }
+
+    #[cfg(test)]
+    fn filler(&self) -> u8 {
+        FILLER.get()
     }
 }
 
