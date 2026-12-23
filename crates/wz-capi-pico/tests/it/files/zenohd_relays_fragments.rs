@@ -326,6 +326,10 @@ unsafe fn state_reliable_gap_reconnect(_: &mut z_owned_config_t, gap: &CStr) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "binary-dep e2e: scripts/build-zenohd.sh makes the pinned zenohd on Linux alone"
+)]
 fn two_clients_through_zenohd_are_handed_every_put_of_every_size() {
     let _program = crate::programs::admit();
     exchange(None);
@@ -336,6 +340,10 @@ fn two_clients_through_zenohd_are_handed_every_put_of_every_size() {
 /// reads as settled: the number zenohd's sender spends past each fragment chain is no jump.
 #[cfg(feature = "config-policy")]
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "binary-dep e2e: scripts/build-zenohd.sh makes the pinned zenohd on Linux alone"
+)]
 fn two_clients_through_zenohd_that_end_a_link_at_a_reliable_gap_are_handed_every_put() {
     let _program = crate::programs::admit();
     exchange(Some(c"until-declarations-synced"));
