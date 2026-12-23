@@ -1782,6 +1782,15 @@ mod tests {
         feature = "session-step"
     ))]
     mod reply_replier;
+    // What a listening session allows a link it accepted, in the simulated world.
+    #[cfg(all(
+        feature = "peer",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step",
+        feature = "time-base"
+    ))]
+    mod accept_bounds;
     // What sessions publish, ask and tell of their tokens through the doors, each plane in a module
     // of its own, in the simulated world.
     #[cfg(all(
@@ -1837,6 +1846,13 @@ mod tests {
         feature = "session-step"
     ))]
     mod key_ids;
+    #[cfg(all(
+        feature = "peer",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod listen_set;
     #[cfg(all(
         feature = "peer",
         feature = "local-subscriber",

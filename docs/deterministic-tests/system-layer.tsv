@@ -122,7 +122,6 @@ crates/wz-ap-demo/tests/it/files/startup_phase_lifecycle_binary.rs	pending	clock
 crates/wz-app-frame/benches/e2e_receiver_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-app-frame/benches/sender_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/src/config.rs::tests	pending	global	owed a move to the simulated world: the config's door from the environment reads ZENOH_CONFIG, which the test sets and removes in the process every test of the binary shares; owed the environment as a value the door is handed; writes state every test of the process shares (the environment, the working directory or a mutable static)
-crates/wz-capi-c/tests/it/files/accept_bounds.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/client_only_dials_a_listener.rs	pending	clock,socket,thread,process	census 2026-11-28: reached before the crate joined the gate; binds a host socket through the shared port picker (free_port, refusing_port or bind_unautoselected)
 crates/wz-capi-c/tests/it/files/config_verdict_zenohd_interop.rs	pending	clock,socket,process	census 2026-11-28: reached before the crate joined the gate; binds a host socket through the shared port picker (free_port, refusing_port or bind_unautoselected)
 crates/wz-capi-c/tests/it/files/connect_retry_open.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
@@ -131,7 +130,6 @@ crates/wz-capi-c/tests/it/files/fragmentation_roundtrip.rs	pending	clock,socket,
 crates/wz-capi-c/tests/it/files/gossip_introduces.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate; binds a host socket through the shared port picker (free_port, refusing_port or bind_unautoselected)
 crates/wz-capi-c/tests/it/files/group_roundtrip.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate; binds a host socket through the shared port picker (free_port, refusing_port or bind_unautoselected)
 crates/wz-capi-c/tests/it/files/link_kinds_roundtrip.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate; binds a host socket through the shared port picker (free_port, refusing_port or bind_unautoselected)
-crates/wz-capi-c/tests/it/files/listen_set.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/listener_auth.rs	pending	socket	owed a move to the simulated world: a config whose authentication a node cannot hold fails its open, its listener on a port the shared picker hands; links from the simulated world's transport, no host socket; binds a host socket through the shared port picker (free_port, refusing_port or bind_unautoselected)
 crates/wz-capi-c/tests/it/files/listener_auth_zenohd_interop.rs	pending	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/multicast_endpoints.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
