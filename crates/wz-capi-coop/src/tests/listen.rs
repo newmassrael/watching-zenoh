@@ -1473,7 +1473,7 @@ fn a_connection_that_never_speaks_is_let_go_when_the_bound_passes() {
 /// the InitAck, where its OpenSyn does not. The CONTROL is the session's other port, which states
 /// nothing: the same two connections to it are kept to the bound of the whole handshake. Turned red
 /// by a bound that does not reach the timers of a link taken on a port
-/// (`TransportState::build_wire`), or by one port's read for another's links. Run under each seed
+/// (`TransportState::place_wire`), or by one port's read for another's links. Run under each seed
 /// of `SEEDS`, the clock moved 10 ms a turn.
 #[cfg(feature = "link-times")]
 #[test]

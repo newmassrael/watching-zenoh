@@ -61,9 +61,8 @@ use crate::reassembly_rx::{
 #[cfg(feature = "group")]
 use crate::session_drive::LinkWait;
 use crate::session_drive::{
-    place_record_with_router, DynLink, LinkBody, LinkReadiness, LinkRecord, MadeHold, PlacedBody,
-    PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump,
-    WaitOn,
+    DynLink, LinkBody, LinkReadiness, LinkRecord, MadeHold, PlacedBody, PumpFields,
+    SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump, WaitOn,
 };
 use crate::session_runtime::{CoopActions, EntropyCount, SessionEntropy, SessionHandle};
 use crate::stream_link::DialPeer;
@@ -432,8 +431,8 @@ pub struct WireMaking<'a, C: ClockSource + 'static, N: EntropyCount = OneTask> {
     pub entropy: &'a mut SessionEntropy<N>,
     /// The session's clock.
     pub clock: &'a CoopTime<C>,
-    /// The deadlines of the link's handshake.
-    pub timeouts: SessionTimeouts,
+    /// The deadlines of the link's handshake, where the session's config keeps them.
+    pub timeouts: &'a SessionTimeouts,
 }
 
 /// What a link the session places itself is opened as ([`TransportState::place_wire`]): the
@@ -705,21 +704,6 @@ impl<B: LinkBody<N>, N: CountKind, W: WordCell> Drop for RowLink<B, N, W> {
     }
 }
 
-/// What the making of a link's session builds before the session runs
-/// ([`TransportState::build_wire`]), by the session's calls `K`: its pump reads the link as the
-/// stack's links are read (`StackLinkOf`).
-struct WireBuilt<'r, T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>
-{
-    fields: LinkFields<T, LinkOf<T>>,
-    // Before the session and the link's hold, so a refused making drops the records' handle on
-    // the actions first.
-    records: ValueWritten<'r, K::Dispatch>,
-    session: K::Session,
-    input_wait: Option<WaitOn>,
-    room_wait: Option<WaitOn>,
-    held: HeldOf<T>,
-}
-
 impl<T: TransportFaces> TransportState<T> {
     /// The dial role's face, which the session holds for its whole life: the first of the faces,
     /// placed by the open, so `None` is a session no open made.
@@ -938,7 +922,7 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// The record of a link built in `place`, which its owner
     /// holds, steps itself and drops once no step of it is under way
-    /// ([`place_record_with_router`]). Its receive stages its fragments in `stage`, written in
+    /// ([`LinkRecord::with_router_in`]). Its receive stages its fragments in `stage`, written in
     /// the transport's field. `None` when it could not be written in its place.
     // Always inlined: its one caller holds these values in its own frame.
     #[inline(always)]
@@ -951,7 +935,9 @@ impl<T: TransportFaces> TransportState<T> {
     where
         P: SessionDatagramLink + 'static,
     {
-        place_record_with_router(place, fields, stage)
+        LinkRecord::with_router_in(place, fields, |router| {
+            crate::session_drive::MakeRouter::make_in(stage, router)
+        })
     }
 
     /// Open the link of the group `plan` names, read once at the session's open
@@ -1152,47 +1138,7 @@ impl<T: TransportFaces> TransportState<T> {
             session,
             gate,
         };
-        let mut written = RowWritten(None);
-        let built = self.build_wire(
-            calls,
-            opened,
-            opened_as,
-            params,
-            making,
-            (row, &mut written, records),
-        )?;
-        // Refused, what the making built goes, the records first, where they lie.
-        let record = self
-            .place_link(place, built.fields, stage)
-            .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
-        built.records.keep();
-        written.keep();
-        Ok(PlacedWire {
-            session: built.session,
-            input_wait: built.input_wait,
-            room_wait: built.room_wait,
-            record,
-            held: built.held,
-        })
-    }
-
-    /// What [`Self::place_wire`] builds before the link's pump is placed: the link's actions and
-    /// their halves placed in the owner's row, the session's tables told of the link, its pump
-    /// behind the gates, and the parts the session's pump is built of.
-    #[inline(always)]
-    fn build_wire<'r, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>(
-        &self,
-        calls: &mut K,
-        opened: PlacedOf<T>,
-        opened_as: OpenedAs<'_>,
-        params: ValueWritten<'_, SessionInitParams>,
-        making: WireMaking<'_, T::Clock, SharedOf<T>>,
-        (row, written, records): (
-            RowLend<'_, T>,
-            &mut RowWritten<T>,
-            ValuePlace<'r, K::Dispatch>,
-        ),
-    ) -> Result<WireBuilt<'r, T, K>, TransportRefusal> {
+        let mut written = RowWritten::<T>(None);
         let OpenedAs {
             face,
             role,
@@ -1228,20 +1174,6 @@ impl<T: TransportFaces> TransportState<T> {
         // the Open's origin is decided. The open judged the batch at most the session's.
         #[cfg(feature = "link-settings")]
         let stated = self.link_settings_of(endpoint, node.as_ref());
-        // A handshake bound stated for the endpoint holds the link's handshake to it in either
-        // role, as the life of its face holds its dial and its handshake to it, and a bound of one
-        // of its exchanges ends it there.
-        #[cfg(feature = "link-settings")]
-        let timeouts = SessionTimeouts {
-            opening_ms: stated.handshake(timeouts.opening_ms),
-            accepting_inactivity_ms: stated.handshake(timeouts.accepting_inactivity_ms),
-            #[cfg(feature = "link-times")]
-            phases: wz_session_core::session_timeouts::PhaseBounds {
-                init_ms: stated.init_phase_ms(),
-                open_ms: stated.open_phase_ms(),
-            },
-            ..timeouts
-        };
         #[cfg(feature = "link-times")]
         let send_wait_us = stated.send_wait_us(stated.lease(params.lease_ms));
         #[cfg(feature = "link-times")]
@@ -1402,22 +1334,46 @@ impl<T: TransportFaces> TransportState<T> {
         // What the session's read waits on for the link's input and its room.
         let (input_wait, room_wait) = (link.input_wait(), link.room_wait());
         // The last step that writes: nothing after it refuses the making.
-        let (records, session) = calls.wire_parts(face, actions.clone(), records);
-        Ok(WireBuilt {
-            fields: PumpFields {
-                link,
-                actions,
-                entropy: entropy.clone(),
-                config: SessionDriveConfig {
-                    timeouts,
-                    role,
-                    max_iters: None,
-                },
+        // Kept as the pair it is made as, so a refused making drops the records' handle on the
+        // actions first, and both before the link's hold and what was written in the row.
+        let made = calls.wire_parts(face, actions.clone(), records);
+        #[cfg(not(feature = "link-settings"))]
+        let timeouts = *timeouts;
+        // A handshake bound stated for the endpoint holds the link's handshake to it in either
+        // role, as the life of its face holds its dial and its handshake to it, and a bound of one
+        // of its exchanges ends it there.
+        #[cfg(feature = "link-settings")]
+        let timeouts = SessionTimeouts {
+            opening_ms: stated.handshake(timeouts.opening_ms),
+            accepting_inactivity_ms: stated.handshake(timeouts.accepting_inactivity_ms),
+            #[cfg(feature = "link-times")]
+            phases: wz_session_core::session_timeouts::PhaseBounds {
+                init_ms: stated.init_phase_ms(),
+                open_ms: stated.open_phase_ms(),
             },
-            records,
+            ..*timeouts
+        };
+        let fields = PumpFields {
+            link,
+            actions,
+            entropy: entropy.clone(),
+            config: SessionDriveConfig {
+                timeouts,
+                role,
+                max_iters: None,
+            },
+        };
+        let record = self
+            .place_link(place, fields, stage)
+            .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
+        let (records, session) = made;
+        records.keep();
+        written.keep();
+        Ok(PlacedWire {
             session,
             input_wait,
             room_wait,
+            record,
             held,
         })
     }
