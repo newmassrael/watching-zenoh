@@ -268,12 +268,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         query: &PinnedQuery<'_>,
         from: &QueryFrom,
     ) {
-        let record = query.record();
+        #[cfg_attr(not(feature = "link-peer"), allow(unused_mut))]
+        let mut record = query.record();
+        // Written into the one record, so this frame, which lies under the callback, holds no other.
         #[cfg(feature = "link-peer")]
-        let record = QueryRef {
-            link_peer: from.link_peer,
-            ..record
-        };
+        {
+            record.link_peer = from.link_peer;
+        }
         let rid = query.rid();
         // Only a build whose replies may wait for their Final raises the hold a call marks.
         const MARKS: bool = cfg!(feature = "query-replies-with-final");
