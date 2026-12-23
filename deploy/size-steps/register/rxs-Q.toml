@@ -1,0 +1,18 @@
+title = "a step that finds nothing answers at the door, with no seat and no row turned"
+design = "docs/size/steps/rx-session.md"
+section = "2.9"
+status = "branch"
+branch = "rxs-q-1224"
+change = "I4598691f4730d88e9dc9edfbc969018461c7f914"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on instructions (notes 2.9, 2.12, 2.13 a), on the program's transport, from rxs-K. The empty
+# step 773 to 464, a put -618, a query -558, the second session's stack 9,224 to 9,144 bytes. A receive
+# of 8 B rises 4,271 to 4,338 with rxs-F in it, 3,669 being the target: the step that turns a row asks its
+# links a second time for its report, 411. The next step takes that asking away; until it does the cell
+# is behind its start. A declaration +80, L1 misses a receive +9 to +18.
+# A session that is stepped over sockets alone does not reach this door: their stack tells nothing of
+# what a link holds, so its steps gather a wait as before. Its cell must not get worse, no more.
+deletes = ["the seat, read_direct and pump in a step that finds nothing", "Session::step_reported's body apart from the door"]
+after = ["rxs-K"]

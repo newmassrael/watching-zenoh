@@ -700,24 +700,28 @@ from listings or by hand, and no line of it is a result.
 | `b097d356a51`, `6d9d655b2f2` | 4,271 | 4,293 | 4,556 | measured |
 | target | 3,669 | 3,669 | 3,678 | measured |
 | to go | 602 | 624 | 878 | |
-| rxs-Q, a short step (2.9) | -146 | -146 | -146 | estimate: 339 less in the empty step, 193 more in the other |
-| the two doors as one | -50 | -50 | -50 | estimate, two steps |
-| a row that rests (2.11) | 0 | 0 | 0 | one row, none rests |
-| a row's facts read once (2.11) | -60 | -60 | -60 | estimate, 0.29 of its excess |
-| what is held inside (2.11) | -48 | -48 | -48 | estimate |
-| an empty step known at the door (2.13, a) | -150 | -150 | -150 | estimate |
-| the closing look off the rows' dues (2.13, b) | -180 | -180 | -180 | estimate |
+| rxs-Q, a short step (2.9), `587ba26dfe3` | +130 | +130 | +130 | measured; estimated -146 |
+| one door, the row at rest, the row's facts, what is held inside, an empty step at the door, `0c3766a5abb` | -63 | -63 | -63 | measured together; estimated -50, 0, -60, -48, -150 |
+| **now** | **4,338** | **4,360** | **4,623** | measured |
+| to go | 669 | 691 | 945 | |
+| no closing look (2.13, b) | -400 | -400 | -400 | estimate, off the 411 of its call |
 | the opening look off the marks (2.13, c) | -160 | -160 | -160 | estimate |
-| **after this lane's steps** | **3,477** | **3,499** | **3,762** | -192, -170, **+84** |
 | rxs-L1, rxs-L3 (`decl-receive.md` 8) | -190 | -190 | -190 | estimate, another lane's |
 | rxs-R (2.10) | -29 | -29 | -132 | estimate, on top of rxs-L1 |
-| **every estimate whole** | **3,258** | **3,280** | **3,440** | -411, -389, -238 |
-| the yield it takes to reach the target | 0.59 | 0.62 | 0.79 | the last one measured: 0.36 |
+| **every estimate whole** | **3,559** | **3,581** | **3,741** | -110, -88, **+63** |
+
+**Why the two measured lines miss.** The empty step fell as designed: 665 to 405 with rxs-Q, 773 to 464 in the
+second count. The step that turns a row pays for it: it asks its links twice, once before the turn and once after
+it for its report, and one asking costs 376 and 354 in the first form, 388 and 411 in the second. The estimate
+counted 193 for the two. The working step rose 3,335 to 3,720, which takes all of the empty step's gain. So the
+closing look must go, not shrink: the turn leaves what it read. The other cells of the same count: a put -618, a
+query -558, the second session's stack 9,224 to 9,144, a declaration +80, L1 misses a receive +9 to +18.
 
 rxs-R's 80 and 180 of 2.10 counted `take_into` whole; rxs-L1 takes 53 of it first. The rows the wait
-found, turned alone, are about 40 more and wait until after 2.13. Without 2.13 every other estimate whole
-gives 523 at 8 B, and the cell is lost: the step's own work is the lump, not the lines of the other bodies.
-**1,024 B needs rxs-R as well.** At 0.36 all three are lost, so no cell is counted won before it is measured.
+found, turned alone, are about 40 more and wait until after 2.13. Every estimate whole wins 8 B and 64 B by a
+little and loses 1,024 B, and the steps measured so far gave less than their estimates, so no cell is counted
+won before it is measured. The lines that make up the rest are read next: the door with the step as one body, and
+the turn on what the look before it read.
 
 **The boundaries.** Over sockets (`74400f2533e`, one receive, 3,289): 346 instructions save and restore
 registers and frames, 52 are calls and 396 move values to and from the stack, 794 together.

@@ -1,0 +1,16 @@
+title = "a turn reads its row's facts once and asks nothing of a link that owes and holds nothing"
+design = "docs/size/steps/rx-session.md"
+section = "2.11"
+status = "branch"
+branch = "rxs-q-1224"
+change = "Id0838580b06c51784a87abf180b7e0ef55a7e741"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on instructions (note 2.11), measured with rxs-Q's door and not apart from it: -63 together.
+# The row's facts were estimated at 60 of an excess of 206, 0.29 and under the 0.4 a step is taken at:
+# the rest is registers saved, the judge of the face's life after the walk, the pump's next due and the
+# calls of the walk, none a second read of one word. What is held inside was estimated at 55 of 96.
+# A row at rest counts only where a session has more than one row.
+deletes = ["the second and third reading of a row's facts in a turn", "the calls into a link that owes and holds nothing", "the due, facts and end of a row that rests, read by four looks"]
+after = ["rxs-Q"]
