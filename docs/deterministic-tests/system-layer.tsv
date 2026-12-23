@@ -843,7 +843,7 @@ crates/wz-shm-host/src/shm_buffer.rs::tests	pending	thread	owed a move to the si
 crates/wz-tls-mbedtls/benches/record_cost.rs	system	clock	the cost of a record of the channel, timed: the time the host takes is its subject; waits on or reads the wall clock
 crates/wz-tls-mbedtls/src/tests.rs	system	thread	two threads filling one identity slot at once, started together at a barrier: one fill made across threads is its subject; the other tests run on the test's thread over an in-memory pipe
 crates/wz-tls-mbedtls/tests/engine_tls.rs	pending	clock,socket,random	census 2026-11-28: reached before the crate joined the gate
-crates/wz-tls-mbedtls/tests/rsa_key_forms.rs	pending	process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-tls-mbedtls/tests/rsa_key_forms.rs	system	process	the two PEM forms the host's `openssl` writes an RSA key in, read by the channel: the files that program writes are its subject, which only running it shows; no private key is kept in the repository, the version is stated in the run's record, and a machine without the program fails
 crates/wz-zenoh-config/src/lib.rs::tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
 crates/wz-zenoh-keyexpr/src/key_expr/tests.rs	pending	random	census 2026-11-28: reached before the crate joined the gate
 crates/wz-zenoh-keyexpr/src/keyexpr_tree/tests.rs	pending	random	census 2026-11-28: reached before the crate joined the gate
