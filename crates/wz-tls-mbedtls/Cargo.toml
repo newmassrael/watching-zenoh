@@ -46,6 +46,10 @@ feature-sets = [
     { name = "slot", except = ["alloc"], clippy-targets = ["--lib"] },
 ]
 
+# The basis of a feature no upstream has (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+model = "use: A program that reads and writes one TLS stream from two threads searches every order the threads can run in and finds a wait that never ends or a byte that is lost before it ships."
+
 [dependencies]
 # The stream port the channel implements (`stream_link::StreamSocket`, `StreamDial`) and the
 # dial's error (`transport_refusal::LinkOpenError` of wz-session-core). Its streams hold records
