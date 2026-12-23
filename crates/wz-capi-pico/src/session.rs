@@ -190,8 +190,8 @@ pub(crate) struct ReadEndpoints<'cfg> {
     /// The connect locators the reading takes, as many as the region holds a row for
     /// (`REGION_DIALS`), in the order they are dialled.
     pub(crate) dials: DialViews<'cfg>,
-    /// The count of every one it takes, so a config that states more than the region's rows is
-    /// refused by the engine under `MAX_STATIC_CONNECT`.
+    /// The count of every one it takes, those past the region's rows among them, which
+    /// [`judged_endpoints`] refuses the open for.
     dialled: wz_capi_coop::open_source::Counted,
     /// The codes of the first and of the last connect locator the reading refuses, in the order
     /// pico's open walks them.
@@ -265,7 +265,7 @@ impl<'cfg> ReadEndpoints<'cfg> {
         for endpoint in open.connect.iter() {
             match crate::endpoint::checked(endpoint, side) {
                 Ok(row) => {
-                    // A dial past the region's rows has no view; the count still holds it.
+                    // A dial past the region's rows has no view; the count holds it, to be refused.
                     let _ = read.dials.push(row);
                     read.dialled = read.dialled.and([row.written()]);
                 }
@@ -1617,19 +1617,6 @@ pub(crate) struct OpenReading<'cfg> {
     gossip: Option<wz_router_core::gossip::GossipPolicy>,
 }
 
-impl<'cfg> OpenReading<'cfg> {
-    /// The locator the open listens on, as the reading judged it: a unicast locator pico's reading
-    /// refuses is passed over, as pico's open goes on past a locator it cannot open. A build
-    /// without `peer` is a client build: [`read_open`] refused it a listen locator, so it has none
-    /// here.
-    #[cfg(not(feature = "listen-set"))]
-    fn listens_on(&self) -> Option<&'cfg str> {
-        self.open
-            .listen
-            .filter(|_| cfg!(feature = "peer") && self.listening)
-    }
-}
-
 /// The step of [`read_open`] that refused a config, with the code `z_open` answers. `z_open`
 /// answers the code ([`Self::code`]); the door that describes the open
 /// (`zext_config_get_device_requires`) names the step in its reason.
@@ -2396,7 +2383,9 @@ fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
 /// it passed over, for an open whose transport is dialled ([`walk_answer`]): none where the session
 /// opens on a group or a listener, whose open is answered by that transport. `endpoints`
 /// are the readings of `open`'s locators ([`ReadEndpoints::of`]), which are left with nothing to
-/// listen on or to dial beside a group.
+/// listen on or to dial beside a group. A config that states more to dial than the region holds
+/// rows for is refused here, as a value of the config the build does not take, before the open
+/// drops one.
 fn judged_endpoints(
     open: &OpenConfig<'_>,
     persistence: &OpenPersistence,
@@ -2432,7 +2421,7 @@ fn judged_endpoints(
             return Err(last);
         }
     }
-    if dials.count > REGION_DIALS {
+    if endpoints.dialled.count > REGION_DIALS {
         return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
     if open.listen.is_some() && !listening && open.connect.is_empty() {
@@ -5843,15 +5832,12 @@ enum OpenShort {
     Declared(ZResult),
 }
 
-/// What the open holds beside its engine's input while the engine is assembled: the texts and the
+/// What the open holds beside its engine's input while the engine is assembled: the
 /// joins the input names and does not hold, and what of the config's own tables the session's handle
 /// takes. Filled by the stage that makes the input ([`state_input`]).
 struct OpenBeside<'t> {
     /// The texts are the config's, in a build where no other member names one too.
     _texts: core::marker::PhantomData<&'t str>,
-    /// The unicast endpoint the open listens on.
-    #[cfg(not(feature = "listen-set"))]
-    listen: Option<&'t str>,
     /// The group the listen key names.
     #[cfg(feature = "multicast-transport")]
     keyed: Option<wz_capi_port::group::GroupJoin<&'t str>>,
@@ -5867,8 +5853,6 @@ impl<'t> OpenBeside<'t> {
     const fn none() -> Self {
         Self {
             _texts: core::marker::PhantomData,
-            #[cfg(not(feature = "listen-set"))]
-            listen: None,
             #[cfg(feature = "multicast-transport")]
             keyed: None,
             #[cfg(feature = "config-e2e")]
@@ -5910,7 +5894,7 @@ struct InputAsk<'t, 'cfg> {
     app_driven: bool,
 }
 
-/// The engine's input of what the open read, written at `place`, the texts and the joins it names
+/// The engine's input of what the open read, written at `place`, the joins it names
 /// kept in `beside`: every value the config's numbers are computed from is this stage's. Never
 /// inlined: its frame has returned before the engine is assembled under the open's, which keeps
 /// the input and what it names alone.
@@ -5919,7 +5903,6 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     ask: InputAsk<'t, 'cfg>,
     #[cfg(feature = "link-settings")] link_settings: wz_session_core::link_settings::LinkStatements,
     beside: &'a mut OpenBeside<'t>,
-    #[cfg(feature = "listen-set")] listens: &'a mut ListenViews<'t>,
     #[cfg(feature = "session-groups")] listed: &'a mut Vec<wz_capi_port::group::GroupJoin<&'t str>>,
     place: ValuePlace<'p, wz_capi_coop::open_source::OpenInput<'a>>,
 ) -> Result<ValueWritten<'p, wz_capi_coop::open_source::OpenInput<'a>>, ZResult> {
@@ -5961,25 +5944,14 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     // The group the reading found is joined as the session's one transport, and a connect locator
     // beside it opens nothing (pico adds a peer to a unicast transport only). A build without the
     // multicast transport was refused one by the reading.
-    let joins_a_group = group.is_some();
     #[cfg(not(feature = "multicast-transport"))]
-    debug_assert!(!joins_a_group);
-    // Of a listen list, each address kept, in the list's order and with its entry's share: the
-    // rows the engine binds, the first of them the one a build without `listen-set` reads. A group
-    // is the session's one transport, and none is bound beside it.
+    debug_assert!(group.is_none());
+    // Of a listen list, each address kept has its entry's share.
     #[cfg(feature = "listen-set")]
-    let listen_shares = {
-        let kept = listened_endpoints(&reading.open, policy.listen_port_zero())
-            .filter(|_| reading.listening && !joins_a_group)
-            .inspect(|&(_, endpoint)| {
-                // `read_open` refused a list of more rows than the views have.
-                let _ = listens.push(endpoint);
-            })
-            .map(|(row, _)| row);
-        cfg.listen_shares
-            .kept(kept)
-            .ok_or(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID)?
-    };
+    let listen_shares = cfg
+        .listen_shares
+        .kept(reading.listen_rows.iter().copied())
+        .ok_or(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID)?;
     let (tx_queue, sn_resolution) = pico_link_policy(policy, limits);
     let link_rx = pico_link_rx(policy, limits);
     // pico's config carries ONE listen locator, so the session listens on that one or none,
@@ -6012,14 +5984,8 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     // The unicast endpoints: none beside a group, and otherwise those the reading left to dial,
     // which a lookup's walk writes in their place where it states none, and the one it states to
     // listen on.
-    #[cfg(not(feature = "listen-set"))]
-    {
-        beside.listen = reading.listens_on().filter(|_| !joins_a_group);
-    }
-    #[cfg(not(feature = "listen-set"))]
-    let listen_list = wz_capi_coop::open_source::Counted::of(beside.listen);
-    #[cfg(feature = "listen-set")]
-    let listen_list = wz_capi_coop::open_source::Counted::of(listens.iter().copied());
+    let listen_list =
+        wz_capi_coop::open_source::Counted::of(reading.listens.iter().map(RowText::written));
     let (dial_views, dial_list) = &reading.dials;
     let dial_set = dial_set(dial_whatami, dial_list.count != 0);
     // A datagram link reads into a buffer of the batch the session advertises, as pico's UDP link
@@ -6053,7 +6019,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
     let idle_wait_ms = pico_socket_timeout(limits);
     let reconnect = pico_reconnect(policy, limits, dial_whatami);
-    // The endpoints' texts where the config and the scout's answers keep them, which the engine
+    // The endpoints' texts where the config and the reading keep them, which the engine
     // writes into its rows as it assembles the session: judged here, before the assembly's frame,
     // by the batch the config states below.
     let beside: &'a OpenBeside<'t> = beside;
@@ -6061,11 +6027,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         #[cfg(feature = "session-groups")]
         listed,
     );
-    #[cfg(not(feature = "listen-set"))]
-    let listen_texts = beside.listen.as_slice();
-    #[cfg(feature = "listen-set")]
-    let listen_texts: &'a [&'t str] = listens;
-    let endpoints = unicast_endpoints(dial_views, listen_texts, groups);
+    let endpoints = unicast_endpoints(dial_views, &reading.listens, groups);
     let judged = endpoints.judge(
         #[cfg(feature = "link-settings")]
         pico_unicast_batch(limits),
@@ -6317,9 +6279,6 @@ unsafe fn place_session(
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let app_driven = drive == crate::drive_mode::Drive::Application;
     let mut beside = OpenBeside::none();
-    // Of a listen list, each address the open listens on, in the list's order.
-    #[cfg(feature = "listen-set")]
-    let mut listens = ListenViews::new_static();
     #[cfg(feature = "session-groups")]
     let mut listed = Vec::new();
     let mut input = core::mem::MaybeUninit::uninit();
@@ -6335,8 +6294,6 @@ unsafe fn place_session(
         #[cfg(feature = "link-settings")]
         link_settings,
         &mut beside,
-        #[cfg(feature = "listen-set")]
-        &mut listens,
         #[cfg(feature = "session-groups")]
         &mut listed,
         ValuePlace::new(&mut input),
@@ -6564,7 +6521,7 @@ unsafe fn place_session(
                     transport: crate::admin_space::TransportEnd::of(
                         reading.group,
                         #[cfg(not(feature = "listen-set"))]
-                        reading.listens_on(),
+                        reading.listens.first().map(RowText::written),
                         #[cfg(feature = "listen-set")]
                         listens.first().copied(),
                     ),
