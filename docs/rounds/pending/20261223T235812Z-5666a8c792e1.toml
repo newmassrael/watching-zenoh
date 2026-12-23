@@ -1,0 +1,32 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link's conduit is a value of its face's send place: one lock covers every write of a face, the read's own writes among them, and the conduit has no lock of its own.
+'''
+changes = '''
+- crates/wz-session-core/src/send_place.rs, transport_tx.rs, session_actions.rs: the send place is compiled for its one place; the conduit is held under the place alone; PushIo, PlaceIo, Io, as_body, wz_place_one_body, OwnLock, try_with_own_lock, take_own_lock and the feature tx-conduit-lock are deleted
+- crates/wz-capi-coop/src/engine: a read's own writes and a look of a joined row take the face's place; a debug build checks the order send lock, place, session; a leg's send answers its failure alone (leg_outcome deleted)
+- crates/wz-runtime-coop: LockKind's and Holders' own-lock bodies are deleted; a call may wait apart from its thread's rank marks
+- fix: a joined link leaves its face's links under the send lock and the place where every send ends in its call; it left under the session's lock alone
+- fix: a refused link's Close is written under the driver's hold
+- fix: KernelParams::lay keeps the parameters a kernel is made of as a value; the written value was dropped at once, so its cookie was freed twice
+- tests: a first test of a reader that stands up before a close's drain, which counted sits in one thread, is deleted; faces::searches searches that window over two threads and asks that no link is left
+- tests: the close of a routing hub is searched under the model checker, a fixed-seed sample in the landing's legs and every schedule of one preemption at night, whose job is given 150 minutes; the faces' searches run in a leg that builds them
+- deploy/size-steps/register: LC-7 records its images, LC-8 names the steps left and the 18 cells it is judged by
+'''
+verification = '''
+- tip 5666a8c792e, which holds main 23e56125455, the queued reads' records item (150bd4e8c45) and the queued writing of the feature models (66a82a0d5a9); every job below ran on pc6 unless it says otherwise
+- on 5666a8c792e, cargo clippy of wz-capi-coop --all-targets --all-features -- -D warnings rc 0; 14 static gates, 4 wz-verify gates and runci_plan.py --selftest rc 0
+- on 3dddab547af, whose crates, sources, out and lock files are the tip's: wz-capi-coop face form with model 180 passed, 2 ignored; wz-session-core in the tx-lend-only form without session-slot 159 passed
+- on 30017450185, before the two queued items were merged: wz-session-core all features 108 passed (pc2); wz-capi-coop router with model 2 passed, 1 ignored (pc2)
+- on 4602e3870aa, before this main was merged: cargo clippy of wz-session-core --all-features rc 0
+- on 30ed1d96c7b, before main was merged: the engine's searches with the faces' two, 21 passed in 265 s
+- on fbeae381116, before main was merged, machines in the job logs: wz-capi-coop face form 299 passed, 2 ignored; in-place form 146 passed, 1 ignored; in-place with multilink 48; reader-never-waits 59; group 204; all features 126 passed, 7 ignored; wz-runtime-coop sync:: lockset:: 31 passed; clippy rc 0 of wz-capi-coop default and face form, wz-runtime-coop all features, wz-session-core default; check rc 0 of wz-capi-pico-lib and wz-router-core --tests
+- the hub close beside its own read and a step: 전환 한 번까지 전수, 그 위는 표본 256. The full search passed in 2,853 s on fbeae381116 and runs at night in Layer C1mc, not yet run there; the sample's seed is fixed
+- size of fb88eedcfc1 against its merge base 4b5e47a8740: nostd -112, pdef -280, api +136, ship -584 bytes of flash, RAM 0 in each; not measured again over a newer main
+- fact_owner_gate --entities rc 1 on 4602e3870aa, on names the tree without this item holds twice as well; this item adds none
+- not run here: the check that sources/features/wz-session-core.scxml is the manifest's model, which the queue writes on its candidate, and python_selftest_layer_gate
+- not measured: a put's cycles, stores and locked operations on this tip
+'''
+carry = '''
+LC-8 (register row) carries what a put still costs: the puts' lock, the sender's name minted for every put, and the records made again on the way down. It is judged on pc5 by the 18-cell verdict at 8 B and 64 B. The one-lock form WZ_COOP_VALUE_LOCKS=off was not run on this tip.
+'''
