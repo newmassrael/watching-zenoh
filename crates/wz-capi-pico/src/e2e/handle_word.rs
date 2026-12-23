@@ -78,3 +78,93 @@ pub(crate) unsafe fn adopt_in<T>(make: impl FnOnce(*mut T)) -> *mut c_void {
 pub(crate) unsafe fn free_held<T>(handle: *mut c_void) {
     drop(Box::from_raw(handle.cast::<Mutex<T>>()));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A value that counts its drops.
+    struct Counted<'a> {
+        value: u32,
+        drops: &'a AtomicUsize,
+    }
+
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A value boxed behind a handle word is found through the word, keeps what is written behind
+    /// its lock, and is dropped once when it is let go of. Turned red by a `behind` that reads the
+    /// word for the value, or a `free_held` that leaves the value undropped.
+    #[test]
+    fn a_boxed_value_is_found_behind_its_word_until_it_is_let_go() {
+        let drops = AtomicUsize::new(0);
+        let word: *mut c_void = Box::into_raw(Box::new(Mutex::new(Counted {
+            value: 7,
+            drops: &drops,
+        })))
+        .cast();
+        // SAFETY: `word` holds the live `Mutex<Counted>` boxed above, let go of once, last.
+        unsafe {
+            locked(behind::<Counted<'_>>(&word).expect("a live value")).value += 1;
+            let found = behind::<Counted<'_>>(&word).expect("a live value");
+            assert_eq!(locked(found).value, 8);
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            free_held::<Counted<'_>>(word);
+        }
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    /// A value made where it stays is the one its handle finds, whole, and `free_held` drops it as
+    /// it does any other. Turned red by a `make` handed another place than the lock's own.
+    #[cfg(feature = "transfer-endpoint")]
+    #[test]
+    fn a_value_made_in_its_box_is_the_one_its_handle_finds() {
+        let drops = AtomicUsize::new(0);
+        // SAFETY: `make` writes the whole value at the place it is handed, and the handle is let
+        // go of once, last.
+        unsafe {
+            let word = adopt_in(|at: *mut Counted<'_>| {
+                at.write(Counted {
+                    value: 40,
+                    drops: &drops,
+                });
+            });
+            assert_eq!(
+                locked(behind::<Counted<'_>>(&word).expect("a live value")).value,
+                40
+            );
+            free_held::<Counted<'_>>(word);
+        }
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    /// Neither a null pointer to a word nor the gravestone names a value. Turned red by a
+    /// `behind` that reads through either.
+    #[test]
+    fn nothing_is_behind_a_null_pointer_or_the_gravestone() {
+        let gravestone: *mut c_void = core::ptr::null_mut();
+        // SAFETY: null, and a word whose value is null.
+        unsafe {
+            assert!(behind::<u32>(core::ptr::null()).is_none());
+            assert!(behind::<u32>(&gravestone).is_none());
+        }
+    }
+
+    /// A byte argument of no length is empty whatever its pointer, a null one among them, and a
+    /// text argument that is not UTF-8 is none. Turned red by a slice made of a null pointer.
+    #[test]
+    fn the_arguments_are_read_as_far_as_they_go() {
+        let bytes = [1u8, 2, 3];
+        // SAFETY: `bytes` is readable for the length given, and each text ends with its NUL.
+        unsafe {
+            assert_eq!(bytes_arg(core::ptr::null(), 0), &[0u8; 0]);
+            assert_eq!(bytes_arg(bytes.as_ptr(), 2), &[1, 2]);
+            assert_eq!(utf8_arg(b"key\0".as_ptr().cast()), Some("key"));
+            assert_eq!(utf8_arg(b"\xff\0".as_ptr().cast()), None);
+        }
+    }
+}

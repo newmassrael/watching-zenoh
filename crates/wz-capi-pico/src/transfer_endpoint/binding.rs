@@ -506,3 +506,52 @@ pub(super) unsafe fn drive(this_: *const *mut c_void, next_ms: *mut u64) -> ZRes
         OK
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A put's key is text that names one key: not text that is no UTF-8, none at all, or one
+    /// with a wildcard. Turned red by a rule left out of `putting_key`.
+    #[test]
+    fn a_put_is_bound_to_a_key_that_names_one() {
+        // SAFETY: each text ends with its NUL.
+        unsafe {
+            assert_eq!(putting_key(b"home/a\0".as_ptr().cast()), Ok("home/a"));
+            assert!(putting_key(b"\xff\0".as_ptr().cast()).is_err());
+            assert!(putting_key(b"\0".as_ptr().cast()).is_err());
+            assert!(putting_key(b"home/*\0".as_ptr().cast()).is_err());
+        }
+    }
+
+    /// Neither door reads through a null pointer or the gravestone: a bind and a drive of either
+    /// answer a null argument, and the drive writes no time. Turned red by a door that takes the
+    /// word's value unchecked.
+    #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
+    fn the_gravestone_is_neither_bound_nor_driven() {
+        let gravestone: *mut c_void = core::ptr::null_mut();
+        let mut next_ms = 9;
+        for word in [core::ptr::null(), core::ptr::from_ref(&gravestone)] {
+            // SAFETY: `word` is null or a word whose value is null, and the rest is null or a
+            // live local.
+            unsafe {
+                let bound = bind(
+                    word,
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    0,
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                );
+                assert_eq!(bound, NULL);
+                assert_eq!(drive(word, &mut next_ms), NULL);
+            }
+        }
+        assert_eq!(next_ms, 9);
+    }
+}
