@@ -9930,6 +9930,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     ))]
     pub(crate) fn use_pool(&self, pool: &'static super::owners::OwnerPool) {
+        // The session's seat holds whether it started a read in a pool, and that pool counts it
+        // until it closes (`OwnerPool::open_owners`): moved to another, it is counted there at its
+        // next start and no more in the one it leaves. Kept counted there, the seat said the new
+        // pool counted it too, and that pool's owners ended before its faces came. A session that
+        // never started a read is counted nowhere, and the pool it leaves is not locked: a model
+        // checker's run moves a session opened in it before any start, and the process's pool is
+        // the other tests'.
+        if self.reader_run.load(Ordering::Acquire) != 0 {
+            self.pool().close_owners(&self.owners);
+        }
         self.test_pool
             .store(core::ptr::from_ref(pool).cast_mut(), Ordering::Release);
     }
