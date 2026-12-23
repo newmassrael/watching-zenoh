@@ -10789,6 +10789,57 @@
       "carry_forward_bullets": [
         "The images were not measured: the bodies are the same, but a module's symbols are placed by its path."
       ]
+    },
+    "Round 6865": {
+      "decision_summary": "A commit that moves a package's header or what judges one writes the tree of the index once, and both checks of the hook run over that one tree. tree_run.py takes the scripts in one command and judges each by its own code. A script that writes into the tree is refused and no other is run over it, so that no check reads what another left.",
+      "changes_bullets": [
+        "scripts/lib/tree_run.py: runs are parted by --then, each with its own submodules, index and exit code; several runs exit 1 on any red, 3 when one was only not run for its submodule, 0 otherwise",
+        "scripts/lib/tree_run.py: --with-if-held runs the script without a submodule that is off its gitlink, which the hook did by a second call",
+        "scripts/lib/tree_run.py: after each script every path's type, mode, size, inode and times are compared with the record before it; a tree not as it was is a refusal of that script and of every later one, for a lone script too",
+        ".githooks/pre-commit, Check 16: one call in place of up to three; an exit 3 a script itself answers is now a red, where it was read as not judged"
+      ],
+      "verification_bullets": [
+        "tree_run.py --selftest: exit 0, with red cases for each code of a first and a last script, a script that rewrites a file at its old size and time, adds, removes, fills a submodule's directory or takes out its link, and a run not made beside a red one",
+        "the selftest's control turns the comparison off and shows the next script reading the rewritten file and passing",
+        "the hook over this repository's tree, zenoh-pico at its gitlink: both checks exit 0 and neither writes into the tree",
+        "written per such commit, by git's trace of two commits of tree_run.py: two archives of 281,589,760 bytes with the former Check 16, one with this one",
+        "seconds to write the trees, same trace, one commit each on a loaded machine: 4.95 and 3.84 before, 3.40 after",
+        "the static gates over the committed tip: exit 0; fact_owner_gate --entities exits 1 on Rust entities, and no Rust file is changed",
+        "not run: the hook in a checkout whose zenoh-pico is off its gitlink, which the selftest covers on a fixture"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6866": {
+      "decision_summary": "A peer's declaration or undeclaration of a key now ends at the alias table, as zenoh-pico's switch does. No declaration plane is handed it, so step 1's arm in the remote table goes out again with its test. What the record says of the Interest it answers is still read before the return. This is step 2 of the structural replacement DRX. Two rows close with it: rxs-T1, because a trace found no filter judged on the receiving side of the measured cases, and the note's step DRX-3, because the key relation it was to replace already stops where two keys part.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/pubsub.rs: take_declare says whether the record was a key's",
+        "crates/wz-session-core/src/slot_observer.rs: a key's record returns at its alias, after its Interest is read",
+        "crates/wz-session-core/src/declare/remote.rs: the arm for a key's record and its test removed",
+        "crates/wz-capi-coop/src/tests/let_go.rs: the text of the engine's test follows the new path",
+        "docs/size/steps/decl-receive.md: the targets summed again, DRX-1's measured bytes, rxs-T1 and DRX-3 withdrawn",
+        "deploy/size-steps: DRX-2 and DRX-2b added, DRX and DRX-1 brought up to date, rxs-T1 withdrawn"
+      ],
+      "verification_bullets": [
+        "size-verdict, f23facc4d5d over 28cedd45878, both steps together: nostd +16, pdef +64, api +32, ship +80, RAM +0 in all four. Step 1 alone was +16, +112, +48 and +80, so this step is 0, -48, -16 and 0. Read before main was merged; a structural step.",
+        "On 4b83cbd17b5: wz-session-core moves_ ran 44 ok; wz-capi-coop marks_nothing_written ran 2 ok; clippy of wz-session-core and of wz-capi-coop, all targets, exit 0; 18 static gates exit 0.",
+        "On 93b3a030434, the same code of this step: clippy of both crates with --all-features exit 0; wz-session-core with session-slot,declare-subscriber,codec-frame --lib exit 0; with session-slot,codec-declare --lib exit 101, a fault of main that alias-cfg-1223 repairs.",
+        "The tests ended with SIGSEGV on 93b3a030434, whose main lacks d72048f36f4; the tip carries that fix.",
+        "Not run: the step's instructions, the whole wz-capi-coop suite, the new tests against the old code, and size_register_gate."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "DRX-2b, a TokenRoom for a token's record alone, waits for rxs-4a-1223, which changes DirectSink::declare.",
+        "DRX-4, the Declare read straight, waits for SCE's read of a chain.",
+        "undecl/pub is not proved won: it needs the receiving session's and the link's steps, which are estimates.",
+        "DRX-2's own instructions are not measured; 112 an operation is an estimate."
+      ]
     }
   },
   "inventory_entries": {
