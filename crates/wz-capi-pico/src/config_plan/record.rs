@@ -188,7 +188,8 @@ mod tests {
     }
 
     /// The first entry over the host's links that admits a config's session states what the door
-    /// plans of it. Turned red by a record of another block than the open asks.
+    /// plans of it, and the test says the block, which is what the build's open takes. Turned red by
+    /// a record of another block than the open asks.
     #[cfg(all(wz_preset_regions, feature = "link-tcp"))]
     #[test]
     fn the_record_states_the_block_the_door_plans() {
@@ -221,6 +222,10 @@ mod tests {
                 stated = [plan.session_bytes, plan.region_align, plan.region_bytes];
             }
             assert_eq!(entry[5..], stated.map(|bytes| bytes as u64), "{entry:?}");
+            std::println!(
+                "session block: dials={dials} listens={listens} bytes={}",
+                plan.session_bytes
+            );
         }
     }
 }
