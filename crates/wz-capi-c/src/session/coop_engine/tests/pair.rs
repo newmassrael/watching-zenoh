@@ -40,8 +40,8 @@ pub(super) fn met(at_listener: &Entries, at_dialler: &Entries) -> (Arc<World>, N
     (world, listener, dialler)
 }
 
-/// A peer that listens nowhere and dials nothing, in a world of its own: a session with no face,
-/// which reaches its own entities alone.
+/// A peer nobody dials, in a world of its own: a session with no face, which reaches its own
+/// entities alone. It listens, since an open that names no locator is refused a program's transport.
 // The planes of a session's own entities are each compiled in by features of their own, and a build
 // may have none of them.
 #[allow(dead_code)]
@@ -50,9 +50,9 @@ pub(super) fn alone() -> (Arc<World>, Node) {
     let session = world.opened(
         &[
             ("mode", "\"peer\"".to_owned()),
-            ("listen/endpoints", "[]".to_owned()),
+            ("listen/endpoints", format!("[\"{}\"]", World::locator(0))),
         ],
-        "a peer with no endpoint opens",
+        "a peer nobody dials opens",
     );
     world.turns_to_rest();
     (world, session)
