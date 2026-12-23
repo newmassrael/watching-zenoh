@@ -1,0 +1,30 @@
+title = "a kept put's riding facts and head read as the take kept them"
+design = "docs/design/put-link-choice.md"
+section = "7"
+status = "branch"
+branch = "lc4g-1221"
+change = "I056bf1085628c3ed544bad825421677606441fd5"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# Estimated: -120 to -160 Ir a put (note 7). Made in one step with ONE-put, whose deletes
+# go with these (note 9).
+# The bytes are a guess until the completion table of note 8.
+# With LC-3 taken in (note 8): target -110 to -120 at the low ends of both, 1,780 to 1,860 Ir a
+# put against LC-1's measured 2,091.9.
+# Step 1 deletes SendPass and until_room's first-pass arm: every send that waits for room
+# makes its first pass itself, so a send its links took at once runs no pass behind a callback.
+# Measured a put, 8 B, the calling thread's Ir against base 2,136.8: step 1 -94, the inlined
+# first pass -72 (1,970.8), the kept head through put_by's tail and the later passes' thin
+# body -68 (1,902.7), -234 in all; the DLL's .text +368 B across the last two (+432, -64).
+# The kept leg and the frame made once are not measured yet.
+# A namespaced link rewrites the keys it originates and keeps no head, so its bare puts are
+# each sent by a take.
+# Measured merged on main 6bbdaf8370e (size-verdict, the landing's tree): nostd +272, pdef
+# +1,568, api +1,440, ship +1,820, RAM +0; past the estimate. pdef's largest: LinkLeg::send_as
+# +661, KeptLeg::send_as +451, put_on_faces +411, SendParts::take_moved +232, send_reply +186
+# against LinkLeg::send_on -673, lend_on -192, SendParts::of -167. The replacement owes this
+# back before it is complete (CLAUDE.local.md, a structural replacement).
+estimate = [0, 400]
+deletes = ["Session::prepared_body's rebuild", "LinkLeg::send_as and LinkLeg::send_to on a kept put", "LinkLeg's LegAfterTake", "the form and size asked in put_by of a kept head", "SendPass and its call", "Session::until_room's first-pass arm", "the sender named and named back on each leg", "held_past_first's call and its closure's call_once shim on each pass", "the copy of a whole frame to set its told flag"]
+after = ["LC-1"]

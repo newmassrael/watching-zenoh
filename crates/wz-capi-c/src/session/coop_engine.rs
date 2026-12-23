@@ -444,7 +444,14 @@ pub(crate) struct SessionHandle {
     defaults: SessionDefaults,
     /// The policies the session runs under, as its open resolved them, which the engine was
     /// opened with and holds fixed: what a door admits a statement a policy governs by.
-    #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
+    #[cfg(any(
+        feature = "switch-doors",
+        feature = "rx-callback-offload",
+        all(
+            feature = "transfer-endpoint",
+            not(feature = "zenoh-c-no-unstable-api")
+        )
+    ))]
     policy: wz_session_core::policy::SessionPolicy,
     /// The session's own provider of shared memory, as its configuration states it: made on its
     /// first ask, as upstream's is (`z_obtain_shm_provider`), and what a large payload the
@@ -525,7 +532,14 @@ impl SessionHandle {
 
     /// The policies the session runs under, as its open resolved them: what a door admits a
     /// statement a policy governs by.
-    #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
+    #[cfg(any(
+        feature = "switch-doors",
+        feature = "rx-callback-offload",
+        all(
+            feature = "transfer-endpoint",
+            not(feature = "zenoh-c-no-unstable-api")
+        )
+    ))]
     pub(crate) fn session_policy(&self) -> &wz_session_core::policy::SessionPolicy {
         &self.policy
     }
@@ -731,11 +745,16 @@ where
     type Links = ();
     type Refused = core::convert::Infallible;
 
-    fn parts(self, _clock: &SessionClock) -> Result<Self, core::convert::Infallible> {
-        Ok(self)
+    fn parts(
+        self,
+        _clock: &SessionClock,
+        place: &mut core::mem::MaybeUninit<Self>,
+    ) -> Result<(), core::convert::Infallible> {
+        place.write(self);
+        Ok(())
     }
 
-    fn links(survey: Self, clock: &SessionClock) {
+    fn links(survey: Self, clock: &SessionClock, _place: &mut core::mem::MaybeUninit<()>) {
         let mut buffer = vec![0u8; wz_capi_coop::scout::DATAGRAM_BYTES];
         wz_capi_coop::scout::survey::<host::Multicast, _>(
             clock,
@@ -1230,12 +1249,10 @@ struct HostMade<'a> {
     /// The limits the links over the program's transport hold their queues to.
     #[cfg(feature = "app-transport")]
     app_limits: &'a wz_session_core::limits::SessionLimits,
-    #[cfg(all(feature = "app-transport", feature = "time-base"))]
-    time_base: Option<&'a wz_node_time::time_base::TimeBaseHold>,
 }
 
-// SAFETY: the clock goes to the host's links and their secure channel made here alone; the
-// program's transport's links count their waits on a clock of their own (`time_base::link_clock`).
+// SAFETY: the clock goes to the host's links and their secure channel made here alone, and the
+// program's transport's links count their waits on a copy of it (`TimeBaseClock::link_clock`).
 unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_> {
     // A refusal may fall among the links, at their secure channel or the program's transport's
     // clock, so they are made whole with their parts.
@@ -1243,11 +1260,24 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_>
     type Links = Links;
     type Refused = NotOpened;
 
-    fn links(links: Links, _clock: &SessionClock) -> Links {
-        links
+    fn links(links: Links, _clock: &SessionClock, place: &mut core::mem::MaybeUninit<Links>) {
+        place.write(links);
     }
 
-    fn parts(self, clock: &SessionClock) -> Result<Links, NotOpened> {
+    fn parts(
+        self,
+        clock: &SessionClock,
+        place: &mut core::mem::MaybeUninit<Links>,
+    ) -> Result<(), NotOpened> {
+        place.write(self.made(clock)?);
+        Ok(())
+    }
+}
+
+impl HostMade<'_> {
+    /// The links of the session over `clock`, made whole with their parts
+    /// (`MakeLinks::parts`).
+    fn made(self, clock: &SessionClock) -> Result<Links, NotOpened> {
         let HostMade {
             policy,
             link_socket_buffers,
@@ -1267,11 +1297,13 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_>
             transport,
             #[cfg(feature = "app-transport")]
             app_limits,
-            #[cfg(all(feature = "app-transport", feature = "time-base"))]
-            time_base,
         } = self;
-        // Only the `tls/` links' handshake counts on the session's clock among the host's links.
-        #[cfg(not(feature = "transport_tls"))]
+        // Only the `tls/` links' handshake counts on the session's clock among the host's links,
+        // and the waits of the links over the program's transport on a session's time base.
+        #[cfg(not(any(
+            feature = "transport_tls",
+            all(feature = "app-transport", feature = "time-base")
+        )))]
         let _ = clock;
         let links = host::links(policy, link_socket_buffers.tcp());
         // The `tls/` links' secure channel over the host's streams, for the dial and the listen. A
@@ -1352,7 +1384,7 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_>
                 .drawing::<host::Entropy>()
                 .waited_by_owner();
                 #[cfg(feature = "time-base")]
-                let app = match wz_capi_coop::time_base::link_clock(time_base) {
+                let app = match clock.link_clock() {
                     Some(clock) => app.counted_on(clock),
                     None => app,
                 };
@@ -1549,7 +1581,14 @@ fn open_planned(
     let key_ids = wz_capi_coop::OpenKeyIds::new(defaults.key_ids.clone());
     #[cfg(not(feature = "shared-key-ids"))]
     let key_ids = wz_capi_coop::OpenKeyIds::none();
-    #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
+    #[cfg(any(
+        feature = "switch-doors",
+        feature = "rx-callback-offload",
+        all(
+            feature = "transfer-endpoint",
+            not(feature = "zenoh-c-no-unstable-api")
+        )
+    ))]
     let opened_policy = policy;
     #[cfg(feature = "peer-scouting")]
     let scouting_policy = policy;
@@ -1580,6 +1619,8 @@ fn open_planned(
         .iter()
         .map(|join| join.with_endpoint(String::as_str))
         .collect();
+    // The parts of the session's links, where the open keeps them until it makes the links.
+    let mut parts = core::mem::MaybeUninit::uninit();
     let engine = Engine::assemble_timed(
         (wz_capi_coop::session_time::TimedLinks {
             time_base,
@@ -1608,11 +1649,9 @@ fn open_planned(
                 transport,
                 #[cfg(feature = "app-transport")]
                 app_limits: &limits,
-                #[cfg(all(feature = "app-transport", feature = "time-base"))]
-                time_base,
             },
         })
-        .clocked()?,
+        .clocked(&mut parts)?,
         host::entropy(),
         wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
             .joining(&group_views),
@@ -1675,7 +1714,14 @@ fn open_planned(
         #[cfg(feature = "config-drive")]
         drive_thread,
         defaults,
-        #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
+        #[cfg(any(
+            feature = "switch-doors",
+            feature = "rx-callback-offload",
+            all(
+                feature = "transfer-endpoint",
+                not(feature = "zenoh-c-no-unstable-api")
+            )
+        ))]
         policy: opened_policy,
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
@@ -9578,8 +9624,9 @@ mod tests {
             z_owned_queryable_t, z_owned_subscriber_t, z_view_keyexpr_t,
         };
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-        use crate::statement::{PublishStatement, QueryStatement};
+        use crate::statement::QueryStatement;
         use wz_session_core::link_restriction::LinkRestriction;
+        use wz_session_core::publish_options::PublishOptions;
         use wz_session_core::session_zid::SessionZid;
 
         let listen = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
@@ -9592,10 +9639,7 @@ mod tests {
                 .expect("a listen row of the build")
                 .get()])
             .expect("one slot");
-        let links = PublishStatement {
-            links: one_link,
-            ..PublishStatement::default()
-        };
+        let links = PublishOptions::default().with_links(one_link);
         let target = QueryStatement {
             links: LinkRestriction::Any,
             target_peer: Some(SessionZid::from([0x01])),
@@ -9639,13 +9683,13 @@ mod tests {
                     (&mut payload as *mut crate::abi::z_owned_bytes_t)
                         .cast::<crate::abi::z_moved_bytes_t>(),
                     std::ptr::null_mut(),
-                    Ok(links)
+                    Ok(links.clone())
                 ),
                 Z_OK,
                 "a put that states a link"
             );
             assert_eq!(
-                crate::put::delete_stated(loaned, ke, std::ptr::null_mut(), Ok(links)),
+                crate::put::delete_stated(loaned, ke, std::ptr::null_mut(), Ok(links.clone())),
                 Z_OK,
                 "a delete that states a link"
             );

@@ -231,7 +231,7 @@ pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// (`Legs::own_group`). Nothing by default: only an answer is told a group as an operation's
     /// own message.
     #[cfg(all(feature = "group", feature = "queryable"))]
-    fn answer_group(&self, _push: &dyn super::group::GroupPush) {}
+    fn answer_group(&self, _push: &super::group::GroupTx<D, C>) {}
 }
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink, F: Fn(&LinkActions<C, D>) -> bool> SendTo<C, D>
@@ -256,14 +256,14 @@ impl<
         C: ClockSource + 'static,
         D: ?Sized + DynSink,
         F: Fn(&LinkActions<C, D>) -> bool,
-        G: Fn(&dyn super::group::GroupPush),
+        G: Fn(&super::group::GroupTx<D, C>),
     > SendTo<C, D> for Answer<F, G>
 {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         (self.link)(actions)
     }
 
-    fn answer_group(&self, push: &dyn super::group::GroupPush) {
+    fn answer_group(&self, push: &super::group::GroupTx<D, C>) {
         (self.group)(push)
     }
 }
@@ -1931,7 +1931,7 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
     asked: &MemberAsk<'_>,
     progress: &mut AnswerProgress,
     answering: super::group::Answering,
-    replies: &dyn MemberReplies,
+    replies: MemberReplies<'_>,
 ) -> bool {
     let mut answer = MemberAnswer {
         asked,
@@ -1948,12 +1948,12 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
     }
 }
 
-/// Where a group member's answer is written (`answer_member`): each reply offered to the group at
-/// once, and what became of it.
 #[cfg(feature = "group")]
-pub(super) trait MemberReplies {
-    /// Offer `reply`: taken, refused for want of room, or one the wire cannot carry.
-    fn offer(&self, reply: MulticastReply<'_>) -> wz_session_mcu::group_drive::ReplyOffer;
+wz_session_core::thin_fn! {
+    /// Where a group member's answer is written (`answer_member`): each reply offered to the group
+    /// at once, and what became of it: taken, refused for want of room, or one the wire cannot
+    /// carry.
+    pub(super) struct MemberReplies: Fn(reply: MulticastReply<'_>) -> wz_session_mcu::group_drive::ReplyOffer;
 }
 
 /// A group member's Interest as [`answer_interest`] answers it: in the group's dialect, into the
@@ -1962,7 +1962,7 @@ pub(super) trait MemberReplies {
 struct MemberAnswer<'a, 'k> {
     asked: &'a MemberAsk<'k>,
     answering: super::group::Answering,
-    replies: &'a dyn MemberReplies,
+    replies: MemberReplies<'a>,
     /// Whether the group refused the last reply offered, which stops the answer there.
     refused: bool,
 }
@@ -1974,8 +1974,7 @@ impl MemberAnswer<'_, '_> {
     /// on. Out of line: each kind of the answer's replies is offered by this one body.
     #[inline(never)]
     fn reply(&mut self, reply: MulticastReply<'_>) {
-        self.refused =
-            self.replies.offer(reply) == wz_session_mcu::group_drive::ReplyOffer::Refused;
+        self.refused = self.replies.call(reply) == wz_session_mcu::group_drive::ReplyOffer::Refused;
     }
 }
 
@@ -3737,7 +3736,7 @@ mod tests {
             fn count_unwritable_reply(&self) {}
         }
 
-        impl MemberReplies for Written {
+        impl Written {
             fn offer(&self, reply: MulticastReply<'_>) -> wz_session_mcu::group_drive::ReplyOffer {
                 self.0.borrow_mut().push(answer_line(reply));
                 wz_session_mcu::group_drive::ReplyOffer::Taken
@@ -3805,7 +3804,7 @@ mod tests {
                         wz_session_core::policy::DeclareQosExt::Stamped,
                     ),
                 },
-                &member_written,
+                MemberReplies::new(&|reply| member_written.offer(reply)),
             ));
             assert_eq!(
                 link_written.0.take(),
@@ -3896,7 +3895,7 @@ mod tests {
             }
         }
 
-        impl MemberReplies for Room {
+        impl Room {
             fn offer(&self, reply: MulticastReply<'_>) -> ReplyOffer {
                 if self.take(answer_line(reply)) {
                     ReplyOffer::Taken
@@ -3957,7 +3956,13 @@ mod tests {
             group.room.set(2);
             let mut group_stop = start;
             assert!(
-                !answer_member(tables, &member, &mut group_stop, answering, &group),
+                !answer_member(
+                    tables,
+                    &member,
+                    &mut group_stop,
+                    answering,
+                    MemberReplies::new(&|reply| group.offer(reply))
+                ),
                 "the member's answer stops for room"
             );
             let before = [line(0, "demo/a"), line(1, "demo/b")];
@@ -3992,7 +3997,13 @@ mod tests {
             assert!(again.is_none(), "the link's answer ends");
             group.room.set(usize::MAX);
             assert!(
-                answer_member(tables, &member, &mut group_stop, answering, &group),
+                answer_member(
+                    tables,
+                    &member,
+                    &mut group_stop,
+                    answering,
+                    MemberReplies::new(&|reply| group.offer(reply))
+                ),
                 "the member's answer ends"
             );
             let whole = alloc::vec![
@@ -4358,7 +4369,7 @@ mod tests {
             room: Cell<usize>,
         }
 
-        impl MemberReplies for Offered {
+        impl Offered {
             fn offer(&self, reply: MulticastReply<'_>) -> ReplyOffer {
                 if self.lines.borrow().len() >= self.room.get() {
                     return ReplyOffer::Refused;
@@ -4418,14 +4429,20 @@ mod tests {
                 &asked,
                 &mut whole_at,
                 answering,
-                &whole
+                MemberReplies::new(&|reply| whole.offer(reply))
             ));
             assert_eq!(whole.lines.take(), expected, "CONTROL: the whole answer");
 
             let short = offered(expected.len() - 1);
             let mut at_final = start;
             assert!(
-                !answer_member(tables, &asked, &mut at_final, answering, &short),
+                !answer_member(
+                    tables,
+                    &asked,
+                    &mut at_final,
+                    answering,
+                    MemberReplies::new(&|reply| short.offer(reply))
+                ),
                 "the answer stops at its refused Final"
             );
             let mut written = short.lines.take();
@@ -4436,7 +4453,7 @@ mod tests {
                 &asked,
                 &mut at_final,
                 answering,
-                &short
+                MemberReplies::new(&|reply| short.offer(reply))
             ));
             written.extend(short.lines.take());
             assert_eq!(written, expected, "the Final alone after");
@@ -4444,7 +4461,13 @@ mod tests {
             let refusing = offered(1);
             let mut stopped = start;
             assert!(
-                !answer_member(tables, &asked, &mut stopped, answering, &refusing),
+                !answer_member(
+                    tables,
+                    &asked,
+                    &mut stopped,
+                    answering,
+                    MemberReplies::new(&|reply| refusing.offer(reply))
+                ),
                 "the answer stops at the refused reply"
             );
             let mut written = refusing.lines.take();
@@ -4459,7 +4482,13 @@ mod tests {
             drop(key);
             refusing.room.set(usize::MAX);
             let (kept, progress) = owed.member_answer();
-            assert!(answer_member(tables, &kept, progress, answering, &refusing));
+            assert!(answer_member(
+                tables,
+                &kept,
+                progress,
+                answering,
+                MemberReplies::new(&|reply| refusing.offer(reply))
+            ));
             written.extend(refusing.lines.take());
             assert_eq!(
                 written, expected,

@@ -1,11 +1,11 @@
 title = "the node clock's epoch source inline in its place"
 design = "docs/size/steps/open-placement.md"
 section = "5"
-status = "not-started"
+status = "folded"
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "open-place-1219"
-# Replacement OP, step 7. Heap at open: -16 B, one block, each session.
+# Replacement OP, step 7. Heap at open: -16 B, one block, each session. Folded into OP-5,
+# whose branch builds the node's clock over its time source in place (owner moved 2026-12-21).
 estimate = [-100, 50]
-deletes = ["build_clock (Box<dyn EpochSource>)"]
-after = ["OP-1"]
+into = ["OP-5"]

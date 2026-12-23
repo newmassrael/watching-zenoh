@@ -23,6 +23,8 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, HandedSession, IpEngine, Sim};
+#[cfg(wz_prepared_puts)]
+use super::DoorPut;
 use super::{client_config, config_zid};
 use crate::CoopConfig;
 
@@ -417,7 +419,7 @@ fn a_put_prepared_before_the_router_is_made_is_left_to_the_router() {
             });
         });
         let prepared = || hub.takes.prepared.load(Ordering::SeqCst);
-        let bare_put = || hub.publish_filtered(filter, b"v", super::bare());
+        let bare_put = || hub.put_bare(filter, b"v");
         for _ in 0..3 {
             assert_eq!(bare_put(), FilteredPut::Sent(Ok(0)), "CONTROL: sent");
         }
@@ -4971,7 +4973,7 @@ mod node_autoconnect {
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
                 zid: config_zid(id),
-                gossip: Some(gossip),
+                gossip: Some(crate::GossipAsk::of(gossip)),
                 node: node.then(node_ask),
                 ..config
             })

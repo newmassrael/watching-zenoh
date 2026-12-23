@@ -1,0 +1,14 @@
+title = "the process pools with no page of their own at the open: their heads written in the session's block"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.11"
+status = "not-started"
+families = ["heap"]
+cases = ["*"]
+owner = "ao-1222"
+# AO's step 4 of 4 still to land, A9 of section 8.8. Release, pico form, after A6: the process
+# pools write 6 pages at the open (0, 88, 92, 93, 914, 915: each pool's head beside its slots).
+# Neither reference has such a region. The heads laid together and written in the pages the
+# session's block already writes: 6 pages to 0 of their own.
+estimate = [-128, 128]
+deletes = ["process region pool heads beside their slots (A9, rss C3)"]
+after = ["AO"]

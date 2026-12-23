@@ -1,0 +1,387 @@
+# Receive decode: one straight read a message
+
+Status: design, 2026-12-22, lane `red-b9a0-1219` (DEC), read at `76754640715` (SCE `dc6069b804`).
+Documentation only. Register row `deploy/size-steps/register/DEC.toml`. The tip kind is a
+structural replacement; its steps are judged when it is finished. This note builds on
+`query-decode.md` (lane `fold-codec`), which read one query's decode line by line. It does not
+repeat that reading. It states the structure that replaces the decode, and where that structure
+has to live. Since the 2026-12-22 handover, the received decode and read belong to this note.
+That covers `network_message`, `ext_admit`, the generated readers and `reply.rs`'s decode;
+`get.md` section 10.5 withdrew GET-2 into it.
+
+## 0. Where the figures come from
+
+- **Stages.** These are pico-compare opcount figures for a tcp get of 8 B, as relayed by the
+  measuring lane on 2026-12-22, in Ir per operation (zenoh-pico / wz):
+
+  | stage | zenoh-pico | wz |
+  |---|---:|---:|
+  | asking side's decode | 1,434 | 2,235 |
+  | answering side's decode | 861 | 1,730 |
+  | answering side's read | 451 | 696 |
+
+  The asking side's decode is the Response with its Reply and Put, and the Final.
+- **Bodies.** The wz bodies come from the opcount run of tree `f550b25f1e` (base `eb32b96fd5`,
+  arm W, the size gate's `pico-client-coop-nostd` form). Each figure is that run's count at
+  1,200 gets less its count at 400, divided by 800. The call counts are worked out the same way.
+- **Bytes and frames.** Both are read from the same run's x86-64 libraries, the wz library and
+  zenoh-pico's, with `nm -S` for bytes and with the prologue for frames. A frame is
+  `sub rsp` plus eight bytes a push plus the return address.
+- **Not read here.** These are not the four images' bytes. The completion table (section 7)
+  names the bodies; their image bytes are the size lane's to read with `size-explain` at step S0.
+- **Session-2 stack peak.** The measuring lane read the peak at 11,720 B against zenoh-pico's
+  9,776 B. Two frames of its chain belong to this note: `lend_view` at 1,312 B
+  (`network_message/pull.rs` @ `V::lend(rules, cursor, |view| {`) and `walk_lent` at 960 B.
+  The x86-64 read gives exactly 1,312 B to `read_request`, the frame entered from that line
+  (section 3.3). The frames above them, `DirectSink::request` and the query answer's, are the
+  ST lane's.
+
+## 1. The cell
+
+| side | body | wz Ir | calls | what it is |
+|---|---|---:|---:|---|
+| asking | `read_response`, inclusive | 1,658 | 1 | the Response, its Reply and Put |
+| | `walk_chain_with<ExtEntryWalk, ..>`, inclusive | 981 | 1 | the Response's chain, two entries: QoS and responder |
+| | of it: its own lines | 326 | | |
+| | of it: `ChainAdmit::admit_judged` | 206 | 2 | |
+| | of it: `judge_entry_body<SetBodies>` | 248 | 2 | the responder's body read |
+| | of it: `ExtEntryView::read_into` | 129 | 2 | |
+| | of it: `ChainAdmission::show` | 48 | 2 | |
+| | of it: `RuleScan` next, after, close | 50 | 4 | |
+| | `ReplyView::read_into_with`, inclusive | 240 | 1 | `MsgPutView`'s 166 among it |
+| | `WireexprView::read_into` | 147 | 1 | |
+| | `SceCursor::read_vle_inner` | 262 | 5 | 52 a ZInt |
+| | `lend_view` of Response and of Final, their own lines | 195 | 2 | |
+| answering | `read_request`, inclusive | 1,534 | 1 | |
+| | `walk_chain_with<ExtEntryWalk, ..>`, inclusive | 787 | 1 | two entries: QoS and timeout |
+| | `memcpy` from `read_request` | 154 | 1 | the Query's view copied into place (`query-decode.md` R2) |
+| | `QueryView::read_with` | 136 | 1 | |
+| | `WireexprView::read_into` | 147 | 1 | |
+| | `lend_view<RequestRead>`, its own lines | 113 | 1 | |
+| | `SceCursor::read_vle_inner`, `SceReader::read_vle_inner` | 111, 101 | 2, 6 | |
+| read | `StreamFlow::receive`, its own lines | 749 asking, 409 answering | 2, 1 | the batch's framing and the pool's buffer |
+
+zenoh-pico handles two entries of a chain in 323 Ir: the read 202, the judgment 33 and the loop
+88 (`query-decode.md` section 2). wz spends 787 Ir answering and 981 Ir asking. **The chain is the
+cell.** About 530 Ir of each side's walk is the walk and its admission, which have no
+counterpart in zenoh-pico.
+
+## 2. zenoh-pico, line by line
+
+| body | bytes | frame | what it does |
+|---|---:|---:|---|
+| `_z_uint8_decode` (`codec.c`:64-71) | 38 | 0 | one bounds test, one load |
+| `_z_zint64_decode` (`codec.c`:187-200) | 181 | 16 | one byte, then the loop only where bit 7 is set: about 20 instructions and one call for a one-byte value |
+| `_z_zsize_decode` (`codec.c`:224-233) | 36 | 16 | the ZInt and one bound |
+| `_z_network_message_decode` (`network.c`:630-668) | 320 | 64 | the MID's `switch`, one call |
+| `_z_request_decode` (`network.c`:209-238) | 280 | 64 | rid, key, `if Z` the iterator, the body's `switch` |
+| `_z_response_decode` (`network.c`:337-365) | 252 | 64 | the same shape |
+| `_z_msg_ext_decode_iter` (`ext.c`:226-238) | 120 | 128 | the loop: read one entry, call the site's callback, test Z |
+| `_z_msg_ext_decode` (`ext.c`:130-142) | 76 | 32 | header byte, body by its encoding, Z bit |
+| `_z_msg_ext_unknown_body_decode` (`ext.c`:106-128) | 51 | | unit, ZInt or ZBuf |
+| `_z_request_decode_extensions` (`network.c`:170-208) | 234 | 0 | one `switch` on the full id. QoS, timestamp, target (refused past 2), budget and timeout are written into `msg` fields. The default arm refuses an unknown entry only when its M bit is set |
+| `_z_response_decode_extension` (`network.c`:306-335) | 257 | 96 | the same, the responder's body read in place (zid length, zid, eid) |
+| `_z_query_decode` (`message.c`:490-510) | 242 | 32 | written where `msg->_body._query` stands |
+| `_z_reply_decode` (`message.c`:535-548), `_z_push_body_decode` (`message.c`:337-372) | 172, 268 | 64, 48 | |
+| `_z_response_final_decode` (`network.c`:378-386) | 57 | | `_z_msg_ext_skip_non_mandatories` |
+| `_z_unicast_process_messages` | 281 | 336 | holds the message being decoded |
+
+The answering side's decode chain is
+`process_messages → network_message_decode → request_decode → ext_decode_iter → ext_decode`,
+**624 B** of frames. Three things hold in zenoh-pico:
+
+- an entry is read once;
+- the site's judgment is the `switch` it writes the fields in;
+- no entry is kept anywhere but in the message's field.
+
+## 3. wz, the bodies the structure removes
+
+### 3.1 The walk (SCE runtime, `forge-runtime/src/chain.rs` @ `pub fn walk_chain_with<`)
+
+Each entry's turn runs these steps, as `query-decode.md` section 3 reads them:
+
+1. `reader.mark`, the entry's read, `failed`;
+2. the carrier from the table;
+3. `admit`, an out-of-line `admit_judged` (chain.rs @ `fn admit_judged(`) that reads the
+   identity and its rank among 128 bits and holds the seen-twice bit;
+4. `body_step` and `judge_entry_body` for an identity whose body a codec reads;
+5. `show_entry` to the hook;
+6. `W::advance`, `keep.ended` and `keep.counted` into the view's slot by rank;
+7. `RuleScan::after`.
+
+The judgment holds nothing that is not static in the DLL. The rules a session judges by are
+`ChainRules::PICO` there (`ext_admit.rs` @ `pub const PICO: Self`). The build turns off
+`ext-body-rules`, and a single `reply-ext-chain` value is a constant. Every fact the walk looks
+up at run time (the site's known identities, their slots, their body codecs, the mandatory bit)
+is a fact of the document, known when the read is generated.
+
+### 3.2 The hook and the second readers (wz)
+
+- `ChainAdmission::show` (`ext_admit/chain.rs` @ `fn show(&mut self, site: ChainSite`) tests
+  for a Request's target past 2 on every entry of every chain.
+- The responder's and the source info's bodies are read a second time by hand, off the kept
+  entry:
+  - `reply.rs` @ `pub fn decode_responder_ext_body(`, 154 B;
+  - `sample.rs` @ `fn decode_source_info_payload(`, 320 B.
+
+### 3.3 The views on the stack
+
+The generated read keeps each known entry as a `Maybe<ExtEntryView>` slot
+(`out/wz-codecs/request.rs` @ `let mut _slots_extensions`). It also keeps the chain as a
+`ListView`. It builds a Query's view in a temporary and then copies it
+(`3u8 => _out.body = RequestViewVariant::CodecZenohQuery(QueryView::read_with(cursor, _hook)),`).
+That copy is the `memcpy` of section 1.
+
+| frame, x86-64 | bytes | zenoh-pico's counterpart | bytes |
+|---|---:|---|---:|
+| `lend_view<RequestRead>` (holds the Request's view) | 864 | `_z_unicast_process_messages` | 336 |
+| `read_request` (the view's read and the Query's temporary) | 1,312 | `_z_request_decode` | 64 |
+| `QueryView::read_with` | 496 | `_z_query_decode` | 32 |
+| `walk_chain_with<QueryExtensionsWalk, ..>` / `<ExtEntryWalk, ..>` | 352 / 304 | `_z_msg_ext_decode_iter` | 128 |
+| `lend_view<ResponseRead>` | 768 | | |
+| `read_response` | 576 | `_z_response_decode` | 64 |
+| `walk_lent` (the session-2 form, as the measuring lane read it) | 960 | | |
+
+## 4. The structure that replaces it
+
+One read a message, straight. The Request is shown here; every site has the same form:
+
+```text
+header = u8; rid = zint; key = wireexpr (a slice of the batch)
+if header & Z {
+    loop {
+        h = u8
+        match h & 0x7f {                      // id | encoding | M, the site's known set
+            QOS     => msg.qos = zint as u8   // refused past 255, as zenoh-pico refuses it
+            TARGET  => msg.target = zint      // refused past 2: the site's arm, no hook
+            TIMEOUT => msg.timeout = zint
+            _ if h & M => refuse(site, h)     // one cold function for every site
+            _ => skip(h)                      // by the encoding: unit, ZInt or ZBuf
+        }
+        if h & Z == 0 { break }
+    }
+}
+body = the MID's arm, read where msg.body stands
+```
+
+- **One read once, straight.** No mark or since, no carrier table, no rank, no slot, no
+  `ListView` of the chain. The chain's bytes stay addressable as one slice of the batch, which
+  is all a forwarder that re-sends it needs.
+- **Known extensions read, the rest skipped.** A known entry's body is read straight into its
+  field: the responder's zid and eid, the source info, the timestamp. Nothing reads it again, so
+  section 3.2's readers go.
+- **Admission in one place.**
+  - The static admission becomes the site's arms. This covers the known set, the mandatory bit,
+    the target's range (`codec-parity.md` SR16) and the refusal of a second entry of an identity
+    the document refuses twice (a bit a known identity, in a register).
+  - What a session decides at run time is judged once, after the read, over the fields, by one
+    function. Those are C33's rules where `ext-body-rules` is on, and `reply-ext-chain`.
+  - Decode holds no per-entry hook.
+- **A ZInt of one byte in one test.** `SceCursor::read_vle_inner` drops its short path where the
+  build asks for size (`FOR_SIZE`, `forge-runtime/src/codec.rs` @ `let short = if FOR_SIZE {`),
+  so every one-byte ZInt runs the whole loop, 52 Ir. A test of bit 7 on the first byte, before
+  the loop, costs one compare and one branch, once, in the one out-of-line read.
+- **Borrowed from the received buffer.** The message is scalars and slices of the batch, read
+  where the record stands: no slot of a kept entry, no temporary view, no copy. This shrinks the
+  frames of section 3.3 and the Ir together.
+
+## 5. Where it lives: the decision this note asks for
+
+The decode is generated: the views, their `read_into_with`, and the walk and admission of the
+SCE runtime. Three standing decisions bear on it:
+
+- `codec-parity.md` section 3 makes one generated decoder a message the end state;
+- the owner's 2026-12-19 ruling sends the decoder's shape to the SCE session as one request;
+- the same week's ruling allows no new core structure beside an old one.
+
+A reader written by hand in wz would sit beside the generated one, which the analyzer's builds
+keep. That puts the old path beside the new.
+
+**Proposal.**
+
+1. **Spike S0 first.** It is a branch that does not land. It reads the Request's and the
+   Response's chains in the section 4 form, by hand, in `request_read` and `response_read`, for
+   the DLL form only. The measuring lane reads its Ir and its frames, and the size lane its four
+   images. This is the shape measured before the replacement starts, as the 2026-12-18 rule
+   asks.
+2. **Then one request to SCE.** For a build that asks it, every chain of a participant's read is
+   printed as section 4's straight read of its site. The walker is kept for an observer's read,
+   which judges by no set. It extends the hot roots ADRs 0139 and 0140 already print in place,
+   from a message's fields to its chains. It answers `query-decode.md` R1, R2 and R3 in one
+   shape, and folds `codec-C12` (one walk an entry type).
+3. **wz deletes what the pin move frees** (section 7).
+
+The coordinator and the owner decide between this and a hand reader in wz. This note does not
+start either before that decision.
+
+## 6. Targets
+
+| cell | zenoh-pico | wz now | target |
+|---|---:|---:|---:|
+| asking side's decode, Ir | 1,434 | 2,235 | <= 1,300 |
+| answering side's decode, Ir | 861 | 1,730 | <= 780 |
+| a chain of two entries, Ir | 323 | 787 / 981 | <= 150 |
+| a one-byte ZInt, Ir a call | about 29 | 52 | <= 15 |
+| answering decode chain's frames, B | 624 | 3,024 (864 + 1,312 + 496 + 352) | <= 400 |
+| `lend_view`'s record frame, B | 336 | 1,312 (session-2 form) | <= 256 |
+| `walk_lent`'s frame, B (session-2 form) | | 960 | <= 256 |
+| the four images | | | <= 0 at completion |
+
+The answering side's read (696 against 451) is `StreamFlow::receive`'s framing and buffer. That is
+the read stage of `one-read` (`docs/design/one-read.md`, owner `one-drive-1220`, which deletes
+`OnUnit` and `Asked` of that body) and of `RX`. This note names the cell and does not take it.
+
+## 7. Completion table
+
+These are the bodies the finished replacement deletes from the DLL, with their bytes in the
+x86-64 library. Their four-image bytes are to be read at S0.
+
+| body | x86-64 B | whose |
+|---|---:|---|
+| `walk_chain_with<ExtEntryWalk, ChainAdmission, ..>` | 1,128 | SCE runtime, instance |
+| `walk_chain_with<QueryExtensionsWalk, ChainAdmission, ..>` | 913 | SCE runtime, instance |
+| `ChainAdmit::admit_judged` | 718 | SCE runtime |
+| `judge_entry_body<SetBodies>` | 589 | SCE runtime |
+| `RuleScan::close`, `after`, `next` | 195 | SCE runtime |
+| `ChainAdmit::refuse_body` | 64 | SCE runtime |
+| `QueryExtEntryView::read_into` | 980 | generated |
+| `ExtEntryView::read_into` | 173 | generated |
+| `Judging<AfterKey<QueryExtensionsAfterShm, ..>>` | 57 | generated |
+| `ChainAdmission::show`, `admitted` | 181 | wz |
+| `decode_source_info_payload` | 320 | wz |
+| `decode_responder_ext_body` | 154 | wz |
+| **sum** | **5,472** | |
+
+`ChainAdmission::refuse` (43 B) is step `C9-fin-c`'s and is not counted here. The sum leaves out the chain tables (anonymous read-only data, not attributable by `nm`). The
+straight reads added in their place are S0's to measure: zenoh-pico's per-site switches are
+234 to 314 B each, and its shared entry read is 247 B. The views' own reads
+(`QueryView::read_with` 817, `ReplyView` 698, `MsgPutView` 1,597, `read_request` 1,295,
+`read_response` 2,042) shrink rather than go, by an amount S0 measures.
+
+## 8. Steps
+
+| step | what | lands | judged on |
+|---|---|---|---|
+| S0 | spike: the Request's and the Response's chains straight, by hand | no | Ir, frames, four images, read by the measuring and size lanes |
+| S1 | the request to SCE, section 5 point 2 | the SCE session's | |
+| S2 | the pin move and regeneration | the pin's lane | the generated reads |
+| S3 | delete the hook from the lent reads and the second readers (section 7, wz rows) | yes | section 6 |
+| S4 | the views read in place on the batch, the frames of section 3.3 | yes, with S2 | section 6, frames |
+| S5 | `ScoutingExtRule::ReadPast` behind `scouting-ext-read-past`, a Scout's and a Hello's read the document's set as a type (row `DEC-scout`) | yes | the four images |
+
+### 8.0 S0, measured, and what S1 must finish
+
+S0 (spike 59f6684b516 over 76754640715, measured by the measuring lane) bought a get 6.8% fewer
+instructions and grew every image; RAM did not move:
+
+| image | delta B |
+|---|---:|
+| nostd | +1,228 (text +1,072, rodata +156) |
+| pdef | +2,504 |
+| api | +2,504 |
+| ship | +2,456 |
+
+The cause is two decode bodies side by side: the straight reads were added (Request +2,059,
+Response +2,739) and the old `read_request` (-994) and `read_response` (-1,626) were not all
+deleted. The spike does not land and its branch is abandoned on the record.
+
+S1 is complete when SCE's straight read replaces the walker's body at the site, no old
+`read_request` / `read_response` body is left beside it, and each of the four images is at or
+below its base.
+
+Where the build says which reads are straight. The hot roots are one constant,
+`HOT_DECODE_CODECS` in `xtask/src/main.rs` (now the frame header, the Frame and the Push), handed
+by `regen_codecs` to `xtask/src/forge.rs` as `InlineDecode::Codecs` beside `ColdCodecs::Smaller`.
+The Request and the Response are not hot today: no hot body reads them, the session reads each by
+its own reader (`network_message/request_read.rs` @ `read_request_view`, `response_read.rs` @
+`read_response_view`). Making them hot is adding `"request", "response"` to that constant, which
+also changes the form of every codec their bodies read (query, reply, err, the Put and the Del, the
+wire expression, the extension entry, the timestamp and the responder extensions), so the image
+is measured twice: that line alone on the current pin, and that line with SCE's straight read.
+
+Which sets a participant's read judges by. Every network message is read through one door,
+`ChainAdmission::judged` (`ext_admit/chain.rs`) into `wz_codecs::read_judged_by`, by the set
+`admission_set` chooses. A build without the session core's `ext-body-rules` (the core default
+of the pico library: its default features do not name it and it takes `wz-capi-coop` without
+defaults) has one value of `Added`, so `adds_body_rules` is a constant `false` and every
+network message is judged by `AdmissionSet::DOCUMENT`; the policy cannot turn it on there. A
+build that carries the rules (the package's release behaviours) chooses by a policy read at run
+time, so the same read there is judged by a set the type cannot know. The declaration is one
+build constant on that feature: the document's set, a straight read with no walker, without it;
+the walker, with it. A Scout's and a Hello's read differs by `ScoutingExtRule` as well, which only
+`scouting-ext-read-past` can make anything but `Refuse`; neither is a hot read.
+
+Where the outer walker is still reached. Every read of the Request or the Response by an observer
+(`wz_codecs::Observer`, `SceCursor::observing`) is under `cfg(test)`: `request_read.rs` and
+`response_read.rs` (`through_the_codec`), `request_build.rs`, `response_build.rs`,
+`network_message.rs`, `query/in_place.rs`, `reply/in_place.rs`, `pubsub.rs`. The observer
+reads outside tests are the handshake's and scouting's (`inbound.rs` @ `parse_init`,
+`parse_open`, `parse_close`, `decode_keep_alive`, `decode_join_message`, `decode_oam`;
+`scouting_message.rs` @ `parse_scouting_consuming`; `scout_initiator.rs` @
+`classify_ignored_scout_rx`), none of them a hot codec's, so in the core default the walker is
+linked for those reads alone and S1's completion is judged on the network message reads.
+
+### 8.1 S4, the borrowed view
+
+S4 is wz's step after the pin (S2). The generated read then fills each kept slot with its entry's
+body, read once (S1, and R3 of the SCE requests). S4 makes the consumers read those bodies and
+deletes wz's second readers. The figures are d9's S0 measurement (spike `59f6684b516` against
+`76754640715`, a get of 8 B over TCP, self Ir an op).
+
+What each kept entry is now, who reads it again, and what replaces it:
+
+| site, id | kept now | read again by (wz) | kept after R3 | S4 reads | wz body S4 deletes |
+|---|---|---|---|---|---|
+| Request `0x21` qos | `Maybe<ExtEntryView>` | `query/in_place.rs` @ `fn read_envelope_extensions(`: `ext.zint()`, `qos_of_raw` | the ZInt | the value | none (inlined) |
+| Request `0x24` target (M) | `Maybe<ExtEntryView>` | the same function, `target_of_raw` | the ZInt, refused past 2 in the read (S1) | the value | `ChainAdmission::show`'s test (S3) |
+| Request `0x47` ts_stack | `Maybe<ExtEntryView>` | `network_message.rs` @ `pub(crate) fn ts_stack(self)`: `is_some()` | the ZBuf's bytes | the slice | nothing: a test of presence stays |
+| Query `0x41` source_info | `Maybe<QueryExtEntryView>` | `sample.rs` @ `pub fn extract_source_info_in<`, then `decode_source_info_payload` (320 B) | `SourceInfoView` | zid, eid, sn | the lent call of the 320 B body |
+| Query `0x43` value, `0x45` attachment | `Maybe<QueryExtEntryView>` | `decode_query_value_ext_parts_in`, `decode_attachment_ext_in` | unchanged: no body codec is named | | none |
+| Response `0x21` qos | `Maybe<ExtEntryView>` | `reply/in_place.rs`: `extract_qos_in(view.qos.as_option())` | the ZInt | the value | none (inlined) |
+| Response `0x43` responder | `Maybe<ExtEntryView>` | `reply/in_place.rs`: `response_responder`, `last_by_eid_in`, `plain_zbuf_in`, `decode_responder_ext_body` (154 B, 40 Ir a get) | `ResponderExtView` | zid, eid | the lent call of the 154 B body and `response_responder`'s lent instance |
+| Response `0x47` ts_stack | `Maybe<ExtEntryView>` | `is_some()` | the ZBuf's bytes | the slice | nothing |
+| Put/Del `0x41` source_info | `Maybe<ExtEntryView>` | `reply/in_place.rs` @ `fn kept_source_info(`, then the 320 B body | `SourceInfoView` | zid, eid, sn | the lent call |
+
+- **The body goes when its last caller in the DLL goes.** `decode_responder_ext_body` and
+  `decode_source_info_payload` have a second caller, the owned decode (`reply.rs` @
+  `responder: response_responder(extensions)`, `sample.rs` @ `pub fn extract_source_info(`). S4
+  reads `nm` of the DLL after the lent callers go. Where the owned caller is still linked, it
+  reads the same generated body read that R3 prints, so one reader stays: the generated one.
+- **A slot holds a body, not an entry.** A `Maybe<ExtEntryView>` is `repr(C)`: a tag, the
+  header and an arm that holds a ZBuf (a length and a slice), each padded to 8. That is at least
+  48 B a slot on x86-64. The body after R3 is a ZInt (8 B and a tag) or a slice (16 B), a
+  `ResponderExtView` is a zid slice and an eid, and a `SourceInfoView` adds sn. A Request keeps
+  three slots and its Query three more. A Response keeps three slots and its Put or Del two.
+  S4 adds a test that holds `size_of::<RequestRead>()` and `size_of::<ResponseRead>()` to
+  what S4 measures. It turns red when a slot of a whole entry comes back.
+- **No slot is filled by rank.** Section 3.1's step 6 (`W::advance`, `keep.ended`,
+  `keep.counted`) goes with S1: the straight read writes an entry's body where its slot stands,
+  and a repeated identity overwrites it, so the last one stays, as the generated read keeps it.
+- **The Query is read where it stands.** R2 (views read in place) deletes the temporary
+  `QueryView` and its copy, `memcpy` 154 Ir on the answering side (section 1).
+
+The order of the walk:
+
+| step | whose | removes, asking side Ir | removes, answering side Ir | frames |
+|---|---|---:|---:|---|
+| VLE inline, reads of at most 2 bytes | SCE | `SceCursor::read_vle_inner` 262 to at most 75 (5 calls of at most 15): -187 | 111 (about 2 calls of 52) to at most 30: about -81 | none |
+| R1 or S1, the straight read | SCE | measured by S0: -528 (2,087 to 1,559) | measured by S0: -446 (1,477 to 1,031) | S0 grew them +232 / +200; S1 prints the read in the view's body, no frame over `read_frame` |
+| R2, views read in place | SCE | | the Query's copy: -154 | the temporary `QueryView` leaves `read_request`'s frame |
+| R3, a keep slot holds the body view | SCE | the second read, `decode_responder_ext_body`: -40; the ZBuf read (`ExtZbufIn::read_into` 32) becomes the body's (`EntityGlobalIdIn::read_into`, 31 in arm B): about 0 | none: a ZInt is read once either way | the slots of the first table |
+| S2, the pin and regeneration | the pin's lane | | | |
+| S3, the hook and `show` out of the lent reads | wz | the per-entry call | the per-entry call | |
+| S4, the consumers read the bodies | wz | the second reads of the table above | | `lend_view`'s record frame to at most 256 B |
+| **sum after S0** | | **-227 of the gap of 259, 1,559 to 1,300** | **-235 of the gap of 251, 1,031 to 780** | |
+
+The VLE figures are its target, not a measurement. The rest, 32 Ir asking and 16 answering, is
+where the entry's read lies: S0 calls it out of line (`ExtEntryView::read_into`, 62 Ir on each
+side), and S1 prints it in the site's body. Whether that closes the rest is not claimed here:
+every row is read again at S4 by the measuring lane, on the same get and the same arms.
+
+## 9. What this note does not claim
+
+- No image's bytes: none were read for this note.
+- No zenoh-pico Ir beyond the relayed stage figures and `query-decode.md`'s.
+- Which lines make up `walk_lent`'s 960 B in the session-2 form. The x86-64 form's
+  `walk_lent` is 192 B.
+- That the straight read is smaller in bytes than the walk. S0 measures it.

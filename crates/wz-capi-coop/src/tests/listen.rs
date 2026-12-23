@@ -39,6 +39,19 @@ use wz_session_core::WhatAmI;
 use super::get::remote_get;
 use super::get::{ask, Leg};
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial, SESSION_HOST};
+#[cfg(all(
+    feature = "push",
+    any(
+        all(feature = "std", wz_send_lock),
+        all(
+            debug_assertions,
+            not(feature = "host-sys"),
+            wz_face_places,
+            feature = "shared-key-ids"
+        )
+    )
+))]
+use super::DoorPut;
 use super::{client_config, config_zid};
 use crate::CoopConfig;
 use crate::EngineHold;
@@ -47,7 +60,7 @@ use crate::EngineHold;
 /// and dials nothing, with the endpoint it is bound to, held by the test: handed to the world
 /// ([`world_listening_on`]) or read on the test's own thread ([`world_reader`]). `tune` states
 /// what a test changes.
-fn world_listener_on(
+pub(super) fn world_listener_on(
     sim: &Sim,
     at: IpAddr,
     tune: impl FnOnce(&mut crate::tests::Stated),
@@ -129,7 +142,7 @@ fn world_reader(
 /// What `arrive` brings to `listener`, a session the test reads on its own thread: the listener is
 /// handed to the world while a client's open waits on its answer, until it holds `faces` faces and
 /// the world rests, and is then the test's to read again.
-fn arrived<T>(
+pub(super) fn arrived<T>(
     sim: &Sim,
     listener: &EngineHold<IpEngine>,
     faces: usize,
@@ -230,7 +243,7 @@ fn hearing(session: &IpEngine, key: &'static str) -> Arc<Mutex<Vec<Vec<u8>>>> {
 }
 
 /// `peer` puts `payload` on `key`, remote only.
-fn put(peer: &IpEngine, key: &str, payload: &[u8]) {
+pub(super) fn put(peer: &IpEngine, key: &str, payload: &[u8]) {
     peer.publish_on_wire_all(
         key,
         &WireKey::literal(),
@@ -1797,7 +1810,11 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
 /// listener is read on the test's thread. Each client's puts are checked handed once, in order.
 fn reads_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
     const CLIENTS: u8 = 3;
-    const PAYLOAD: usize = 96;
+    // The client and the put's place in its order, and nothing more: each put is a batch small
+    // enough that a receive buffer read to its end holds more of them than one run of a face's
+    // walk takes (`RUN_UNITS` of `wz_session_core::face_read::walk`), so a run ends at its bound
+    // with the rest of its buffer held, and the face keeps that buffer into the next read.
+    const PAYLOAD: usize = 2;
     let sim = Sim::new(seed);
     let (listener, endpoint) = world_reader(&sim, |config| {
         config.max_faces = usize::from(CLIENTS);
@@ -1870,14 +1887,17 @@ fn passed_over(reads: &[Vec<u8>], at: u8) -> Vec<usize> {
 /// A listener's read steps each face whose link holds input in its turn, whatever the others hold:
 /// with a receive buffer for each face, every read steps every face that holds input, once, so no
 /// client's puts wait on another client's; with a pool of buffers fewer than the faces, a face that
-/// finds the pool empty in one read is stepped in the next, since a face that holds a buffer reads
-/// no further than the end of the batch it holds part of and gives the buffer back once the batch
-/// is handed (`StreamFlow::room_end`). What each link holds is known here, so the turns are judged
-/// in reads, not in time. The CONTROL is each face stepped in more than one read, each backlog
-/// more than a step takes, and, where the links share the pool, a face passed over for want of a
-/// buffer. Turned red by a read that steps one face twice or passes over a face that holds input
-/// (`Session::turn_rows`), or a pooled buffer read past the end of its batch, which its face
-/// would hold across reads while another face waits. Run under each seed of `SEEDS`.
+/// finds the pool empty in one read is stepped in the next. A face's run ends at its bound
+/// (`FaceRx::takes_on`) with the rest of its buffer held, which the face keeps into the next read;
+/// that read's run hands the rest, reads no further than the end of the batch it holds part of
+/// (`StreamFlow::room_end`) and gives the buffer back. What each link holds is known here, so the
+/// turns are judged in reads, not in time. The CONTROL is each face stepped in more than one read,
+/// each backlog more than a run takes, and, where the links share the pool, a face passed over for
+/// want of a buffer, which only a buffer kept past a run's bound brings: the puts are small, so a
+/// buffer holds more of them than a run takes. Turned red by a read that steps one face twice or
+/// passes over a face that holds input (`Session::turn_rows`), or by a run with no bound, which
+/// spends its buffer and gives it back, so no face waits for the pool. Run under each seed of
+/// `SEEDS`.
 #[test]
 fn a_listeners_read_steps_each_face_that_holds_input_in_its_turn() {
     each_seed(|seed| {
@@ -3363,7 +3383,7 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
         let ready = prepared();
         for _ in 0..3 {
             assert_eq!(
-                listener.publish_filtered(filter, b"v", bare),
+                listener.put_as_door(filter, b"v", bare),
                 FilteredPut::Sent(Ok(0))
             );
         }
@@ -3396,7 +3416,7 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
             let answer = Arc::clone(&answer);
             let publisher = EngineHold::clone(listener.holder());
             sim.beside_withheld_room(move || {
-                let dropped = publisher.publish_filtered(filter, b"v", bare);
+                let dropped = publisher.put_as_door(filter, b"v", bare);
                 *answer.lock().unwrap() = Some(dropped);
                 for peer in waited {
                     room_again(peer);
@@ -3511,7 +3531,7 @@ fn prepared_lane_of(seed: u64, faces: u8) {
     let ready = read(&takes.prepared);
     for _ in 0..3 {
         assert_eq!(
-            listener.publish_filtered(filter, b"v", bare),
+            listener.put_as_door(filter, b"v", bare),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -3531,7 +3551,7 @@ fn prepared_lane_of(seed: u64, faces: u8) {
         read(&takes.planned),
     );
     assert_eq!(
-        listener.publish_filtered(filter, b"v", bare),
+        listener.put_as_door(filter, b"v", bare),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -3752,7 +3772,7 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
 
         let asked = listener.plan_links();
         let held = listener
-            .holding_the_send_place_of(1, || listener.publish_filtered(filter, b"v", bare))
+            .holding_the_send_place_of(1, || listener.put_as_door(filter, b"v", bare))
             .expect("a client's face holds its link at the first place past the dial role's");
         assert_eq!(
             held,
@@ -3771,7 +3791,7 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
 
         let (asked, before) = (listener.plan_links(), plans());
         assert_eq!(
-            listener.publish_filtered(filter, b"v", bare),
+            listener.put_as_door(filter, b"v", bare),
             FilteredPut::Sent(Ok(0))
         );
         assert_eq!(
@@ -3781,7 +3801,7 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
         );
         assert!(planned(), "the plan is kept once every face was asked");
         assert_eq!(
-            listener.publish_filtered(filter, b"v", bare),
+            listener.put_as_door(filter, b"v", bare),
             FilteredPut::Sent(Ok(0))
         );
         assert_eq!(
@@ -4205,16 +4225,16 @@ fn quiet_beside_a_keeping_client(
     Arc<AtomicUsize>,
 ) {
     let (listener, client, handed, heard) = beside_a_keeping_client(sim);
-    read_until_quiet(&listener);
+    read_until_quiet(&listener, 1);
     (listener, client, handed, heard)
 }
 
-/// `listener` read as its read task reads it (`Session::read_as_task`) until its face is found
-/// quiet.
-fn read_until_quiet(listener: &IpEngine) {
+/// `listener` read as its read task reads it (`Session::read_as_task`) until its `faces` faces
+/// are found quiet.
+pub(super) fn read_until_quiet(listener: &IpEngine, faces: usize) {
     const READS: usize = 64;
     let mut reads = 0;
-    while listener.quiet_faces() != 1 {
+    while listener.quiet_faces() != faces {
         assert!(reads < READS, "CONTROL: the face found quiet");
         listener.read_as_task().expect("the session is open");
         reads += 1;
@@ -4256,7 +4276,7 @@ fn a_quiet_read_sends_the_keep_alive_on_time() {
         });
         let _handed = sim.hand(client.clone());
         sim.spend_idle_waits();
-        read_until_quiet(&listener);
+        read_until_quiet(&listener, 1);
         let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
         let quiet = listener.takes.quiet_waits_begun.load(Ordering::SeqCst);
         let (sent, clock) = (keep_alives(&listener), sim.clock());
@@ -5390,7 +5410,7 @@ fn a_declaration_a_step_with_no_look_reads_is_served_by_the_sessions_entry_with_
             .expect("a session with ids left declares");
         // What the filter's own declaration owes the session is served first.
         listener.read_as_task().expect("the session is open");
-        read_until_quiet(&listener);
+        read_until_quiet(&listener, 1);
         let ready = listener.takes.quiet_ends_ready.load(Ordering::Acquire);
         let services = listener.services();
         let looks = looks_of(&listener);
@@ -5739,5 +5759,796 @@ fn a_get_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alon
                 report.reasons()
             );
         }
+    });
+}
+
+/// What one side of a round trip made where the team's owners own the faces (`owners`): the
+/// takes of the session's lock, the waits its owners made on their sets, the waits its seat made,
+/// the reads, the writes, the tries of a face's read slot, the faces turned whole, the walks of
+/// the rows and the readings of the faces' dues.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "push",
+    feature = "std",
+    not(wz_one_lock)
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OwnedWork {
+    /// Takes of the session's lock (`Takes::core`).
+    takes: usize,
+    /// Waits of the owners on their sets (`Takes::owner_waits`).
+    waits: usize,
+    /// Waits the seat made (`Takes::polls`): none, as no message is the seat's.
+    seat_waits: usize,
+    /// Takes of the pump (`Takes::pump_reads`): one `recv` each.
+    reads: usize,
+    /// Faces' send places a put tried for its leg (`Takes::place_tries`): one `send` each.
+    writes: usize,
+    /// Tries of a face's read slot (`Takes::read_slot_takes`).
+    slots: usize,
+    /// Faces turned whole (`Takes::face_turns`).
+    turns: usize,
+    /// Passes that walked the rows to turn them (`Takes::face_passes`): none, as an owner steps
+    /// its face by its row.
+    walks: usize,
+    /// Readings of the faces' dues for a wait gathered whole (`Takes::pass_wait_dues`): none, as
+    /// an owner bounds its wait by its own faces' dues.
+    face_dues: usize,
+    /// Readings of the session's own due (`Session::due_readings`): none, as no hold of the
+    /// trip changes what it is read off.
+    dues: usize,
+}
+
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "push",
+    feature = "std",
+    not(wz_one_lock)
+))]
+impl OwnedWork {
+    /// What `side` counted of itself so far.
+    fn of(side: &IpEngine) -> Self {
+        let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+        let takes = &side.takes;
+        Self {
+            takes: read(&takes.core),
+            waits: read(&takes.owner_waits),
+            seat_waits: read(&takes.polls),
+            reads: read(&takes.pump_reads),
+            writes: read(&takes.place_tries),
+            slots: read(&takes.read_slot_takes),
+            turns: read(&takes.face_turns),
+            walks: read(&takes.face_passes),
+            face_dues: read(&takes.pass_wait_dues),
+            dues: side.due_readings(),
+        }
+    }
+
+    /// What was made between `before` and this reading.
+    fn since(self, before: Self) -> Self {
+        Self {
+            takes: self.takes - before.takes,
+            waits: self.waits - before.waits,
+            seat_waits: self.seat_waits - before.seat_waits,
+            reads: self.reads - before.reads,
+            writes: self.writes - before.writes,
+            slots: self.slots - before.slots,
+            turns: self.turns - before.turns,
+            walks: self.walks - before.walks,
+            face_dues: self.face_dues - before.face_dues,
+            dues: self.dues - before.dues,
+        }
+    }
+}
+
+/// One rest of the world in a run of owned round trips (`owned_trips`): what the side's team had
+/// made, its takes of the session's lock since its callback last returned, the answers the asking
+/// side had heard, and whether the side's face was owned by an owner of its team.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "push",
+    feature = "std",
+    not(wz_one_lock)
+))]
+struct OwnedRest {
+    work: OwnedWork,
+    after_callback: usize,
+    heard: usize,
+    owned: bool,
+    /// The side's takes of the session's lock by the place in the source that made them
+    /// (`Takes::live_sites`), for a trip that costs other than it should to name them.
+    sites: std::collections::BTreeMap<(&'static str, u32), usize>,
+}
+
+/// The takes of the session's lock a trip made between the rests `before` and `after`, by the
+/// place in the source that made them.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "push",
+    feature = "std",
+    not(wz_one_lock)
+))]
+fn sites_between(before: &OwnedRest, after: &OwnedRest) -> Vec<(&'static str, u32, usize)> {
+    after
+        .sites
+        .iter()
+        .filter_map(|(&(file, line), &n)| {
+            let was = before.sites.get(&(file, line)).copied().unwrap_or(0);
+            (n > was).then_some((file, line, n - was))
+        })
+        .collect()
+}
+
+/// The rests of `trips` round trips in the world of `seed` between two sessions whose faces their
+/// teams' owners own, the asking side's seat read as the read task reads it where `asking`, the
+/// answering side's otherwise (`Sim::hand_owners`, `Sim::read_task_at_each_rest`), the other
+/// side's team driven by the world (`Sim::hand_team`): a listener answers each sample on `PING`
+/// with a put on `PONG` from its callback, and a client asks inside the read's wait at each rest
+/// and hears the answer. The first rest, after the declarations, is where the client knows the
+/// listener's subscriber. With them how many answers the listener's session refused and whether
+/// the client knew the subscriber at the first rest.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "push",
+    feature = "std",
+    not(wz_one_lock)
+))]
+fn owned_trips(seed: u64, asking: bool, trips: usize) -> (Vec<OwnedRest>, usize, bool) {
+    use wz_session_core::policy::ConcurrentReads;
+
+    const PING: &str = "demo/rtt/ping";
+    const PONG: &str = "demo/rtt/pong";
+    let concurrently = |config: &CoopConfig| {
+        let mut policy = crate::engine::resolve_policy(config);
+        policy
+            .select_concurrent_reads(ConcurrentReads::On)
+            .expect("a build carrying concurrent-reads admits it on");
+        policy
+    };
+    let sim = Sim::new(seed);
+    let (engine, endpoint) = world_listener_under(
+        &sim,
+        SESSION_HOST,
+        |config| {
+            config.idle_wait_ms = 60_000;
+            config.lease_ms = 60_000;
+        },
+        concurrently,
+    );
+    let config = client_config()
+        .with(|config| CoopConfig {
+            zid: config_zid(0xc1),
+            idle_wait_ms: 60_000,
+            lease_ms: 60_000,
+            ..config
+        })
+        .dial(vec![endpoint]);
+    let policy = concurrently(&config);
+    let open = |sim: &Sim| {
+        sim.open_ip_keyed(host(3), config, policy, crate::OpenKeyIds::none())
+            .expect("the client opens")
+    };
+    // The side read as its read task is handed once the other answers its open, so the world
+    // turns its team's owners and its seat is the test's.
+    let (pong_hold, ping_hold, pong, ping) = if asking {
+        let pong_hold = engine.clone();
+        let pong = sim.hand_team(engine, 1);
+        let client = open(&sim);
+        (pong_hold, client.clone(), pong, sim.hand_owners(client, 1))
+    } else {
+        let client = arrived(&sim, &engine, 1, || open(&sim));
+        let ping = sim.hand_team(client.clone(), 1);
+        (engine.clone(), client, sim.hand_owners(engine, 1), ping)
+    };
+    // Each side's takes of the session's lock as its callback returned.
+    let (ping_after, pong_after) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let unanswered = Arc::new(AtomicUsize::new(0));
+    let answering = EngineHold::downgrade(&pong_hold);
+    let (after, refused) = (pong_after.clone(), unanswered.clone());
+    pong.declare_entity_on_wire(
+        PING,
+        WireKey::literal(),
+        None,
+        wz_capi_port::ListenerAsk::subscriber(
+            Locality::Any,
+            SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                let Some(engine) = answering.upgrade() else {
+                    return;
+                };
+                let remote = PublishOptions::put().with_locality(Locality::Remote);
+                if engine
+                    .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload, &remote)
+                    .is_err()
+                {
+                    refused.fetch_add(1, Ordering::SeqCst);
+                }
+                after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
+            }),
+        ),
+    )
+    .expect("the listener declares the subscriber");
+    let heard = Arc::new(AtomicUsize::new(0));
+    let asker = EngineHold::downgrade(&ping_hold);
+    let (after, count) = (ping_after.clone(), heard.clone());
+    ping.declare_entity_on_wire(
+        PONG,
+        WireKey::literal(),
+        None,
+        wz_capi_port::ListenerAsk::subscriber(
+            Locality::Any,
+            SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                if let Some(engine) = asker.upgrade() {
+                    after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
+                }
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        ),
+    )
+    .expect("the client declares the subscriber");
+    let filter = ping
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            PING,
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("the client declares a write filter")
+        .id;
+    let (read, read_after) = if asking {
+        (ping_hold.clone(), ping_after)
+    } else {
+        (pong_hold.clone(), pong_after)
+    };
+    let rests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let known = std::rc::Rc::new(core::cell::Cell::new(false));
+    read.takes.track_sites.store(true, Ordering::SeqCst);
+    let (side, asks, record, knew) = (
+        read.clone(),
+        ping_hold.clone(),
+        rests.clone(),
+        known.clone(),
+    );
+    sim.read_task_at_each_rest(&read, move |rest| {
+        if rest == 0 {
+            knew.set(!asks.write_filter_active(filter));
+            asks.undeclare_write_filter(filter);
+            return true;
+        }
+        let took = side.takes.core.load(Ordering::SeqCst);
+        record.borrow_mut().push(OwnedRest {
+            work: OwnedWork::of(&side),
+            after_callback: took - read_after.load(Ordering::SeqCst),
+            heard: heard.load(Ordering::SeqCst),
+            owned: side.takes.faces_owned.load(Ordering::SeqCst)
+                > side.takes.owned_given_back.load(Ordering::SeqCst),
+            sites: side
+                .takes
+                .live_sites
+                .lock()
+                .map(|sites| sites.clone())
+                .unwrap_or_default(),
+        });
+        if rest == trips + 1 {
+            return false;
+        }
+        put(&asks, PING, b"p");
+        true
+    });
+    drop((ping, pong));
+    let rests = rests.take();
+    (rests, unanswered.load(Ordering::SeqCst), known.get())
+}
+
+/// A steady round trip where the team's owners own the faces costs each side one wait of the
+/// owner of its face on its set, one take of the session's lock (the put's decision: the owner
+/// hands the sample with nothing of the session held, where zenoh-pico takes its session's mutexes
+/// for the dispatch as well), and one read, one write and one try of the face's read slot, with
+/// no wait or pass of the read task's seat, no walk of the rows and no reading of the faces' dues
+/// for a gathered wait, and the owner takes no lock after its callback returned, as upstream's
+/// receive task of a link reads it with one wait and one read
+/// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `async fn rx_task(`), with no face
+/// turned whole. A listener answers each sample on `PING` with a put on `PONG` from its callback;
+/// a client asks and hears the answer. Each side is measured in a world of its own, its seat read
+/// as the read task reads it on the test's thread and its owners turned by the world each only
+/// once its wait would end (`Sim::hand_owners`), the other side's team driven by the world; the
+/// clock stands still, so each trip, from one rest of the world to the next, counts the work its
+/// two messages caused and nothing a schedule of the host added. CONTROL: the client knew the
+/// listener's subscriber, each side's face owned, each answer heard by the rest after its put,
+/// and every answer taken by the listener's session. Turned red by a message the seat waits for
+/// or passes over (a face left with the seat, `Session::give_owner`), a second wait of the owner
+/// (a wait bounded at nothing, `Session::owned_wait_ms`), a turn whole or a walk of the rows a
+/// message costs (`Session::step_lent` reached as a gathered pass), a lock take more or less
+/// (`Session::serve_stepped` taking the lock where the session's entry did not come), or a run's
+/// end that takes the lock after the callback (`DirectSink::drain_pushes`). Run under each seed of
+/// `SEEDS`.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "push",
+    feature = "std",
+    not(wz_one_lock)
+))]
+#[test]
+fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
+    const SETTLING: usize = 16;
+    const TRIPS: usize = 8;
+    const ONE_OWNED_TRIP: OwnedWork = OwnedWork {
+        takes: 1,
+        waits: 1,
+        seat_waits: 0,
+        reads: 1,
+        writes: 1,
+        slots: 1,
+        turns: 0,
+        walks: 0,
+        face_dues: 0,
+        dues: 0,
+    };
+    each_seed(|seed| {
+        for (asking, side) in [(true, "the asking side"), (false, "the answering side")] {
+            let (rests, refused, known) = owned_trips(seed, asking, SETTLING + TRIPS);
+            assert!(
+                known,
+                "CONTROL: seed {seed:#x}: {side}: the client knew the listener's subscriber"
+            );
+            let trips: Vec<(OwnedWork, &OwnedRest)> = rests
+                .windows(2)
+                .map(|pair| (pair[1].work.since(pair[0].work), &pair[1]))
+                .collect();
+            // Where the session's lock was taken on a trip, for a trip that costs otherwise.
+            let sites_of = |n: usize| sites_between(&rests[n], &rests[n + 1]);
+            assert_eq!(
+                trips.len(),
+                SETTLING + TRIPS,
+                "CONTROL: seed {seed:#x}: {side}: a rest after each trip"
+            );
+            for (n, (_, rest)) in trips.iter().enumerate() {
+                assert_eq!(
+                    rest.heard,
+                    n + 1,
+                    "CONTROL: seed {seed:#x}: {side}: trip {n}'s answer heard by its rest"
+                );
+            }
+            assert!(
+                trips.iter().all(|(_, rest)| rest.owned),
+                "CONTROL: seed {seed:#x}: {side}: the face owned by an owner of its team"
+            );
+            assert_eq!(
+                refused, 0,
+                "CONTROL: seed {seed:#x}: {side}: an answer was refused"
+            );
+            // What the open and the declarations left owed is settled by the first trips, which
+            // also give the face to its owner: the first steady one begins the steady run.
+            let Some(settled) = trips[..SETTLING]
+                .iter()
+                .position(|(work, _)| *work == ONE_OWNED_TRIP)
+            else {
+                let unsteady: Vec<OwnedWork> = trips.iter().map(|(work, _)| *work).collect();
+                panic!(
+                    "seed {seed:#x}: {side}: none of {SETTLING} round trips was steady: \
+                     {unsteady:?}; the last one took the session's lock at {:?}",
+                    sites_of(SETTLING - 1)
+                );
+            };
+            for (n, (work, rest)) in trips[settled + 1..settled + 1 + TRIPS].iter().enumerate() {
+                assert_eq!(
+                    *work,
+                    ONE_OWNED_TRIP,
+                    "seed {seed:#x}: {side}: trip {n}, which took the session's lock at {:?}",
+                    sites_of(settled + 1 + n)
+                );
+                assert_eq!(
+                    rest.after_callback, 0,
+                    "seed {seed:#x}: {side}: trip {n}: an owner took the session's lock after its \
+                     callback returned"
+                );
+            }
+        }
+    });
+}
+
+/// Turn the world until `client` knows a subscriber of `key` at its peer, and then to rest: what
+/// a put of `client`'s on `key` after it reaches.
+#[cfg(all(feature = "push", feature = "std"))]
+pub(super) fn known_at_peer(sim: &Sim, client: &IpEngine, key: &str) {
+    let filter = client
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            key,
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("the client declares a write filter")
+        .id;
+    sim.turns_until("the client to know its peer's subscriber", || {
+        !client.write_filter_active(filter)
+    });
+    client.undeclare_write_filter(filter);
+    sim.turns_to_rest();
+}
+
+#[cfg(all(not(wz_one_lock), not(wz_owners), feature = "push", feature = "std"))]
+/// What one side of a round trip made, read off what its engine counts of itself (`Takes`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Work {
+    /// Takes of the session's lock (`Takes::core`).
+    takes: usize,
+    /// Waits the read task made, each one `poll` (`Takes::polls`).
+    waits: usize,
+    /// Quiet waits that came back at an entry found ready: the read task's wakes.
+    wakes: usize,
+    /// Quiet waits that came back at their bound, finding nothing ready.
+    deadlines: usize,
+    /// Units the faces' pumps took of their links' input (`Takes::pump_reads`): one batch, so one
+    /// `recv`, each in this test.
+    reads: usize,
+    /// Faces' send places a put tried for its leg (`Takes::place_tries`): one `send` each.
+    writes: usize,
+    /// Tries of a face's read slot (`Takes::read_slot_takes`).
+    slots: usize,
+    /// Faces turned whole, a look at the link's life and a step (`Takes::face_turns`).
+    turns: usize,
+    /// Readings of the session's own due, which a hold that changed none of what it is read off
+    /// does not make (`Session::due_readings`).
+    dues: usize,
+}
+
+#[cfg(all(not(wz_one_lock), not(wz_owners), feature = "push", feature = "std"))]
+impl Work {
+    /// What `side` counted of itself so far.
+    fn of(side: &IpEngine) -> Self {
+        let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+        let takes = &side.takes;
+        Self {
+            takes: read(&takes.core),
+            waits: read(&takes.polls),
+            wakes: read(&takes.quiet_ends_ready),
+            deadlines: read(&takes.quiet_ends_at_deadline),
+            reads: read(&takes.pump_reads),
+            writes: read(&takes.place_tries),
+            slots: read(&takes.read_slot_takes),
+            turns: read(&takes.face_turns),
+            dues: side.due_readings(),
+        }
+    }
+
+    /// What was made between `before` and this reading.
+    fn since(self, before: Self) -> Self {
+        Self {
+            takes: self.takes - before.takes,
+            waits: self.waits - before.waits,
+            wakes: self.wakes - before.wakes,
+            deadlines: self.deadlines - before.deadlines,
+            reads: self.reads - before.reads,
+            writes: self.writes - before.writes,
+            slots: self.slots - before.slots,
+            turns: self.turns - before.turns,
+            dues: self.dues - before.dues,
+        }
+    }
+}
+
+#[cfg(all(not(wz_one_lock), not(wz_owners), feature = "push", feature = "std"))]
+/// What each side of a steady round trip makes for its one message in and its one message out,
+/// against zenoh-pico's read task and put on the same trip. zenoh-pico's read task waits once in
+/// `select` (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+/// `return _z_socket_wait_readable(&iter, Z_CONFIG_SOCKET_TIMEOUT);`), takes its peer's mutex
+/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+/// `static z_result_t _zp_unicast_process_peer_event(`), reads once
+/// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+/// `ssize_t rb = recv(sock._fd, ptr, len, 0);`) and takes its session's mutex once for the
+/// subscriptions (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_get_infos`);
+/// its put writes once under its transmit mutex
+/// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+/// `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`). wz's side makes the one wait, the one
+/// wake, the one read, the one write and the one try of the face's read slot; its takes of the
+/// session's lock are the dispatch of the sample and the put's decision, beside zenoh-pico's takes
+/// of its session's mutex and its transmit mutex, and its wait takes none, on the side that listens too,
+/// whose ports' entries the last wait left in its rows (`ReaderOwn::kept_ms`). Where a key's Pushes are handed as a run (`wz_push_runs`), each sample of
+/// a steady trip repeats the Push kept on its key and is handed with nothing of the session held
+/// (`Session::begin_repeat`). The read
+/// pass reads the session's own due off the word its last hold left, with no take (`SessionDue`),
+/// and neither hold reads that due anew: the dispatch and the put change nothing it is read off
+/// (`Timing::left_due_us`).
+const ONE_TRIP: Work = Work {
+    takes: if cfg!(wz_push_runs) { 1 } else { 2 },
+    waits: 1,
+    wakes: 1,
+    deadlines: 0,
+    reads: 1,
+    writes: 1,
+    slots: 1,
+    turns: 0,
+    dues: 0,
+};
+
+/// One rest of the world in a read task's run of round trips (`read_task_trips`): what the side's
+/// read task had made, its takes of the session's lock since its callback last returned, and the
+/// answers the asking side had heard.
+#[cfg(all(not(wz_one_lock), not(wz_owners), feature = "push", feature = "std"))]
+struct TripRest {
+    work: Work,
+    after_callback: usize,
+    heard: usize,
+}
+
+/// The rests of `trips` round trips in the world of `seed`, the asking side read as its read task
+/// where `asking`, the answering side otherwise (`Sim::read_task_at_each_rest`), the other side
+/// handed to the world: a listener answers each sample on `PING` with a put on `PONG` from its
+/// callback, and a client asks inside the read's wait at each rest and hears the answer. With
+/// them how many answers the listener's session refused.
+#[cfg(all(not(wz_one_lock), not(wz_owners), feature = "push", feature = "std"))]
+fn read_task_trips(seed: u64, asking: bool, trips: usize) -> (Vec<TripRest>, usize) {
+    const PING: &str = "demo/rtt/ping";
+    const PONG: &str = "demo/rtt/pong";
+    let sim = Sim::new(seed);
+    let (pong, endpoint) = world_reader(&sim, |config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let ping = arrived(&sim, &pong, 1, || {
+        sim.open_ip_on(
+            host(3),
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    idle_wait_ms: 60_000,
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .dial(vec![endpoint]),
+        )
+    });
+    // Each side's takes of the session's lock as its callback returned.
+    let (ping_after, pong_after) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let unanswered = Arc::new(AtomicUsize::new(0));
+    let answering = EngineHold::downgrade(&pong);
+    let (after, refused) = (pong_after.clone(), unanswered.clone());
+    pong.declare_entity_on_wire(
+        PING,
+        WireKey::literal(),
+        None,
+        wz_capi_port::ListenerAsk::subscriber(
+            Locality::Any,
+            SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                let Some(engine) = answering.upgrade() else {
+                    return;
+                };
+                let remote = PublishOptions::put().with_locality(Locality::Remote);
+                if engine
+                    .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload, &remote)
+                    .is_err()
+                {
+                    refused.fetch_add(1, Ordering::SeqCst);
+                }
+                after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
+            }),
+        ),
+    )
+    .expect("the listener declares the subscriber");
+    let heard = Arc::new(AtomicUsize::new(0));
+    let asker = EngineHold::downgrade(&ping);
+    let (after, count) = (ping_after.clone(), heard.clone());
+    ping.declare_entity_on_wire(
+        PONG,
+        WireKey::literal(),
+        None,
+        wz_capi_port::ListenerAsk::subscriber(
+            Locality::Any,
+            SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                if let Some(engine) = asker.upgrade() {
+                    after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
+                }
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        ),
+    )
+    .expect("the client declares the subscriber");
+    let (read, other, read_after) = if asking {
+        (&ping, &pong, ping_after)
+    } else {
+        (&pong, &ping, pong_after)
+    };
+    let _other = sim.beside(other);
+    {
+        let _read = sim.beside(read);
+        known_at_peer(&sim, &ping, PING);
+    }
+    let rests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (side, asks, record) = (read.clone(), ping.clone(), rests.clone());
+    sim.read_task_at_each_rest(read, move |rest| {
+        let took = side.takes.core.load(Ordering::SeqCst);
+        record.borrow_mut().push(TripRest {
+            work: Work::of(&side),
+            after_callback: took - read_after.load(Ordering::SeqCst),
+            heard: heard.load(Ordering::SeqCst),
+        });
+        if rest == trips {
+            return false;
+        }
+        put(&asks, PING, b"p");
+        true
+    });
+    let rests = rests.take();
+    (rests, unanswered.load(Ordering::SeqCst))
+}
+
+/// A steady round trip costs each side's read task what zenoh-pico's costs it in waits, wakes,
+/// reads, writes and tries of the face's read slot, one each, with no face turned whole and no
+/// wait run to its bound (`ONE_TRIP`), and after its callback returned neither read task takes
+/// the session's lock, its next wait included (`Session::seat_wait`). A listener answers each
+/// sample on `PING` with a put on `PONG` from its callback; a client asks and hears the answer.
+/// Each side is read as its read task on the test's thread in a world of its own, its waits
+/// blocking as a host's (`Sim::read_task_at_each_rest`), the other side handed to the world, and
+/// the clock stands still: each trip, from one rest of the world to the next, counts the work its
+/// two messages caused and nothing a schedule of the host added. CONTROL: each answer heard by the
+/// rest after its put, and every answer taken by the listener's session. Turned red by a second
+/// wait or a whole turn a message costs, a lock take more or less on either side (a pass that
+/// takes the lock for the session's entry where none came, `Session::end_pass`, as zenoh-pico's
+/// read task does not), a run's end that takes the lock after the callback
+/// (`DirectSink::drain_pushes`), a repeat of a kept Push handed under a take of the session
+/// (`Session::begin_repeat`), a put held for another thread rather than written in its own call,
+/// or a hold that reads the session's due whatever it changed (`Timing::left_due_us`). Run under
+/// each seed of `SEEDS`.
+// The seat's quiet read of an established face, which no read makes where the team's owners own
+// the faces (`owners`); in the one-lock form the read's step holds the session's lock and takes it
+// again after each callback returns (`DirectSink`), takes this count leaves out.
+#[cfg(all(not(wz_one_lock), not(wz_owners), feature = "push", feature = "std"))]
+#[test]
+fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
+    const SETTLING: usize = 16;
+    const TRIPS: usize = 8;
+    each_seed(|seed| {
+        for (asking, side) in [(true, "the asking side"), (false, "the answering side")] {
+            let (rests, refused) = read_task_trips(seed, asking, SETTLING + TRIPS);
+            let trips: Vec<(Work, &TripRest)> = rests
+                .windows(2)
+                .map(|pair| (pair[1].work.since(pair[0].work), &pair[1]))
+                .collect();
+            assert_eq!(
+                trips.len(),
+                SETTLING + TRIPS,
+                "CONTROL: seed {seed:#x}: {side}: a rest after each trip"
+            );
+            for (n, (_, rest)) in trips.iter().enumerate() {
+                assert_eq!(
+                    rest.heard,
+                    n + 1,
+                    "CONTROL: seed {seed:#x}: {side}: trip {n}'s answer heard by its rest"
+                );
+            }
+            assert_eq!(
+                refused, 0,
+                "CONTROL: seed {seed:#x}: {side}: an answer was refused"
+            );
+            // What the open and the declarations left owed is settled by the first trips: the
+            // first that turns no face whole begins the steady run.
+            let Some(settled) = trips[..SETTLING]
+                .iter()
+                .position(|(work, _)| work.turns == 0)
+            else {
+                panic!(
+                    "seed {seed:#x}: {side}: each of {SETTLING} round trips turned a face whole"
+                );
+            };
+            for (n, (work, rest)) in trips[settled + 1..settled + 1 + TRIPS].iter().enumerate() {
+                assert_eq!(*work, ONE_TRIP, "seed {seed:#x}: {side}: trip {n}");
+                assert_eq!(
+                    rest.after_callback, 0,
+                    "seed {seed:#x}: {side}: trip {n}: the read task took the session's lock \
+                     after its callback returned"
+                );
+            }
+        }
+    });
+}
+
+/// What the one reader of a session counted of its passes in `takes`: those that may take the
+/// session's lock (gathered under it, a face looked at, or ended at a wait that found nothing),
+/// and its waits past a look.
+#[cfg(all(
+    wz_leaders,
+    any(wz_owners, not(feature = "read-team")),
+    feature = "push"
+))]
+pub(super) fn one_reader_counts(takes: &crate::engine::Takes) -> [usize; 2] {
+    let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+    [
+        read(&takes.pass_gathers) + read(&takes.face_turns) + read(&takes.bound_ends),
+        read(&takes.waits_past_look),
+    ]
+}
+
+/// The takes of the session's lock a session with one reader makes over its messages grow by one
+/// a message, the dispatch's, and by the passes that may take it (`one_reader_counts`), not by a
+/// take for each message's read: over N messages the takes past N are bounded by those alone. The
+/// listener is read as its read task on the test's thread, its waits blocking as a host's
+/// (`Sim::read_task_at_each_rest`), its client handed to the world and putting one sample inside
+/// each of the read's waits at rest, so each put is heard before the next. CONTROL: the session
+/// has one reader, each put was heard by the rest after it, and at least one wait on the seat for
+/// every two messages. Turned red by a sit or a stand-up that takes the lock at every pass, two
+/// takes a message more. Run under each seed of `SEEDS`.
+#[cfg(all(
+    wz_leaders,
+    any(wz_owners, not(feature = "read-team")),
+    feature = "push",
+    feature = "std"
+))]
+#[test]
+fn the_one_readers_takes_of_the_lock_do_not_grow_with_its_messages() {
+    const KEY: &str = "demo/one-reader";
+    const WARM: usize = 8;
+    const PUTS: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_reader(&sim, |config| {
+            config.idle_wait_ms = 5_000;
+            config.lease_ms = 60_000;
+        });
+        assert!(listener.has_one_reader(), "CONTROL: the policy is off");
+        let heard = counting(&listener, KEY);
+        let peer = arrived(&sim, &listener, 1, || {
+            sim.open_ip_on(
+                host(3),
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xc1),
+                        lease_ms: 60_000,
+                        ..config
+                    })
+                    .dial(vec![endpoint]),
+            )
+        });
+        let _peer = sim.beside(&peer);
+        {
+            let _listener = sim.beside(&listener);
+            known_at_peer(&sim, &peer, KEY);
+        }
+        let putter = peer.clone();
+        let marks = std::rc::Rc::new(std::cell::RefCell::new((Vec::new(), Vec::new())));
+        let (read, record) = (listener.clone(), marks.clone());
+        sim.read_task_at_each_rest(&listener, move |rest| {
+            let mut marks = record.borrow_mut();
+            marks.0.push(heard.load(Ordering::SeqCst));
+            if rest == WARM {
+                marks.1.push(one_reader_counts(&read.takes));
+                read.note_lock_sites(true);
+            }
+            if rest == WARM + PUTS {
+                read.note_lock_sites(false);
+                marks.1.push(one_reader_counts(&read.takes));
+                return false;
+            }
+            put(&putter, KEY, b"q");
+            true
+        });
+        let (heard_at, counts) = marks.take();
+        assert_eq!(
+            heard_at,
+            (0..=WARM + PUTS).collect::<Vec<_>>(),
+            "CONTROL: seed {seed:#x}: each put heard by the rest after it"
+        );
+        let [others, on_seat]: [usize; 2] =
+            core::array::from_fn(|at| counts[1][at] - counts[0][at]);
+        let sites = listener.lock_sites();
+        let taken: usize = sites.iter().map(|site| site.2).sum();
+        assert!(
+            on_seat * 2 >= PUTS,
+            "CONTROL: seed {seed:#x}: {on_seat} waits past a look for {PUTS} messages"
+        );
+        assert!(
+            taken.saturating_sub(PUTS) <= 4 * (others + 1),
+            "seed {seed:#x}: {taken} takes of the lock for {PUTS} messages, {others} passes that \
+             may take it: {sites:?}"
+        );
     });
 }

@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-conformance-ut-c — the upper tester of the zenoh conformance test suite above an implementation
+# a C program calls: the protocol's rules of `wz-conformance-ut`, run on a host, with an adapter
+# whose calls are C functions (`include/wz_conformance_ut.h`). The C side is a program of the
+# implementation's API family, compiled against that family's own headers and linked against the
+# library under test, so the library is the artifact a deployer links and this crate links none of
+# it: an upper tester of a wz build's pico ABI and one of zenoh-pico are the same program linked
+# against another library.
+#
+# A static library for that C program, and an rlib for its own tests. The program carries the
+# upper tester whole, so the library under test stays the file a deployer links; it links this
+# archive beside that library's shared form, since two static Rust runtimes in one program collide.
+
+[package]
+name = "wz-conformance-ut-c"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The conformance suite's upper tester for an implementation a C program calls: the protocol's rules on a host, with an adapter of C functions."
+
+[lib]
+name = "wz_conformance_ut_c"
+path = "src/lib.rs"
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+wz-conformance-ut = { path = "../wz-conformance-ut" }
+# The bounded texts and byte strings of the protocol's messages, which an observation is made into.
+sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+# The files of the checkout the tests read at run time, each named by its tree path.
+wz-codegen-build = { path = "../wz-codegen-build" }
+
+[lints]
+workspace = true

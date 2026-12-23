@@ -34,7 +34,7 @@
 //! `QoSLink` whose body is not `NoQoS`, so a priority-configured zenohd
 //! advertising `QoSLink` is read as `is_qos = true`, a body of `0` is read as
 //! `NoQoS`, and the z64 body is length-skipped by the generic
-//! `crate::ext_chain::decode_ext_chain` (no Init ext-chain desync). With only
+//! read of an extension chain (no Init ext-chain desync). With only
 //! `transport-qos` on, that is the whole of it and `is_qos` decides just
 //! "per-priority conduits: `Priority::NUM` vs 1". `session-extqos` adds the
 //! BODY's meaning: `qos_state_try_from_u64` reads the band and the reliability
@@ -117,7 +117,9 @@ pub fn encode_qos_ext() -> ExtEntryOwned {
 /// capability marker, and reading it as one made wz negotiate SHM with a peer
 /// that had issued a challenge wz cannot answer (measured against a real
 /// `zenohd --features shared-memory`).
-pub fn peer_offered_qos(extensions: &[ExtEntryOwned]) -> bool {
+pub fn peer_offered_qos<E: crate::ext_view::ExtEntryView>(
+    extensions: impl IntoIterator<Item = E>,
+) -> bool {
     crate::extqos_offer::offers_qos(extensions)
 }
 
@@ -419,7 +421,9 @@ pub fn encode_qos_ext_for(state: &QosLinkState) -> ExtEntryOwned {
 /// zenoh `State::try_from_exts`. Both forms present is the one hard error;
 /// neither present is `NoQoS`, and so is a `QoSLink` of body `0`.
 #[cfg(feature = "session-extqos")]
-pub fn peer_qos_ext_state(extensions: &[ExtEntryOwned]) -> Result<PeerQos, QosLinkError> {
+pub fn peer_qos_ext_state<E: crate::ext_view::ExtEntryView>(
+    extensions: impl IntoIterator<Item = E>,
+) -> Result<PeerQos, QosLinkError> {
     Ok(PeerQos::from_state(crate::extqos_offer::state_from_exts(
         extensions,
     )?))
@@ -558,7 +562,7 @@ mod tests {
     /// with a neighbour in the id space.
     #[test]
     fn peer_offer_absent_without_the_ext() {
-        assert!(!peer_offered_qos(&[]));
+        assert!(!peer_offered_qos::<&ExtEntryOwned>(&[]));
         assert!(!peer_offered_qos(&[encode_unit_ext(0x05)]));
     }
 
@@ -811,7 +815,10 @@ mod tests {
         /// body, and BOTH at once is the one hard error.
         #[test]
         fn peer_state_projects_the_three_cases_and_refuses_both() {
-            assert_eq!(peer_qos_ext_state(&[]), Ok(PeerQos::NoQoS));
+            assert_eq!(
+                peer_qos_ext_state::<&ExtEntryOwned>(&[]),
+                Ok(PeerQos::NoQoS)
+            );
             assert_eq!(
                 peer_qos_ext_state(&[encode_qos_ext()]),
                 Ok(PeerQos::QoS(QosLinkState::default()))

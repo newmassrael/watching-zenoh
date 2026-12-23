@@ -1,0 +1,801 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The parts of the abstract test suite that the proformas and the purposes decide, written from
+//! them: the feature model the suite selects its test cases by, and the test suite document.
+//!
+//! The suite is a set of SCE test profile documents under `conformance/suite/ats/`. Two of them
+//! state nothing a test author decides, so they are written here and held equal to what is
+//! committed. The feature model is one feature per PICS support item. The test suite holds one
+//! module parameter per PICS value item and per PIXIT item, and one execution per purpose of the
+//! parts the suite realises, selected by the purpose's selection and its configuration's. The
+//! profile's selections are negation-free (SCE ADR 0057: a presence condition is a name, `all`
+//! or `any`), so a selection the suite realises may not use `not`.
+//!
+//! `ats/ats.toml` says which parts of the purposes the suite realises so far and the guard each
+//! test case runs under.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::names::{feature_name, module_parameter};
+use crate::selection::Selection;
+use crate::structure::{Purpose, Structure};
+use crate::{AnswerKind, PixitKind, Suite};
+
+/// The format name and the one version of `ats/ats.toml` this module reads.
+pub const ATS_FORMAT: &str = "wz-conformance-ats";
+pub const ATS_FORMAT_VERSION: u32 = 1;
+
+/// The committed `conformance/suite/ats/ats.toml`.
+pub const ATS: &str = include_str!("../../../conformance/suite/ats/ats.toml");
+
+/// The committed feature model, `conformance/suite/ats/pics_features.scxml`.
+pub const FEATURES_DOCUMENT: &str =
+    include_str!("../../../conformance/suite/ats/pics_features.scxml");
+
+/// The committed test suite, `conformance/suite/ats/zenoh_conformance.scxml`.
+pub const SUITE_DOCUMENT: &str =
+    include_str!("../../../conformance/suite/ats/zenoh_conformance.scxml");
+
+/// The file name of the feature model, as the suite imports it.
+pub const FEATURES_FILE: &str = "pics_features.scxml";
+
+/// The directory of the test case documents, under `ats/`.
+pub const CASES_DIR: &str = "cases";
+
+/// What the suite realises so far.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AtsFile {
+    pub format: String,
+    pub format_version: u32,
+    /// The parts of the purposes the suite realises: every purpose of a part named here has its
+    /// test case, and no purpose of another part has one.
+    pub parts: Vec<String>,
+    /// The guard of a test case (SCE test profile P11), a duration in whole microseconds.
+    pub guard: String,
+    /// The guard of a test case that needs another, by purpose id.
+    #[serde(default)]
+    pub guards: BTreeMap<String, String>,
+}
+
+impl AtsFile {
+    /// Reads the file from its text.
+    pub fn parse(text: &str) -> Result<AtsFile, String> {
+        toml::from_str(text).map_err(|e| format!("ats/ats.toml: {e}"))
+    }
+
+    /// The file as committed.
+    pub fn committed() -> Result<AtsFile, String> {
+        AtsFile::parse(ATS)
+    }
+}
+
+/// A module parameter of the suite, with the default its declaration states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleParameter {
+    pub id: String,
+    pub ty: String,
+    pub value: String,
+}
+
+/// The name of a purpose's test case: its id in lower case, each hyphen an underscore.
+pub fn case_name(purpose_id: &str) -> String {
+    purpose_id.to_ascii_lowercase().replace('-', "_")
+}
+
+/// The alias the suite imports a test case under: the words of the id, each capitalised.
+pub fn case_alias(purpose_id: &str) -> String {
+    purpose_id
+        .split('-')
+        .map(|word| {
+            let lower = word.to_ascii_lowercase();
+            let mut chars = lower.chars();
+            match chars.next() {
+                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+/// The path of a purpose's test case document, under `ats/`.
+pub fn case_path(purpose_id: &str) -> String {
+    format!("{CASES_DIR}/{}.scxml", case_name(purpose_id))
+}
+
+/// The presence condition (SCE ADR 0057) a selection is, over the features of its items: a name,
+/// or `all` and `any` of conditions, nested operators of one kind written as one. A selection
+/// that uses `not` has none.
+pub fn presence_condition(selection: &Selection) -> Result<String, String> {
+    match selection {
+        Selection::Item(id) => Ok(feature_name(id)),
+        Selection::Not(_) => Err("uses not, and a presence condition is negation-free".to_string()),
+        Selection::And(..) => {
+            operands(selection, true).map(|ops| format!("all({})", ops.join(", ")))
+        }
+        Selection::Or(..) => {
+            operands(selection, false).map(|ops| format!("any({})", ops.join(", ")))
+        }
+    }
+}
+
+fn operands(selection: &Selection, and: bool) -> Result<Vec<String>, String> {
+    match (selection, and) {
+        (Selection::And(a, b), true) | (Selection::Or(a, b), false) => {
+            let mut out = operands(a, and)?;
+            out.extend(operands(b, and)?);
+            Ok(out)
+        }
+        _ => Ok(vec![presence_condition(selection)?]),
+    }
+}
+
+/// The smallest unsigned integer type of the profile that holds `max`.
+fn unsigned_type(max: u64) -> &'static str {
+    if max <= u64::from(u8::MAX) {
+        "uint8"
+    } else if max <= u64::from(u16::MAX) {
+        "uint16"
+    } else if max <= u64::from(u32::MAX) {
+        "uint32"
+    } else {
+        "uint64"
+    }
+}
+
+/// The module parameters of the suite: each PICS value item, then each PIXIT item, in proforma
+/// order. The default is a placeholder the test system replaces with the implementation's answer
+/// and the environment's: a value item's first admitted value, an integer PIXIT item's 0, a text
+/// item's empty text and a choice item's first value.
+pub fn module_parameters(suite: &Suite) -> Result<Vec<ModuleParameter>, Vec<String>> {
+    let mut out = Vec::new();
+    let mut errors = Vec::new();
+    for item in suite
+        .pics
+        .items
+        .iter()
+        .filter(|i| i.answer == AnswerKind::Value)
+    {
+        let at = format!("pics.toml: {}", item.id);
+        let typed = if item.values.is_empty() {
+            item.min
+                .map(|min| (unsigned_type(item.max.unwrap_or(u64::MAX)), min.to_string()))
+                .ok_or_else(|| format!("{at}: a value item with neither values nor a range"))
+        } else {
+            item.values
+                .iter()
+                .map(|v| v.parse::<u64>())
+                .collect::<Result<Vec<u64>, _>>()
+                .map(|numbers| {
+                    let max = numbers.iter().copied().max().unwrap_or(0);
+                    (unsigned_type(max), item.values[0].clone())
+                })
+                .map_err(|_| {
+                    format!(
+                        "{at}: a value that is not an unsigned integer has no type of a module parameter"
+                    )
+                })
+        };
+        match typed {
+            Ok((ty, value)) => out.push(ModuleParameter {
+                id: module_parameter(&item.id),
+                ty: ty.to_string(),
+                value,
+            }),
+            Err(e) => errors.push(e),
+        }
+    }
+    for item in &suite.pixit.items {
+        let at = format!("pixit.toml: {}", item.id);
+        let typed = match item.answer {
+            PixitKind::Integer => Ok(("uint64".to_string(), "0".to_string())),
+            PixitKind::Text => item
+                .max_bytes
+                .map(|bound| (format!("string[{bound}]"), String::new()))
+                .ok_or_else(|| format!("{at}: a text item states no max_bytes")),
+            PixitKind::Choice => {
+                let bound = item.values.iter().map(String::len).max().unwrap_or(0);
+                item.values
+                    .first()
+                    .map(|first| (format!("string[{bound}]"), first.clone()))
+                    .ok_or_else(|| format!("{at}: a choice item states no values"))
+            }
+        };
+        match typed {
+            Ok((ty, value)) => out.push(ModuleParameter {
+                id: module_parameter(&item.id),
+                ty,
+                value,
+            }),
+            Err(e) => errors.push(e),
+        }
+    }
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        Err(errors)
+    }
+}
+
+const HEADER: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+"#;
+
+/// The feature model: one feature per PICS support item, in proforma order.
+pub fn feature_model(suite: &Suite) -> String {
+    let mut out = String::from(HEADER);
+    out.push_str(
+        r#"<!-- Written by wz-conformance-suite (ats::feature_model) from pics.toml, one feature
+     per support item. Its test holds this file equal to what pics.toml gives. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="feature-model" name="pics_features">
+"#,
+    );
+    for item in suite
+        .pics
+        .items
+        .iter()
+        .filter(|i| i.answer == AnswerKind::Support)
+    {
+        let _ = writeln!(out, r#"  <sce:feature name="{}"/>"#, feature_name(&item.id));
+    }
+    out.push_str("</scxml>\n");
+    out
+}
+
+/// The test suite document: the feature model, the test case of every purpose of the parts the
+/// suite realises, the module parameters, and an execution of each case, in purpose order,
+/// under its guard and its selection.
+pub fn suite_document(
+    suite: &Suite,
+    structure: &Structure,
+    ats: &AtsFile,
+) -> Result<String, Vec<String>> {
+    let mut errors = check_ats(structure, ats);
+    let parameters = module_parameters(suite).unwrap_or_else(|e| {
+        errors.extend(e);
+        Vec::new()
+    });
+    let mut executions = Vec::new();
+    for (_, file) in &structure.purposes {
+        if !ats.parts.contains(&file.part) {
+            continue;
+        }
+        for purpose in &file.purposes {
+            match selection_of(structure, purpose) {
+                Ok(requires) => executions.push((purpose.id.as_str(), requires)),
+                Err(e) => errors.push(format!("{}: {e}", purpose.id)),
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let mut out = String::from(HEADER);
+    out.push_str(
+        r#"<!-- Written by wz-conformance-suite (ats::suite_document) from pics.toml, pixit.toml,
+     configurations.toml, the purposes and ats/ats.toml. Its test holds this file equal to
+     what they give. A module parameter's value is a placeholder the test system replaces. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-suite" name="zenoh_conformance">
+"#,
+    );
+    let _ = writeln!(
+        out,
+        r#"  <sce:import kind="feature-model" src="{FEATURES_FILE}" as="Pics"/>"#
+    );
+    for (id, _) in &executions {
+        let _ = writeln!(
+            out,
+            r#"  <sce:import kind="test-case" src="{}" as="{}"/>"#,
+            case_path(id),
+            case_alias(id)
+        );
+    }
+    for p in &parameters {
+        let _ = writeln!(
+            out,
+            r#"  <sce:module-parameter id="{}" type="{}" value="{}"/>"#,
+            p.id, p.ty, p.value
+        );
+    }
+    for (id, requires) in &executions {
+        let guard = ats.guards.get(*id).unwrap_or(&ats.guard);
+        let _ = write!(
+            out,
+            r#"  <sce:execute test-case="{}" guard="{guard}""#,
+            case_alias(id)
+        );
+        if let Some(requires) = requires {
+            let _ = write!(out, r#" requires="{requires}""#);
+        }
+        out.push_str("/>\n");
+    }
+    out.push_str("</scxml>\n");
+    Ok(out)
+}
+
+/// The presence condition a purpose's execution is selected by: its configuration's selection
+/// and its own, as one `all`; none when neither states one.
+fn selection_of(structure: &Structure, purpose: &Purpose) -> Result<Option<String>, String> {
+    let configuration = structure
+        .configurations
+        .configurations
+        .iter()
+        .find(|c| c.id == purpose.configuration)
+        .ok_or_else(|| {
+            format!(
+                "runs in {}, which is no configuration",
+                purpose.configuration
+            )
+        })?;
+    let mut joined: Option<Selection> = None;
+    for text in configuration
+        .selection
+        .iter()
+        .chain(purpose.selection.iter())
+    {
+        let parsed = Selection::parse(text)?;
+        joined = Some(match joined {
+            None => parsed,
+            Some(left) => Selection::And(Box::new(left), Box::new(parsed)),
+        });
+    }
+    joined.as_ref().map(presence_condition).transpose()
+}
+
+/// Whether `text` is a duration of the profile: whole seconds, milliseconds or microseconds,
+/// above zero.
+fn is_guard(text: &str) -> bool {
+    let digits = text
+        .strip_suffix("ms")
+        .or_else(|| text.strip_suffix("us"))
+        .or_else(|| text.strip_suffix('s'));
+    digits.is_some_and(|d| {
+        !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()) && d.bytes().any(|b| b != b'0')
+    })
+}
+
+/// Holds `ats/ats.toml` to its format and to the purposes: a part it names has a purpose file and
+/// is named once; every guard is a duration; a guard of its own names a purpose of a part the
+/// suite realises.
+pub fn check_ats(structure: &Structure, ats: &AtsFile) -> Vec<String> {
+    let mut out = Vec::new();
+    let at = "ats/ats.toml";
+    if ats.format != ATS_FORMAT || ats.format_version != ATS_FORMAT_VERSION {
+        out.push(format!(
+            "{at}: format {} version {}, not {ATS_FORMAT} version {ATS_FORMAT_VERSION}",
+            ats.format, ats.format_version
+        ));
+    }
+    let parts: BTreeSet<&str> = structure
+        .purposes
+        .iter()
+        .map(|(_, f)| f.part.as_str())
+        .collect();
+    let mut seen = BTreeSet::new();
+    for part in &ats.parts {
+        if !parts.contains(part.as_str()) {
+            out.push(format!(
+                "{at}: realises the part {part}, which no purpose file is"
+            ));
+        }
+        if !seen.insert(part.as_str()) {
+            out.push(format!("{at}: names the part {part} twice"));
+        }
+    }
+    if !is_guard(&ats.guard) {
+        out.push(format!(
+            "{at}: the guard {} is not a duration in s, ms or us above zero",
+            ats.guard
+        ));
+    }
+    let realised: BTreeSet<&str> = structure
+        .purposes
+        .iter()
+        .filter(|(_, f)| ats.parts.contains(&f.part))
+        .flat_map(|(_, f)| f.purposes.iter().map(|p| p.id.as_str()))
+        .collect();
+    for (id, guard) in &ats.guards {
+        if !realised.contains(id.as_str()) {
+            out.push(format!(
+                "{at}: a guard for {id}, which is no purpose of a part the suite realises"
+            ));
+        }
+        if !is_guard(guard) {
+            out.push(format!(
+                "{at}: the guard {guard} of {id} is not a duration in s, ms or us above zero"
+            ));
+        }
+    }
+    out
+}
+
+/// The namespace of SCE's extension elements and attributes.
+const SCE_NAMESPACE: &str = "http://sce.dev/ext";
+
+/// What [`check_imports`] found: how many imports it read, and every one that does not hold.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ImportCheck {
+    pub imports: usize,
+    pub violations: Vec<String>,
+}
+
+/// Every `<sce:import>` of the SCE documents under `dir`, at any depth, held to what it names: its
+/// `src`, read from the importing document's directory, is a document whose root states the
+/// `sce:kind` the import gives. A violation is named by the importing document's path below
+/// `dir`. SCE refuses the same imports when it reads the suite; this finds them where no SCE build
+/// reads the documents.
+pub fn check_imports(dir: &Path) -> ImportCheck {
+    let mut check = ImportCheck::default();
+    let mut documents = Vec::new();
+    scxml_files(dir, &mut documents, &mut check.violations);
+    documents.sort();
+    for path in &documents {
+        let at = path.strip_prefix(dir).unwrap_or(path).display().to_string();
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) => {
+                check.violations.push(format!("{at}: cannot be read: {e}"));
+                continue;
+            }
+        };
+        let document = match roxmltree::Document::parse(&text) {
+            Ok(document) => document,
+            Err(e) => {
+                check.violations.push(format!("{at}: is not XML: {e}"));
+                continue;
+            }
+        };
+        let imports = document
+            .root_element()
+            .children()
+            .filter(|node| node.has_tag_name((SCE_NAMESPACE, "import")));
+        for import in imports {
+            check.imports += 1;
+            let (Some(kind), Some(src)) = (import.attribute("kind"), import.attribute("src"))
+            else {
+                check
+                    .violations
+                    .push(format!("{at}: an import that states no kind or no src"));
+                continue;
+            };
+            let target = path.parent().unwrap_or(dir).join(src);
+            match root_kind(&target) {
+                Err(why) => check
+                    .violations
+                    .push(format!("{at}: imports {src}, which {why}")),
+                Ok(found) if found != kind => check.violations.push(format!(
+                    "{at}: imports {src} as kind {kind}, and its kind is {found}"
+                )),
+                Ok(_) => {}
+            }
+        }
+    }
+    check
+}
+
+/// The `sce:kind` the root of the document at `path` states, or why there is none.
+fn root_kind(path: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot be read: {e}"))?;
+    let document = roxmltree::Document::parse(&text).map_err(|e| format!("is not XML: {e}"))?;
+    document
+        .root_element()
+        .attribute((SCE_NAMESPACE, "kind"))
+        .map(str::to_owned)
+        .ok_or_else(|| "states no sce:kind".to_owned())
+}
+
+/// Every `.scxml` file under `dir`, at any depth, into `found`; a directory that cannot be read
+/// into `violations`.
+fn scxml_files(dir: &Path, found: &mut Vec<PathBuf>, violations: &mut Vec<String>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            violations.push(format!("{}: cannot be read: {e}", dir.display()));
+            return;
+        }
+    };
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => {
+                violations.push(format!("{}: cannot be read: {e}", dir.display()));
+                continue;
+            }
+        };
+        if path.is_dir() {
+            scxml_files(&path, found, violations);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("scxml") {
+            found.push(path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::structure::{ASP, CONFIGURATIONS, PURPOSE_FILES, TMP};
+
+    fn edit(base: &str, from: &str, to: &str) -> String {
+        assert!(base.contains(from), "the text holds no {from:?}");
+        base.replacen(from, to, 1)
+    }
+
+    fn refused(found: &[String], needle: &str) {
+        assert!(
+            found.iter().any(|v| v.contains(needle)),
+            "no violation says {needle:?}: {found:?}"
+        );
+    }
+
+    const ATS_FIXTURE: &str = r#"
+format = "wz-conformance-ats"
+format_version = 1
+parts = ["transport"]
+guard = "60s"
+"#;
+
+    fn committed() -> (Suite, Structure) {
+        (Suite::committed().unwrap(), Structure::committed().unwrap())
+    }
+
+    #[test]
+    fn the_committed_documents_import_what_is_there() {
+        let check = check_imports(&wz_codegen_build::data_dir("conformance/suite/ats"));
+        assert!(check.violations.is_empty(), "{:#?}", check.violations);
+        assert!(check.imports >= 3, "{check:?}");
+    }
+
+    #[test]
+    fn an_import_of_no_document_or_of_another_kind_is_refused() {
+        let dir = wz_codegen_build::ScratchDir::new("ats-imports");
+        let document = |name: &str, kind: &str, imports: &str| {
+            let text = format!(
+                "<scxml xmlns=\"http://www.w3.org/2005/07/scxml\" \
+                 xmlns:sce=\"http://sce.dev/ext\" version=\"1.0\" \
+                 sce:kind=\"{kind}\" name=\"{name}\">{imports}</scxml>"
+            );
+            std::fs::write(dir.path().join(format!("{name}.scxml")), text).unwrap();
+        };
+        document("schema", "event-schema", "");
+        document(
+            "port",
+            "test-port-type",
+            "<sce:import kind=\"codec\" src=\"schema.scxml\" as=\"S\"/>\
+             <sce:import kind=\"codec\" src=\"absent.scxml\" as=\"A\"/>\
+             <sce:import kind=\"event-schema\" src=\"schema.scxml\" as=\"E\"/>",
+        );
+        let check = check_imports(dir.path());
+        assert_eq!(check.imports, 3);
+        assert_eq!(check.violations.len(), 2, "{:#?}", check.violations);
+        refused(
+            &check.violations,
+            "port.scxml: imports schema.scxml as kind codec, and its kind is event-schema",
+        );
+        refused(
+            &check.violations,
+            "port.scxml: imports absent.scxml, which cannot be read",
+        );
+    }
+
+    #[test]
+    fn the_committed_feature_model_is_what_the_pics_gives() {
+        let (suite, _) = committed();
+        assert_eq!(FEATURES_DOCUMENT, feature_model(&suite));
+    }
+
+    #[test]
+    fn the_committed_suite_document_is_what_the_files_give() {
+        let (suite, structure) = committed();
+        let ats = AtsFile::committed().unwrap();
+        let written =
+            suite_document(&suite, &structure, &ats).expect("the committed files give a suite");
+        assert_eq!(SUITE_DOCUMENT, written);
+    }
+
+    #[test]
+    fn the_committed_ats_file_holds() {
+        let (_, structure) = committed();
+        let found = check_ats(&structure, &AtsFile::committed().unwrap());
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
+    #[test]
+    fn the_feature_model_has_one_feature_per_support_item() {
+        let (suite, _) = committed();
+        let model = feature_model(&suite);
+        assert!(model.contains(r#"<sce:feature name="t-unicast"/>"#));
+        assert!(model.contains(r#"<sce:feature name="n-queryable"/>"#));
+        assert!(
+            !model.contains(r#"name="t-lease""#),
+            "a value item is a module parameter, not a feature"
+        );
+    }
+
+    #[test]
+    fn a_case_is_named_from_its_purpose() {
+        assert_eq!(case_name("TP-INIT-1"), "tp_init_1");
+        assert_eq!(case_alias("TP-INIT-1"), "TpInit1");
+        assert_eq!(case_path("TP-KA-1"), "cases/tp_ka_1.scxml");
+    }
+
+    #[test]
+    fn a_selection_is_written_as_a_presence_condition() {
+        let s = Selection::parse("T-UNICAST and T-INITIATOR and T-STREAM-LINK").unwrap();
+        assert_eq!(
+            presence_condition(&s).unwrap(),
+            "all(t-unicast, t-initiator, t-stream-link)"
+        );
+        let s = Selection::parse("T-UNICAST and (T-MCAST or T-PATCH)").unwrap();
+        assert_eq!(
+            presence_condition(&s).unwrap(),
+            "all(t-unicast, any(t-mcast, t-patch))"
+        );
+        let s = Selection::parse("T-MCAST").unwrap();
+        assert_eq!(presence_condition(&s).unwrap(), "t-mcast");
+        let s = Selection::parse("T-UNICAST and not T-MCAST").unwrap();
+        assert!(presence_condition(&s)
+            .unwrap_err()
+            .contains("negation-free"));
+    }
+
+    #[test]
+    fn a_realised_part_gives_one_execution_per_purpose() {
+        let (suite, structure) = committed();
+        let ats = AtsFile::parse(ATS_FIXTURE).unwrap();
+        let doc = suite_document(&suite, &structure, &ats).unwrap();
+        assert!(doc.contains(
+            r#"<sce:import kind="test-case" src="cases/tp_init_1.scxml" as="TpInit1"/>"#
+        ));
+        assert!(doc.contains(
+            r#"<sce:execute test-case="TpInit1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>"#
+        ));
+        assert!(
+            doc.contains(r#"<sce:execute test-case="TpJoin1" guard="60s" requires="t-mcast"/>"#)
+        );
+        assert_eq!(doc.matches("<sce:execute ").count(), 15);
+        assert!(!doc.contains("TpPush1"), "a part not realised has no case");
+    }
+
+    #[test]
+    fn a_purpose_selection_joins_its_configuration_s() {
+        let (suite, structure) = committed();
+        let ats = AtsFile::parse(&edit(ATS_FIXTURE, r#"["transport"]"#, r#"["network"]"#)).unwrap();
+        let doc = suite_document(&suite, &structure, &ats).unwrap();
+        assert!(doc.contains(
+            r#"<sce:execute test-case="TpReq1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, n-queryable)"/>"#
+        ));
+    }
+
+    #[test]
+    fn a_guard_of_its_own_replaces_the_default() {
+        let (suite, structure) = committed();
+        let text = format!("{ATS_FIXTURE}\n[guards]\n\"TP-KA-1\" = \"120s\"\n");
+        let ats = AtsFile::parse(&text).unwrap();
+        let doc = suite_document(&suite, &structure, &ats).unwrap();
+        assert!(doc.contains(r#"<sce:execute test-case="TpKa1" guard="120s""#));
+        assert!(doc.contains(r#"<sce:execute test-case="TpInit1" guard="60s""#));
+    }
+
+    #[test]
+    fn a_realised_selection_with_not_is_refused() {
+        let (suite, _) = committed();
+        let configurations = edit(
+            CONFIGURATIONS,
+            r#"selection = "T-MCAST""#,
+            r#"selection = "T-MCAST and not T-PATCH""#,
+        );
+        let structure = Structure::parse(&configurations, PURPOSE_FILES, ASP, TMP).unwrap();
+        let ats = AtsFile::parse(ATS_FIXTURE).unwrap();
+        refused(
+            &suite_document(&suite, &structure, &ats).unwrap_err(),
+            "TP-JOIN-1: uses not, and a presence condition is negation-free",
+        );
+        // The part that holds the purpose is not realised, so nothing reads its selection.
+        let ats = AtsFile::parse(&edit(ATS_FIXTURE, r#"["transport"]"#, "[]")).unwrap();
+        assert!(suite_document(&suite, &structure, &ats).is_ok());
+    }
+
+    #[test]
+    fn the_ats_file_is_held_to_its_form() {
+        let (_, structure) = committed();
+        let check = |text: &str| check_ats(&structure, &AtsFile::parse(text).unwrap());
+        refused(
+            &check(&edit(ATS_FIXTURE, r#"["transport"]"#, r#"["scouting"]"#)),
+            "realises the part scouting, which no purpose file is",
+        );
+        refused(
+            &check(&edit(
+                ATS_FIXTURE,
+                r#"["transport"]"#,
+                r#"["transport", "transport"]"#,
+            )),
+            "names the part transport twice",
+        );
+        refused(
+            &check(&edit(ATS_FIXTURE, r#""60s""#, r#""60""#)),
+            "the guard 60 is not a duration",
+        );
+        refused(
+            &check(&edit(ATS_FIXTURE, r#""60s""#, r#""0ms""#)),
+            "the guard 0ms is not a duration",
+        );
+        refused(
+            &check(&format!(
+                "{ATS_FIXTURE}\n[guards]\n\"TP-PUSH-1\" = \"5s\"\n"
+            )),
+            "a guard for TP-PUSH-1, which is no purpose of a part the suite realises",
+        );
+        refused(
+            &check(&format!("{ATS_FIXTURE}\n[guards]\n\"TP-KA-1\" = \"5 s\"\n")),
+            "the guard 5 s of TP-KA-1 is not a duration",
+        );
+        refused(
+            &check(&edit(
+                ATS_FIXTURE,
+                "format_version = 1",
+                "format_version = 2",
+            )),
+            "not wz-conformance-ats version 1",
+        );
+        assert!(check(ATS_FIXTURE).is_empty());
+    }
+
+    #[test]
+    fn a_module_parameter_takes_the_smallest_type_that_holds_its_values() {
+        let (suite, _) = committed();
+        let params = module_parameters(&suite).unwrap();
+        let get = |id: &str| params.iter().find(|p| p.id == id).unwrap().clone();
+        assert_eq!(get("T_VERSION").ty, "uint8");
+        assert_eq!(get("T_VERSION").value, "9");
+        assert_eq!(get("T_FSN_RES").ty, "uint8");
+        assert_eq!(get("T_FSN_RES").value, "8");
+        assert_eq!(get("T_BATCH_UNICAST").ty, "uint16");
+        assert_eq!(get("T_BATCH_UNICAST").value, "1");
+        assert_eq!(get("T_LEASE").ty, "uint64", "no max is no upper bound");
+        assert_eq!(get("X_IUT_LEASE").ty, "uint64");
+        assert_eq!(get("X_IUT_LOCATORS").ty, "string[256]");
+        assert_eq!(get("X_IUT_LOCATORS").value, "");
+        assert_eq!(get("X_TEST_METHOD").ty, "string[11]");
+        assert_eq!(get("X_TEST_METHOD").value, "coordinated");
+        assert!(
+            params.iter().all(|p| p.id != "T_UNICAST"),
+            "a support item is a feature"
+        );
+    }
+
+    #[test]
+    fn an_item_with_no_type_of_a_module_parameter_is_refused() {
+        let suite = Suite::parse(
+            crate::REQUIREMENT_FILES,
+            &edit(crate::PICS, r#"values = ["9"]"#, r#"values = ["nine"]"#),
+            crate::PIXIT,
+        )
+        .unwrap();
+        refused(
+            &module_parameters(&suite).unwrap_err(),
+            "pics.toml: T-VERSION: a value that is not an unsigned integer",
+        );
+        let suite = Suite::parse(
+            crate::REQUIREMENT_FILES,
+            crate::PICS,
+            &edit(crate::PIXIT, "max_bytes = 256\n", ""),
+        )
+        .unwrap();
+        refused(
+            &module_parameters(&suite).unwrap_err(),
+            "pixit.toml: X-IUT-LOCATORS: a text item states no max_bytes",
+        );
+    }
+}

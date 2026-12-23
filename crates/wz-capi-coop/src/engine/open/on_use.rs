@@ -31,7 +31,7 @@ pub(in crate::engine) const fn image_block_layout<
     >())
 }
 
-/// Count the session opened with `config` from `from` by its plan (`OpenFrom::plan`), then take
+/// Count the session opened with `config` by its plan (`plan`, `Session::assemble_at`), then take
 /// its image of `memory`: the session's own state, which holds the places of its values and the
 /// budget its keys are counted against, and the place of its engine. Each table of the session is
 /// counted as the plan counts its rows and takes them at its first row; the ABI's places, the
@@ -52,9 +52,10 @@ pub(in crate::engine) fn lend_session<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
+    M: LinksAt<L, C>,
 >(
-    links: &mut L,
-    from: &OpenFrom<'_>,
+    links: M,
+    plan: &RegionPlan,
     memory: &'static dyn ArenaMemory,
     asks: LendAsks<'_, C>,
     #[cfg(feature = "link-admission")] admit: impl FnOnce(LinkBookRows<AdmissionPolicy>) -> Admission<C>,
@@ -62,13 +63,13 @@ pub(in crate::engine) fn lend_session<
     let LendAsks {
         #[cfg(any(
             feature = "app-transport",
-            feature = "link-settings",
             feature = "lookup-walk",
             feature = "queryable"
         ))]
         config,
         limits,
         texts,
+        judged,
         #[cfg(feature = "reassembly-router")]
         policy,
         #[cfg(feature = "group")]
@@ -77,23 +78,12 @@ pub(in crate::engine) fn lend_session<
         statements,
         tables,
         clock,
+        handles,
     } = asks;
-    #[cfg(any(feature = "runtime-plan", test))]
-    let mut laid_out = core::mem::MaybeUninit::uninit();
-    let plan = from.plan(
-        #[cfg(any(feature = "runtime-plan", test))]
-        limits,
-        #[cfg(any(feature = "runtime-plan", test))]
-        &mut laid_out,
-    )?;
-    // The texts of the endpoints, each judged against the rows the plan counts for its role before
-    // the open takes anything: a text that has no row, or states what its reader refuses, is
-    // refused here with nothing to give back.
-    texts.admit(
-        plan.transport().endpoint_rows(),
-        #[cfg(feature = "link-settings")]
-        config.batch_size,
-    )?;
+    // The texts of the endpoints, counted against the rows the plan counts for each role before the
+    // open takes anything, and the first text the judgement before the open's frame refused, each
+    // answered in the order the open writes them, with nothing to give back.
+    texts.admit(plan.transport().endpoint_rows(), judged)?;
     // What the open takes of the heap by the plan's counts alone, before its image: they read
     // nothing of it.
     #[cfg(feature = "link-admission")]
@@ -303,12 +293,15 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);
     }
-    // The links are told the rows the session takes before they are lent anything, so the
-    // program's transport, the one stack that keeps a table of them, takes its room once.
-    #[cfg(feature = "app-transport")]
-    links.count_rows(plan.links(), crate::arena::ports_of(config));
-    lend_links(links, source);
-    // From here each refusal lets go of the parts written above where they lie, by the hold.
+    // The links, made where the engine keeps them and lent there, never a value of this frame.
+    // SAFETY: `core` is the place of the engine's state, valid for it; no reference is made.
+    let links_at =
+        unsafe { LinkSupervisor::links_at(addr_of_mut!((*core).engine.transport.links)) };
+    // SAFETY: the place of the links lies in the engine's place, valid for writes of them, aligned
+    // for them and reached by nothing else; a `MaybeUninit` is laid out as the value it holds.
+    links.make_at(clock, unsafe { &mut *links_at.cast() });
+    // From here each refusal lets go of the parts written above where they lie, the links among
+    // them, by the hold.
     let mut held = OpenHold {
         places: core::mem::ManuallyDrop::new(places),
         beside: core::mem::ManuallyDrop::new(LentBeside {
@@ -325,6 +318,21 @@ pub(in crate::engine) fn lend_session<
         }),
         claim,
     };
+    // SAFETY: made whole above, at a place the hold lets go of on a refusal and nothing else
+    // reaches until the engine is handed out.
+    let links = unsafe { &mut *links_at };
+    // Links over a program's transport are lent their wake of the heap before the session's waits
+    // are taken of them.
+    #[cfg(feature = "app-transport")]
+    links
+        .lend_heap_wake()
+        .map_err(|bytes| OpenError::from(heap_refused(bytes)))?;
+    let waits = session_waits(links, handles)?;
+    // The links are told the rows the session takes before they are lent anything, so the
+    // program's transport, the one stack that keeps a table of them, takes its room once.
+    #[cfg(feature = "app-transport")]
+    links.count_rows(plan.links(), crate::arena::ports_of(config));
+    lend_links(links, source);
     // The texts of the endpoints, each read and written once into the row the plan counted for
     // it, before anything is bound or dialled. Admitted at the start, so only the memory the rows
     // are taken of at a role's first text can refuse them.
@@ -346,7 +354,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "group")]
     let group_table = held.group_table(
         crate::arena::group_rows(texts.groups.len()),
-        group::read_joins(
+        group::JoinsToRead::of(
             texts.groups,
             #[cfg(feature = "link-settings")]
             statements,
@@ -381,6 +389,7 @@ pub(in crate::engine) fn lend_session<
         wait_rows,
         #[cfg(feature = "connectivity")]
         watchers,
+        waits,
     })
 }
 
@@ -477,7 +486,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn group_table(
         &mut self,
         rows: usize,
-        joins: impl Iterator<Item = group::ReadJoin>,
+        joins: group::JoinsToRead<'_>,
         member_keys: group::MemberKeys,
     ) -> Result<group::GroupRows<SinkOf<L>, C, GroupOf<L>, Abi>, ArenaRefused> {
         group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::counted(

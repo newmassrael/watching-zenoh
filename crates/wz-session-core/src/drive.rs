@@ -183,7 +183,7 @@ impl<R: SessionRuntime, T: TimeSource> Copy for ReadFor<'_, R, T> {}
 // The engine's state is read only by the handshake checks, which a build without the Init body
 // has none of.
 #[cfg_attr(not(feature = "codec-init-body"), allow(unused_variables))]
-fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChainRead>(
+fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChainRead<'f>>(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
     facts: &crate::inbound::ControlFacts<'_>,
     chain: C,
@@ -206,9 +206,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // InitAck, and so are the other three theirs.
     // The peer's chain is read once for every reader below: its patch level and its region
     // identity off an Init as one walk answers them (some for every Init; a chain read where it
-    // lies answers what the walk of its read found), and, for the readers of a slice of owned
-    // entries that the extensions a build with an allocator negotiates take, the chain made owned
-    // once.
+    // lies answers what the walk of its read found). The readers of the extensions a build
+    // negotiates walk the entries the chain yields (`chain.entries()`), where they lie, and
+    // nothing of the chain is copied for them.
     #[cfg(feature = "codec-init-body")]
     let (peer_patch, peer_region) = match facts {
         crate::inbound::ControlFacts::Init(_) => {
@@ -217,52 +217,6 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         }
         _ => (None, None),
     };
-    #[cfg(any(
-        all(
-            feature = "codec-init-body",
-            any(
-                feature = "transport-lowlatency",
-                feature = "transport-qos",
-                feature = "session-extqos",
-                feature = "session-extcompression",
-                feature = "session-extshm",
-                feature = "session-extauth",
-                feature = "transport-multilink"
-            )
-        ),
-        all(
-            feature = "codec-open-body",
-            any(
-                feature = "session-extshm",
-                feature = "session-extauth",
-                feature = "transport-multilink"
-            )
-        )
-    ))]
-    let owned_chain = chain.held();
-    #[cfg(any(
-        all(
-            feature = "codec-init-body",
-            any(
-                feature = "transport-lowlatency",
-                feature = "transport-qos",
-                feature = "session-extqos",
-                feature = "session-extcompression",
-                feature = "session-extshm",
-                feature = "session-extauth",
-                feature = "transport-multilink"
-            )
-        ),
-        all(
-            feature = "codec-open-body",
-            any(
-                feature = "session-extshm",
-                feature = "session-extauth",
-                feature = "transport-multilink"
-            )
-        )
-    ))]
-    let held: &[crate::transport_profile::ExtEntryOwned] = &owned_chain;
     // R311kc — initiator InitAck params validation (zenoh-pico
     // unicast/transport.c:123-140): an InitAck whose size
     // parameters exceed our InitSyn advertisement REJECTS the
@@ -565,9 +519,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // arm matches any Init frame.
     #[cfg(all(feature = "transport-lowlatency", feature = "codec-init-body"))]
     if let crate::inbound::ControlFacts::Init(_) = facts {
-        read_for
-            .actions
-            .negotiate_lowlatency_against_peer(crate::extlowlatency::peer_offered_lowlatency(held));
+        read_for.actions.negotiate_lowlatency_against_peer(
+            crate::extlowlatency::peer_offered_lowlatency(chain.entries()),
+        );
     }
     // transport-qos — the same `&=` merge for the Z_EXT_QOS
     // offer on every admitted Init frame (zenoh "both sides
@@ -580,7 +534,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     if let crate::inbound::ControlFacts::Init(_) = facts {
         read_for
             .actions
-            .negotiate_qos_against_peer(crate::extqos::peer_offered_qos(held));
+            .negotiate_qos_against_peer(crate::extqos::peer_offered_qos(chain.entries()));
     }
     // session-extqos — the z64 `QoSLink` half: merge the
     // peer's priority band / reliability into ours under
@@ -596,7 +550,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     if let crate::inbound::ControlFacts::Init(crate::inbound::InitFacts { is_ack, .. }) = facts {
         if let Err(err) = read_for
             .actions
-            .negotiate_qos_link_against_peer(*is_ack, held)
+            .negotiate_qos_link_against_peer(*is_ack, chain.entries())
         {
             *to_engine = Some(E::EstablishmentExtRejected);
             return DriverLoopOutcome::QosLinkRejected(err);
@@ -610,7 +564,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     #[cfg(all(feature = "session-extcompression", feature = "codec-init-body"))]
     if let crate::inbound::ControlFacts::Init(_) = facts {
         read_for.actions.negotiate_compression_against_peer(
-            crate::extcompression::peer_offered_compression(held),
+            crate::extcompression::peer_offered_compression(chain.entries()),
         );
     }
     // session-extshm — the same `&=` merge for the SHM
@@ -620,7 +574,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     if let crate::inbound::ControlFacts::Init(_) = facts {
         read_for
             .actions
-            .negotiate_shm_against_peer(read_for.actions.shm_peer_offered(held));
+            .negotiate_shm_against_peer(read_for.actions.shm_peer_offered(chain.entries()));
     }
     // session-extshm (R311y507) — the CHALLENGE-RESPONSE,
     // which supersedes the capability `&=` above whenever an
@@ -638,9 +592,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     #[cfg(all(feature = "session-extshm", feature = "codec-init-body"))]
     if let crate::inbound::ControlFacts::Init(crate::inbound::InitFacts { is_ack, .. }) = facts {
         if *is_ack {
-            read_for.actions.shm_recv_init_ack(held);
+            read_for.actions.shm_recv_init_ack(chain.entries());
         } else {
-            read_for.actions.shm_recv_init_syn(held);
+            read_for.actions.shm_recv_init_syn(chain.entries());
         }
     }
     // session-extshm (R311y507) — the Open phase, where BOTH
@@ -658,9 +612,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     #[cfg(all(feature = "session-extshm", feature = "codec-open-body"))]
     if let crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts { is_ack, .. }) = facts {
         let refused = if *is_ack {
-            read_for.actions.shm_recv_open_ack(held)
+            read_for.actions.shm_recv_open_ack(chain.entries())
         } else {
-            read_for.actions.shm_recv_open_syn(held)
+            read_for.actions.shm_recv_open_syn(chain.entries())
         };
         if refused.is_err() {
             *to_engine = Some(E::EstablishmentExtRejected);
@@ -684,11 +638,19 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
             #[cfg(feature = "codec-init-body")]
             crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
                 is_ack: false, ..
-            }) => Some(read_for.actions.with_auth(|d| d.accept_recv_init_syn(held))),
+            }) => Some(
+                read_for
+                    .actions
+                    .with_auth(|d| d.accept_recv_init_syn(chain.entries())),
+            ),
             #[cfg(feature = "codec-init-body")]
             crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
                 is_ack: true, ..
-            }) => Some(read_for.actions.with_auth(|d| d.open_recv_init_ack(held))),
+            }) => Some(
+                read_for
+                    .actions
+                    .with_auth(|d| d.open_recv_init_ack(chain.entries())),
+            ),
             #[cfg(feature = "codec-open-body")]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
                 is_ack: false, ..
@@ -700,13 +662,17 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
                 // previous principal instead of leaving it readable.
                 read_for
                     .actions
-                    .with_auth(|d| d.accept_recv_open_syn(held))
+                    .with_auth(|d| d.accept_recv_open_syn(chain.entries()))
                     .map(|id| read_for.actions.set_peer_auth_id(id)),
             ),
             #[cfg(feature = "codec-open-body")]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
                 is_ack: true, ..
-            }) => Some(read_for.actions.with_auth(|d| d.open_recv_open_ack(held))),
+            }) => Some(
+                read_for
+                    .actions
+                    .with_auth(|d| d.open_recv_open_ack(chain.entries())),
+            ),
             _ => None,
         };
         if let Some(Err(e)) = auth {
@@ -731,25 +697,25 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
                 is_ack: false, ..
             }) => read_for
                 .actions
-                .with_multilink(|d| d.accept_recv_init_syn(held)),
+                .with_multilink(|d| d.accept_recv_init_syn(chain.entries())),
             #[cfg(feature = "codec-init-body")]
             crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
                 is_ack: true, ..
             }) => read_for
                 .actions
-                .with_multilink(|d| d.open_recv_init_ack(held)),
+                .with_multilink(|d| d.open_recv_init_ack(chain.entries())),
             #[cfg(feature = "codec-open-body")]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
                 is_ack: false, ..
             }) => read_for
                 .actions
-                .with_multilink(|d| d.accept_recv_open_syn(held)),
+                .with_multilink(|d| d.accept_recv_open_syn(chain.entries())),
             #[cfg(feature = "codec-open-body")]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
                 is_ack: true, ..
             }) => read_for
                 .actions
-                .with_multilink(|d| d.open_recv_open_ack(held)),
+                .with_multilink(|d| d.open_recv_open_ack(chain.entries())),
             _ => None,
         };
         if let Some(Err(e)) = ml {
@@ -2088,9 +2054,13 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             && read_for.actions.is_established()
             && failing_event(&read_for.actions.params, true, event) != event
         {
-            crate::driver_loop::EventSink::sends(&mut sink, true, &mut || {
-                read_for.actions.answer_peer_close();
-            });
+            crate::driver_loop::EventSink::sends(
+                &mut sink,
+                true,
+                crate::thin_call::Step::new(&mut || {
+                    read_for.actions.answer_peer_close();
+                }),
+            );
         }
         step_session(engine, event, &mut sink);
     }
@@ -3636,11 +3606,14 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     #[cfg(feature = "link-wire-reports")]
     if due(deadlines.companion) {
         // Tried, as the link's own is: a companion's that found the link held is due still.
-        sink.sends(false, &mut || {
-            emitted |= actions
-                .send_keep_alive_apart(crate::reliability::Reliability::BestEffort)
-                .is_ok();
-        });
+        sink.sends(
+            false,
+            crate::thin_call::Step::new(&mut || {
+                emitted |= actions
+                    .send_keep_alive_apart(crate::reliability::Reliability::BestEffort)
+                    .is_ok();
+            }),
+        );
     }
     if emitted {
         K::Emitted
@@ -3732,27 +3705,30 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
     sink: &mut dyn crate::driver_loop::EventSink,
 ) {
-    sink.sends(true, &mut || {
-        if let Some((cause, peer_close)) = end_cause_of(event) {
-            engine.policy().actions().note_end(cause, peer_close);
-        }
-        let before = engine.get_current_state();
-        engine.process_event(event);
-        let actions = engine.policy().actions();
-        let after = engine.get_current_state();
-        if after != before {
-            actions.rearm_due();
-            // The Close a session sends names a reason only; which event closed it is told here.
-            if after == crate::session_fsm_unicast::SessionFsmUnicastState::Closing {
-                crate::diag_debug!(
-                    target: crate::diag::LINK_TARGET,
-                    "closing on {event:?} from {before:?}: {}",
-                    actions.actions_handle().end_cause()
-                );
+    sink.sends(
+        true,
+        crate::thin_call::Step::new(&mut || {
+            if let Some((cause, peer_close)) = end_cause_of(event) {
+                engine.policy().actions().note_end(cause, peer_close);
             }
-        }
-        actions.carry_link_intents();
-    });
+            let before = engine.get_current_state();
+            engine.process_event(event);
+            let actions = engine.policy().actions();
+            let after = engine.get_current_state();
+            if after != before {
+                actions.rearm_due();
+                // The Close a session sends names a reason only; which event closed it is told here.
+                if after == crate::session_fsm_unicast::SessionFsmUnicastState::Closing {
+                    crate::diag_debug!(
+                        target: crate::diag::LINK_TARGET,
+                        "closing on {event:?} from {before:?}: {}",
+                        actions.actions_handle().end_cause()
+                    );
+                }
+            }
+            actions.carry_link_intents();
+        }),
+    );
 }
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with

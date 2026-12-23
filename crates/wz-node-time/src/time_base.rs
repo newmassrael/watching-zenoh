@@ -1061,54 +1061,10 @@ impl Drop for ProgramSleep {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_heap::allocations;
     use core::pin::pin;
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
     use std::sync::{Arc, Mutex as StdMutex};
     use std::task::Wake;
-
-    thread_local! {
-        static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
-    }
-
-    /// The lib test binary's allocator: `System`'s, each allocation counted on the thread that
-    /// made it, so a test reads what its own calls took and none of the tests beside it.
-    struct Counting;
-
-    // SAFETY: every call forwards to `System` unchanged; the count is a thread-local cell with no
-    // destructor, which neither allocates nor unwinds.
-    unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            ALLOCATIONS.with(|n| n.set(n.get() + 1));
-            // SAFETY: the caller's contract, forwarded.
-            unsafe { System.alloc(layout) }
-        }
-
-        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            ALLOCATIONS.with(|n| n.set(n.get() + 1));
-            // SAFETY: the caller's contract, forwarded.
-            unsafe { System.alloc_zeroed(layout) }
-        }
-
-        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            ALLOCATIONS.with(|n| n.set(n.get() + 1));
-            // SAFETY: the caller's contract, forwarded.
-            unsafe { System.realloc(ptr, layout, new_size) }
-        }
-
-        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            // SAFETY: the caller's contract, forwarded.
-            unsafe { System.dealloc(ptr, layout) }
-        }
-    }
-
-    #[global_allocator]
-    static COUNTING: Counting = Counting;
-
-    /// How many allocations the calling thread has made.
-    fn allocations() -> usize {
-        ALLOCATIONS.with(Cell::get)
-    }
 
     /// The program's time as the test sets it.
     struct SetTime(Arc<AtomicU64>);
@@ -1902,6 +1858,7 @@ mod tests {
     #[cfg(all(feature = "model", feature = "threads"))]
     mod interleavings {
         use super::*;
+        use std::cell::Cell;
         use wz_host_sync::atomic::AtomicBool;
         use wz_host_sync::model::{check_with, Search};
         use wz_host_sync::spawn_fn;

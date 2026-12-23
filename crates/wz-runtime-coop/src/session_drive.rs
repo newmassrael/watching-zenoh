@@ -299,16 +299,6 @@ pub trait SessionDatagramLink: LinkReadiness {
         false
     }
 
-    /// Whether what the link holds ([`Self::holds_input`]) includes a whole unit the next
-    /// receive hands over with no read of its stack. A stream link whose last read filled its
-    /// buffer holds input whose rest the stack still holds, which only a read brings: a read that
-    /// takes one face's input after another goes on to the next face there, rather than reading
-    /// one peer's stream for as long as that peer sends. The provided form is
-    /// [`Self::holds_input`], for a link that holds its input a whole unit at a time.
-    fn holds_whole_unit(&self) -> bool {
-        self.holds_input()
-    }
-
     /// Whether the link has input waiting in its stack that it cannot read: it receives into a
     /// pool of buffers its session's links share, holds none, and every one is held by another
     /// link for something of its own. A wait on its input would end at once and the step
@@ -1033,10 +1023,6 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).holds_input()
     }
 
-    fn holds_whole_unit(&self) -> bool {
-        (**self).holds_whole_unit()
-    }
-
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         (**self).waits_for_buffer()
@@ -1147,10 +1133,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).holds_input()
     }
 
-    fn holds_whole_unit(&self) -> bool {
-        (**self).holds_whole_unit()
-    }
-
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         (**self).waits_for_buffer()
@@ -1259,10 +1241,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn holds_input(&self) -> bool {
         (**self).holds_input()
-    }
-
-    fn holds_whole_unit(&self) -> bool {
-        (**self).holds_whole_unit()
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -2907,6 +2885,57 @@ pub struct WakePlace {
     pub memory: crate::kept::KeptHold,
 }
 
+/// What a session's plan reads of its links before it is handed them: the bytes of a cell that
+/// holds any link they open, whether each link claims a cell, and whether they keep a table of
+/// their links' queues. The constants of a stack's type ([`Self::of_type`]), or for a stack that
+/// chooses one of two at run time the chosen one's, so links made where the session keeps them
+/// are laid out for before they are made.
+#[cfg(not(feature = "session-slot"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinksShape {
+    /// [`SessionLinks::link_cell_bytes`].
+    pub cell_bytes: usize,
+    /// [`SessionLinks::links_take_cells`].
+    pub take_cells: bool,
+    /// [`SessionLinks::program_queues`].
+    #[cfg(feature = "app-link")]
+    pub program_queues: bool,
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl LinksShape {
+    /// The shape of every stack of type `L`, a type that chooses no stack at run time.
+    pub const fn of_type<L: SessionLinks<N>, N: crate::link_cells::CountKind>() -> Self {
+        Self {
+            cell_bytes: L::LINK_CELL_BYTES,
+            take_cells: L::LINKS_TAKE_CELLS,
+            #[cfg(feature = "app-link")]
+            program_queues: L::PROGRAM_QUEUES,
+        }
+    }
+
+    /// The shape `links` answer.
+    pub fn of<L: SessionLinks<N>, N: crate::link_cells::CountKind>(links: &L) -> Self {
+        Self {
+            cell_bytes: links.link_cell_bytes(),
+            take_cells: links.links_take_cells(),
+            #[cfg(feature = "app-link")]
+            program_queues: links.program_queues(),
+        }
+    }
+
+    /// The shape of two stacks held side by side, each link placed in a cell of either's: cells
+    /// large enough for the larger, and what either claims or keeps.
+    pub const fn beside(self, other: Self) -> Self {
+        Self {
+            cell_bytes: crate::link_cells::larger_cell(self.cell_bytes, other.cell_bytes),
+            take_cells: self.take_cells || other.take_cells,
+            #[cfg(feature = "app-link")]
+            program_queues: self.program_queues || other.program_queues,
+        }
+    }
+}
+
 /// What a network stack gives a session shell that is written once for all of
 /// them: the means to open the two ends of a UDP session link.
 ///
@@ -3362,16 +3391,18 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// `endpoint` is the text it was read from, which a stack whose links are a program's hands
     /// the program as written. A stack that joins no group, or not the one named, is
     /// [`LinkOpenError::Unsupported`]: the default, so a stack without groups writes nothing here.
-    /// `options` is what the session states of the group beside its endpoint
-    /// ([`GroupJoiner::join`](crate::group_transport::GroupJoiner::join) reads it so).
+    /// `options` is what the session states of the group beside its endpoint, and `joined` the
+    /// groups it joined ([`GroupJoiner::join`](crate::group_transport::GroupJoiner::join) reads
+    /// both so).
     #[cfg(feature = "alloc")]
     fn open_group(
         &self,
         endpoint: &str,
         group: &wz_session_core::group_locator::GroupLocator,
         options: crate::group_transport::GroupOptions,
+        joined: &crate::group_transport::JoinedGroup<'_>,
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
-        let _ = (endpoint, group, options);
+        let _ = (endpoint, group, options, joined);
         Err(LinkOpenError::Unsupported)
     }
 
@@ -3453,9 +3484,10 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         group: &wz_session_core::group_locator::GroupLocator,
         options: crate::group_transport::GroupOptions,
         carrier: wz_session_core::link_settings::LinkCarrier,
+        joined: &crate::group_transport::JoinedGroup<'_>,
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         let _ = carrier;
-        self.open_group(endpoint, group, options)
+        self.open_group(endpoint, group, options, joined)
     }
 
     /// Whether the groups these links join keep each datagram by the address it was sent to
@@ -5079,9 +5111,6 @@ impl<
     fn holds_input(&self) -> bool {
         self.session.link.holds_input() && !self.transport.rx().waits_for_chain_buffer()
     }
-    fn holds_whole_unit(&self) -> bool {
-        self.session.link.holds_whole_unit() && !self.transport.rx().waits_for_chain_buffer()
-    }
 
     fn established(&self) -> bool {
         self.session.handshake_completed()
@@ -5678,10 +5707,6 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 
     fn holds_input(&self) -> bool {
         self.0.holds_input()
-    }
-
-    fn holds_whole_unit(&self) -> bool {
-        self.0.holds_whole_unit()
     }
 
     #[cfg(feature = "session-unicast-accept")]

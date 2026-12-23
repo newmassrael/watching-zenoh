@@ -1174,16 +1174,23 @@ mod tests {
         }
     }
 
-    /// A received literal that names no source is already what a leaf is sent, and its key is its
-    /// own whatever key it is given; a literal that names a source and any aliased Put are not.
-    /// Turned red by a literal re-keyed to the key it is handed, or a Put that names a source
-    /// taken as it came.
+    /// A received literal that names no source is already what a leaf is sent under its own key;
+    /// a literal relayed under another key
+    /// (`a_literal_relayed_under_another_key_is_written_under_it`), a literal that names a source
+    /// and any aliased Put are not. Turned red by a literal under its own key written anew, or a
+    /// Put that names a source taken as it came.
     #[test]
     fn only_a_literal_that_names_no_source_is_sent_as_it_came() {
         let literal = build_push_literal(KEY, PAYLOAD).expect("a literal push");
-        let leaf = RelayPush::leaf(&literal, "ignored/key").expect("its own key");
+        let leaf = RelayPush::leaf(&literal, KEY).expect("its own key");
         assert!(leaf.is_as_received());
         assert_eq!(leaf.encode().as_bytes(), &literal.encode_to_vec()[..]);
+        assert!(
+            !RelayPush::leaf(&literal, "other/key")
+                .expect("a literal key")
+                .is_as_received(),
+            "a literal under another key"
+        );
         let sourced = with_chain(literal.clone(), vec![source_entry()]);
         assert!(!RelayPush::leaf(&sourced, KEY)
             .expect("its own key")
@@ -1194,9 +1201,11 @@ mod tests {
             .is_as_received());
     }
 
-    /// A key past the protocol's `u16` length is refused for a Put that must be re-keyed to it,
-    /// as the copy that re-keys it refuses it; a literal keeps its own key and is not refused.
-    /// Turned red by a leaf Push that writes a key no literal carries.
+    /// A key past the protocol's `u16` length is refused for any Put relayed under it, as the copy
+    /// that re-keys it refuses it: a literal is kept only under its own key, which no literal past
+    /// that length carries, so one relayed under such a key is refused as an aliased Put is. The
+    /// CONTROL is the literal under its own key. Turned red by a leaf Push that writes a key no
+    /// literal carries.
     #[test]
     fn a_key_no_literal_carries_is_refused() {
         let long = "k".repeat(usize::from(u16::MAX) + 1);
@@ -1210,7 +1219,15 @@ mod tests {
             "the copy agrees"
         );
         let literal = build_push_literal(KEY, PAYLOAD).expect("a literal push");
-        assert!(RelayPush::leaf(&literal, &long).is_ok());
+        assert_eq!(
+            RelayPush::leaf(&literal, &long).err(),
+            Some(CodecError::LengthOutOfRange),
+            "a literal relayed under it"
+        );
+        assert!(
+            RelayPush::leaf(&literal, KEY).is_ok(),
+            "CONTROL: a literal under its own key"
+        );
     }
     /// The Push read where `wire` lies, and its bytes after the key expression.
     fn lent_of(wire: &[u8]) -> (PushView<'_>, &[u8]) {

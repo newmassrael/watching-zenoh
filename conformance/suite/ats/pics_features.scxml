@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!-- Written by wz-conformance-suite (ats::feature_model) from pics.toml, one feature
+     per support item. Its test holds this file equal to what pics.toml gives. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="feature-model" name="pics_features">
+  <sce:feature name="t-unicast"/>
+  <sce:feature name="t-mcast"/>
+  <sce:feature name="t-initiator"/>
+  <sce:feature name="t-acceptor"/>
+  <sce:feature name="t-role-client"/>
+  <sce:feature name="t-role-peer"/>
+  <sce:feature name="t-role-router"/>
+  <sce:feature name="t-stream-link"/>
+  <sce:feature name="t-dgram-link"/>
+  <sce:feature name="t-compression"/>
+  <sce:feature name="t-patch"/>
+  <sce:feature name="n-query"/>
+  <sce:feature name="n-queryable"/>
+  <sce:feature name="n-token"/>
+</scxml>

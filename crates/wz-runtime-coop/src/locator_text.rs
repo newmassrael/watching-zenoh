@@ -52,8 +52,8 @@ use wz_session_core::locator::{QuicCarriage, QuicStreams};
 #[cfg(feature = "endpoint-metadata")]
 use wz_session_core::locator_grammar::pairs;
 use wz_session_core::locator_grammar::{
-    read_extent, read_link_config, LinkConfigRead, LinkConfigRow, LinkKey, LinkKeys, PairRule,
-    UnknownKey, BATCH_KEYS, TLS_MATERIAL_KEYS, TLS_PSK_KEYS,
+    config_extent, read_extent, read_link_config, LinkConfigRead, LinkConfigRow, LinkKey, LinkKeys,
+    PairRule, UnknownKey, BATCH_KEYS, TLS_MATERIAL_KEYS, TLS_PSK_KEYS,
 };
 #[cfg(feature = "serial")]
 use wz_session_core::locator_grammar::{
@@ -387,7 +387,7 @@ pub fn endpoint_extent(endpoint: &str) -> Option<&str> {
     {
         let view = read_endpoint(endpoint);
         if view.scheme == Scheme::Dtls {
-            let read = read_link_config(view.config, TLS_PSK_KEYS, PairRule::OF_THE_BUILD);
+            let read = config_extent(view.config, TLS_PSK_KEYS, PairRule::OF_THE_BUILD);
             let refused = read.malformed && PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop;
             return (!refused).then_some(view.locator);
         }
@@ -399,7 +399,7 @@ pub fn endpoint_extent(endpoint: &str) -> Option<&str> {
     let Some(keys) = config_keys_of(view.scheme) else {
         return Some(endpoint);
     };
-    let read = read_link_config(view.config, keys, PairRule::OF_THE_BUILD);
+    let read = config_extent(view.config, keys, PairRule::OF_THE_BUILD);
     if read.malformed || metadata_malformed(view.metadata) {
         return None;
     }
@@ -448,7 +448,7 @@ pub fn config_keys_of(scheme: Scheme) -> Option<LinkKeys> {
 /// (`metadata_part`), and one of zenoh's rule that honours none refuses a span it holds.
 fn metadata_malformed(metadata: &str) -> bool {
     !cfg!(feature = "endpoint-metadata")
-        && read_link_config(metadata, LinkKeys::NONE, PairRule::OF_THE_BUILD).malformed
+        && config_extent(metadata, LinkKeys::NONE, PairRule::OF_THE_BUILD).malformed
 }
 
 /// The host a text to listen on names, where [`parse_listen_locator`] finds no address in it:
@@ -2740,7 +2740,8 @@ mod tests {
     /// A `quic/` text whose `rel` reads `0`, and wz's own `quic-datagram/` whatever its `rel`,
     /// name a link of datagrams alone: read at their socket address, the stream keys beside them
     /// not read, as upstream's link of datagrams reads none, and written back as upstream writes
-    /// that link's locator, `rel=0` alone. A key no link honours is still refused. Turned red by a
+    /// that link's locator, `rel=0` alone. A key no link honours is still refused, and a band is
+    /// read only where the build reads a link's QoS metadata. Turned red by a
     /// reader that opens a streamed link for `rel=0`, refuses a stream key beside it, or writes
     /// the locator without its `rel=0`.
     #[cfg(feature = "quic-datagram")]
@@ -2764,12 +2765,21 @@ mod tests {
                 QuicCarriage::Datagrams
             ))
         );
-        for text in [
-            "quic-datagram/127.0.0.1:7447?prio=1",
-            "quic-datagram/127.0.0.1:7447#root_ca_certificate=x",
-        ] {
-            std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
-        }
+        std::assert_eq!(
+            parse_locator("quic-datagram/127.0.0.1:7447#root_ca_certificate=x"),
+            Err(DialRefused::Unsupported)
+        );
+        // A band the text states is the transport's key: a build with the QoS metadata of a link
+        // reads it beside the link of datagrams, and one without it refuses the text
+        // ([`metadata_part`]).
+        std::assert_eq!(
+            parse_locator("quic-datagram/127.0.0.1:7447?prio=1"),
+            if cfg!(feature = "session-extqos") {
+                Ok(datagrams)
+            } else {
+                Err(DialRefused::Unsupported)
+            }
+        );
         std::assert_eq!(
             parse_locator("quic/127.0.0.1:7447?rel=1"),
             Ok(Locator::quic(at, QuicStreams::DEFAULT)),

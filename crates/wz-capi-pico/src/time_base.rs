@@ -351,11 +351,6 @@ pub(crate) unsafe fn now_ms64_into(
     Z_OK
 }
 
-/// The clock the links over the program's transport of a cooperative session on a time base count
-/// their waits on: the engine's, which every C ABI over it opens such a session with.
-#[cfg(feature = "app-transport")]
-pub(crate) use wz_capi_coop::time_base::link_clock;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -752,22 +747,15 @@ mod tests {
         }
     }
 
-    /// The clock a session on a time base gives its links reads the program's time, and the waker it
-    /// watches with is woken at each of the program's words that its time moved, the last named in
-    /// place of an earlier, until the clock goes; no word of the program's after the open takes
-    /// memory, as none of a session's opens does. CONTROL: a sleep of the time base made for an open
-    /// takes memory. Turned red by a clock that reads another, or a watch kept for a waker named
-    /// before.
+    /// The clock a session on a time base gives its links reads the program's time, takes no memory
+    /// and holds none of the time base: the program's drop runs when the last hold goes, and the
+    /// clock then reads past every bound. CONTROL: a sleep of the time base made for an open takes
+    /// memory. Turned red by a clock that reads another, one made in an allocation of its own, or
+    /// one that holds the time base.
     #[cfg(feature = "app-transport")]
     #[test]
     fn the_clock_of_a_sessions_links_is_its_time_base() {
         const STEP_NS: u64 = 1_000_000;
-        struct Woken(AtomicUsize);
-        impl std::task::Wake for Woken {
-            fn wake(self: std::sync::Arc<Self>) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
         let program = Program::default();
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives the clock and every hold of its time base.
@@ -778,12 +766,19 @@ mod tests {
                 )),
                 context,
                 read,
-                None,
+                Some(dropped),
             )
         }
         .expect("a storage of its own");
-        let clock =
-            link_clock(Some(&time_base)).expect("a session on a time base counts its waits on it");
+        let mut clock = None;
+        let made = crate::test_heap::allocations(|| {
+            // SAFETY: the clock is read on this thread alone, while `time_base` stands and after
+            // its drop returned.
+            clock = unsafe { wz_capi_coop::time_base::TimeBaseClock::of(Some(&time_base), ()) }
+                .link_clock();
+        });
+        assert_eq!(made, 0, "the links' clock took memory");
+        let clock = clock.expect("a session on a time base counts its waits on it");
         program.now_ns.store(7 * STEP_NS, Ordering::SeqCst);
         assert_eq!(
             clock.now_ns(),
@@ -791,31 +786,9 @@ mod tests {
             "the clock reads the program's time"
         );
 
-        let first = std::sync::Arc::new(Woken(AtomicUsize::new(0)));
-        let second = std::sync::Arc::new(Woken(AtomicUsize::new(0)));
-        clock.watch_moves(core::task::Waker::from(first.clone()));
-        program.now_ns.fetch_add(STEP_NS, Ordering::SeqCst);
-        time_base.advanced();
-        assert_eq!(first.0.load(Ordering::SeqCst), 1, "a move wakes the watch");
-
-        clock.watch_moves(core::task::Waker::from(second.clone()));
-        let made = crate::test_heap::allocations(|| {
-            program.now_ns.fetch_add(STEP_NS, Ordering::SeqCst);
-            time_base.advanced();
-        });
-        assert_eq!(made, 0, "a word after the open took memory");
-        assert_eq!(
-            (
-                first.0.load(Ordering::SeqCst),
-                second.0.load(Ordering::SeqCst)
-            ),
-            (1, 1),
-            "the waker named last is the one woken"
-        );
-
         let boxed = crate::test_heap::allocations(|| {
-            let waker = core::task::Waker::from(second.clone());
-            let mut cx = core::task::Context::from_waker(&waker);
+            let waker = core::task::Waker::noop();
+            let mut cx = core::task::Context::from_waker(waker);
             // SAFETY: the sleep is polled and dropped here, while `time_base` stands.
             let mut sleep =
                 crate::prelude::Box::pin(unsafe { time_base.time() }.sleep_until(u64::MAX));
@@ -823,13 +796,16 @@ mod tests {
         });
         assert!(boxed > 0, "CONTROL: a sleep made for an open takes memory");
 
-        drop(clock);
-        program.now_ns.fetch_add(STEP_NS, Ordering::SeqCst);
-        time_base.advanced();
+        drop(time_base);
         assert_eq!(
-            second.0.load(Ordering::SeqCst),
+            program.drops.load(Ordering::SeqCst),
             1,
-            "a clock gone wakes nothing more"
+            "the clock holds none of the time base"
+        );
+        assert_eq!(
+            clock.now_ns(),
+            u64::MAX,
+            "a clock no hold keeps reads past every bound"
         );
     }
 }

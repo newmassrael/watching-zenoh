@@ -99,7 +99,6 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     /// The config the session opens with, read where the build carries what reads it.
     #[cfg(any(
         feature = "app-transport",
-        feature = "link-settings",
         feature = "lookup-walk",
         feature = "queryable"
     ))]
@@ -109,6 +108,9 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     /// The texts of the endpoints, written into the rows the plan laid out for them, and the groups
     /// the session joins, each read into its row.
     pub(in crate::engine) texts: &'a OpenEndpoints<'a>,
+    /// What judging the texts found before the open's frame was entered, answered where the rows
+    /// are counted.
+    pub(in crate::engine) judged: crate::open_source::JudgedTexts,
     /// The policy the faces' and the dial role's Routers are made under.
     #[cfg(feature = "reassembly-router")]
     pub(in crate::engine) policy: &'a SessionPolicy,
@@ -123,7 +125,6 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     /// The clock the runtime runs over.
     pub(in crate::engine) clock: &'a C,
     /// The handles the session's links may hold at once, which the stack's waits keep for.
-    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     pub(in crate::engine) handles: usize,
 }
 
@@ -166,9 +167,8 @@ pub(in crate::engine) struct Lent<
     /// allocated.
     #[cfg(feature = "connectivity")]
     pub(in crate::engine) watchers: Placed<FacePlane<Abi>>,
-    /// The session's waits, taken once for its life once its links were lent their wake in the
-    /// image ([`session_waits`]).
-    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    /// The session's waits, taken once for its life of the links made at their place, once they
+    /// were lent their wake ([`session_waits`]).
     pub(in crate::engine) waits: L::Waits,
 }
 
@@ -194,7 +194,6 @@ pub(in crate::engine) unsafe fn lend_wake<L: CoopLinks>(
 /// What the stack's waits keep for each of the `handles` the session's links may hold at once is
 /// kept now: a link placed, accepted or dialled after the open takes nothing of the heap for its
 /// wait.
-#[cfg(all(feature = "app-transport", not(wz_on_use)))]
 #[inline(always)]
 pub(in crate::engine) fn session_waits<L: CoopLinks>(
     links: &L,
@@ -255,7 +254,8 @@ pub(in crate::engine) enum Written {
 /// drop (`Written::Whole`) and, where the tables take their memory on use, for an open refused
 /// after its lend (`Written::Lent`), which lets go
 /// of the parts the lend wrote in that same order and passes over the rest, which it never wrote:
-/// the state's cell drops none of it. The session's hold of its time base goes after every part.
+/// the state's cell drops none of it. The session's hold of its time base goes after every part
+/// but the arena.
 ///
 /// # Safety
 /// `core` is the place of the session's state, the parts `written` names whole there and dropped
@@ -294,36 +294,41 @@ pub(in crate::engine) unsafe fn let_go_state<
                     #[cfg(feature = "link-admission")]
                         _admission: _,
                     _state: _,
+                    #[cfg(feature = "time-base")]
+                        time: _,
                     #[cfg(not(wz_on_use))]
                         arena: _,
                 },
         } = state;
     };
     let whole = written == Written::Whole;
-    // The session's hold of its time base, the room of the word that its clock moved on, is taken
-    // out of the config and let go of at the end of this body, after every part, each of which may
-    // hold a copy of the clock (`TimeBaseClock::of`). Its watch of the session's wake goes first: a
-    // later watch takes the place of the open's, whose drop returns once the time base holds no
-    // clone of that waker, so the wake, a field of the engine's half, closes its handles with no
-    // word of the program's left to wake them. The lend writes no config: an open refused after
-    // its lend lets go of the parts it wrote while the opener's config, which the lend borrowed
-    // (`LendAsks::config`), still holds the room.
+    // The session's hold of its time base, the watch of the word that its clock moved on, is let
+    // go of where it lies after every other part but the arena, each of which may hold a copy of
+    // the clock (`TimeBaseClock::of`). Its watch of the session's wake goes first: a later watch
+    // takes the place of the open's, whose drop returns once the time base holds no clone of that
+    // waker, so the wake, a field of the engine's half, closes its handles with no word of the
+    // program's left to wake them. The lend writes no watch: an open refused after its lend lets
+    // go of the parts it wrote while the opener holds the config's hold.
     #[cfg(feature = "time-base")]
-    let _clock_moves = if whole {
-        // SAFETY: the caller's, for the engine's half, which `Written::Whole` names whole.
-        let moves = unsafe { (*core).engine.config.clock_moves.take() };
-        if let Some(moves) = &moves {
-            moves.watch(core::task::Waker::noop().clone());
+    if whole {
+        // SAFETY: the caller's, for the held parts, which `Written::Whole` names whole.
+        let moves = unsafe { (*core).holds.time.as_ref() };
+        if let Some(moves) = moves {
+            // SAFETY: the watch stays where it lies until its drop below.
+            unsafe { core::pin::Pin::new_unchecked(moves) }
+                .watch(core::task::Waker::noop().clone());
         }
-        moves
-    } else {
-        None
-    };
+    }
     // SAFETY: the caller's, for each part `written` names; a part it does not is passed over.
     unsafe {
         if whole {
             drop_part(addr_of_mut!((*core).engine));
         } else {
+            // The links the lend made at their place first, as the engine's drop lets them go
+            // before the parts beside them.
+            drop_part(LinkSupervisor::links_at(addr_of_mut!(
+                (*core).engine.transport.links
+            )));
             drop_part(addr_of_mut!((*core).engine.face_chains));
             drop_part(addr_of_mut!((*core).engine.transport.endpoints));
             #[cfg(feature = "lookup-walk")]
@@ -361,9 +366,78 @@ pub(in crate::engine) unsafe fn let_go_state<
             drop_part(addr_of_mut!((*core).holds._admission));
         }
         drop_part(addr_of_mut!((*core).holds._state));
+        #[cfg(feature = "time-base")]
+        if whole {
+            drop_part(addr_of_mut!((*core).holds.time));
+        }
         #[cfg(not(wz_on_use))]
         drop_part(addr_of_mut!((*core).holds.arena));
     }
+}
+
+/// The links an open made at their place in the engine's transport ([`LinksAt`]), where the
+/// session's tables are the arena's: let go of where they lie if the lend is refused after it made
+/// them, as nothing else holds them until the engine is written whole, and handed to the engine
+/// once nothing refuses ([`Self::held`]).
+#[cfg(not(wz_on_use))]
+pub(in crate::engine) struct LinksMade<L> {
+    at: NonNull<L>,
+}
+
+#[cfg(not(wz_on_use))]
+impl<L> LinksMade<L> {
+    /// Make the links of `links` at `at`, over `clock`.
+    ///
+    /// # Safety
+    /// `at` is aligned and valid for writes of `L`, reached by nothing else until the links are
+    /// handed on ([`Self::held`]), and outlives this value.
+    #[inline(always)]
+    pub(in crate::engine) unsafe fn make<C>(
+        links: impl LinksAt<L, C>,
+        clock: &C,
+        at: *mut L,
+    ) -> Self {
+        // SAFETY: the caller's: the place is valid, and so not null.
+        let at = unsafe { NonNull::new_unchecked(at) };
+        // SAFETY: the caller's; a `MaybeUninit` is laid out as the value it holds.
+        links.make_at(clock, unsafe { &mut *at.as_ptr().cast() });
+        Self { at }
+    }
+
+    /// The links, written whole at their place by `LinksAt::make_at`'s contract.
+    #[inline(always)]
+    pub(in crate::engine) fn links(&mut self) -> &mut L {
+        // SAFETY: written whole by `make`, and reached through this value alone.
+        unsafe { self.at.as_mut() }
+    }
+
+    /// The links handed to the engine, which holds them from here: nothing of the lend lets them go.
+    #[inline(always)]
+    pub(in crate::engine) fn held(self) {
+        core::mem::forget(self);
+    }
+}
+
+#[cfg(not(wz_on_use))]
+impl<L> Drop for LinksMade<L> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        // SAFETY: the links are whole at their place, and dropped by nothing else.
+        unsafe { let_go_links(self.at.as_ptr()) }
+    }
+}
+
+/// Let go of the links a refused lend made at `at`: the one body each refusal after the links
+/// were made reaches, cold and apart from the open's.
+///
+/// # Safety
+/// `at` holds whole links, dropped by nothing else, and read by nothing after.
+#[cfg(not(wz_on_use))]
+#[cold]
+#[inline(never)]
+unsafe fn let_go_links<L>(at: *mut L) {
+    // SAFETY: the caller's.
+    unsafe { drop_part(at) }
 }
 
 /// Drop the part of the engine's place at `part`, whatever form the build gave it. The parts' types
@@ -379,37 +453,6 @@ pub(in crate::engine) unsafe fn let_go_state<
 unsafe fn drop_part<T: ?Sized>(part: *mut T) {
     // SAFETY: the caller's.
     unsafe { core::ptr::drop_in_place(part) }
-}
-
-impl<'h> OpenFrom<'h> {
-    /// The plan the open reserves and lends by: a region's, read where the region keeps it, or
-    /// (`runtime-plan`) the rows of the config's shape over the session's links
-    /// ([`OpenFrom::Config`]), under the config's limits, among those its holds name
-    /// (`lay_out_open`), laid out in `laid_out`, which the open's frame holds: the plan is read
-    /// where it lies and never handed back by value.
-    fn plan<'p>(
-        &self,
-        #[cfg(any(feature = "runtime-plan", test))] limits: &SessionLimits,
-        #[cfg(any(feature = "runtime-plan", test))] laid_out: &'p mut core::mem::MaybeUninit<
-            RegionPlan,
-        >,
-    ) -> Result<&'p RegionPlan, ArenaRefused>
-    where
-        'h: 'p,
-    {
-        match *self {
-            Self::Region(region) => Ok(region.plan()),
-            #[cfg(any(feature = "runtime-plan", test))]
-            Self::Config(ref holds, shape) => {
-                #[cfg(feature = "runtime-plan")]
-                let mut open = OpenPlan::blank();
-                #[cfg(not(feature = "runtime-plan"))]
-                let mut open = ArenaPlan::vacant();
-                lay_out_open(&mut open, holds, shape, limits)?;
-                Ok(&*laid_out.write(open))
-            }
-        }
-    }
 }
 
 /// The lookup of a session that looks its node up over `room`, the room the open admitted

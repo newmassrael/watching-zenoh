@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use wz_capi_port::{FilteredPut, FilteredWrite};
 use wz_session_core::publish_options::PublishOptions;
 
+use super::DoorPut;
 use super::{open, way_on_host, CatchAll, Router};
 
 /// The datagrams the host's stack dropped on the loopback socket bound to `port`, for want of
@@ -81,7 +82,7 @@ fn a_datagram_links_loss_is_what_its_receivers_socket_dropped() {
     let (_hold, filter) = way_on_host(&engine, &router, "demo/x", params);
     let put = || {
         assert_eq!(
-            engine.publish_filtered(
+            engine.put_as_door(
                 filter,
                 b"v",
                 FilteredWrite::Bare(crate::tests::facts_of(

@@ -81,8 +81,8 @@ session 2 is not handed.
 | 4 | 200 / - | `Pool::take` (`wz-node-time/src/time_base.rs`) | a time base, `Box::leak` once per process | the program's object |
 | 5 | 128 / - | `Sleepers::set_aside` (`wz-node-time/src/time_base.rs`) | the time base's table of watches grown for the session's slot | open |
 | 6 | 104 / 104 | `transport_over` (`wz-capi-coop/src/program_port.rs`) | the transport's table behind its lock, `Box<PortLock>` | the program's object |
-| 7 | 88 / 88 | `link_clock` (`wz-capi-coop/src/time_base.rs`) | the links' clock over the time base, `Arc<TimeBaseLinkClock>` | open |
-| 8 | 72 / 72 | `clock_moves` (`wz-capi-coop/src/time_base.rs`) | the session's word that the time moved, `Arc<TimeBaseMoves>` | open |
+| 7 | 88 / 88 | `link_clock` (`wz-capi-coop/src/time_base.rs`) | the links' clock over the time base, `Arc<TimeBaseLinkClock>` | **0 on OP-5's branch**: a copy of the time base keyed by its hold's lease |
+| 8 | 72 / 72 | `clock_moves` (`wz-capi-coop/src/time_base.rs`) | the session's word that the time moved, `Arc<TimeBaseMoves>` | **0 on OP-5's branch**: the watch lies in the session's state |
 | 9 | 64 / 64 | `Waits::new` (`wz-runtime-coop/src/app_link.rs`) | the program links' wake, `Arc<LinkWake>` | open |
 | 10 | 56 / 56 | `zext_transport_new` (`wz-capi-pico/src/app_transport.rs`) | the transport's handle, `Arc<AppTransport>` | the program's object |
 | 11 | 56 / 56 | `every_wake` (`wz-runtime-coop/src/either_links.rs`) | the session's wake of the stack, `Arc<Counted>` | open |
@@ -93,7 +93,7 @@ session 2 is not handed.
 | 16 | 24 / - | `over_calls` (`wz-node-time/src/time_base/program_calls.rs`) | the program's time calls, `Box<dyn ProgramTime>` | the program's object |
 | 17 | 24 / 24 | `Waits::stack_waker` (`wz-runtime-coop/src/app_link.rs`) | the stack's waker, `Arc<StackWoken>` | open |
 | 18 | 16 / - | `zext_time_base_new` (`wz-capi-pico/src/time_base.rs`) | the time base's hold, `Box<TimeBaseHold>` | the program's object |
-| 19 | 16 / 16 | `build_clock` (`wz-node-time/src/node_clock.rs`) | the node clock's epoch source, `Box<dyn EpochSource>` | open |
+| 19 | 16 / 16 | `build_clock` (`wz-node-time/src/node_clock.rs`) | the node clock's epoch source, `Box<dyn EpochSource>` | **0 on OP-5's branch**: `NodeEpoch` holds it by value |
 
 By kind, at origin/main (row 2 gone) **R**:
 
@@ -257,9 +257,10 @@ Each step lands as soon as its tests are green, its measured deltas written in i
   wake's alignment is the stack's, asserted when the build is made, and the plan lays its bytes.
   Left on the heap: the counted wake of a system stack whose waker counts nothing.
 - **OP-5** the session's watches of its time base as nodes in its place: the time base's watch
-  table and its growth go.
+  table and its growth go. The session's one watch lies in its state, and the links count their
+  waits on a copy of the time base keyed by the hold's lease, woken through that watch.
 - **OP-6** the session's last timestamp in the ABI's session place.
-- **OP-7** the node clock's epoch source inline.
+- **OP-7** the node clock's epoch source inline. Folded into OP-5, whose branch carries it.
 - **OP-8** a transport the program makes, one value in a slot of its kind's pool (2.2).
 - **OP-9** a time base the program makes, one value in a slot of its kind's pool: the process's
   pool of time bases (`Pool`) goes.

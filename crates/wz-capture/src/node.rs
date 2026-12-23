@@ -158,7 +158,7 @@ pub struct ObservedNode {
     /// `wz_dissect_live_census`'s header.
     ///
     /// The sibling row has carried the pair since R311y918
-    /// (`crate::agg::KeyexprRow::last_anchor`), from the same walk and one line
+    /// (`crate::agg::KeyexprAggregate::last_anchor`), from the same walk and one line
     /// away. Nothing had to be TRACKED to close this: this census's own
     /// `intern_scouted` already receives the anchor of every observation and,
     /// until now, used it to create the node and then dropped it.
@@ -176,7 +176,7 @@ pub struct ObservedNode {
     /// R2456 (open-debt item 701) — whether the pair above spans EVERY
     /// observation of this node, or only those in the space that opened it.
     ///
-    /// The node edition of [`crate::agg::KeyexprRow::anchors_exact`], here for
+    /// The node edition of [`crate::agg::KeyexprAggregate::anchors_exact`], here for
     /// the same reason it is there and reached by a different route: a keyexpr
     /// row folds both directions of many flows, and a node is named on many
     /// flows too. An anchor is a coordinate in ONE space, so a node first seen
@@ -207,7 +207,7 @@ pub struct ObservedNode {
     /// cannot decide whether an observation extends the pair. The kind is what
     /// a document reports, because a reader can act on it; the token exists
     /// only to answer that question, and is `pub(crate)` for
-    /// `crate::agg::KeyexprRow::space`'s reason.
+    /// `crate::agg::KeyexprAggregate::space`'s reason.
     pub(crate) space: usize,
     /// Flows this zid was named on, in first-appearance order.
     pub flows: Vec<FlowKey>,

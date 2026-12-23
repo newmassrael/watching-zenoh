@@ -297,8 +297,10 @@ fn a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given() {
 /// same peer listening in no group, which counts no transport. Turned red by a join whose group
 /// the registry does not hold (`EngineState::join_group`, `Session::stats_registry`) or a group
 /// transport that tells no address its datagrams leave from (`GroupTransport::source_addr`).
+/// The CONTROL listens, so the test runs where the build listens.
 #[cfg(all(
     target_os = "linux",
+    feature = "listen",
     feature = "transport-stats",
     feature = "admin-space"
 ))]
@@ -378,7 +380,7 @@ mod counted_when_lost {
 
     use wz_runtime_coop::group_transport::{
         GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupReceive, GroupSocket,
-        GroupTransport, OverGroup, RxBytes, SplitGroup,
+        GroupTransport, JoinedGroup, OverGroup, RxBytes, SplitGroup,
     };
     use wz_runtime_coop::udp_link::DatagramSocket;
     use wz_session_core::group_locator::GroupLocator;
@@ -451,12 +453,18 @@ mod counted_when_lost {
     }
 
     /// Joins every group, and keeps the carrier of each join in the order they were made, the link
-    /// of a join made while the second field states a refusal refused as it states.
+    /// of a join made while the second field states a refusal refused as it states. Each join
+    /// reads the port the session's rows kept of the group (the third field, in the order of the
+    /// joins), and a first join keeps [`GIVEN_PORT`] there, as a host gives a group of port 0.
     #[derive(Clone, Default)]
     struct InMemory(
         Arc<Mutex<Vec<Arc<AtomicBool>>>>,
         Arc<Mutex<Option<LinkOpenError>>>,
+        Arc<Mutex<Vec<Option<u16>>>>,
     );
+
+    /// The port a first join of [`InMemory`] keeps.
+    const GIVEN_PORT: u16 = 40_404;
 
     impl<L: RxBytes> GroupJoiner<L> for InMemory {
         type Transport = Sender;
@@ -466,8 +474,16 @@ mod counted_when_lost {
             _group: &GroupLocator,
             _options: GroupOptions,
             _rx: GroupBuffer<L>,
+            joined: &JoinedGroup<'_>,
         ) -> Result<GroupHalves<Sender>, LinkOpenError> {
             let carrier = uncounted(|| {
+                let kept = joined
+                    .port_of(false)
+                    .expect("one group, on no other's port");
+                if kept.is_none() {
+                    joined.keep(GIVEN_PORT);
+                }
+                self.2.lock().unwrap().push(kept);
                 let carrier = Arc::new(AtomicBool::new(true));
                 self.0.lock().unwrap().push(Arc::clone(&carrier));
                 carrier
@@ -592,6 +608,42 @@ mod counted_when_lost {
         assert!(
             longest < 64,
             "the join made again takes {longest} bytes in one"
+        );
+        wz_capi_port::SessionDrive::close(&*member);
+    }
+
+    /// A group lost and joined again is handed the port its first join kept in the session's row
+    /// of the group, and the first join is handed none; a build whose joiners keep no port
+    /// (no `group-port-kept`, no program's transport) hands each join none. The CONTROL is that
+    /// the group was joined a second time. Turned red by a row that keeps no port (`Groups::joined_at`), a join handed
+    /// another row's port or none, or a keep the first join's port is not read back from.
+    #[test]
+    fn a_group_joined_again_is_handed_the_port_its_row_kept() {
+        let sim = Sim::new(0x5eed_905a);
+        let joins = InMemory::default();
+        let member = member_counting(&sim, &joins, None).expect("the member joins in memory");
+        let step = || {
+            sim.advance_ms(50);
+            wz_capi_port::SessionDrive::step_once(&*member, 0).expect("the session goes on");
+        };
+        step();
+        assert_eq!(
+            *joins.2.lock().unwrap(),
+            [None],
+            "the first join finds none"
+        );
+        joins.0.lock().unwrap()[0].store(false, Ordering::SeqCst);
+        for _ in 0..4 {
+            step();
+        }
+        assert_eq!(joins.0.lock().unwrap().len(), 2, "CONTROL: joined again");
+        // A build whose joiners keep no port holds none in its rows, and hands each join none.
+        let again =
+            cfg!(any(feature = "group-port-kept", feature = "app-transport")).then_some(GIVEN_PORT);
+        assert_eq!(
+            *joins.2.lock().unwrap(),
+            [None, again],
+            "the join again is handed the port the first kept"
         );
         wz_capi_port::SessionDrive::close(&*member);
     }
@@ -775,7 +827,7 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
 /// whose schema is past the protocol's `u8` length comes as the Err in its place, the Final after
 /// it. The CONTROL is the reply with a schema of that length, which comes whole. The gets' timeout
 /// is past the wait for their end, so it ends none of them. Turned red by a Final or an Err in a
-/// reply's place not sent on the group (`GroupPush::final_taken`, `GroupPush::reply`).
+/// reply's place not sent on the group (`GroupTx::final_taken`, `GroupTx::reply`).
 #[cfg(all(feature = "threads", feature = "query", feature = "queryable"))]
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]

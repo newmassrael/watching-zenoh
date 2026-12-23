@@ -13,5 +13,15 @@ owner = "one-owner"
 # Step 1 sizes its places by MOST_RECEIVE_OWNERS (0 B at the default 16); step 2 keeps who owns a
 # face in the session's rows alone. The heap pool of the first form was withdrawn (3.8).
 estimate = [384, 1420]
-deletes = ["Face", "Slot::faces", "OwnerPool::sync rebuild", "held over Slot::faces"]
+deletes = [
+    "Face",
+    "Slot::faces",
+    "Registered::faces",
+    "OwnerPool::sync rebuild from Slot::faces",
+    "held over Slot::faces",
+    "holds_of over Slot::faces",
+    "let_go_of",
+    "the set's hold in OwnerPool::give_held",
+    "the Slot::faces moves of take_stuck and reclaim",
+]
 after = ["RL-1"]

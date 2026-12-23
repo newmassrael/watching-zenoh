@@ -1,0 +1,12 @@
+title = "a one-byte VLE written in place by the layout"
+design = "docs/size/steps/get.md"
+section = "6"
+status = "withdrawn"
+change = "I59402fd83a4c5730f90e76306a5cc6430a2f4408"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+# Step 1 of 3 of GET (GET-1 withdrawn, GET-4 and GET-2 after): Layout::vle is the put's as well, so the put is judged with it.
+# Measured at bb7b19ca15a against 4727cc1049c: nostd +32, pdef +32, api +32, ship +16 bytes of text
+# (Layout::vle +25), RAM 0; its instructions on the get and the put are the measuring session's.
+reason = "a diet that grows every image (+32, +32, +32, +16 B for -25 Ir); a one-byte VLE is the receive-decode lane's to ask of the code generator"

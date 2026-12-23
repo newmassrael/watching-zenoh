@@ -1,0 +1,13 @@
+title = "the conduit reached by the holder of its face's place with no try of its own"
+design = "docs/design/put-link-choice.md"
+section = "7"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# Estimated (note 11, by d9's lines at the LC-4 tip): -35 to -50 Ir a put for 5a, write as
+# push's body in every form; -25 to -30 for 5b, the conduit a value of the face's send place.
+# The bytes are a guess until the completion table of note 8.
+estimate = [100, 400]
+deletes = ["TxRoute::write as a symbol, its frame and the FrameEmit, PushOn and Pushed copies across it", "the conduit's own lock in the threads form with reader-never-waits", "TxRoute::push's take match and try loop where the conduit is the send place's", "SenderInside on a unicast route there"]
+after = ["LC-4"]

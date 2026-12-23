@@ -1,0 +1,17 @@
+title = "a get's door judges only what zenoh-pico's door judges"
+design = "docs/size/steps/get.md"
+section = "6.1"
+status = "withdrawn"
+change = "If2ddb9693892968ff7e04551d374ecd17bbea498"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+# Judged on the entry (opcount, host-peer-admin, tcp, 8 B): 537 against zenoh-pico's 258. The
+# per-line count at eb32b96fd58 gives what each deletion is worth: open_session_handle 17 and its
+# call 3, the second match of where the get is asked from 9 (lines 1549 and 1553), the key's second
+# NULL read inside wire_key_on. write_defaults' library calls wait on the coordinator's ruling.
+# Measured at 800fb3f26bb (on GET-3) against 4727cc1049c: nostd +16, pdef -48, api +144, ship -48; less
+# GET-3's +32, +32, +32, +16, the step is nostd -16, pdef -80, api +112, ship -64, RAM 0. In api
+# order_get grows 186 bytes (574 to 606 instructions: session_handle inlined where
+# open_session_handle, -66, was called), in ship 26.
+reason = "a diet of the door that grows api by 112 B; the door's body is S1's to delete, one door a kind writing the query where the engine reads it"

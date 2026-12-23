@@ -72,6 +72,9 @@ pub mod observation;
 pub mod standing_cell;
 #[cfg(feature = "time-base")]
 pub mod time_base;
+// The lib test binary's counted allocator, read by the tests of what takes no heap.
+#[cfg(all(test, any(feature = "time-base", feature = "clock-source")))]
+mod test_heap;
 // The wall clock, which a build reads through `std` or the host's own calls.
 #[cfg(any(feature = "std", feature = "host-sync"))]
 pub mod timestamp_source;

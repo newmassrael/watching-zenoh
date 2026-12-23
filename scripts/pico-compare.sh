@@ -133,33 +133,37 @@
 #                                             repetition starting one arm later (perf_matrix.py run --base-record),
 #                                             then the gate, which reports W over B: what the change from the commit
 #                                             before costs, read in one admission of the measuring machine
-#                                             (bx.toml [checks.perf-pair]); reps as perf's. Both sides are read by
-#                                             one layout: their own lists when both builds have them, else both by
-#                                             the committed list, the record saying which (perf_matrix.py
-#                                             pair_layout). Left under
-#                                             target/pico-compare/perf-pair-runs/host-<time>/ and
-#                                             last/perf-pair/<host>/
-#   scripts/pico-compare.sh run-text
-#                                             the list of the code a run of the perf matrix executes, by which the
-#                                             library without `std` lays that code out ahead of the rest of its
-#                                             text (docs/size/win-budget/rss.md section 5.4): the arms built as `perf`
-#                                             builds them, every tcp, udp and multicast cell run once and short
-#                                             with each probe under callgrind (perf_matrix.py run --trace-text),
-#                                             and the functions each library executed read from the profiles
-#                                             (perf_matrix.py run-text): arm P's bytes printed, arm W's written
-#                                             into crates/wz-capi-pico/link/run-text.ld of this tree. Left under
-#                                             target/pico-compare/perf-runs/trace-<time>/ (run/, profiles/)
+#                                             (bx.toml [checks.perf-pair]); reps as perf's. Both sides are read by the
+#                                             plans of their own builds, and a pair a side of which has none is refused,
+#                                             naming the side and why (perf_matrix.py pair_layout). Left under
+#                                             target/pico-compare/perf-pair-runs/host-<time>/ and last/perf-pair/<host>/
+#   scripts/pico-compare.sh package-plan --first-link LIB --include DIR --out LIST [--store DIR]
+#                                             the plan a C library of wz's is linked by on this host
+#                                             (docs/design/rss-parity.md section 7.6), one body with arm X's of `perf`
+#                                             (package_plan): the probe built against the first link LIB over DIR, the
+#                                             headers of that link's own build (zenoh-pico.h and its
+#                                             zenoh-pico/config.h, which the build that made LIB has;
+#                                             scripts/lib/wz_package.py --first-link builds LIB, this does not), one
+#                                             short traced run of it and the plan of that trace (perf_matrix.py
+#                                             lay-out-external), kept by its key (run_text.plan_key of LIB's bytes and
+#                                             the trace's words) in the --store DIR, else PICO_CMP_RUN_TEXT_STORE, else
+#                                             run-text-plans beside LIST, so a first link traced before is not traced
+#                                             again; the plan written to LIST and named by the last line. Every path is
+#                                             absolute. LIB is an ELF this host runs, as its trace runs here. The
+#                                             zenoh-pico reference whose record the traced run reads is built once for
+#                                             this tree under target/pico-compare/package-plan/. Exit 0 the plan
+#                                             written, 2 refused and why: a word it does not take (a profile or a
+#                                             platform among them), a first link this host does not run, headers without
+#                                             their config.h, a trace or a plan not had
 #   scripts/pico-compare.sh text-faults
-#                                             the functions whose native run faulted a page of arm W's code in
-#                                             outside the code its run-text list laid out, which the callgrind
-#                                             trace runs too slowly to take: the arms built and laid out as `perf`
-#                                             builds them, every cell of arm W run once at its own pace with each
-#                                             probe under perf's record of its page faults (perf_matrix.py run
-#                                             --fault-trace), read by scripts/lib/text_faults.py report. Left under
+#                                             the functions whose native run faulted a page of arm W's code in outside
+#                                             the code its run-text list laid out, which the callgrind trace runs too
+#                                             slowly to take: the arms built and laid out as `perf` builds them, every
+#                                             cell of arm W run once at its own pace with each probe under perf's record
+#                                             of its page faults (perf_matrix.py run --fault-trace), read by
+#                                             scripts/lib/text_faults.py report. Left under
 #                                             target/pico-compare/perf-runs/faults-<time>/ (run/, profiles/); exit 0
-#                                             when none lies outside, 1 when one does, 2 refused, 3 none read; with
-#                                             PICO_CMP_RUN_TEXT=committed PICO_CMP_FAULT_ADD=1 those outside are
-#                                             appended to crates/wz-capi-pico/link/run-text.ld (text_faults.py add)
+#                                             when none lies outside, 1 when one does, 2 refused, 3 none read
 #   scripts/pico-compare.sh heap-count [sizes]
 #                                             the heap blocks each side of a cell obtained per message, arms P and W:
 #                                             the arms built as `perf` builds them, every cell run once with the
@@ -205,9 +209,9 @@
 # PICO_CMP_WZ_ENV (extra `VAR=value` words put in front of every wz process,
 # for example WZ_CAPI_RX_BUSY_POLL_US=10), PICO_CMP_NO_BUILD=1 (use the libraries already built), PICO_CMP_ENGINE
 # (`coop`, the pico ABI's one engine, which is also the engine when unset). `rtt`, `thr`, `nodrop`, `profile`,
-# `tids`, `perf`, `run-text` and `batch` build the wz library on that engine and print it with their readings;
+# `tids`, `perf` and `batch` build the wz library on that engine and print it with their readings;
 # `parity` builds each original's preset and `nodrop-c` the zenoh-c family, which have one engine each.
-# PICO_CMP_STDLIB (`std` or `nostd`, `perf` and `run-text` only): the standard library the wz library is built
+# PICO_CMP_STDLIB (`std` or `nostd`, `perf` only): the standard library the wz library is built
 # with, to compare the two; unset, the one form the release ships (perf_matrix.py bench-stdlib).
 # PICO_CMP_PACKAGE_PROFILE or PICO_CMP_PACKAGE_PROFILE_FILE (`perf`, perf_package_arm below): arm X is the pico
 # library of a package of wz's built by that registered profile (configs/profiles/<id>.conf), or by that file of a
@@ -215,15 +219,16 @@
 # says how a run on another machine is given it), and laid out by a trace of its own run, in place of an
 # external library (WZ_PERF_EXTERNAL_LIB, which is then refused); PICO_CMP_PACKAGE_PLATFORM its platform. In
 # `subprofile`, `opprofile` and `opcount` the same package is their wz arm (THE PACKAGE ARM, below).
-# PICO_CMP_RUN_TEXT (`perf` only, perf_layout below): `own` (unset) links each wz arm by the run-text list of a
-# trace of its own build, `committed` by crates/wz-capi-pico/link/run-text.ld, a baseline of the layout a build of
-# an earlier tree measured; PICO_CMP_RUN_TEXT_STORE the directory the own lists are kept in by their key.
+# PICO_CMP_RUN_TEXT (`perf` only, perf_layout below): `own`, or unset, the one layout the matrix's wz arms are linked
+# by, the plan of a trace of each arm's own build; `committed`, which asked for the committed list, is refused, as no
+# Linux build is linked by it. PICO_CMP_RUN_TEXT_STORE (`perf`, `perf-arms`, `perf-base-arms`, and `package-plan` without
+# --store): the directory the plans are kept in by their key.
 # PICO_CMP_LEVEL (`speed` or `size`, every mode whose wz library perf_matrix.py builds, by wz-arm or preset-arm:
 # `perf`, `parity`, `subprofile`, `opprofile`, `opcount` among them): the level the wz library is built
 # at, zenoh-pico staying at its own, to read what a level costs the cells before an image moves to it
 # (perf_matrix.py LEVEL_ENV, scripts/lib/capi_library_build.py IMAGES); unset, the level of the image the library
 # stands for. Its readings are never a ceiling's row.
-# `parity`, `perf` and `run-text` pin the client side of a pair (z_ping, z_pub_thr, z_put, z_get) to
+# `parity`, `perf` and `package-plan` pin the client side of a pair (z_ping, z_pub_thr, z_put, z_get) to
 # PICO_CMP_CLIENT_CPUS and the server side to PICO_CMP_SERVER_CPUS (unset, from the topology: two whole cores a
 # side where the host has them, because zenoh-c and zenoh run several threads a process and one SMT pair would
 # bind them where it binds pico's one); PICO_CMP_PINGS (default 20000), PICO_CMP_WARMUP_S (3) and
@@ -235,7 +240,7 @@
 # wz arm is built with turned on over its preset (perf_matrix.py preset-arm --turn-on), to read what a build-chosen
 # capability saves, or to count an operation the preset has not (adv-put); both arms of `opcount-pair` are built
 # with them; refused beside the package arm, whose profile states its own. PICO_CMP_WZ_LIMITS (`rtt`, `thr`,
-# `nodrop`, `profile`, `tids`, `subprofile`, `opprofile`, `opcount`, `perf`, `run-text`, `heap-count`, `parity pico`):
+# `nodrop`, `profile`, `tids`, `subprofile`, `opprofile`, `opcount`, `perf`, `heap-count`, `parity pico`):
 # limits, ID=value comma-separated, every wz arm of the pico library the run builds holds over its preset (THE LIMITS
 # A RUN STATES, below); refused by every other mode and beside the package arm of `subprofile`, `opprofile` and
 # `opcount`; in `perf` a package's arm X holds its profile's own. PICO_CMP_SEPARATE_THREADS=1
@@ -264,7 +269,7 @@ cd "$root" || exit 2
 # is NOT-MEASURED, never measured with its own cc. Readings and baselines made before the pin were
 # made with the machine's cc and are read again under it. The modes that build nothing do not ask.
 case "${1:-}" in
-    ''|selftest|subprofile-calls) ;;
+    ''|selftest|subprofile-calls|run-text) ;;
     *)
         pinned_cc="$(python3 -I "$root/scripts/lib/pinned_cc.py" --exports)" \
             || { echo "pico-compare: NOT-MEASURED, not the pinned C compiler (pinned_cc.py said why above)"; exit 2; }
@@ -302,7 +307,7 @@ fi
 wz_limits_refusal() {
     [ ${#wz_limits[@]} -gt 0 ] || return 0
     case "$1" in
-        rtt | thr | nodrop | profile | tids | subprofile | opprofile | opcount | perf | run-text | heap-count) return 0 ;;
+        rtt | thr | nodrop | profile | tids | subprofile | opprofile | opcount | perf | heap-count) return 0 ;;
         parity) [ "${2:-}" != pico ] || return 0 ;;
     esac
     echo "PICO_CMP_WZ_LIMITS states limits of the pico library's wz arms, which \`${1:-}${2:+ $2}\` does not build"
@@ -402,7 +407,7 @@ case "${1:-}" in
         pub_cpus="$client_cpus"
         sub_cpus="$server_cpus"
         ;;
-    parity | perf | perf-pair | run-text | text-faults | heap-count)
+    parity | perf | perf-pair | package-plan | text-faults | heap-count)
         pin_sides client PICO_CMP_CLIENT_CPUS server PICO_CMP_SERVER_CPUS
         ;;
 esac
@@ -441,7 +446,7 @@ mkdir -p "$out/bin"
 # it), so no build writes a path while a run reads it, and runs that read the same build go side by side. A build
 # of the libraries and the bench programs is made once for a tree (bench_build, its stamp the tree's commit, its
 # uncommitted changes and the settings that choose a build); a mode that builds its own arms into a fresh directory
-# (parity, perf, run-text, batch, fanin, subprofile-c) builds under the lock every time (bench_build_locked). What
+# (parity, perf, batch, fanin, subprofile-c) builds under the lock every time (bench_build_locked). What
 # a run writes goes to a run directory of its own (bench_run_dir).
 BUILD_LOCK_FD=""
 # bench_lock <-x|-s>: the build lock taken exclusive or shared, waiting for it; converting a held lock is flock(2)'s
@@ -1006,8 +1011,8 @@ build_zenoh_c_family() {
 }
 
 case "${1:-}" in
-    parity | perf | run-text | batch | fanin | subprofile-c)
-        # each builds its own arms (parity, perf, run-text, batch, fanin and subprofile-c below)
+    parity | perf | batch | fanin | subprofile-c)
+        # each builds its own arms (parity, perf, batch, fanin and subprofile-c below)
         ;;
     nodrop-c)
         bench_build zenoh-c build_zenoh_c_family
@@ -3316,6 +3321,21 @@ opprofile_stages() {
     done
 }
 
+# opprofile_peer_stages <base> <count> <run>: the line of the queryable a get asks, per query it answered in its window,
+# cut into the stages of the rules of get-peer in scripts/host-bench/op_stages.tsv (op_stages.py read --role peer),
+# into report.txt and <run>/stages-get-peer.tsv; read from the windows opprofile_trial left of both arms, as
+# opprofile_peer reads its line from them. A reading aid as the op role's stages are: it changes no exit status.
+opprofile_peer_stages() {
+    local base="$1" count="$2" run="$3" table="$root/scripts/host-bench/op_stages.tsv" rc=0
+    grep -q "^get-peer"$'\t' "$table" || return 0
+    python3 -I "$root/scripts/host-bench/op_stages.py" read --run "$run" --op get --role peer --base "$base" \
+        --count "$count" --arms "${OPPROF_ARMS[0]},${OPPROF_ARMS[1]}" --tsv "$run/stages-get-peer.tsv" \
+        >"$run/stages.txt" 2>&1 || rc=$?
+    [ "$rc" = 0 ] || echo "  op=get-peer stages: op_stages.py exit $rc (1: functions no row of $table names, listed above; 2: refused)" >>"$run/stages.txt"
+    tee -a "$run/report.txt" <"$run/stages.txt"
+    rm -f "$run/stages.txt"
+}
+
 # opprofile_summary <per-op.tsv>: each operation's instructions for P (B in a pair) and W, W over it, and net: for the op role
 # its figure less the paced loop's (op=none, of the same arm), or the figure itself for an operation that runs no
 # loop (declare-recv), for the peer role the larger run past the idle run.
@@ -3463,8 +3483,11 @@ opprofile() {
             tee -a "$run/report.txt" <"$run/arm.txt"
             rm -f "$run/arm.txt"
         done
-        # The stages are the op role's, which a get over a group has none of.
+        # The stages are the op role's, which a get over a group has none of; a get's peer has its own.
         opprofile_queryable_alone "$op" || opprofile_stages "$op" "$base" "$count" "$run"
+        if [ "$op" = get ]; then
+            opprofile_peer_stages "$base" "$count" "$run"
+        fi
     done
     opprofile_summary "$run/per-op.tsv" | tee -a "$run/report.txt"
     echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, waits.tsv, each run's files)"
@@ -4088,12 +4111,10 @@ perf_build() {
             || perf_fail "the zenoh-pico reference did not build (see $dir/build-reference.log)"
         cat "$dir/build-reference.log"
         perf_layout
-        echo "$perf_layout" >"$dir/run-text-mode"
-        perf_matrix_wz_arm "$dir" W "" ${perf_first_link:+"$perf_first_link"} ${kept[@]+"${kept[@]}"}
-        perf_matrix_wz_arm "$dir" Wapp "$(perf_arm_features Wapp)" ${perf_first_link:+"$perf_first_link"} \
-            ${kept[@]+"${kept[@]}"}
-        perf_matrix_wz_arm "$dir" Wudp "$(perf_arm_features Wudp)" ${perf_first_link:+"$perf_first_link"} \
-            ${kept[@]+"${kept[@]}"}
+        echo own >"$dir/run-text-mode"
+        perf_matrix_wz_arm "$dir" W "" --first-link ${kept[@]+"${kept[@]}"}
+        perf_matrix_wz_arm "$dir" Wapp "$(perf_arm_features Wapp)" --first-link ${kept[@]+"${kept[@]}"}
+        perf_matrix_wz_arm "$dir" Wudp "$(perf_arm_features Wudp)" --first-link ${kept[@]+"${kept[@]}"}
         perf_probe_build "$dir" P zenohpico
         perf_wz_probes "$dir" W "$root/crates/wz-capi-core/include"
         perf_external_arm "$dir"
@@ -4185,9 +4206,9 @@ json.dump(record, open(sys.argv[3], "w", encoding="utf-8"), indent=1, sort_keys=
 # again by a trace of their own, by this tree's tools on that tree's compilation: each arm's first link built by
 # <tree>'s wz-arm --first-link in <stage>, traced and planned by this tree's lay-out over probes of this tree's
 # perf_probe.c, and linked again by <tree>'s wz-arm --run-text. The laid-out libraries go to <dir>/own/lib-<arm>
-# beside the committed ones, with copies of <dir>'s probes in <dir>/own/bin, which find them by their $ORIGIN, and
+# beside the ones perf_src_arms built, with copies of <dir>'s probes in <dir>/own/bin, which find them by their $ORIGIN, and
 # what laid them out to <dir>/run-text.json. A tree whose wz-arm links no first link, or a host without the tracer,
-# has no own layout, which <dir>/run-text.json says: perf_pair then reads both sides by the committed list.
+# has no plan of its own build, which <dir>/run-text.json says, and why: perf_pair then refuses the pair with it.
 perf_src_own() {
     local tree="$1" stage="$2" dir="$3" as="$4" pair from to features
     rm -rf "${dir:?}/own" "$dir/run-text.json"
@@ -4229,9 +4250,9 @@ perf_src_own() {
     cp "$stage/run-text.json" "$dir/run-text.json" || perf_fail "the record of the own layout did not copy"
 }
 
-# perf_layout_said <dir> <why>: the record of arms that have no own layout, and why.
+# perf_layout_said <dir> <why>: the record of arms that have no plan of their own build, and why.
 perf_layout_said() {
-    printf '{"layout": "committed", "why": "%s"}\n' "$2" >"$1/run-text.json" \
+    printf '{"layout": "none", "why": "%s"}\n' "$2" >"$1/run-text.json" \
         || perf_fail "the record of the layout of $1 was not written"
 }
 
@@ -4263,17 +4284,15 @@ perf_pair() {
     bin="$out/perf-pair/bin"
     rm -rf "${bin:?}"
     mkdir -p "$bin"
-    # Never one side by its own list and the other by the committed one: the layout's gain would read as the step's.
+    # Both sides by the plans of their own builds, or no pair: a side laid out otherwise would read the layout's gain
+    # as the step's.
     layout="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" pair-layout "$head/run-text.json" \
         "$base/run-text.json" "$out/perf-pair/run-text.json")" \
-        || perf_fail "perf-pair: the layout of the two sides was not read (perf_matrix.py pair-layout said why above)"
-    if [ "$layout" = own ]; then
-        ln -s "$head/bin/perf_probe_P" "$head"/own/bin/perf_probe_* "$base"/own/bin/perf_probe_B* "$bin"/ \
-            || perf_fail "perf-pair: the probes did not link into $bin"
-    else
-        ln -s "$head"/bin/perf_probe_* "$base"/bin/perf_probe_B* "$bin"/ \
-            || perf_fail "perf-pair: the probes did not link into $bin"
-    fi
+        || perf_fail "perf-pair: the two sides are not both laid out by the plans of their own builds (perf_matrix.py pair-layout said why above)"
+    [ "$layout" = own ] \
+        || perf_fail "perf-pair: perf_matrix.py pair-layout named the layout '$layout', and a pair is read by its sides' own plans alone"
+    ln -s "$head/bin/perf_probe_P" "$head"/own/bin/perf_probe_* "$base"/own/bin/perf_probe_B* "$bin"/ \
+        || perf_fail "perf-pair: the probes did not link into $bin"
     run="$(bench_run_dir perf-pair)"
     bench_keep_last perf-pair "$run"
     python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$bin" --run "$run" "${perf_reps_args[@]}" \
@@ -4292,32 +4311,32 @@ perf_pair() {
         --table "$root/deploy/pico_perf_ceiling.json" --without-external ${perf_lane_args[@]+"${perf_lane_args[@]}"}
 }
 
-# The run-text list the matrix's wz arms are linked by (PICO_CMP_RUN_TEXT): own, the list of a trace of each arm's
-# own build, which is how the release links the library it ships (docs/design/rss-parity.md section 7, L4-2), or
-# committed, crates/wz-capi-pico/link/run-text.ld, a baseline of the layout an earlier tree's build measured. A build
-# leaves the mode beside what it built; a run with PICO_CMP_NO_BUILD=1 reads it and refuses a PICO_CMP_RUN_TEXT that
-# names another.
-perf_layout="" perf_first_link=""
+# The layout the matrix's wz arms are linked by: the plan of a trace of each arm's own build, which is how the release
+# links the library it ships (docs/design/rss-parity.md section 7, L4-2). PICO_CMP_RUN_TEXT=committed asked for the
+# committed list instead, which no Linux build is linked by, and is refused with what is missing. A build leaves its
+# layout beside what it built (run-text-mode), and a run with PICO_CMP_NO_BUILD=1 refuses arms laid out otherwise.
 perf_layout() {
-    perf_layout="${PICO_CMP_RUN_TEXT:-own}"
-    case "$perf_layout" in
-        own) perf_first_link=--first-link ;;
-        committed) perf_first_link="" ;;
-        *) perf_fail "PICO_CMP_RUN_TEXT=$perf_layout is not own or committed" ;;
+    case "${PICO_CMP_RUN_TEXT:-own}" in
+        own) ;;
+        committed) perf_fail "PICO_CMP_RUN_TEXT=committed is refused: no Linux build is linked by the committed list, and each wz arm is linked by the plan of a trace of its own build (leave PICO_CMP_RUN_TEXT unset)" ;;
+        *) perf_fail "PICO_CMP_RUN_TEXT=$PICO_CMP_RUN_TEXT is not own, the one layout the wz arms are linked by" ;;
     esac
 }
 
+# stamped_layout <file>: perf_layout, then the layout a build PICO_CMP_NO_BUILD=1 reads records in <file> held to it.
 stamped_layout() {
-    perf_layout="$(cat "$1" 2>/dev/null || echo unknown)"
-    if [ -n "${PICO_CMP_RUN_TEXT:-}" ] && [ "$PICO_CMP_RUN_TEXT" != "$perf_layout" ]; then
-        perf_fail "PICO_CMP_RUN_TEXT=$PICO_CMP_RUN_TEXT, and the libraries PICO_CMP_NO_BUILD=1 finds are laid out by $perf_layout"
-    fi
+    local built
+    perf_layout
+    built="$(cat "$1" 2>/dev/null || echo unknown)"
+    [ "$built" = own ] \
+        || perf_fail "the arms PICO_CMP_NO_BUILD=1 finds were laid out by the $built layout, not by the plans of their own builds; build them again without PICO_CMP_NO_BUILD"
 }
 
-# perf_build_laid <dir>: perf_build, then, for the own layout, each wz arm linked again by the list of its own trace
-# (perf_matrix.py lay-out, which traces only a first link no list of it is kept for, then wz-arm --run-text, which
-# puts the second link in place only where it holds the first link's functions at their sizes). The probes are
-# not built again: the second link exports what the first did, and they load the library from its directory.
+# perf_build_laid <dir>: perf_build, then each wz arm linked again by the plan of its own trace (perf_matrix.py lay-out,
+# which traces only a first link no plan of it is kept for, then wz-arm --run-text, which puts the second link in place
+# only where it holds the first link's functions at their sizes), and arm X of a package's profile (perf_package_arm).
+# The probes are not built again: the second link exports what the first did, and they load the library from its
+# directory.
 perf_build_laid() {
     local dir="$1" arm
     [ -z "$package_why" ] || perf_fail "$package_why"
@@ -4331,67 +4350,206 @@ perf_build_laid() {
         return 0
     fi
     echo "$package_said" >"$dir/package-profile"
-    [ "$perf_layout" = own ] || [ -n "$package_profile" ] || return 0
     # Until every arm is laid out, what lib-<arm> holds is a first link no run may take for this tree's build.
     rm -f "$dir/tree-digest"
-    if [ "$perf_layout" = own ]; then
-        python3 -I "$root/scripts/host-bench/perf_matrix.py" lay-out --out "$dir" \
-            --store "${PICO_CMP_RUN_TEXT_STORE:-$out/run-text-plans}" --client-cpus "$client_cpus" \
-            --server-cpus "$server_cpus" \
-            || perf_fail "the wz arms' own run-text lists were not had (perf_matrix.py lay-out said why above)"
-        for arm in W Wapp Wudp; do
-            perf_matrix_wz_arm "$dir" "$arm" "$(perf_arm_features "$arm")" --run-text "$dir/run-text-$arm.ld"
-        done
-    fi
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" lay-out --out "$dir" \
+        --store "${PICO_CMP_RUN_TEXT_STORE:-$out/run-text-plans}" --client-cpus "$client_cpus" \
+        --server-cpus "$server_cpus" \
+        || perf_fail "the wz arms' own run-text lists were not had (perf_matrix.py lay-out said why above)"
+    for arm in W Wapp Wudp; do
+        perf_matrix_wz_arm "$dir" "$arm" "$(perf_arm_features "$arm")" --run-text "$dir/run-text-$arm.ld"
+    done
     if [ -n "$package_profile" ]; then
         perf_package_arm "$dir"
     fi
     stamp_tree "$dir/tree-digest"
 }
 
+# package_plan <work> <first> <include> <planned> <store>: the plan by which the first link <first> of a C library of
+# wz's is linked again: arm X's probe built against <first> over the headers of that link's own build in <include>
+# (perf_external_arm: zenoh-pico.h and its build's zenoh-pico/config.h, which the build that made <first> has), and the
+# plan of one short traced run of it (perf_matrix.py lay-out-external), kept in <store> by its key (run_text.plan_key of
+# <first>'s bytes and the trace's words, the config.h among them) and copied to <planned>. <work> holds the zenoh-pico
+# reference's record (reference.json) the traced run reads and takes what the steps write. It is the one body of that
+# chain: `package-plan` (perf_package_plan) and `perf`'s arm X (perf_package_arm) both run it. A step refused ends
+# the run, exit 2, with why.
+package_plan() {
+    local work="$1" first="$2" include="$3" planned="$4" store="$5"
+    rm -f "$work/run-text-X.ld" "$work/run-text-X.json"
+    # The trace runs tcp, udp and multicast (perf_matrix.py EXTERNAL_LAID_TRANSPORTS): no probe over the program's
+    # transport is asked of it.
+    WZ_PERF_EXTERNAL_LIB="$first" WZ_PERF_EXTERNAL_INCLUDE="$include" WZ_PERF_EXTERNAL_NAME="first link" \
+        WZ_PERF_EXTERNAL_PROGRAM_ASKED=0 perf_external_arm "$work"
+    [ -f "$work/bin/perf_probe_X" ] \
+        || perf_fail "the probe did not build against the first link $first (see $work/build-probe-X.log)"
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" lay-out-external --out "$work" --store "$store" \
+        --client-cpus "$client_cpus" --server-cpus "$server_cpus" \
+        || perf_fail "the plan of the first link $first was not had (perf_matrix.py lay-out-external said why above)"
+    [ "$planned" -ef "$work/run-text-X.ld" ] || cp "$work/run-text-X.ld" "$planned" \
+        || perf_fail "the plan of the first link $first did not copy to $planned"
+}
+
+# package_plan_args <word...>: the words of `package-plan` (its usage line above) read into plan_first, plan_include,
+# plan_list and plan_store (empty when not named), or why they do not stand in plan_why: each option once and with a
+# value, every one but --store named, and each path absolute, as this script runs from the tree's root and not from
+# its caller's directory. A profile, a platform or a capability is no word of it: the headers of the first link's own
+# build state what that build is.
+package_plan_args() {
+    local option
+    local -A seen=()
+    plan_first="" plan_include="" plan_list="" plan_store="" plan_why=""
+    while [ "$#" -gt 0 ]; do
+        option="$1"
+        case "$option" in
+            --first-link | --include | --out | --store) ;;
+            *) plan_why="'$option' is no word of package-plan (package-plan --first-link LIB --include DIR --out LIST [--store DIR])"; return 0 ;;
+        esac
+        if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+            plan_why="$option names nothing"
+            return 0
+        fi
+        if [ -n "${seen[$option]:-}" ]; then
+            plan_why="$option is named twice"
+            return 0
+        fi
+        seen[$option]=1
+        case "$option" in
+            --first-link) plan_first="$2" ;;
+            --include) plan_include="$2" ;;
+            --out) plan_list="$2" ;;
+            --store) plan_store="$2" ;;
+        esac
+        case "$2" in
+            /*) ;;
+            *) plan_why="$option $2 is no absolute path (package-plan runs from the tree's root)"; return 0 ;;
+        esac
+        shift 2
+    done
+    for option in --first-link --include --out; do
+        if [ -z "${seen[$option]:-}" ]; then
+            plan_why="no $option is named (package-plan --first-link LIB --include DIR --out LIST [--store DIR])"
+            return 0
+        fi
+    done
+}
+
+# package_plan_input_refusal <first> <include>: why the first link <first> and the headers <include> of its build cannot
+# be traced here, or nothing: <first> a file, an ELF of this host's class, byte order and machine (those of the
+# interpreter that reads it), as the trace runs it here; <include> zenoh-pico.h beside the zenoh-pico/config.h of that
+# build, which the probe is compiled over, so it allocates the structs the library writes.
+package_plan_input_refusal() {
+    if [ ! -f "$1" ]; then
+        echo "the first link $1 is no file (scripts/lib/wz_package.py --first-link builds it)"
+    elif [ ! -f "$2/zenoh-pico/config.h" ] || [ ! -f "$2/zenoh-pico.h" ]; then
+        echo "$2 holds no zenoh-pico.h beside a zenoh-pico/config.h: --include names the headers of the first link's own build"
+    else
+        python3 -I -c 'import os, sys
+def head(path):
+    with open(path, "rb") as stream:
+        data = stream.read(20)
+    if len(data) < 20 or data[:4] != b"\x7fELF":
+        return None
+    return data[4], data[5], int.from_bytes(data[18:20], "little" if data[5] == 1 else "big")
+try:
+    lib, host = head(sys.argv[1]), head(os.path.realpath(sys.executable))
+except OSError as why:
+    print(f"the first link {sys.argv[1]} does not read: {why}")
+    sys.exit(0)
+if lib is None:
+    print(f"the first link {sys.argv[1]} is no ELF")
+elif lib != host:
+    print(f"the first link {sys.argv[1]} is an ELF of class {lib[0]}, byte order {lib[1]} and machine {lib[2]}, and "
+          f"this host runs class {host[0]}, byte order {host[1]} and machine {host[2]}: its trace runs here")' "$1"
+    fi
+}
+
+# package_program_asked <include>: 1 when the build whose headers <include> holds carries the program's transport (its
+# zenoh-pico/config.h defines ZEXT_FEATURE_APP_TRANSPORT to 1, as wz_config.py states every capability of a build), 0
+# when it defines it to 0; nothing, exit 1, when the header does not define it once, which tells neither.
+package_program_asked() {
+    local said
+    said="$(sed -n 's/^[[:space:]]*#[[:space:]]*define[[:space:]]\{1,\}ZEXT_FEATURE_APP_TRANSPORT[[:space:]]\{1,\}\([01]\)[[:space:]]*$/\1/p' \
+        "$1/zenoh-pico/config.h" 2>/dev/null)"
+    case "$said" in
+        0 | 1) echo "$said" ;;
+        *) return 1 ;;
+    esac
+}
+
+# package_plan_reference: the zenoh-pico reference whose record (reference.json) the traced run of package-plan reads,
+# built in target/pico-compare/package-plan/reference as `perf` builds it, on the engine and with the standard library
+# resolved for this tree (bench_build makes it once a tree).
+package_plan_reference() {
+    local dir="$out/package-plan/reference"
+    resolve_wz_engine
+    resolve_wz_stdlib
+    rm -rf "$dir"
+    mkdir -p "$dir" || perf_fail "$dir cannot be made"
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" reference --out "$dir" --engine "$wz_engine" \
+        --stdlib "$wz_stdlib" >"$dir/build-reference.log" 2>&1 \
+        || perf_fail_log "$dir/build-reference.log" "the zenoh-pico reference did not build (see $dir/build-reference.log)"
+}
+
+# perf_package_plan <word...>: `package-plan`, package_plan over the words package_plan_args reads, on this host, in a
+# directory of this run's own beside the reference package_plan_reference built, the plans kept in --store, else in
+# PICO_CMP_RUN_TEXT_STORE, else in run-text-plans beside the list. The last line names the plan written.
+perf_package_plan() {
+    local work why store
+    package_plan_args "$@"
+    [ -z "$plan_why" ] || perf_fail "package-plan: $plan_why"
+    why="$(package_plan_input_refusal "$plan_first" "$plan_include")"
+    [ -z "$why" ] || perf_fail "package-plan: $why"
+    mkdir -p "$(dirname "$plan_list")" || perf_fail "package-plan: the directory of $plan_list cannot be made"
+    store="${plan_store:-${PICO_CMP_RUN_TEXT_STORE:-$(dirname "$plan_list")/run-text-plans}}"
+    bench_build package-plan-reference package_plan_reference
+    work="$out/package-plan/run-$$"
+    rm -rf "$work"
+    mkdir -p "$work/bin" || perf_fail "package-plan: $work cannot be made"
+    cp "$out/package-plan/reference/reference.json" "$work/" \
+        || perf_fail "package-plan: the reference's record did not copy into $work"
+    package_plan "$work" "$plan_first" "$plan_include" "$plan_list" "$store"
+    rm -rf "$work"
+    echo "pico-compare: the plan of the first link $plan_first: $plan_list"
+}
+
 # perf_package_arm <dir>: arm X, the pico library of a package of wz's (scripts/lib/wz_package.py) built by
 # the profile package_read read for PICO_CMP_PACKAGE_PLATFORM (linux-x86_64-glibc when unset) and laid out by a
-# trace of its own run, as a deployment's library is: the package's first link (--first-link, kept with its symbols
-# in <dir>/first-X) traced as arm X over the headers of that profile's build (perf_matrix.py package-include,
-# perf_external_arm, lay-out-external), then the package built again and linked by that list (--run-text), which
-# ships the first link where the list does not lay the second out and says which it shipped, and why, in
-# <dir>/package-X-layout.json. Arm X is then that package's shipped library, its probe built against it again.
-# Its cells stand beside P's and W's in the run; no table of the repository judges arm X (the gate's W/X rows are
-# WZ_PERF_EXTERNAL_TABLE's).
+# plan of its own run, as a deployment's library is: the package's first link (--first-link, kept with its symbols
+# in <dir>/first-X), the headers of that profile's build (perf_matrix.py package-include, <dir>/include-X), its plan
+# over them (package_plan, the body of `package-plan`), then the package built again and linked by
+# that plan (--run-text), which ships the first link where the plan does not lay the second out and says which it
+# shipped, and why, in <dir>/package-X-layout.json. Arm X is then that package's shipped library, its probe built
+# against it again. Its cells stand beside P's and W's in the run; no table of the repository judges arm X (the
+# gate's W/X rows are WZ_PERF_EXTERNAL_TABLE's).
 perf_package_arm() {
-    local dir="$1" profile="$package_profile" platform="${PICO_CMP_PACKAGE_PLATFORM:-linux-x86_64-glibc}" first laid
+    local dir="$1" profile="$package_profile" platform="${PICO_CMP_PACKAGE_PLATFORM:-linux-x86_64-glibc}" first laid why
+    local asked
     first="$dir/first-X"
     laid="$dir/package-X"
     rm -rf "$first" "$dir/package-X-first" "$laid" "$dir/package-X-layout.json" "$dir/run-text-X.ld" \
         "$dir/run-text-X.json"
-    python3 -I "$root/scripts/host-bench/perf_matrix.py" package-include --out "$dir" "${package_named[@]}" \
-        || perf_fail "arm X's headers of the profile $profile were not had (perf_matrix.py package-include said why above)"
     python3 "$root/scripts/lib/wz_package.py" --platform "$platform" --artifact capi-pico "${package_named[@]}" \
         --first-link "$first" --out "$dir/package-X-first" >"$dir/build-package-X-first.log" 2>&1 \
         || perf_fail_log "$dir/build-package-X-first.log" \
             "the first link of the profile $profile's package did not build (see $dir/build-package-X-first.log)"
-    # The package carries the program's transport where its profile turns app-transport on, and the reserve cells read
-    # a listener over it: arm X is then given its probe over that transport too.
-    if grep -q '^CONFIG_WZ_CAP_APP_TRANSPORT=y$' "$root/configs/profiles/$profile.conf"; then
-        export WZ_PERF_EXTERNAL_PROGRAM_ASKED=1
-    else
-        export WZ_PERF_EXTERNAL_PROGRAM_ASKED=0
-    fi
-    export WZ_PERF_EXTERNAL_LIB="$first/libwz_capi_pico.so" WZ_PERF_EXTERNAL_INCLUDE="$dir/include-X" \
-        WZ_PERF_EXTERNAL_NAME="package-$profile"
-    perf_external_arm "$dir"
-    [ -f "$dir/bin/perf_probe_X" ] \
-        || perf_fail "arm X's probe did not build against the first link (see $dir/build-probe-X.log)"
-    python3 -I "$root/scripts/host-bench/perf_matrix.py" lay-out-external --out "$dir" \
-        --store "${PICO_CMP_RUN_TEXT_STORE:-$out/run-text-plans}" --client-cpus "$client_cpus" \
-        --server-cpus "$server_cpus" \
-        || perf_fail "the list of the profile $profile's own run was not had (perf_matrix.py lay-out-external said why above)"
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" package-include --out "$dir" "${package_named[@]}" \
+        || perf_fail "arm X's headers of the profile $profile were not had (perf_matrix.py package-include said why above)"
+    why="$(package_plan_input_refusal "$first/libwz_capi_pico.so" "$dir/include-X")"
+    [ -z "$why" ] || perf_fail "$why"
+    package_plan "$dir" "$first/libwz_capi_pico.so" "$dir/include-X" "$dir/run-text-X.ld" \
+        "${PICO_CMP_RUN_TEXT_STORE:-$out/run-text-plans}"
     python3 "$root/scripts/lib/wz_package.py" --platform "$platform" --artifact capi-pico "${package_named[@]}" \
         --run-text "$dir/run-text-X.ld" --run-text-record "$dir/package-X-layout.json" --out "$laid" \
         >"$dir/build-package-X.log" 2>&1 \
         || perf_fail_log "$dir/build-package-X.log" \
             "the profile $profile's package linked by its list did not build (see $dir/build-package-X.log)"
-    export WZ_PERF_EXTERNAL_LIB="$laid/lib/libwz_capi_pico.so"
+    # The package carries the program's transport where its build turns app-transport on, and the reserve cells read
+    # a listener over it: arm X is then given its probe over that transport too, as its headers say.
+    asked="$(package_program_asked "$dir/include-X")" \
+        || perf_fail "$dir/include-X/zenoh-pico/config.h does not define ZEXT_FEATURE_APP_TRANSPORT to 0 or 1 once, so whether arm X's probe runs over the program's transport is not read"
+    export WZ_PERF_EXTERNAL_PROGRAM_ASKED="$asked"
+    export WZ_PERF_EXTERNAL_LIB="$laid/lib/libwz_capi_pico.so" WZ_PERF_EXTERNAL_INCLUDE="$dir/include-X" \
+        WZ_PERF_EXTERNAL_NAME="package-$profile"
     perf_external_arm "$dir"
     [ -f "$dir/bin/perf_probe_X" ] \
         || perf_fail "arm X's probe did not build against the package (see $dir/build-probe-X.log)"
@@ -4433,32 +4591,22 @@ run_text_verdict() {
 # finish exits as before, 2 when it measured nothing.
 perf_matrix() {
     local reps="${1:-3}" sizes="${2:-8,64,1024}" dir="$out/perf" run rc
-    local external_args=() gate_args=() held=0 arm list perf_reps_args perf_lane_args
-    local layout_args=()
+    local external_args=() gate_args=() held=0 arm list perf_reps_args perf_lane_args layout_args
     perf_lane_words "$reps"
     bench_build_locked perf_build_laid "$dir"
-    # Every cell's rss, and the resident text of a PERF_SMAPS=1 run, read the wz arms' text as the list laid it out:
-    # a list made from the trace of an older build leaves this one's run spread over the text, so it is not measured.
-    # The own layout's lists are each arm's own; the committed one is checked against arm W's build, as it was made.
+    # Every cell's rss, and the resident text of a PERF_SMAPS=1 run, read the wz arms' text as the plan laid it out:
+    # a plan made from the trace of another build leaves this one's run spread over the text, so it is not measured.
     for arm in W Wapp Wudp; do
-        if [ "$perf_layout" = own ]; then
-            list="$dir/run-text-$arm.ld"
-        elif [ "$arm" = W ]; then
-            list="$root/crates/wz-capi-pico/link/run-text.ld"
-        else
-            continue
-        fi
+        list="$dir/run-text-$arm.ld"
         held=0
         python3 -I "$root/scripts/host-bench/perf_matrix.py" run-text-check "$dir/lib-$arm/libwz_capi_pico.so" \
             "$list" || held=$?
         case "$(run_text_verdict "$held")" in
-            stale) perf_fail "arm $arm is laid out by a stale run-text list ($list); with PICO_CMP_RUN_TEXT=committed make it again (bash scripts/pico-compare.sh run-text) and commit it" ;;
-            refused) perf_fail "whether the run-text list $list lays out arm $arm's build was not read (perf_matrix.py run-text-check said why)" ;;
+            stale) perf_fail "arm $arm is laid out by a plan of another build ($list); build the arms again (without PICO_CMP_NO_BUILD), which lays each out by a trace of its own build" ;;
+            refused) perf_fail "whether the plan $list lays out arm $arm's build was not read (perf_matrix.py run-text-check said why)" ;;
         esac
     done
-    if [ "$perf_layout" = own ]; then
-        layout_args=(--run-text-record "$dir/run-text.json")
-    fi
+    layout_args=(--run-text-record "$dir/run-text.json")
     if [ -f "$dir/external.json" ]; then
         external_args=(--external-record "$dir/external.json")
     fi
@@ -4493,30 +4641,6 @@ perf_matrix() {
         ${perf_lane_args[@]+"${perf_lane_args[@]}"}
 }
 
-# perf_run_text: the list of the code a run of the perf matrix executes, which the library without `std` is linked
-# by (docs/size/win-budget/rss.md section 5.4, cell R6). The arms are built as `perf` builds them (perf_build); every
-# cell of the tcp, udp and multicast transports, at every size and with batching off and on, runs once and short
-# with each probe under callgrind (perf_matrix.py run --trace-text: the figures are the tracer's and nothing judges
-# them); then the functions each library executed are read from the profiles (perf_matrix.py run-text), arm P's
-# printed and arm W's written into the run-text script of this tree, which the library's next build links by. The
-# exit is run-text's for arm W: 0 the list was written, 2 an input was refused, 3 no profile named its code.
-perf_run_text() {
-    local dir="$out/perf" trace
-    bench_build_locked perf_build "$dir"
-    trace="$out/perf-runs/trace-$(date -u +%Y%m%dT%H%M%S)-$$"
-    python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$dir/bin" --run "$trace/run" --reps 1 \
-        --sizes 8,64,1024 --transports tcp,udp,multicast --batching off,on --workloads rtt,thr \
-        --client-cpus "$client_cpus" --server-cpus "$server_cpus" --pings 500 --warmup-ms 500 --window-s 2 \
-        --timeout-ms 1000 --reference-record "$dir/reference.json" --trace-text "$trace/profiles" \
-        || perf_fail "the traced run was refused (perf_matrix.py run said why above)"
-    compgen -G "$trace/profiles/*" >/dev/null || perf_fail "the traced run wrote no profile under $trace/profiles"
-    python3 -I "$root/scripts/host-bench/perf_matrix.py" run-text "$dir/lib-P/libzenohpico.so" - \
-        "$trace/profiles"/* \
-        || echo "pico-compare: the code arm P executed was not read (perf_matrix.py run-text said why above)"
-    python3 -I "$root/scripts/host-bench/perf_matrix.py" run-text "$dir/lib-W/libwz_capi_pico.so" \
-        "$root/crates/wz-capi-pico/link/run-text.ld" "$trace/profiles"/*
-}
-
 # perf_text_faults: the functions whose native run faulted a page of a wz arm's code in outside the code its run-text
 # list laid out (docs/size/win-budget/rss.md section 5.4): a path a probe takes only at its own pace (a wait that
 # ends at its bound, a send that meets a full stream, a peer already gone), which the callgrind trace of `run-text`
@@ -4524,18 +4648,14 @@ perf_run_text() {
 # (perf_build_laid); every cell of arm W runs once, at the measured run's pace and length, with each probe under
 # perf's record of its page faults (perf_matrix.py run --fault-trace: nothing judges the figures); then each library's
 # faults are read from the profiles of the cells that loaded it (scripts/lib/text_faults.py report): lib-W of tcp and
-# multicast, lib-Wudp of udp, lib-Wapp of program. With PICO_CMP_FAULT_ADD=1 the functions outside are appended to
-# the committed list, crates/wz-capi-pico/link/run-text.ld (text_faults.py add), which only the committed layout
-# links by. The exit is 2 when an input was refused, else 1 when a function outside a library's run faulted (0 once
-# the list was written), else 0 when a profile named a library's code, else 3.
+# multicast, lib-Wudp of udp, lib-Wapp of program. PICO_CMP_FAULT_ADD=1, which appended them to the committed list, is
+# refused: no Linux build is linked by it, and a plan is made again by the trace of each arm's own build. The exit is 2
+# when an input was refused, else 1 when a function outside a library's run faulted, else 0 when a profile named a
+# library's code, else 3.
 perf_text_faults() {
-    local dir="$out/perf" trace pair transport profile held verdict=3 profiles mode=report
-    local list="$root/crates/wz-capi-pico/link/run-text.ld"
-    if [ "${PICO_CMP_FAULT_ADD:-0}" = 1 ]; then
-        [ "${PICO_CMP_RUN_TEXT:-own}" = committed ] \
-            || perf_fail "PICO_CMP_FAULT_ADD=1 widens the committed list, which only PICO_CMP_RUN_TEXT=committed links by"
-        mode=add
-    fi
+    local dir="$out/perf" trace pair transport profile held verdict=3 profiles
+    [ "${PICO_CMP_FAULT_ADD:-0}" = 0 ] \
+        || perf_fail "PICO_CMP_FAULT_ADD=1 is refused: it widened the committed list, which no Linux build is linked by; each wz arm is linked by the plan of a trace of its own build"
     bench_build_locked perf_build_laid "$dir"
     trace="$out/perf-runs/faults-$(date -u +%Y%m%dT%H%M%S)-$$"
     python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$dir/bin" --run "$trace/run" --reps 1 \
@@ -4557,13 +4677,8 @@ perf_text_faults() {
         fi
         echo "pico-compare: lib-${pair%%:*} (${pair#*:})"
         held=0
-        if [ "$mode" = add ]; then
-            python3 -I "$root/scripts/lib/text_faults.py" add "$dir/lib-${pair%%:*}/libwz_capi_pico.so" "$list" \
-                "${profiles[@]}" || held=$?
-        else
-            python3 -I "$root/scripts/lib/text_faults.py" report "$dir/lib-${pair%%:*}/libwz_capi_pico.so" \
-                "${profiles[@]}" || held=$?
-        fi
+        python3 -I "$root/scripts/lib/text_faults.py" report "$dir/lib-${pair%%:*}/libwz_capi_pico.so" \
+            "${profiles[@]}" || held=$?
         case "$held" in
             0) if [ "$verdict" -eq 3 ]; then verdict=0; fi ;;
             1) if [ "$verdict" -ne 2 ]; then verdict=1; fi ;;
@@ -5179,10 +5294,18 @@ rc=2"
     for p in "strace 1 2:" "perfstat 0 5:" "perf 1 2:is not perfstat or strace" "strace x 2:is not a whole number" \
         "strace 1 y:is not a whole number" "strace 5 5:is not above" "strace 6 5:is not above"; do
         read -r -a w <<<"${p%%:*}"
-        case "$(tool_refusal T "${w[0]}" B "${w[1]}" C "${w[2]}")" in
-            *"${p#*:}"*) [ -n "${p#*:}" ] || [ -z "$(tool_refusal T "${w[0]}" B "${w[1]}" C "${w[2]}")" ] || held="$held ${p%%:*}" ;;
-            *) held="$held ${p%%:*}" ;;
-        esac
+        # The expected sentence is taken apart first: bash 5.2 matches no word against a pattern that
+        # removes a prefix inside the case pattern itself (*"${p#*:}"* never matched the empty word).
+        want="${p#*:}"
+        said="$(tool_refusal T "${w[0]}" B "${w[1]}" C "${w[2]}")"
+        if [ -z "$want" ]; then
+            [ -z "$said" ] || held="$held ${p%%:*}"
+        else
+            case "$said" in
+                *"$want"*) ;;
+                *) held="$held ${p%%:*}" ;;
+            esac
+        fi
     done
     selftest_check "tool_refusal: a tool that is not perfstat or strace, a length that is no whole number, and a larger run that is not larger are refused" \
         "$held" ""
@@ -5204,12 +5327,42 @@ rc=2"
         held/stale/refused/unlaid/refused
     selftest_check "perf_arm_features: the capabilities of each wz arm over the preset, as perf_build builds them" \
         "$(perf_arm_features W)/$(perf_arm_features Wapp)/$(perf_arm_features Wudp)" /app-transport/udp-listen
-    selftest_check "perf_layout: unset is the own layout, which builds first links; committed builds none" \
-        "$(unset PICO_CMP_RUN_TEXT; perf_layout; echo "$perf_layout:$perf_first_link")/$(PICO_CMP_RUN_TEXT=committed; perf_layout; echo "$perf_layout:$perf_first_link")" \
-        own:--first-link/committed:
+    selftest_check "perf_layout: unset and own stand; committed, which no Linux build is linked by, is refused" \
+        "$(unset PICO_CMP_RUN_TEXT; perf_layout; echo held)/$(PICO_CMP_RUN_TEXT=own; perf_layout; echo held)/$(PICO_CMP_RUN_TEXT=committed; perf_layout; echo held)" \
+        "held/held/pico-compare: NOT-MEASURED, PICO_CMP_RUN_TEXT=committed is refused: no Linux build is linked by the committed list, and each wz arm is linked by the plan of a trace of its own build (leave PICO_CMP_RUN_TEXT unset)"
+    echo own >"$dir/run-text-mode"
+    selftest_check "stamped_layout: arms laid out by their own plans are read" \
+        "$(unset PICO_CMP_RUN_TEXT; stamped_layout "$dir/run-text-mode"; echo held)" held
+    echo committed >"$dir/run-text-mode"
+    selftest_check "stamped_layout: arms an earlier build laid out by the committed list are refused" \
+        "$(unset PICO_CMP_RUN_TEXT; stamped_layout "$dir/run-text-mode"; echo held)" \
+        "pico-compare: NOT-MEASURED, the arms PICO_CMP_NO_BUILD=1 finds were laid out by the committed layout, not by the plans of their own builds; build them again without PICO_CMP_NO_BUILD"
+    selftest_check "perf_text_faults: PICO_CMP_FAULT_ADD=1, which widened the committed list, is refused before a build" \
+        "$(unset PICO_CMP_RUN_TEXT; PICO_CMP_FAULT_ADD=1; perf_text_faults)" \
+        "pico-compare: NOT-MEASURED, PICO_CMP_FAULT_ADD=1 is refused: it widened the committed list, which no Linux build is linked by; each wz arm is linked by the plan of a trace of its own build"
     perf_layout_said "$dir" "its tree's wz-arm links no first link"
-    selftest_check "perf_layout_said: a side without its own layout records the committed one and why" \
-        "$(cat "$dir/run-text.json")" '{"layout": "committed", "why": "its tree'"'"'s wz-arm links no first link"}'
+    selftest_check "perf_layout_said: a side without a plan of its own build records none and why" \
+        "$(cat "$dir/run-text.json")" '{"layout": "none", "why": "its tree'"'"'s wz-arm links no first link"}'
+    selftest_check "package_plan_args: the words of package-plan, its store named or not" \
+        "$(package_plan_args --first-link /f/lib.so --include /f/include --out /p/plan.ld; echo "$plan_first|$plan_include|$plan_list|$plan_store|$plan_why")/$(package_plan_args --out /p/plan.ld --store /s --include /i --first-link /f/lib.so; echo "$plan_store|$plan_why")" \
+        "/f/lib.so|/f/include|/p/plan.ld||//s|"
+    selftest_check "package_plan_args: the old form's profile and platform, an option missing, named twice or without a value, and a relative path, are refused" \
+        "$(package_plan_args --platform linux-x86_64-glibc --profile host-peer --first-link /f --out /o; echo "$plan_why")/$(package_plan_args --profile-file /c.conf; echo "$plan_why")/$(package_plan_args --first-link /f --out /o; echo "$plan_why")/$(package_plan_args --out /o --out /p; echo "$plan_why")/$(package_plan_args --include; echo "$plan_why")/$(package_plan_args --first-link /f --include i --out /o; echo "$plan_why")" \
+        "'--platform' is no word of package-plan (package-plan --first-link LIB --include DIR --out LIST [--store DIR])/'--profile-file' is no word of package-plan (package-plan --first-link LIB --include DIR --out LIST [--store DIR])/no --include is named (package-plan --first-link LIB --include DIR --out LIST [--store DIR])/--out is named twice/--include names nothing/--include i is no absolute path (package-plan runs from the tree's root)"
+    mkdir -p "$dir/include/zenoh-pico"
+    : >"$dir/include/zenoh-pico.h"
+    printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\003\000\010\000' >"$dir/foreign.so"
+    printf 'not an object\n' >"$dir/plain.so"
+    selftest_check "package_plan_input_refusal: headers without the config.h of their build, and no first link, are refused" \
+        "$(package_plan_input_refusal "$(command -v bash)" "$dir/include")/$(package_plan_input_refusal "$dir/absent.so" "$dir/include")" \
+        "$dir/include holds no zenoh-pico.h beside a zenoh-pico/config.h: --include names the headers of the first link's own build/the first link $dir/absent.so is no file (scripts/lib/wz_package.py --first-link builds it)"
+    printf '#define Z_FEATURE_BATCHING 1\n#define ZEXT_FEATURE_APP_TRANSPORT 1\n' >"$dir/include/zenoh-pico/config.h"
+    selftest_check "package_plan_input_refusal: a first link this host runs over its build's headers stands; another machine's ELF and no ELF do not" \
+        "$(package_plan_input_refusal "$(readlink -f "$(command -v python3)")" "$dir/include")|$(package_plan_input_refusal "$dir/foreign.so" "$dir/include" | cut -d' ' -f1-16)|$(package_plan_input_refusal "$dir/plain.so" "$dir/include")" \
+        "|the first link $dir/foreign.so is an ELF of class 2, byte order 1 and machine 8,|the first link $dir/plain.so is no ELF"
+    selftest_check "package_program_asked: the build's config.h says whether the program's transport is on, and one that does not say is refused" \
+        "$(package_program_asked "$dir/include")/$(sed -i 's/APP_TRANSPORT 1/APP_TRANSPORT 0/' "$dir/include/zenoh-pico/config.h"; package_program_asked "$dir/include")/$(printf '#define Z_FEATURE_BATCHING 1\n' >"$dir/include/zenoh-pico/config.h"; package_program_asked "$dir/include"; echo "exit $?")/$(printf '#define ZEXT_FEATURE_APP_TRANSPORT 1\n#define ZEXT_FEATURE_APP_TRANSPORT 0\n' >"$dir/include/zenoh-pico/config.h"; package_program_asked "$dir/include"; echo "exit $?")" \
+        "1/0/exit 1/exit 1"
     printf 'processor\t: 0\nflags\t\t: fpu pni ssse3 cx16 sse4_1 sse4_2 avx f16c rdrand avx2 bmi2\nflags\t\t: fpu\n' \
         >"$dir/cpuinfo"
     selftest_check "opprofile_cpuid: an avx2 host's class, with the bits it passes through, off the first CPU" \
@@ -5324,14 +5477,15 @@ case "$mode" in
     perf-arms) perf_src_arms "${1:-}" "${2:-}" W ;;
     perf-base-arms) perf_src_arms "${1:-}" "${2:-}" B ;;
     perf-pair) perf_pair "$@" ;;
-    run-text) perf_run_text ;;
+    package-plan) perf_package_plan "$@" ;;
+    run-text) perf_fail "run-text is refused: it wrote arm W's list into the committed list, which no Linux build is linked by; \`perf\` lays each wz arm out by the plan of a trace of its own build and leaves it in $out/perf/run-text-<arm>.ld" ;;
     text-faults) perf_text_faults ;;
     heap-count) perf_heap_count "$@" ;;
     batch) batch_control "$@" ;;
     fanin) fanin "$@" ;;
     selftest) selftest ;;
     *)
-        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-calls <run> [top] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | opcount-pair COMMIT [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | run-text | text-faults | heap-count [sizes,comma,separated] | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
+        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-calls <run> [top] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | opcount-pair COMMIT [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | package-plan --first-link LIB --include DIR --out LIST [--store DIR] | text-faults | heap-count [sizes,comma,separated] | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
         exit 2
         ;;
 esac

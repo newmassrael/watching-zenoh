@@ -834,7 +834,7 @@ impl Link {
         send: impl FnOnce(
             &GroupTx<TokioRuntime>,
             wz_session_core::transport_tx::Outbound,
-            &wz_session_core::frame_encode::BodyEncoder<'_>,
+            wz_session_core::frame_encode::BodyEncoder<'_>,
         ) -> SendAnswer,
     ) -> wz_session_core::tx_deadline::PushOutcome {
         use wz_session_core::tx_deadline::PushOutcome;

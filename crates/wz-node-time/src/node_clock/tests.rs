@@ -84,6 +84,32 @@ fn the_clock_reads_the_bound_of_the_snapshot_it_is_taken_from() {
     }
 }
 
+/// A node over the process's registry, the clock a session opens, holds its source and its standing
+/// in the clock itself and takes nothing of the heap. Turned red by a source or a standing put
+/// behind a pointer of the node's own (`NodeEpoch::own`, `StandingHome::Own`).
+#[cfg(feature = "clock-source")]
+#[test]
+fn a_node_over_the_registry_builds_its_clock_without_the_heap() {
+    let before = crate::test_heap::allocations();
+    let node = PlacedNodeHlc::for_node_configured_by(
+        &[0x0d],
+        WhatAmI::Router,
+        TimestampingEnabled::default(),
+        &SessionPolicy::defaults(),
+        NodeClockLimits::BUILD,
+        Some(RuntimeLimits::BUILD.clock_max_forward_step_ms()),
+    );
+    assert_eq!(
+        crate::test_heap::allocations(),
+        before,
+        "the clock took memory"
+    );
+    assert!(
+        node.view().max_delta_word().is_some(),
+        "the clock was built"
+    );
+}
+
 /// A bound the node's configuration states is held to the build's domain of its runtime limit:
 /// the build's own value and any value the domain allows are the clock's bound, and one it does not
 /// allow builds no clock and says why. Turned red by a stated bound the clock ignores, or one it
@@ -172,6 +198,85 @@ fn a_configured_bound_is_held_to_the_builds_domain() {
             );
         }
     }
+}
+
+/// A bound the node does not honour is refused before the clock is built where the node builds a
+/// clock over it, as the node built in one step records it, and not where it builds none: a role
+/// that does not stamp, or an identity no stamp carries. The bound resolved first builds the clock
+/// the one step builds. Turned red by a refusal of a node that builds no clock, by a bound that
+/// lets the refusal through, and by a clock built over another bound than the one resolved.
+#[cfg(feature = "time-hlc")]
+#[test]
+fn a_bound_is_refused_before_the_clock_only_where_a_clock_is_built() {
+    use wz_session_core::limit_binding::LimitSpec;
+    use wz_session_core::limits::ClockMaxForwardStepMs;
+    let zid = [0x0b];
+    let bound = |zid: &[u8], whatami, ms| {
+        PlacedNodeHlc::bound_configured_by(
+            zid,
+            whatami,
+            TimestampingEnabled::default(),
+            NodeClockLimits::BUILD,
+            Some(ms),
+        )
+    };
+    // CONTROL: the build's own bound builds the clock over it.
+    let build_ms = RuntimeLimits::BUILD.clock_max_forward_step_ms();
+    let own = bound(&zid, WhatAmI::Router, build_ms).expect("the build's own bound");
+    let bounded = PlacedNodeHlc::for_node_bounded(
+        &zid,
+        WhatAmI::Router,
+        TimestampingEnabled::default(),
+        &SessionPolicy::defaults(),
+        own,
+    );
+    assert!(bounded.clock_refused().is_none());
+    assert_eq!(
+        bounded.view().max_delta_word(),
+        Some(bound_of(NodeClockLimits::BUILD).as_word())
+    );
+
+    let (_, most) = ClockMaxForwardStepMs::DOMAIN
+        .integers()
+        .expect("the bound is a range of whole milliseconds");
+    let refused_ms = [build_ms.checked_add(1), most.checked_add(1)]
+        .into_iter()
+        .flatten()
+        .find(|&ms| {
+            let mut probe = RuntimeLimits::BUILD;
+            probe.select_clock_max_forward_step_ms(ms).is_err()
+        });
+    // A build whose domain no `usize` passes the ceiling of states no bound it refuses.
+    let Some(refused_ms) = refused_ms else {
+        return;
+    };
+    let refused = bound(&zid, WhatAmI::Router, refused_ms).err();
+    assert!(
+        matches!(refused, Some(MaxDeltaRefused::Configured(_))),
+        "a router stamps, so its clock is built over the bound"
+    );
+    let one_step = PlacedNodeHlc::for_node_configured_by(
+        &zid,
+        WhatAmI::Router,
+        TimestampingEnabled::default(),
+        &SessionPolicy::defaults(),
+        NodeClockLimits::BUILD,
+        Some(refused_ms),
+    );
+    assert_eq!(
+        refused.as_ref(),
+        one_step.clock_refused(),
+        "as the one step"
+    );
+    assert_eq!(
+        bound(&zid, WhatAmI::Peer, refused_ms).is_ok(),
+        !cfg!(feature = "pubsub-ts-stack"),
+        "a peer stamps nothing, and builds a clock only to record interceptions"
+    );
+    assert!(
+        bound(&[0x0b; 17], WhatAmI::Router, refused_ms).is_ok(),
+        "an identity no stamp carries builds no clock"
+    );
 }
 
 #[test]
@@ -408,7 +513,7 @@ fn clock_id(zid: &[u8]) -> wz_session_core::sample::TimestampZid {
 fn frozen_node(zid: &[u8]) -> NodeHlc {
     let clock = alloc::sync::Arc::new(build_clock(
         clock_id(zid),
-        FrozenEpoch,
+        NodeEpoch::own(FrozenEpoch),
         own_standing(),
         build_bound(),
     ));
@@ -678,7 +783,7 @@ fn a_node_with_no_clock_has_no_standing_to_report() {
 fn a_node_whose_source_cannot_say_the_time_stamps_nothing() {
     let clock = alloc::sync::Arc::new(build_clock(
         clock_id(&[0x01]),
-        UnsetEpoch,
+        NodeEpoch::own(UnsetEpoch),
         own_standing(),
         build_bound(),
     ));

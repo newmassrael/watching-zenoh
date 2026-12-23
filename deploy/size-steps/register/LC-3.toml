@@ -1,0 +1,15 @@
+title = "a put's first pass called by the put, with no callback between"
+design = "docs/design/put-link-choice.md"
+section = "7"
+status = "folded"
+into = ["LC-4"]
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# Estimated: -110 to -150 Ir a put (note 7).
+# The bytes are a guess until the completion table of note 8.
+# Taken into LC-4 (note 8): its deletes lie in the one put body LC-4 makes, and a first pass
+# written apart would be deleted by LC-4.
+estimate = [100, 600]
+deletes = ["SendPass", "Session::until_room's first-pass arm", "the sender named and named back on each leg"]
+after = ["LC-2"]

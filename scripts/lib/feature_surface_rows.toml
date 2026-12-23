@@ -249,6 +249,11 @@
 "axis_reachable wz-runtime-coop session-unicast" = ""
 "axis_reachable wz-runtime-coop stream-socket-buffers" = ""
 "axis_reachable wz-runtime-coop switchboard" = ""
+
+# `time-base` joins with its OFF_AXIS row: its one site, the `app_link::LinkClock` the links
+# count their waits on, is in `pub mod app_link`, behind `any(time-base, test)` beside the
+# module's own compound gate, which the second clause reads.
+"axis_reachable wz-runtime-coop time-base" = ""
 "axis_reachable wz-runtime-coop transport-multilink" = ""
 
 # `udp-listen` joins with its OFF_AXIS row: its sites (`UdpPort`, `PortPeer`, `PortPeerError`,
@@ -469,6 +474,11 @@
 # types they take, declared in `wz_capi_c.h`; off by default, as upstream times its sessions
 # by the system's clock alone.
 "off_axis wz-capi-c time-base" = ""
+
+# `transfer-endpoint` the same: it gates `pub mod transfer_endpoint`, whose public items are the
+# `wz_capi_c_transfer_endpoint_*` doors and the structs, constants and types they take, declared
+# in `wz_capi_c.h`; off by default, as upstream has no such doors.
+"off_axis wz-capi-c transfer-endpoint" = ""
 "off_axis wz-capi-c zenoh-c-no-unstable-api" = ""
 "off_axis wz-capi-c zenoh-c-shared-memory" = ""
 "off_axis wz-capi-coop" = "the cooperative engine behind a wz C ABI: a workspace-internal rlib the C ABI crate selects as its engine, with no path a C program names; its features that gate a public items, `scout`, `scout-datagram`, `listen`, `tls-mbedtls` and `tls-rustls`, are the blocking scouting window, the window over one datagram socket of the stack the engine runs on (`scout_datagram::scout_window`, which the pico ABI's `scout-mcu` asks through, and `run_scout` over it), the listening role's `Session::listening` and the host's `tls/` link (`tls::HostTls`) over Mbed TLS (`tls::MbedTls`) or rustls (`tls::RustlsTls`), and all five are run: the second by `scout_datagram`'s unit tests, the others over loopback sockets (`tests/tls_provider.rs` for Mbed TLS, and both channels through the pico ABI's `tls_coop_roundtrip`, under its `tls-mbedtls` and `transport-link-tls`)"
@@ -528,7 +538,7 @@
 "off_axis wz-capi-coop shared-key-ids" = "`shared-key-ids` gates `OpenKeyIds::shared`, the dictionary an open hands the session, which `tests/shared_key_ids.rs` runs over loopback"
 "off_axis wz-capi-coop task-attributes" = "`task-attributes` gates `Session::set_read_task_attributes`, `Session::set_path_task_attributes`, `TaskAttributesRefused` and the re-export of `wz-platform`'s thread attributes, what the threads the engine starts for a session's tasks are started with, which the pico ABI's `task-attributes` turns on for `zext_session_task_set_attributes` and the crate's own `tests::a_read_task_starts_with_the_attributes_stated_of_it` runs"
 "off_axis wz-capi-coop task-deadlines" = "`task-deadlines` gates `Session::set_read_task_timing` and `ReadTaskTiming`, the deadlines a program states of a session's read task's start and stop, which the pico ABI's `task-deadlines` turns on for the start_ms and stop_ms of `zext_session_task_set_attributes` and the crate's own `tests::a_stop_given_up_at_its_deadline_leaves_the_task_to_a_later_stop` and `tests::a_stop_given_up_at_its_deadline_leaves_the_task_to_the_close` run"
-"off_axis wz-capi-coop time-base" = "`time-base` gates `ClockMoves`, the word of a clock the program moves that ends a read's wait, which the pico ABI's time base hands the engine and the crate's own `clock_moves_tests` run"
+"off_axis wz-capi-coop time-base" = "`time-base` gates `ClockMovesWord`, the hold of a clock the program moves whose watch ends a read's wait, which the pico ABI's time base hands the engine and the crate's own `clock_moves_tests` run"
 "off_axis wz-capi-coop tls-mbedtls" = ""
 "off_axis wz-capi-coop tls-rustls" = ""
 "off_axis wz-capi-coop transport-compression" = "`transport-compression` gates `SessionCompression`, the batch compression `CoopConfig::compression` offers on each link (an empty enum of the same name without it), which the crate's own `tests::compression` runs between two sessions of the simulated world and reads off the stream they write"
@@ -1276,6 +1286,7 @@
 "off_axis wz-runtime-coop session-unicast" = ""
 "off_axis wz-runtime-coop stream-socket-buffers" = ""
 "off_axis wz-runtime-coop switchboard" = ""
+"off_axis wz-runtime-coop time-base" = ""
 "off_axis wz-runtime-coop transport-multilink" = ""
 
 # `udp-listen` joins: the heap profile's `udp/` listener (`udp_link::UdpPort`,

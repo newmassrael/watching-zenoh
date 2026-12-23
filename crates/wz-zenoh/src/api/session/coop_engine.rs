@@ -449,8 +449,6 @@ impl CoopSession {
         let time_base = None;
         #[cfg(feature = "app-transport")]
         let app_transport = config.transport();
-        #[cfg(all(feature = "app-transport", feature = "time-base"))]
-        let app_time = config.time_base();
         let host_plan = links::HostPlan::take(&mut plan);
         // A session its driver turns over the program's transport is opened only as far as its
         // first dial is begun: the program's stack moves only while the program runs, so the
@@ -530,6 +528,8 @@ impl CoopSession {
             .iter()
             .map(|join| join.with_endpoint(String::as_str))
             .collect();
+        // The parts of the session's links, where the open keeps them until it makes the links.
+        let mut parts = core::mem::MaybeUninit::uninit();
         let engine = Session::assemble_timed(
             (TimedLinks {
                 time_base,
@@ -542,11 +542,9 @@ impl CoopSession {
                     limits: &limits,
                     #[cfg(feature = "app-transport")]
                     transport: app_transport,
-                    #[cfg(all(feature = "app-transport", feature = "time-base"))]
-                    time_base: app_time,
                 },
             })
-            .clocked()?,
+            .clocked(&mut parts)?,
             host::entropy(),
             wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
                 .joining(&group_views),

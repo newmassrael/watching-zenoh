@@ -1,0 +1,496 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! Bound endpoints of this library over sessions of the simulated world behind it
+//! (`crate::sim_world`), each over a transport the program supplies and stepped by the world's
+//! turns. The binding is the body both C ABIs compile; these are its zenoh-c ABI's doors, on the
+//! host's clock.
+
+use std::cell::{Cell, RefCell};
+use std::ffi::{c_char, c_void, CStr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use super::port::outcome_of;
+use super::tests::{take_text, PLACE_BYTES, PROTOCOL, TARGET};
+use super::*;
+use crate::abi::{
+    z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_moved_subscriber_t,
+    z_owned_bytes_t, z_owned_closure_sample_t, z_owned_subscriber_t, z_view_keyexpr_t,
+};
+use crate::bytes::z_bytes_copy_from_buf;
+use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
+use crate::result::{
+    WZ_CAPI_C_E_NOT_FOUND, WZ_CAPI_C_E_POLICY_OFF, WZ_CAPI_C_E_UNSUPPORTED, Z_EINVAL, Z_ENULL, Z_OK,
+};
+use crate::session::z_session_loan;
+use crate::sim_world::{Node, World};
+use crate::sub::{z_closure_sample, z_declare_subscriber, z_undeclare_subscriber};
+use crate::zid::z_info_zid;
+use wz_app_frame::transfer_endpoint::Outcome;
+use wz_capi_port::FanoutError;
+
+const CONTROL: &CStr = c"demo/transfer/control";
+const PIECES: &CStr = c"demo/transfer/pieces";
+const READY: &CStr = c"demo/transfer/ready";
+
+/// A peer of `world` on its first locator, listening or dialling it, its `targeted-publication`
+/// stated `targeted`.
+fn peer(world: &Arc<World>, listening: bool, targeted: &str) -> Node {
+    let key = if listening {
+        "listen/endpoints"
+    } else {
+        "connect/endpoints"
+    };
+    world.opened(
+        &[
+            ("mode", "\"peer\"".to_owned()),
+            (key, format!("[\"{}\"]", World::locator(0))),
+            (
+                "zext/policies/targeted-publication",
+                format!("\"{targeted}\""),
+            ),
+        ],
+        &format!("the peer that listens: {listening}, targeted-publication {targeted}"),
+    )
+}
+
+/// An endpoint of the test protocol known by `me`, receiving one message at once.
+unsafe fn endpoint(me: u64, storage: &mut [u8]) -> wz_capi_c_owned_transfer_endpoint_t {
+    let shape = wz_capi_c_transfer_endpoint_shape_t {
+        messages: 1,
+        receivers: 1,
+        places: 1,
+        place_bytes: PLACE_BYTES,
+        ..wz_capi_c_transfer_endpoint_shape_t::default()
+    };
+    let options = wz_capi_c_transfer_endpoint_options_t {
+        me,
+        piece_bytes: 10,
+        continues: 1,
+        ..wz_capi_c_transfer_endpoint_options_t::default()
+    };
+    let mut this: wz_capi_c_owned_transfer_endpoint_t = core::mem::zeroed();
+    assert_eq!(
+        wz_capi_c_transfer_endpoint_new_in(
+            &mut this,
+            storage.as_mut_ptr(),
+            storage.len(),
+            &shape,
+            PROTOCOL.as_ptr().cast(),
+            &options,
+            core::ptr::null_mut(),
+        ),
+        Z_OK
+    );
+    this
+}
+
+/// Bind `this` to `session` with `keys` and `options`: the code and the refusal.
+unsafe fn bind(
+    this: &wz_capi_c_owned_transfer_endpoint_t,
+    session: *const crate::abi::z_loaned_session_t,
+    keys: &[*const c_char],
+    options: &wz_capi_c_transfer_binding_options_t,
+) -> (ZResult, String) {
+    let mut refusal = crate::string::null_string();
+    let code = wz_capi_c_transfer_endpoint_bind(
+        wz_capi_c_transfer_endpoint_loan(this),
+        session,
+        keys.as_ptr(),
+        keys.len(),
+        options,
+        &mut refusal,
+    );
+    (code, take_text(&mut refusal))
+}
+
+/// The default binding options, as the door fills them.
+fn defaults() -> wz_capi_c_transfer_binding_options_t {
+    let mut options = wz_capi_c_transfer_binding_options_t::default();
+    // SAFETY: a local of this build's size.
+    unsafe { wz_capi_c_transfer_binding_options_default(&mut options) };
+    options
+}
+
+/// A node of the world with an endpoint bound to its session on the host's clock.
+struct End {
+    node: Node,
+    this: wz_capi_c_owned_transfer_endpoint_t,
+    _storage: Vec<u8>,
+}
+
+impl End {
+    unsafe fn bound(node: Node, me: u64) -> Self {
+        let mut storage = vec![0u8; PLACE_BYTES];
+        let this = endpoint(me, &mut storage);
+        let (code, said) = bind(
+            &this,
+            z_session_loan(&*node),
+            &[CONTROL.as_ptr(), PIECES.as_ptr()],
+            &defaults(),
+        );
+        assert_eq!(code, Z_OK, "{said}");
+        Self {
+            node,
+            this,
+            _storage: storage,
+        }
+    }
+
+    fn loan(&self) -> *const wz_capi_c_loaned_transfer_endpoint_t {
+        // SAFETY: a cast of a live endpoint of this frame's.
+        unsafe { wz_capi_c_transfer_endpoint_loan(&self.this) }
+    }
+
+    fn drive(&self) {
+        // SAFETY: a live bound endpoint.
+        assert_eq!(
+            unsafe { wz_capi_c_transfer_endpoint_drive(self.loan(), core::ptr::null_mut()) },
+            Z_OK
+        );
+    }
+
+    /// Every event since the last read, each message received given back.
+    fn events(&self) -> Vec<(wz_capi_c_transfer_endpoint_event_t, Vec<u8>)> {
+        let mut events = Vec::new();
+        loop {
+            let mut event = wz_capi_c_transfer_endpoint_event_t::default();
+            // SAFETY: a live endpoint and a local event of this build's size.
+            let code = unsafe { wz_capi_c_transfer_endpoint_next_event(self.loan(), &mut event) };
+            if code != Z_OK {
+                assert_eq!(code, WZ_CAPI_C_E_NOT_FOUND);
+                return events;
+            }
+            let mut whole = Vec::new();
+            if event.kind == ZEXT_TRANSFER_EVENT_RECEIVED {
+                // SAFETY: the message lies in the storage until it is given back, below.
+                whole = unsafe { bytes_arg(event.whole, event.whole_len) }.to_vec();
+                // SAFETY: as above.
+                assert_eq!(
+                    unsafe { wz_capi_c_transfer_endpoint_give_back(self.loan(), event.place, 0) },
+                    Z_OK
+                );
+            }
+            events.push((event, whole));
+        }
+    }
+
+    fn zid(&self) -> z_id_t {
+        // SAFETY: a live session of the world's.
+        unsafe { z_info_zid(z_session_loan(&*self.node)) }
+    }
+
+    /// Send `whole` to the endpoint of `to`, known as 2.
+    fn send(&self, whole: &[u8], to: &End) {
+        let recipients = [wz_capi_c_transfer_recipient_t {
+            number: 2,
+            node: to.zid(),
+        }];
+        // SAFETY: a live endpoint, the message left as it is until the test ends, and a local
+        // list.
+        let code = unsafe {
+            wz_capi_c_transfer_endpoint_send(
+                self.loan(),
+                whole.as_ptr(),
+                whole.len(),
+                TARGET,
+                recipients.as_ptr(),
+                recipients.len(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(code, Z_OK);
+    }
+
+    /// Drop the endpoint, which undoes its binding; the session, for the world to end.
+    fn unbind(mut self) -> Node {
+        // SAFETY: the endpoint of this frame's, dropped once.
+        unsafe {
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut self.this))
+        };
+        self.node
+    }
+}
+
+unsafe extern "C" fn heard(_: *const z_loaned_sample_t, context: *mut c_void) {
+    (*context.cast_const().cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
+}
+
+/// Wait until `from`'s puts reach `to`: a subscriber `to` declares after its binding's is
+/// heard, and the link carries declarations in order, so `from` knows the binding's too.
+unsafe fn ready(world: &World, from: &End, to: &End) {
+    let count = AtomicUsize::new(0);
+    let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+    z_closure_sample(
+        &mut closure,
+        Some(heard),
+        None,
+        core::ptr::from_ref(&count).cast_mut().cast(),
+    );
+    let mut view: z_view_keyexpr_t = core::mem::zeroed();
+    let key = READY.to_bytes();
+    assert_eq!(
+        z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast(), key.len()),
+        Z_OK
+    );
+    let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+    assert_eq!(
+        z_declare_subscriber(
+            z_session_loan(&*to.node),
+            &mut subscriber,
+            z_view_keyexpr_loan(&view),
+            core::ptr::from_mut(&mut closure).cast::<z_moved_closure_sample_t>(),
+            core::ptr::null_mut(),
+        ),
+        Z_OK
+    );
+    world.turns_until("the link", || {
+        let mut payload: z_owned_bytes_t = core::mem::zeroed();
+        assert_eq!(z_bytes_copy_from_buf(&mut payload, b"x".as_ptr(), 1), Z_OK);
+        crate::put::z_put(
+            z_session_loan(&*from.node),
+            z_view_keyexpr_loan(&view),
+            core::ptr::from_mut(&mut payload).cast::<z_moved_bytes_t>(),
+            core::ptr::null_mut(),
+        );
+        count.load(Ordering::SeqCst) > 0
+    });
+    z_undeclare_subscriber(core::ptr::from_mut(&mut subscriber).cast::<z_moved_subscriber_t>());
+}
+
+/// A message the test sends: 50 bytes, each its own index.
+fn message() -> Vec<u8> {
+    (0..50u8).collect()
+}
+
+/// Two endpoints bound to the sessions of a link move a message of five pieces, the offer and
+/// the word on the end put to the control key and every piece to the receiving node alone,
+/// with no sample handed to either by the test: the receiver gets the message whole and the
+/// sender hears it is over. Turned red by a sample that does not name the node at the far end of
+/// its link (the receiver answers no one), a put that names no node or is sent to every one, or
+/// a put the session took settled as another outcome.
+#[test]
+fn bound_endpoints_move_a_message_over_their_sessions() {
+    let world = World::new();
+    // SAFETY: every endpoint is dropped before its session, and every session before the world
+    // ends.
+    unsafe {
+        let sender = End::bound(peer(&world, true, "on"), 1);
+        let receiver = End::bound(peer(&world, false, "on"), 2);
+        ready(&world, &sender, &receiver);
+        let whole = message();
+        sender.send(&whole, &receiver);
+        let received = RefCell::new(Vec::new());
+        let over = Cell::new(false);
+        world.turns_until("the message moved", || {
+            sender.drive();
+            receiver.drive();
+            for (event, bytes) in receiver.events() {
+                if event.kind == ZEXT_TRANSFER_EVENT_RECEIVED {
+                    received.borrow_mut().push(bytes);
+                }
+            }
+            if sender
+                .events()
+                .iter()
+                .any(|(event, _)| event.kind == ZEXT_TRANSFER_EVENT_OVER)
+            {
+                over.set(true);
+            }
+            !received.borrow().is_empty() && over.get()
+        });
+        assert_eq!(
+            received.into_inner(),
+            [whole],
+            "the message, received once and whole"
+        );
+        world.end([sender.unbind(), receiver.unbind()]);
+    }
+}
+
+/// A transport closed ends the transfer with its node at once: a sender whose receiver's
+/// session closes after the offer is told the receiver is gone, and a receiver holding an
+/// offer whose sender's session closes fails the transfer as gone. Turned red by a binding
+/// that listens to no transport, or takes an opened one for a closed one.
+#[test]
+fn a_closed_transport_ends_the_transfer_at_either_end() {
+    // The receiver goes.
+    let world = World::new();
+    // SAFETY: as in the test above.
+    unsafe {
+        let sender = End::bound(peer(&world, true, "on"), 1);
+        let mut receiver = End::bound(peer(&world, false, "on"), 2);
+        ready(&world, &sender, &receiver);
+        sender.send(&message(), &receiver);
+        sender.drive();
+        assert_eq!(world.close(&mut receiver.node), Z_OK);
+        let ends = RefCell::new(Vec::new());
+        world.turns_until("the receiver gone", || {
+            ends.borrow_mut().extend(
+                sender
+                    .events()
+                    .into_iter()
+                    .filter(|(event, _)| event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED)
+                    .map(|(event, _)| event.end),
+            );
+            !ends.borrow().is_empty()
+        });
+        assert_eq!(ends.into_inner(), [ZEXT_TRANSFER_END_GONE]);
+        world.end([sender.unbind(), receiver.unbind()]);
+    }
+
+    // The sender goes.
+    let world = World::new();
+    // SAFETY: as above.
+    unsafe {
+        let mut sender = End::bound(peer(&world, true, "on"), 1);
+        let receiver = End::bound(peer(&world, false, "on"), 2);
+        ready(&world, &sender, &receiver);
+        sender.send(&message(), &receiver);
+        sender.drive();
+        world.turns_until("the offer received", || {
+            let mut due = 0u64;
+            wz_capi_c_transfer_endpoint_get_next_due(receiver.loan(), &mut due) == Z_OK
+        });
+        assert_eq!(world.close(&mut sender.node), Z_OK);
+        let failures = RefCell::new(Vec::new());
+        world.turns_until("the sender gone", || {
+            failures.borrow_mut().extend(
+                receiver
+                    .events()
+                    .into_iter()
+                    .filter(|(event, _)| event.kind == ZEXT_TRANSFER_EVENT_FAILED)
+                    .map(|(event, _)| event.failure),
+            );
+            !failures.borrow().is_empty()
+        });
+        assert_eq!(failures.into_inner(), [ZEXT_TRANSFER_FAILURE_GONE]);
+        world.end([sender.unbind(), receiver.unbind()]);
+    }
+}
+
+/// A binding is refused what it cannot carry, nothing declared: a null endpoint or session, a
+/// count of keys that is not the protocol's channels, a key with a wildcard, a reserved byte,
+/// a protocol that puts to one node on a session whose `targeted-publication` is off, and an
+/// endpoint bound already. An unbound endpoint is not driven, and a bound one is not handed
+/// samples, puts or the time, while what is left to the program still answers; dropped, it is
+/// unbound, and another endpoint binds on the session. The CONTROL is the same binding on the
+/// session that admits it, taken.
+#[test]
+fn a_binding_is_refused_what_it_cannot_carry() {
+    let world = World::new();
+    // SAFETY: every endpoint is dropped before its session, and every session before the world
+    // ends.
+    unsafe {
+        let on = peer(&world, true, "on");
+        let off = peer(&world, false, "off");
+        let zs = z_session_loan(&*on);
+        let keys = [CONTROL.as_ptr(), PIECES.as_ptr()];
+        let defaults = defaults();
+        let mut storage = vec![0u8; PLACE_BYTES];
+        let mut this = endpoint(1, &mut storage);
+
+        let gravestone: wz_capi_c_owned_transfer_endpoint_t = core::mem::zeroed();
+        assert_eq!(bind(&gravestone, zs, &keys, &defaults).0, Z_ENULL);
+        assert_eq!(bind(&this, core::ptr::null(), &keys, &defaults).0, Z_ENULL);
+        let (code, said) = bind(&this, zs, &keys[..1], &defaults);
+        assert_eq!(code, Z_EINVAL);
+        assert_eq!(said, "the protocol has 2 channels, and 1 keys are named");
+        let (code, said) = bind(
+            &this,
+            zs,
+            &[CONTROL.as_ptr(), c"demo/*".as_ptr()],
+            &defaults,
+        );
+        assert_eq!(code, Z_EINVAL);
+        assert_eq!(
+            said,
+            "the key of channel 1 holds a wildcard, which no put names"
+        );
+        if core::mem::size_of::<usize>() < 8 {
+            let reserved = wz_capi_c_transfer_binding_options_t {
+                reserved_tail: [1; 8 - core::mem::size_of::<usize>()],
+                ..defaults
+            };
+            assert_eq!(bind(&this, zs, &keys, &reserved).0, WZ_CAPI_C_E_UNSUPPORTED);
+        }
+        assert_eq!(
+            bind(&this, z_session_loan(&*off), &keys, &defaults).0,
+            WZ_CAPI_C_E_POLICY_OFF
+        );
+        assert_eq!(
+            wz_capi_c_transfer_endpoint_drive(
+                wz_capi_c_transfer_endpoint_loan(&this),
+                core::ptr::null_mut()
+            ),
+            Z_EINVAL,
+            "an endpoint bound to no session is not driven"
+        );
+
+        // The CONTROL: the same binding, on the session that admits it.
+        let (code, said) = bind(&this, zs, &keys, &defaults);
+        assert_eq!(code, Z_OK, "{said}");
+        let (code, said) = bind(&this, zs, &keys, &defaults);
+        assert_eq!(code, Z_EINVAL);
+        assert_eq!(said, "the endpoint is bound to a session already");
+
+        let loan = wz_capi_c_transfer_endpoint_loan(&this);
+        let node = z_id_t { id: [7; 16] };
+        assert_eq!(
+            wz_capi_c_transfer_endpoint_receive(loan, 0, [1u8].as_ptr(), 1, &node, 0),
+            Z_EINVAL
+        );
+        assert_eq!(
+            wz_capi_c_transfer_endpoint_node_gone(loan, &node, 0),
+            Z_EINVAL
+        );
+        assert_eq!(wz_capi_c_transfer_endpoint_poll(loan, 0), Z_EINVAL);
+        let mut put = wz_capi_c_transfer_put_t::default();
+        assert_eq!(
+            wz_capi_c_transfer_endpoint_next_put(loan, &mut put),
+            Z_EINVAL
+        );
+        assert_eq!(
+            wz_capi_c_transfer_endpoint_settle(loan, ZEXT_TRANSFER_PUT_SENT, 0),
+            Z_EINVAL
+        );
+        let mut due = 0u64;
+        assert_eq!(
+            wz_capi_c_transfer_endpoint_get_next_due(loan, &mut due),
+            WZ_CAPI_C_E_NOT_FOUND
+        );
+        let mut next_ms = 0u64;
+        assert_eq!(wz_capi_c_transfer_endpoint_drive(loan, &mut next_ms), Z_OK);
+        assert_eq!(next_ms, u64::MAX, "nothing waits");
+
+        wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut this));
+        let mut storage = vec![0u8; PLACE_BYTES];
+        let mut again = endpoint(1, &mut storage);
+        let (code, said) = bind(&again, zs, &keys, &defaults);
+        assert_eq!(code, Z_OK, "{said}");
+        wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut again));
+        world.end([on, off]);
+    }
+}
+
+/// What came of a put, as the session's fan-out answered it: a put the session took is sent, one
+/// dropped behind a held conduit or whose retry was spent is put later, and any other refusal is
+/// unreachable. Turned red by a congestion drop read as sent (the zenoh-c door answers both
+/// `Z_OK`), so a piece lost to congestion is never put again.
+#[test]
+fn a_put_is_settled_by_what_the_fan_out_answered() {
+    assert_eq!(outcome_of(Ok(0)), Outcome::Sent);
+    assert_eq!(outcome_of(Ok(2)), Outcome::Sent);
+    assert_eq!(outcome_of(Err(FanoutError::HeldConduit)), Outcome::Later);
+    assert_eq!(outcome_of(Err(FanoutError::RetrySpent)), Outcome::Later);
+    for refused in [
+        FanoutError::ExceedsCapacity,
+        FanoutError::Expired,
+        FanoutError::NoRoom,
+        FanoutError::LinkLost,
+    ] {
+        assert_eq!(outcome_of(Err(refused)), Outcome::Unreachable);
+    }
+}
