@@ -59,7 +59,7 @@ What a door does today beyond those four, and where it goes:
 | a kind's place filled with per-kind state (`fill_subscriber_place`, `TokenState`, `PublisherState`) | the row's handle and its key loan, nothing else, once the core owns the row (U1 K1, E3) | D1, D2 |
 | a closure adopted per closure type (`adopt_sample_closure`, the queryable's and the reply's copies) | one adoption of the three words every closure is (`abi::ClosureBlock`) | D1 |
 | the open's request, the region's assembly, the scout window | the open a region plan built where it lies (U1 R1), the window a table of the core (B12) | S1, S2 |
-| the port's per-door forwarding (`impl SessionEngine for CoopEngine`, the lodge) | the core's inherent method behind the session's one lock (U1 P1), reached through `SessionApi` (`docs/design/d3-one-call-path.md` D3-8) | D3 |
+| the port's per-door forwarding (`impl SessionEngine for CoopEngine`, the lodge) | the core's inherent method behind the session's one lock (U1 P1), reached through `SessionApi` (`docs/design/one-call-path.md` D3-8) | D3 |
 | a callback table entered around each call (`ffi::callback_table`) | the row's callback (P11) | X1 |
 
 ## 3. The family table format
@@ -142,7 +142,7 @@ open when none are, withdrawn when it was closed without being built. Paths are 
 | O1 | done | `a5728f58db` and the level change | every `*_options_default` door hands the one writer a row (`option_defaults.rs` @ `pub(crate) unsafe fn write_defaults`, `pub(crate) struct Defaults`); a session write's levels are one row of offsets that its read and its default both take (`pubsub.rs` @ `const PUT_LEVELS: LevelFacts`, `const DELETE_LEVELS: LevelFacts`, laid by `LevelFacts::defaults`), so a default and a read of a level cannot name its field apart. The other fields a write's default sets are zero (a null pointer, `false`), which names no field | nothing |
 | S1, S2 | done, by their owners | S1: `ac51facda9` and the commits of `region-open.md` 3.1; S2: `6f6faedabc`, `d73bcbc6cc` | the open is a region in every build that fixes its shape (U1 R1); the scout's window is the session core's (`crates/wz-session-core/src/scouting_host/window.rs` @ `pub struct ScoutWindow`), a scout and an open's lookup run on the one window (B12) | nothing of this note's: neither was a family |
 | X1 | done | `0cab4c23a0` | no `ffi::callback_table`: a thread in a callback is marked with no table to fill, and no callback is refused | nothing |
-| the port's bodies in doors | withdrawn | none | U1 P1 was closed with no bytes (`u1-one-session-core.md` 5.8): the doors reach the engine as its own type, and the contract they name stays (`SessionApi`, `d3-one-call-path.md`) | nothing |
+| the port's bodies in doors | withdrawn | none | U1 P1 was closed with no bytes (`one-session-core.md` 5.8): the doors reach the engine as its own type, and the contract they name stays (`SessionApi`, `one-call-path.md`) | nothing |
 
 Totals: 9 done (R1, D1, D2, W1, G1, K1a, S1 and S2 as one row, X1, O1), 0 partly, 0 open,
 3 withdrawn (A1, K1b, the port's bodies). What can start now: nothing of this note's.

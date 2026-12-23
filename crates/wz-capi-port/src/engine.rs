@@ -217,7 +217,7 @@ impl<'a> GetOrder<'a> {
 }
 
 /// The operations of one session that every ABI calls in the session core's terms, whatever engine
-/// runs it: the one engine trait the doors call (`docs/design/d3-one-call-path.md` 11.11), beside
+/// runs it: the one engine trait the doors call (`docs/design/one-call-path.md` 11.11), beside
 /// the two narrow seams the port's handles bind, [`KeyHolds`] (a key's hold gives itself back
 /// through it) and [`Tickers`] (a ticker's handle holds it as an object). It states signatures
 /// alone: an engine that is its own session forwards each to its inherent body, so the trait leaves

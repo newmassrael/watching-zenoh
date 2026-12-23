@@ -14,8 +14,8 @@ named as one with its basis beside it.
 
 Inputs: the closure analysis of 2026-11-30 (its job classifier, its one-step-per-body ownership of
 every wz body, and its section 3 body lists, reused here unchanged so no body is priced twice), the
-designs `doors-as-data.md` (branch u2-doors-1130), `u1-one-session-core.md` (u1-core-1130),
-`door-entry.md` (TD4, td4-lock-1130), `u3-closed-link-set.md`, and zenoh-pico's sources at the pin.
+designs `doors-as-data.md` (branch u2-doors-1130), `one-session-core.md` (u1-core-1130),
+`door-entry.md` (TD4, td4-lock-1130), `closed-link-set.md`, and zenoh-pico's sources at the pin.
 
 ## 1. Readings
 

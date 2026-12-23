@@ -786,11 +786,11 @@ path = "docs/size/win-budget/lang-rt.md"
 about = "Size: the language area, what each feature adds to it, and why"
 
 [[document]]
-path = "docs/size/win-budget/release-dll-2026-11-25.md"
+path = "docs/size/win-budget/all-doors-dll-by-crate-2026-11-25.md"
 about = "the shipped DLL by crate and feature, read from its PDB, and its first step"
 
 [[document]]
-path = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+path = "docs/size/win-budget/all-doors-dll-by-capability-2026-12-14.md"
 about = "the release DLL by capability, each linked out of it alone, and the steps that take it back"
 
 [[document]]

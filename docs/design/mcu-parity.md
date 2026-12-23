@@ -189,7 +189,7 @@ every image.
 
 ### 2.2 Lane by lane
 
-**U1, one session core** (`docs/design/u1-one-session-core.md`). K4a to K4e are recorded as built
+**U1, one session core** (`docs/design/one-session-core.md`). K4a to K4e are recorded as built
 (`25545f0b1e`, `b07b0dde7e`, `72f236c7fe`), and P1 is closed as read, with no bytes to take
 (`9f122cd685`): the doors reach the engine as its own type through E5's one declaration already,
 so no dispatch is left for P1 to delete. The client's 284 B of `EntityOrder` drop glue go with the
@@ -232,7 +232,7 @@ port's features instead.
   against P's 4,016: 1.15 to 1.4, a LOSS still; mt adds the read task at 2.5 to 3.5 KB against P's
   1,420.
 
-**U3, the closed link set** (`docs/design/u3-closed-link-set.md`; the step closed as the lane left
+**U3, the closed link set** (`docs/design/closed-link-set.md`; the step closed as the lane left
 it, `023a2d34b8`). Every cooperative link is held by one owner, the session's sink, and read through
 references that count nothing; the counted handles and sets and the seams that named their kind
 are deleted. Its own section 5: the slot profile's `IpDriver` is a closed enum already and

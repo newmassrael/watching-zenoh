@@ -59,7 +59,7 @@ test reached are written to `target/verify/coverage/uncovered.txt` (the hosted j
 The same table holds a row for each door module of the doors the pico C ABI has and zenoh-pico does
 not (`modules`, a module named by its file, its figure that file and the files of its directory),
 so that one door's share cannot fall behind a rise elsewhere in its crate; those rows are the
-coverage floor of section 8 of `docs/release-proof-pico-windows.md`. A module with no branch has
+coverage floor of section 8 of `docs/pico-windows-proof.md`. A module with no branch has
 none to cover and passes that measure; a module the export holds no line of fails, as a crate does.
 
 Proves: the share of each crate's lines, branches and functions the tests of all five crates

@@ -4359,7 +4359,7 @@ pub(crate) type Handed = wz_session_core::handed::HandedLeg<
 
 /// The groups a session's plan counts at most: none in a build that joins no group; one, the
 /// session's transport, in a build whose session holds one group or its links, as zenoh-pico's
-/// holds one transport (docs/design/d2-multicast-one-transport.md); and as many as its task cells
+/// holds one transport (docs/design/multicast-one-transport.md); and as many as its task cells
 /// hold with `multicast-beside-unicast`. A group past them is refused at its join
 /// (`OpenError::NoTask`), so none is counted.
 pub(crate) const GROUP_FACES: usize = if !cfg!(feature = "group") {

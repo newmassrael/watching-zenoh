@@ -201,7 +201,7 @@ Section 6 is each step's record; this table is where each ended.
 | C1 | done at C1a | `b59d531139` | no `LinkCore` was made (section 6, "The rest of C1"); C1a's view `LinkStores` went with `f2f16140a0`, and the stores it read with 8.5's L1 | nothing |
 | TL3 (TL3a to TL3c) | done | `16bce9179e` to `adef7b721d` | `CellOwner` and `CellRef` (`crates/wz-runtime-coop/src/link_cells.rs`); the seam's kinds (`HandleKind`, `OwnedHandles`, `CountedHandles`) went with the closed-set step | nothing: the open into a place is not taken and TL3d is withdrawn (section 6) |
 | C2 | withdrawn | | section 6, "C2, read against the build" | |
-| TL4 | withdrawn here | | handed to U1 (section 6, "TL4, read on `adef7b721d`"): its state is S1's in `docs/design/u1-one-session-core.md` | |
+| TL4 | withdrawn here | | handed to U1 (section 6, "TL4, read on `adef7b721d`"): its state is S1's in `docs/design/one-session-core.md` | |
 | C3 | done | `1c6c222aab`, `91c0058a88` | the form it wrote (`PlacesLink`, `AddedLink`, `Kinds`, `ClosedSet`) went with 8.5's L5: a stack names the one kind its composer holds | nothing |
 | the closed-set step | done | `2d2f832788` to `d0c66ac977` | none of the names section 6 lists as deleted is in `crates/` (searched: `CountedHandles`, `OpenSetLinks`, `OpenSet`, `ClosedLink`, `HeapLink`, `CoopPlace`, `HandleKind`, `OwnedHandles`, `OpenKind`) | nothing |
 

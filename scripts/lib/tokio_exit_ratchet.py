@@ -67,7 +67,7 @@ Every list sorted, with no repeat. A row at no member or no feature is locked th
 ## The router's reach
 
 The router left the tokio engine for `wz-router-core`, behind its `router` feature, which turns on
-`std` (docs/design/t5-router-on-coop.md). No preset of the pico C library and no MCU image carries
+`std` (docs/design/router-on-coop-engine.md). No preset of the pico C library and no MCU image carries
 it: `router_reach` is the presets whose build turns that feature on, and it is held empty. The presets
 are the pico C library's three that ship without the tokio engine (`ROUTER_FREE_CASES`, built as
 `capability_cost_gate.py` builds them: its artifact crate, its features or its default), and every

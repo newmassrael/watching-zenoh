@@ -497,7 +497,7 @@ mod router_role;
 #[cfg(feature = "tracing-spans")]
 mod routing_spans;
 // The router writes the legs of a face's records through the other faces' send places with
-// nothing of the session held (section 2.4 of docs/design/t5-router-on-coop.md); the one-lock
+// nothing of the session held (section 2.4 of docs/design/router-on-coop-engine.md); the one-lock
 // form keeps every place under the session's lock, which its read holds across a step. `router`
 // names `face-send-places`, so no feature takes that form beside it (`build.rs`): only a target
 // without the faces' locks, or the environment withholding them, does.

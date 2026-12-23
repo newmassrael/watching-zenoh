@@ -2194,7 +2194,7 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
         for row in rows:
             build = builds[row["id"]]
             # A C library's release build is made by the ship rule and its file held to the check
-            # of what it may hold (docs/design/capi-library-shipping.md section 3).
+            # of what it may hold (docs/design/capi-library-build.md section 3).
             ship = (library_ship_rule(platform, cross, row)
                     if row.get("cargo_profile") is not None and cargo_profile == "release" else None)
             laying = lays_out(platform, row)

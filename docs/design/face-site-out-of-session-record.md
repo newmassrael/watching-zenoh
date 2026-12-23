@@ -8,7 +8,7 @@ build of the API twin `pico-api-coop-nostd` (t1al-1205) that `read-turn-over-due
 
 ## 1. What CP-F2 and CP-T2 name, against the code
 
-- CP-F2 waits on CP-F1 and U1 K3b. K3b is built (`u1-one-session-core.md` 5.7, S1a), and S1 is
+- CP-F2 waits on CP-F1 and U1 K3b. K3b is built (`one-session-core.md` 5.7, S1a), and S1 is
   closed (5.13). What CP-F2 names that the code still holds:
   - `Tickers` (`engine/ticker.rs`), a table of the engine's half (`EngineHalf::tickers`), run by
     `CoopEngine::run_due_tickers` in the session's turn;
@@ -143,7 +143,7 @@ the same record's `link` field, so whichever lands second is rebased on the othe
 ## 7. The twin's form against zenoh-pico's contract (2026-12-06)
 
 The twin's per-face send places do not come from zenoh-pico's preset. They come from the owner's
-ruling of 2026-12-01 (`u1-one-session-core.md` 3.8, `one-lock.md` 4.4 and 10), which
+ruling of 2026-12-01 (`one-session-core.md` 3.8, `one-lock.md` 4.4 and 10), which
 rejected one transport-wide send lock for its head-of-line blocking across faces. zenoh-pico
 1.10.2 (`vendor/zenoh-pico`), multi-threaded arm:
 
