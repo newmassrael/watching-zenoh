@@ -2157,21 +2157,27 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
         kept,
         ..
     } = place;
-    if let Some(record) = lent_in_place(one, reliable, sn, priority) {
-        // A kept Request was judged as it was first read, so it is not asked of again.
-        #[cfg(all(
-            feature = "codec-frame",
-            feature = "codec-request",
-            feature = "rx-request",
-            feature = "session-unicast",
-            feature = "storage-profile"
-        ))]
-        // Asked of a Request alone: this is compiled into the read of each kind, and what no other
-        // kind can be is no hand of theirs.
-        if kept.is_some() && record.request_read().is_some() {
+    // A kept Request was judged as it was first read, so it is not asked of again. Asked of a
+    // Request alone: this is compiled into the read of each kind, and what no other kind can be is
+    // no hand of theirs. Its record is a value of its own and not the one handed below: that one,
+    // lent out here by its address, would have its kind read back out of memory after, and the hand
+    // of every kind would be compiled into a Request's read.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "rx-request",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    ))]
+    if kept.is_some() {
+        if let Some(record) = lent_in_place(one, reliable, sn, priority)
+            .filter(|record| record.request_read().is_some())
+        {
             sink.kept_request(record);
             return;
         }
+    }
+    if let Some(record) = lent_in_place(one, reliable, sn, priority) {
         // The frame is set in place, as the QoS is below, for the reason given there: a build
         // that reads no kind of record (a Push codec without `rx-push`) has none to make.
         #[cfg(feature = "rx-shared-bytes")]
@@ -3171,16 +3177,28 @@ pub(crate) fn walk_lending_requests<F: EventSink + ?Sized>(
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
     let id_at = |payload: &[u8], at: usize| payload.get(at).map(|header| header & 0x1F);
     let mut at = 0usize;
+    let mut stopped = false;
     loop {
-        let (read, stopped) = sink.walk_lent(walk.rest(at))?;
-        at = at.saturating_add(read);
-        let left = stopped
-            && sink.hands_requests_apart()
+        // A Request in front is lent, not walked: the walk would stop before it unread.
+        let request = sink.hands_requests_apart()
             && id_at(walk.payload, at) == Some(wz_codecs::wire_const::N_MID_REQUEST);
-        if !left {
-            return Ok((at, stopped));
+        // Stopped by the sink, and not before a Request to be lent here.
+        if stopped && !request {
+            return Ok((at, true));
         }
-        let lent = sink.lend_request(walk.rest(at));
+        // The one walk of what is left, made here once for the two that take it.
+        let left = walk.rest(at);
+        if !request {
+            let read;
+            (read, stopped) = sink.walk_lent(left)?;
+            at = at.saturating_add(read);
+            if !stopped {
+                return Ok((at, false));
+            }
+            continue;
+        }
+        stopped = false;
+        let lent = sink.lend_request(left);
         // A walk that lends nothing has no records to end.
         if walk.lends {
             sink.end_records();
