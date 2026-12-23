@@ -10264,8 +10264,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "push",
         feature = "query",
         feature = "queryable",
-        feature = "threads",
-        feature = "std"
+        feature = "threads"
     ))]
     pub(crate) fn wake_owned_links_readers(&self) -> usize {
         (0..crate::arena::MAX_FACE_SETS)
