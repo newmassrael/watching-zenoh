@@ -1,0 +1,144 @@
+# The tables' memory at the open, and no other moment
+
+Replacement `ALLOC-open`: a structural replacement of the cell `heap`. The owner ruled on
+2026-12-23 that the form whose tables take their memory at each table's first row
+(`tables-on-use`, `CONFIG_WZ_TABLE_MEMORY_ON_USE`) is retired: a session's tables take their memory
+at the open and nothing after. The ruling follows the one of 2026-12-19 (memory is allocated at
+the open only) and reverses, for the zenoh-pico preset, the choice of 2026-11-27 that
+`docs/size/steps/heap-native.md` section 9 carried out.
+
+Line numbers are of origin/main at cd00a9bd7de. A figure is marked with where it was read; a figure
+that names no run is a reading of the code.
+
+## 1. Which build takes which moment today
+
+The axis `table-memory` names a cargo feature on the pico ABI alone (`wz_config.py`
+`axis_option_features`, `_with_axis_features`), so the value a defconfig states is read by no build
+of another ABI.
+
+| build | moment before | where it is chosen | after step 1 |
+|---|---|---|---|
+| `pico-default` (pdef), the crate's default build | on use | `crates/wz-capi-pico/Cargo.toml:172`, `default` | at the open |
+| `pico-client-coop-nostd` (nostd) | at the open | its feature list names no `tables-on-use` (`deploy/image_forms.toml`) | the same |
+| `pico-api-coop-nostd` (api) | at the open | `configs/profiles/host-peer-admin.conf:27` | the same |
+| `pico-ship-dll` (ship) | at the open | the same profile | the same |
+| the nine profiles of `configs/profiles` that state the axis | at the open | `CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y` in each | the same |
+| a configuration merged onto `configs/zenoh-pico_defconfig` that states nothing | on use | the defconfig's line 14 | at the open |
+| the pico library of the Zephyr images | at the open | `deploy/zephyr-capi-pico/rust/Cargo.toml`: `default-features = false`, no `tables-on-use` | the same |
+| `wz-capi-c`, `wz-zenoh` | at the open | neither names the feature; the value in their defconfigs reaches no build | the same |
+| `pico-client-coop-nostd-on-use`, `pico-peer-coop-on-use` | on use | the feature, by name (`scripts/lib/capability_cost_gate.py:1438`, `:1705`) | the same until step 2 deletes them |
+| `wz-capi-coop --all-features` | on use | the feature is one of them | the same until step 2 |
+
+So one of the four images of the verdict moves at step 1: pdef.
+
+## 2. Every place the on-use form reaches
+
+- **The declaration**: `deploy/wz-config.toml:13776` (the axis and its two options) and what is
+  written from it: `deploy/Kconfig.axes:42`, `configs/zenoh_defconfig`,
+  `configs/zenoh-c_defconfig`, `configs/zenoh-pico_defconfig`, each at line 14.
+- **The features**: `crates/wz-capi-coop/Cargo.toml:1906`; `crates/wz-capi-pico/Cargo.toml` at
+  `:172` (the default), `:1038` (the forward) and `:2102` (the documentation's list).
+- **The build script**: `crates/wz-capi-coop/build.rs` @ `fn table_policy() -> TablePolicy {`
+  (`TablePolicy::OnUse`, the cfg `wz_on_use`) and @ `fn link_supply(policy: &TablePolicy) -> LinkSupply {`
+  (`LinkSupply::OnUse`).
+- **The engine**: 36 files of `crates/wz-capi-coop/src` carry the cfg `wz_on_use`, 666 lines in
+  all; `arena.rs` (215) and `engine.rs` (136) hold half of them.
+- **The pico library**: `src/session.rs`, `src/session_places.rs` and `src/keyexpr.rs` read the
+  feature, and four test files (`tests/allocation_faults.rs`, `tests/region_pages.rs`,
+  `tests/subscriber_bound.rs`, `tests/it/files/session_memory_door.rs`).
+- **The gates**: `scripts/lib/wz_config.py` (self test), `capability_cost_gate.py` (two cases, the
+  pattern `ON_USE_ROWS`, pdef's `require`), `no_heap_ratchet_gate.py` with its port in
+  `tools/wz-verify`, `miri_inventory.py:253`, `lock_form_rows.toml:180`, fourteen legs of
+  `nondefault_test_legs.toml`, and the rows of the two cases in `deploy/size_ledger.json`,
+  `deploy/size_register.toml`, `deploy/pico_host_ceiling.json` and `deploy/inline_copies.json`.
+- **The records of builds**: five manifests of `deploy/fixtures/manifests/measured` list the
+  feature. Each records a build that was made from a committed tree, so none is edited; a new record
+  replaces it when its platform is built again.
+- **The public header**: `crates/wz-capi-core/include/zext/memory.h` tells a program what
+  `zext_config_get_plan` states in the on-use form.
+
+The form is an axis option and not a capability: `deploy/wz-config.toml` gives it no id, the header
+has no `ZEXT_CAP_*` or `ZEXT_FEATURE_*` name for it, and `zext_capability_present` cannot be asked of
+it. So nothing is added to the retired ids (`retired_capabilities` in
+`crates/wz-capi-pico/src/capability.rs`), which hold the numbers a later capability may not take, and
+no break of the ABI is recorded. `scripts/lib/abi_register.py --check` is the judge of that at each step.
+
+## 3. zenoh-pico's body for the same work
+
+zenoh-pico at the pin takes each object from its heap when the object first exists. The sizes are
+read off the declarations for a 64-bit target; a value's own size is written `sizeof`.
+
+| work | zenoh-pico's body | heap it takes |
+|---|---|---|
+| a session | `vendor/zenoh-pico/src/api/api.c` @ `_z_session_t *s = (_z_session_t *)z_malloc(sizeof(_z_session_t));` | `sizeof(_z_session_t)`, its tables' heads in it |
+| a row of a list table (subscribers, queryables, pending queries) | `vendor/zenoh-pico/src/collections/list.c` @ `static _z_slist_t *_z_slist_new_empty(size_t value_size) {` | 8 + the value |
+| the subscriber behind that row | `vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_rc_t out = _z_subscription_rc_new_from_val(s);` | `sizeof(_z_subscription_t)`, and 16 for its two counts |
+| those counts | `vendor/zenoh-pico/src/collections/refcount.c` @ `*cnt = z_malloc(sizeof(_z_inner_rc_t));` | 16 |
+| a local token | `vendor/zenoh-pico/include/zenoh-pico/collections/intmap.h` @ `size_t *key = (size_t *)z_malloc(sizeof(size_t));` | 8 for its key, and the map's entry |
+
+This cell is therefore not one wz wins against zenoh-pico in bytes held with few entities: a
+session that declares one subscriber holds the room of every subscriber its build admits. It is
+what the ruling chooses instead: the memory of a session is a fact of the build, a full heap refuses
+at the open and nowhere after, and one engine has one storage form.
+
+## 4. The bodies it deletes (step 2)
+
+None of these is deleted by step 1, which only stops the default build from naming them.
+
+- `TablePolicy::OnUse`, `LinkSupply::OnUse` and the cfg `wz_on_use` with every arm it selects:
+  `engine/open/on_use.rs`, `engine/registry/counted.rs`, `held_memory::taken_on_use`,
+  `OnUsePlaces`, `OnUseRows`, `LinkRooms::make`, the arena plan's arm that counts rows and lays none,
+  and the engine's `OnceRows` tables of faces and rooms.
+- `link_cells::OnHeap`, `sync::LinksOnHeap`, `link_storage::HeapBuffers` with the heap arms of the
+  link records (section 4 of `docs/size/steps/listener-face-at-open.md` lists them, line by line).
+  The replacement `AO` names `OnHeap` and `HeapBuffers` in its row today; whichever row deletes them,
+  the other drops them.
+- In `wz-session-core`: `bounded::OnUse`, `FirstUse`, `HeapBytes`, `HeapKey`, `KeyBudget`,
+  `BudgetKeys`, `CountedIdMap`, `CountedSeq`, `OnUseTable`, `PagedRows` and the `counted` and
+  `count_to` constructors of the tables.
+- In `wz-capi-pico`: the feature, its arms, and the allocator's arm of `PRESET_MEMORY` where only
+  the on-use form chose it.
+- The axis itself: an axis of one option is refused by the declaration's own check, so
+  `table-memory` goes whole, with its lines in the defconfigs and in the nine profiles.
+- The test files `tests/on_use.rs` and `tests/on_use_listen.rs` of `wz-capi-coop`, the fourteen
+  legs and the two size cases.
+
+Three things have another user, so the module `on_use` does not leave by deleting its cfg:
+
+| item | its other user | what step 2 does |
+|---|---|---|
+| `page_of`, `page_shift`, `page_size`, `locate_row` | `slot_map::Chunked`, the growable policy's pages | they move beside `Chunked` |
+| `bounded::OnUse` | `wz-runtime-tokio` (`QueryFinals`) and the chains that grow (`ChainGrowth for GrowingTable`, `grow-with-peers`) | `QueryFinals` takes another policy; the growing chains need an answer first (below) |
+| `on_use::Block` | `wz-runtime-tokio/src/loop_peers.rs` | it names `wz_heap::Block`, which this one re-exports |
+
+`grow-with-peers` is not `tables-on-use`: `wz-capi-c` and `wz-zenoh` name it so that what remote
+peers add may pass the rows the build fixes, on the allocator, after the open. It is outside this
+replacement, and it stands against the same ruling. Until it is decided, the storage its chains use
+stays, and the note of step 2 says under which name.
+
+## 5. The target
+
+- **The images**: nostd, api and ship 0 B at both steps, since none names the form. pdef under 0 B
+  of text at step 1. The two readings there are of what the on-use form costs in code are of a
+  client: 207,452 B on use against 201,996 B at the open (`docs/design/like-for-like-size-path.md`),
+  and 3,702 B more on use at its first reading (the note of `pico-client-coop-nostd-on-use`). Step 2
+  deletes what no shipped image links any more: 0 B in all four.
+- **Static RAM** (data and bss): 0 B in all four images on a host, where the block is the system's
+  pages and not static storage.
+- **The memory of an open**: it grows in pdef, by design. Section 6 states it.
+
+## 6. What an open takes, before and after
+
+Filled by step 1 from a run of both moments over one test
+(`crates/wz-capi-pico/tests/open_heap.rs`, which declares one entity of each kind on a listening
+peer and on the client that dials it).
+
+## 7. The steps
+
+1. **ALLOC-1**: the axis's default and the three originals to `at-open`, the pico crate's default
+   without `tables-on-use`, and the gates that name the default's form. Section 6 is filled. The
+   coordinator reads size and RAM at its tip.
+2. **ALLOC-2**: section 4, after that reading.
+
+Each step's tests are green on its own. `docs/size/steps/heap-native.md` stays as the record of how
+the on-use form was built; it describes no form of the tree once step 2 has landed.

@@ -1,0 +1,13 @@
+title = "the on-use form deleted: its storage policy, its link supply, its axis, its cases and its test legs"
+design = "docs/size/steps/tables-at-open.md"
+section = "4"
+status = "not-started"
+families = ["heap"]
+cases = ["pico-client-coop-nostd-on-use", "pico-peer-coop-on-use"]
+owner = "alloc-open-1223"
+# Step 2 of 2 of ALLOC-open. No shipped image links these bodies once ALLOC-1 has landed, so the
+# four images are 0. link_cells::OnHeap and link_storage::HeapBuffers go with them; AO's row names
+# those two today, and one of the two rows drops them before the step is built.
+estimate = [0, 0]
+deletes = ["TablePolicy::OnUse", "LinkSupply::OnUse", "bounded::OnUse", "FirstUse", "PagedRows", "HeapBytes", "HeapKey", "KeyBudget", "BudgetKeys", "CountedIdMap", "CountedSeq", "OnUseTable", "OnUsePlaces", "OnUseRows", "LinkRooms::make", "sync::LinksOnHeap", "held_memory::taken_on_use"]
+after = ["ALLOC-1"]
