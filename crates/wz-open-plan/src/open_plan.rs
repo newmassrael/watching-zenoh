@@ -66,7 +66,7 @@ use crate::node_defaults::{DEFAULT_BATCH_SIZE, DEFAULT_LEASE_MS, INTERESTS_TIMEO
 use crate::node_role::NodeRole;
 use crate::policy_statement::PolicyStatement;
 use crate::scouting_plan::ScoutingPlan;
-use crate::secret_text::EndpointTexts;
+use crate::secret_text::{shown_document, EndpointTexts};
 use crate::session_defaults::{
     PromotedMessages, PublicationDefaults, PublicationQos, SessionDefaults, ShmInit, ShmPromotion,
 };
@@ -1898,12 +1898,15 @@ pub struct AdminSpaceStatement {
     /// The document's `metadata` as JSON, `null` when it states none, which the root document
     /// of the space reports.
     pub metadata_json: String,
-    /// The document as JSON, which the space's `config` leg reports.
+    /// The document as JSON without its secrets ([`shown_document`]), which the space's `config`
+    /// leg reports.
     pub config_json: String,
+    /// The document as it was read, its secrets among it: what a write under `config/**` changes.
+    pub document: Json5Value,
 }
 
-/// The document is shown by its length: it is the whole of what the node was given, its
-/// credentials and the keys its endpoints state among it.
+/// The document is shown by the length of what a query is answered with, and nothing of the one
+/// that holds its secrets.
 impl std::fmt::Debug for AdminSpaceStatement {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self {
@@ -1911,6 +1914,7 @@ impl std::fmt::Debug for AdminSpaceStatement {
             write,
             metadata_json,
             config_json,
+            document: _,
         } = self;
         f.debug_struct("AdminSpaceStatement")
             .field("read", read)
@@ -1920,7 +1924,7 @@ impl std::fmt::Debug for AdminSpaceStatement {
                 "config_json",
                 &format_args!("<{} bytes>", config_json.len()),
             )
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -1934,14 +1938,16 @@ impl AdminSpaceStatement {
         }
         let node = &ingest.config;
         let permissions = node.adminspace?;
-        let config_json = document
+        // A statement of no document is the empty one.
+        let document = document
             .and_then(|text| wz_session_core::json5::parse(text).ok())
-            .map_or_else(|| String::from("{}"), |value| value.to_json_text());
+            .unwrap_or_else(|| Json5Value::Object(Vec::new()));
         Some(Self {
             read: permissions.read,
             write: permissions.write,
             metadata_json: metadata_json_of(node),
-            config_json,
+            config_json: shown_document(&document).to_json_text(),
+            document,
         })
     }
 
@@ -1951,13 +1957,14 @@ impl AdminSpaceStatement {
     /// whatever the document says of `adminspace/enabled`, which upstream reads only when the
     /// runtime starts (`zenoh/src/net/runtime/mod.rs` @
     /// `let start_admin_space = *config.adminspace.enabled();`) and never again.
-    pub fn of_written(document: &Json5Value) -> Result<Self, ConfigIngestError> {
+    pub fn of_written(document: Json5Value) -> Result<Self, ConfigIngestError> {
         let ingest = ZenohNodeConfig::from_json5(&document.to_json5_text())?;
         Ok(Self {
             read: ingest.adminspace_permissions.read,
             write: ingest.adminspace_permissions.write,
             metadata_json: metadata_json_of(&ingest.config),
-            config_json: document.to_json_text(),
+            config_json: shown_document(&document).to_json_text(),
+            document,
         })
     }
 }
@@ -3184,11 +3191,12 @@ mod tests {
             r#"{ adminspace: { enabled: false, permissions: { read: false, write: true } },
                  metadata: { name: "n2" } }"#,
         );
-        let space = AdminSpaceStatement::of_written(&written).expect("the reader takes it");
+        let space = AdminSpaceStatement::of_written(written.clone()).expect("the reader takes it");
         assert!(!space.read);
         assert!(space.write);
         assert_eq!(space.metadata_json, r#"{"name":"n2"}"#);
         assert_eq!(space.config_json, written.to_json_text());
+        assert_eq!(space.document, written);
         // Unstated permissions are upstream's, read on and write off; unstated metadata is null.
         // The document is the reporter's to read and no print's.
         assert!(
@@ -3196,12 +3204,23 @@ mod tests {
             "{space:?}"
         );
 
-        let plain = AdminSpaceStatement::of_written(&parsed("{}")).expect("an empty document");
+        // A secret is held for the next write and reported to no query. Turned red by a
+        // `config_json` of the document as it was read.
+        let keyed = parsed(r#"{ connect: { endpoints: ["tls/h:1#psk=0badc0de"] } }"#);
+        let space = AdminSpaceStatement::of_written(keyed.clone()).expect("the reader takes it");
+        assert_eq!(
+            space.config_json,
+            r#"{"connect":{"endpoints":["tls/h:1#psk=<8 bytes>"]}}"#
+        );
+        assert_eq!(space.document, keyed);
+        assert!(!format!("{space:?}").contains("0badc0de"), "{space:?}");
+
+        let plain = AdminSpaceStatement::of_written(parsed("{}")).expect("an empty document");
         assert!(plain.read);
         assert!(!plain.write);
         assert_eq!(plain.metadata_json, "null");
         assert!(matches!(
-            AdminSpaceStatement::of_written(&parsed("{ no_such: { key: 1 } }")),
+            AdminSpaceStatement::of_written(parsed("{ no_such: { key: 1 } }")),
             Err(ConfigIngestError::UnknownKey { .. })
         ));
     }

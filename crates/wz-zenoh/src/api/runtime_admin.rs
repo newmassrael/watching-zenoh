@@ -46,7 +46,8 @@ static KE_STARSTAR: &keyexpr = ke!("**");
 /// when the query arrives, as upstream reads its runtime's at each GET
 /// (`zenoh/src/net/runtime/adminspace.rs` @ `if !conf.adminspace.permissions().read {`): a
 /// write through `config/**` is seen by the next query. The `config` leg is the whole document
-/// with its private fields sifted out, the session's own rendering of its configuration.
+/// with its private fields sifted out, the session's own rendering of its configuration, and
+/// without what else of it is a secret: upstream answers no query with its configuration.
 pub(crate) struct QueryStatement {
     pub(crate) read: bool,
     pub(crate) config_json: String,
@@ -59,7 +60,10 @@ pub(crate) fn statement_of(
     let config = config.lock();
     QueryStatement {
         read: config.adminspace.permissions().read,
-        config_json: config.to_string(),
+        config_json: wz_session_core::json5::parse(&config.to_string()).map_or_else(
+            |_| "{}".to_owned(),
+            |document| wz_open_plan::secret_text::shown_document(&document).to_json_text(),
+        ),
         metadata_json: config
             .get_json("metadata")
             .unwrap_or_else(|_| "null".to_owned()),
@@ -422,6 +426,32 @@ mod tests {
         assert_eq!(document["plugins"]["admin_probe"]["value"], 1);
         assert!(document.get("adminspace").is_some(), "{document}");
         assert_eq!(statement.metadata_json, "null");
+    }
+
+    /// A query is answered with no secret of the configuration, which the configuration keeps.
+    /// Turned red by a `config` leg that is the configuration's own rendering.
+    #[test]
+    fn a_query_is_answered_with_no_secret_of_the_configuration() {
+        let config = crate::api::config::Notifier::new(
+            crate::config::Config::from_json5(
+                r#"{ connect: { endpoints: ["tls/h:1#connect_private_key_raw=0badc0de"] },
+                     transport: { auth: { usrpwd: { user: "u", password: "0badc0de" } } } }"#,
+            )
+            .expect("a document")
+            .0
+            .expanded(),
+        );
+        assert!(
+            config.lock().to_string().contains("0badc0de"),
+            "CONTROL: the configuration's own rendering states both"
+        );
+        let stated = super::statement_of(&config).config_json;
+        assert!(!stated.contains("0badc0de"), "{stated}");
+        assert!(
+            stated.contains(r#""tls/h:1#connect_private_key_raw=<8 bytes>""#)
+                && stated.contains(r#""user":"u""#),
+            "{stated}"
+        );
     }
 
     #[test]
