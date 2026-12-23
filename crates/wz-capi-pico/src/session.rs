@@ -5703,6 +5703,8 @@ enum OpenShort {
 /// joins the input names and does not hold, and what of the config's own tables the session's handle
 /// takes. Filled by the stage that makes the input ([`state_input`]).
 struct OpenBeside<'t> {
+    /// The texts are the config's, in a build where no other member names one too.
+    _texts: core::marker::PhantomData<&'t str>,
     /// The unicast endpoint the open listens on.
     #[cfg(not(feature = "listen-set"))]
     listen: Option<&'t str>,
@@ -5717,6 +5719,7 @@ struct OpenBeside<'t> {
 impl<'t> OpenBeside<'t> {
     /// Nothing named yet.
     const NONE: Self = Self {
+        _texts: core::marker::PhantomData,
         #[cfg(not(feature = "listen-set"))]
         listen: None,
         #[cfg(feature = "multicast-transport")]
