@@ -1,0 +1,16 @@
+title = "a token's Declare read in a frame of its own, so every other stands on no token's room or hand"
+design = "docs/size/steps/decl-receive.md"
+section = "5.5"
+status = "branch"
+branch = "drx-7-1224"
+change = "I3803bbb0f6b3411aa395620a1e633e92bf5e913f"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-6"]
+# Judged on the frame of DirectSink::declare in the release build the receive thread's chains are read
+# of: 1,208 B to about 450 with DRX-6 (note 5.5). The bytes are not the aim: a frame's entry and
+# leave come, and no body is written twice.
+estimate = [0, 120]
+deletes = ["the token's room and hand in DirectSink::declare"]
+adds = ["DirectSink::declare_token"]

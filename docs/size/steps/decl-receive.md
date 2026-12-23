@@ -440,7 +440,27 @@ it is the one body `DirectSink::declare`; no other frame of the chain moved.
   the listener's lane's (`AO-rx-stack`). About 870 stay then, and about 60 with `walk_lent` at 256.
 - `dispatch_declare_record`, 624 B in the pdef image, holds a key's room too, 264 B: where a key named by an
   alias and a suffix is composed (`remote.rs`'s `composed`) before the row's block is made and it is copied in.
-- What more `declare` can give is chosen from its slots in the build that note reads, not from these images.
+- **The slots of that build's code (M, by the source line that writes each; before these steps):**
+
+  | body | its frame | what stands there and is no part of a Declare that names no token |
+  |---|---:|---|
+  | `walk_lent` | 1,064 | the hand of a repeated Push, inlined from `push/repeats.rs` and the ABI's callbacks: about 660 |
+  | `DirectSink::declare` | 1,208 | the token's room, 560, and the answer a token is handed to a get as, about 200 |
+  | `lend_view` of a Declare | 616 | the second view, taken by DRX-5 |
+
+- **So DRX-7 gives a token's Declare a frame of its own.** `declare` is about 450 after it (E: 1,208 less 560
+  and 200).
+- **The hand of a repeated Push is the receive lane's**, whose walk it is in. Out of line it leaves `walk_lent`
+  about 400 (E), and costs a repeated Push a call.
+- What the chain comes to, over two pages (E: 6,512 above it, then `walk_lent`, `lend_view` 504, `declare` 450):
+
+  | a Declare of | below `declare` | with `walk_lent` 1,064 | with it 400 |
+  |---|---:|---:|---:|
+  | a Final, which the chain above was read of | 64 | +402 | **-262** |
+  | a subscriber or a queryable, through the plane's `dispatch_declare_record` | 624 and its callees | +962 | +298 |
+
+- **A plane's Declare is deeper than the chain that was read**, which had none come in. Under two pages it
+  needs about 300 more, of `dispatch_declare_record`'s 624 or of what lies above the walk.
 - The page comes back only with the other four chains, so no step here is counted as RAM.
 
 ## 6. Steps
@@ -469,6 +489,11 @@ so its read stays the one that returns it. Stage B. Measured (5.3): -37 a record
 
 **DRX-6. A peer token's key held once.** `TokenRoom` loses its own key, and the get's claim writes the
 news's (5.5). Judged on the frame of `DirectSink::declare`; no instruction is counted.
+
+**DRX-7. A token's Declare in its own frame.** `declare` holds no room and no hand: one body for every
+Declare. A token's record is read through it by `declare_token`, which gives the room and is given the
+hold back, and hands the token with the dispatch's frame gone (5.5). Judged on the frame of
+`DirectSink::declare`. A Declare that names no token makes the same calls; a token's makes one more.
 
 **DRX-3 is withdrawn.** It was to meet the filters by `KeyFacts` instead of the general relation, on the
 belief that the relation walks both keys whole. It does not (section 3), and `KeyFacts::of` reads the whole
