@@ -1020,7 +1020,7 @@ where
 /// long-lived host holds for ONE multicast group face.
 ///
 /// The library grew its graceful stop at R311y772 and its WIRE half (the
-/// departing `Close` multicast to the group) at R311y782, but every shipped
+/// departing `Close` multicast to the group) at R311y782, but every in-tree
 /// host still drove the no-signal entry point, so an in-tree router could not
 /// stop its group face short of link loss or process exit — the residual this
 /// type closes. A router that exits without announcing leaves a stale entry in
@@ -3917,7 +3917,7 @@ mod tests {
     /// R2333 (open-debt item 15) — the MEMBERSHIP entry point honours the signal
     /// too. This is not a duplicate of the two tests above: until this round
     /// `drive_multicast_session_with_membership` took no signal at all, which is
-    /// precisely why the router INGRESS face — the one shipped host that needs
+    /// precisely why the router INGRESS face — the one in-tree host that needs
     /// the membership relay — could not be stopped even though the door had
     /// existed since R311y772. A shutdown that reaches only the no-membership
     /// entry point leaves half the production population unstoppable.

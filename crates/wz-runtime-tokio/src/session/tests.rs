@@ -908,7 +908,7 @@ fn clear_own_zid_forwards_to_subscriber_registry() {
 /// R2862 — a Session made by the ORDINARY constructor resolves an inbound SHM
 /// Put once SHM is negotiated, with no resolver installed by hand.
 ///
-/// Until this round only tests called `set_shm_resolver`, so every shipped wz
+/// Until this round only tests called `set_shm_resolver`, so every in-tree wz
 /// host negotiated SHM and then dropped each SHM payload a peer sent it. The
 /// payload here is a real slot-backed one: its descriptor names a metadata
 /// slot, and the delivered bytes come off `/dev/shm` through that slot.
