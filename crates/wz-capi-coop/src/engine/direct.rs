@@ -10654,13 +10654,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if let Some(mut own) = self.seat.sit(self) {
             own.lent.give_back(&rows);
-            return;
+        } else {
+            self.back_off_seat(&Returning {
+                rows,
+                brings: true,
+                due_us: 0,
+            });
         }
-        self.back_off_seat(&Returning {
-            rows,
-            brings: true,
-            due_us: 0,
-        });
+        // The driver of a driven read waits with the seat free, on what its last turn gathered
+        // before these rows came back, and no hold of the seat says that it does: it is woken
+        // after every give-back, which its next turn folds in.
+        #[cfg(feature = "driven-reader")]
+        if let Some(waker) = &self.reader_wake {
+            waker.wake_by_ref();
+        }
     }
 
     /// The earliest due of `face`'s row, as a wait over the faces reads it (`Self::face_entries`):
