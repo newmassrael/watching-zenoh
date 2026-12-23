@@ -66,6 +66,9 @@ use super::close;
 use super::completion::{CompletionPort, InPlace, WAKE_KEY};
 use super::{close_as, last_error, open_socket, thread_id, RawAddr};
 use crate::windows_marks::{self, MARKED};
+use crate::windows_packets::{leaves_packet, IO_PENDING};
+
+const _: () = assert!(IO_PENDING == ws::WSA_IO_PENDING);
 
 /// Nothing standing.
 const IDLE: u8 = 0;
@@ -785,24 +788,19 @@ impl Slot {
     }
 
     /// What a post owed its packet answered: `rc`, zero where it completed in the call, with `got`
-    /// bytes. Its packet is paid ([`Self::paid`]) where none will queue: it failed, or it completed
-    /// in place on a socket whose port skips that packet. Where the port does not skip it, the
-    /// completion queues its packet all the same, and the system may write the structure as that is
-    /// dequeued: it stands until then.
+    /// bytes. Its packet is paid ([`Self::paid`]) where none will queue ([`leaves_packet`]). Where
+    /// one will, the system may write the structure as that is dequeued: it stands until then,
+    /// completed in the call or not.
     fn posted(&'static self, rc: i32, got: u32) -> Posting {
-        if rc == 0 {
-            if !self.skips.load(Ordering::Relaxed) {
-                return Posting::Pending;
-            }
-            self.paid();
-            return Posting::InPlace(got as usize);
+        let code = if rc == 0 { 0 } else { last_error() };
+        if leaves_packet(rc, code, self.skips.load(Ordering::Relaxed)) {
+            return Posting::Pending;
         }
-        match last_error() {
-            ws::WSA_IO_PENDING => Posting::Pending,
-            code => {
-                self.paid();
-                Posting::Failed(code)
-            }
+        self.paid();
+        if rc == 0 {
+            Posting::InPlace(got as usize)
+        } else {
+            Posting::Failed(code)
         }
     }
 
