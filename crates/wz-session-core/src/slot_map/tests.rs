@@ -545,6 +545,32 @@ fn a_kept_slot_is_taken_by_no_row_until_it_is_let_go_of() {
     assert!(map.insert(9).is_ok());
 }
 
+/// A table keeps and lets go of a slot in one call as its raw slots do, where its set lends it its
+/// rows and where it keeps them itself. The CONTROL is the slot freed with nothing kept. Turned red
+/// by a hold that keeps no slot, or by a let-go that leaves it kept.
+#[test]
+fn a_slot_is_held_in_one_call_of_its_table() {
+    let mut lent: RegionMap<u32, 2> = placed();
+    let h = lent.insert(7).expect("room");
+    let lend = lent.lend();
+    lent.table_mut().hold_slot(lend, h.erase(), true);
+    assert_eq!(lent.remove(h), Some(Removal::Taken(7)));
+    assert_eq!(lent.len(), 1, "the slot is kept");
+    lent.table_mut().hold_slot(lend, h.erase(), false);
+    assert_eq!(lent.len(), 0, "and let go of");
+    let next = lent.insert(8).expect("room");
+    assert_eq!(lent.remove(next), Some(Removal::Taken(8)));
+    assert_eq!(lent.len(), 0, "CONTROL");
+
+    let mut own = Map::<2>::new();
+    let h = own.insert(7).expect("room");
+    own.hold_slot((), h.erase(), true);
+    assert_eq!(own.remove(h), Some(Removal::Taken(7)));
+    assert_eq!(own.len(), 1, "the slot is kept");
+    own.hold_slot((), h.erase(), false);
+    assert_eq!(own.len(), 0, "and let go of");
+}
+
 /// A slot let go of while its row stands is freed by the row's removal as any slot is. The CONTROL
 /// is the keep taken. Turned red by a let-go of a live row's slot that frees it under the row, or
 /// that leaves it kept.

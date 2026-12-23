@@ -11,7 +11,7 @@
 //! of, so a row that takes a slot again starts told to no face. A face is owed a declaration where
 //! its row stands, its links admit the face, and the face's bit is clear; it is owed a retraction
 //! where the face's bit is set and the row stands no more. A row told to a face keeps its slot
-//! (`RawSlots::keep`): it goes from every lookup as it goes, its callback let go of, but no row
+//! (`SlotMap::hold_slot`): it goes from every lookup as it goes, its callback let go of, but no row
 //! takes its slot and its generation stays, so its told set names the faces its retraction is owed
 //! to, and what that retraction says is kept beside the set, until every one of them took it and
 //! the slot is let go of. So the retractions owed are as many as the tables' rows at most, and a
@@ -53,11 +53,11 @@ use crate::bounded::Storage;
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::registry_error::RegisterError;
 use crate::row_callback::ListenerKind;
-use crate::slot_map::{RawHandle, RawSlots};
+use crate::slot_map::RawHandle;
 
 use super::{
-    DeclaredRow, DeclaredTable, FilterInterest, Plane, Retracting, RowCallbacks, SessionTables,
-    Subscriber, SubscriberRow, WireForm, FILTER_ROWS, SUBSCRIBER_ROWS,
+    DeclaredRow, DeclaredTable, FilterInterest, Plane, Presence, Retracting, RowCallbacks,
+    SessionTables, Subscriber, SubscriberRow, WireForm, WriteFilters, FILTER_ROWS, SUBSCRIBER_ROWS,
 };
 
 /// The faces a row's peers hold it on: a bit for each place of the engine's face table, `WORDS`
@@ -1638,23 +1638,31 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } else {
             self.told.take_gone(table, place, generation)
         };
-        if let Some(mut slots) = self.raw_slots(table) {
-            if held {
-                slots.keep(handle);
-            } else {
-                slots.let_go_kept(handle);
-            }
-        }
+        self.hold_slot(table, handle, held);
         drop(paid);
     }
 
-    /// The slots of `table`, where the tables keep the table.
-    fn raw_slots(&mut self, table: ToldTable) -> Option<RawSlots<'_, P::Layout>> {
-        Some(match table {
-            ToldTable::Keyexprs => self.keyexprs_mut().into_raw(),
-            ToldTable::Entities => self.subscribers_mut().into_raw(),
-            ToldTable::Filters => self.kept_write_filters_mut()?.into_raw(),
-        })
+    /// [`SlotMap::hold_slot`] of `table`, where the tables keep the table.
+    fn hold_slot(&mut self, table: ToldTable, handle: RawHandle, held: bool) {
+        match table {
+            ToldTable::Keyexprs => {
+                let lend = self.keyexprs_lend();
+                self.keyexprs.hold_slot(lend, handle, held);
+            }
+            ToldTable::Entities => {
+                let lend = self.subscribers_lend();
+                self.subscribers.hold_slot(lend, handle, held);
+            }
+            ToldTable::Filters => {
+                let lend = self.write_filters_lend();
+                let filters = <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(
+                    &mut self.write_filters,
+                );
+                if let Some(filters) = filters {
+                    filters.hold_slot(lend, handle, held);
+                }
+            }
+        }
     }
 
     /// Drop every retraction owed, and let go of the slots that held them: the session's close ends
@@ -1668,10 +1676,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let Some(debt) = self.told.take_gone(table, place, generation) else {
                 continue;
             };
-            if let (Some(handle), Some(mut slots)) =
-                (RawHandle::at(place, generation), self.raw_slots(table))
-            {
-                slots.let_go_kept(handle);
+            if let Some(handle) = RawHandle::at(place, generation) {
+                self.hold_slot(table, handle, false);
             }
             drop(debt);
         }

@@ -726,25 +726,31 @@ impl Core {
     /// caller, which carried this body again where one call does.
     #[inline(never)]
     fn free(&mut self, mut meta: MarksMut<'_>, at: usize) {
-        let Some(slot) = meta.get_mut(at) else {
-            return;
-        };
+        if meta.get_mut(at).is_some_and(|slot| self.vacate(slot)) {
+            self.link_free(meta, at);
+        }
+    }
+
+    /// The step of [`Self::free`] in the slot itself, found: whether it goes on the free list, a
+    /// slot kept or spent being on none.
+    #[inline(always)]
+    fn vacate(&mut self, slot: &mut Meta) -> bool {
         // No pins.
         slot.link = 0;
         if slot.keep {
             slot.state = State::Kept;
-            return;
+            return false;
         }
         self.held = self.held.saturating_sub(1);
         let Some(next) = self.next_generation(slot.generation) else {
             slot.state = State::Spent;
-            return;
+            return false;
         };
         slot.generation = next;
         self.high = self.high.max(next);
         slot.state = State::Free;
         slot.link = NIL;
-        self.link_free(meta, at);
+        true
     }
 
     /// The generation a slot freed at `generation` is taken at next: `None` where a handle's half
@@ -758,27 +764,37 @@ impl Core {
     }
 
     /// Remove the live row at `at`, found already: freed now, or retired while pinned.
-    #[inline(never)]
-    fn retire_at(&mut self, mut meta: MarksMut<'_>, at: usize) -> Option<Retired> {
-        let slot = meta.get_mut(at)?;
-        if slot.retires() {
-            self.free(meta, at);
-            Some(Retired::Now(at))
-        } else {
-            Some(Retired::Deferred)
-        }
+    fn retire_at(&mut self, meta: MarksMut<'_>, at: usize) -> Option<Retired> {
+        self.retire_named(meta, at, None)
     }
 
     /// [`Self::retire_at`] of the live row `handle` names; `None` when it names none.
-    #[inline(always)]
-    fn retire(&mut self, mut meta: MarksMut<'_>, handle: RawHandle) -> Option<Retired> {
-        if Self::find_slot(&mut meta, handle, false)?.retires() {
-            let at = handle.place();
-            self.free(meta, at);
-            Some(Retired::Now(at))
-        } else {
-            Some(Retired::Deferred)
+    fn retire(&mut self, meta: MarksMut<'_>, handle: RawHandle) -> Option<Retired> {
+        #[cfg(test)]
+        finds::one();
+        self.retire_named(meta, handle.place(), Some(handle))
+    }
+
+    /// The one body of both: the slot at `at` is read once, for the row `named` asks to be there,
+    /// for its pins and to be freed.
+    #[inline(never)]
+    fn retire_named(
+        &mut self,
+        mut meta: MarksMut<'_>,
+        at: usize,
+        named: Option<RawHandle>,
+    ) -> Option<Retired> {
+        let slot = meta.get_mut(at)?;
+        if named.is_some_and(|handle| !slot.holds(handle, false)) {
+            return None;
         }
+        if !slot.retires() {
+            return Some(Retired::Deferred);
+        }
+        if self.vacate(slot) {
+            self.link_free(meta, at);
+        }
+        Some(Retired::Now(at))
     }
 
     /// Keep the slot of the live or retired row `handle` names once its row
@@ -2489,6 +2505,34 @@ unsafe fn add_free_span_slot(
     core.adopt(marks, at);
 }
 
+/// Keep the slot `handle` names past its row (`held`, [`Core::keep`]) or let go of it
+/// ([`Core::let_go`]), in a table whose set lends it its rows: the one body every such table does it
+/// by, which reads where the slots lie in the frame that reads the slot.
+///
+/// # Safety
+/// `cols` and `set` are `core`'s table's columns and what its set lends them, its slots `stride`
+/// bytes each, reached by nothing else during the call.
+#[inline(never)]
+unsafe fn hold_span_slot(
+    core: &mut Core,
+    cols: &SpanCols,
+    set: SetHandle,
+    stride: usize,
+    handle: RawHandle,
+    held: bool,
+) {
+    let Some(marks) = cols.marks(set, stride) else {
+        return;
+    };
+    // SAFETY: the metadata of the slots made, which the caller's contract gives this call alone.
+    let marks = unsafe { MarksMut::over(marks) };
+    if held {
+        Core::keep(marks, handle);
+    } else {
+        core.let_go(marks, handle);
+    }
+}
+
 /// What the bodies that add or take a slot for every table of a shape (`take_span_slot`,
 /// `add_free_first_use_slot`) read of its cells' type: one constant for each type ([`NoneRow::of`]),
 /// so a table hands them one address.
@@ -2940,6 +2984,25 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
             core: &mut self.core,
             rows: at.rows,
             kind: PhantomData,
+        }
+    }
+
+    /// Keep the slot `handle` names past its row while `held` ([`RawSlots::keep`]), or let go of it
+    /// ([`RawSlots::let_go_kept`]), `lend` what the table's set lends it: in one call, where the
+    /// raw slots would be made first.
+    pub fn hold_slot(&mut self, lend: SlotsLend<T, N, P, H>, handle: RawHandle, held: bool) {
+        if let Some((cols, set)) = self.cols.spans(lend) {
+            let stride = const { slot_stride(core::mem::size_of::<RowCell<H, T>>()) };
+            // SAFETY: the table's columns and what its set lends them, borrowed for the call; its
+            // cells are `RowCell<H, T>`s.
+            unsafe { hold_span_slot(&mut self.core, cols, set, stride, handle, held) };
+            return;
+        }
+        let mut slots = self.lend(lend).into_raw();
+        if held {
+            slots.keep(handle);
+        } else {
+            slots.let_go_kept(handle);
         }
     }
 
