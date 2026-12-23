@@ -234,8 +234,9 @@ const REQUIRED: &[Required] = &[
     },
     Required {
         needles: &["scripts/wz-verify.sh", "host_test_rule_gate"],
-        seconds: "16 (its --check over this repository in the test profile, 2026-12-23, on a build \
-                  host of the fleet), on the binary the test layer's check beside it runs",
+        seconds: "24 (its --check counts this tree and main's, in the test profile, 2026-12-23, on a \
+                  build host of the fleet; one tree took 16), on the binary the test layer's check \
+                  beside it runs",
         why: "a host test's deadline, sleep, written port or log line read as readiness is a red \
               that comes with the load of its host and not with the change that wrote it, so no run \
               before or after a landing names it; this refuses a landing to main whose tests hold \
