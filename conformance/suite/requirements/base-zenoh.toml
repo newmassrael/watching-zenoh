@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The conformance requirements of the zenoh conformance test suite: the base layer, zenoh message
+# part (what a Push, a Request and a Response carry as their body). The rules of
+# base-transport.toml's header hold here too: every source is an anchor into the pinned upstream,
+# and a requirement whose sources do not settle it carries an `issue`.
+
+format = "wz-conformance-requirements"
+format_version = 1
+layer = "base"
+part = "zenoh"
+base = "zenoh 1.10.2"
+
+# ---------------------------------------------------------------------------------------------
+# Bodies
+
+[[requirement]]
+id = "B-BODY-1"
+strength = "MUST"
+kind = "dynamic"
+aspect = "encoding"
+binds = "both"
+text = '''
+The body of a Push is one Put (id 0x01) or one Del (id 0x02), and so is the body of a Reply. The
+body of a Request is one Query (id 0x03). The body of a Response is one Reply (id 0x04) or one Err
+(id 0x05). A body starts with one header byte, its low five bits the id and bit 7 the flag Z (an
+extension chain follows its fixed fields). A receiver refuses a body of another id.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/zenoh/mod.rs` @ `pub const PUT: u8 = 0x01;`',
+    '`commons/zenoh-protocol/src/zenoh/mod.rs` @ `pub const ERR: u8 = 0x05;`',
+    '`commons/zenoh-protocol/src/zenoh/reply.rs` @ `pub type ReplyBody = PushBody;`',
+    '`commons/zenoh-codec/src/zenoh/mod.rs` @ `id::ERR => ResponseBody::Err(codec.read(&mut *reader)?),`',
+]
+
+# ---------------------------------------------------------------------------------------------
+# Data, query and reply messages
+
+[[requirement]]
+id = "B-PUT-1"
+strength = "MUST"
+kind = "dynamic"
+aspect = "encoding"
+binds = "both"
+text = '''
+Put: header flags T (bit 5, a timestamp follows), E (bit 6, an encoding follows) and Z. Then,
+when T is set, the timestamp: its time as a variable-length integer and the id of its clock as a
+variable-length integer length (at most 16) and that many bytes, with no length before the
+two; when E is set, the encoding (B-ZENC-1); the extensions when Z is set; and the payload as
+<u8;z32>.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/zenoh/put.rs` @ `///  |Z|E|T|   PUT   |`',
+    '`commons/zenoh-codec/src/zenoh/put.rs` @ `timestamp = Some(read_timestampt(reader)?);`',
+    '`commons/zenoh-codec/src/zenoh/put.rs` @ `let bodec = Zenoh080Bounded::<u32>::new();`',
+]
+issue = '''
+The definition draws the timestamp as <u8;z16>; the base codec writes and reads the time and
+the clock id with no length before them. The requirement follows the codec.
+'''
+
+[[requirement]]
+id = "B-PUT-2"
+strength = "MUST"
+kind = "dynamic"
+aspect = "encoding"
+binds = "both"
+text = '''
+The Put extensions: source info id 0x1 byte sequence with M = 0, shared memory id 0x2 unit with
+M = 1, attachment id 0x3 byte sequence with M = 0.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/zenoh/put.rs` @ `pub type Shm = zextunit!(0x2, true);`',
+    '`commons/zenoh-protocol/src/zenoh/put.rs` @ `pub type Attachment = zextzbuf!(0x3, false);`',
+]
+issue = '''
+With the shared memory extension the payload is read in another form, which only the pinned
+implementation's shared memory build defines; the base gives no text for it.
+'''
+
+[[requirement]]
+id = "B-DEL-1"
+strength = "MUST"
+kind = "dynamic"
+aspect = "encoding"
+binds = "both"
+text = '''
+Del: header flags T (bit 5, a timestamp follows, as in B-PUT-1) and Z, bit 6 reserved. Then the
+timestamp when T is set and the extensions when Z is set: source info id 0x1 byte sequence and
+attachment id 0x2 byte sequence, each with M = 0.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/zenoh/del.rs` @ `///  |Z|X|T|   DEL   |`',
+    '`commons/zenoh-protocol/src/zenoh/del.rs` @ `pub type Attachment = zextzbuf!(0x2, false);`',
+]
+
+[[requirement]]
+id = "B-QUERY-1"
+strength = "MUST"
+kind = "dynamic"
+aspect = "encoding"
+binds = "both"
+text = '''
+Query: header flags C (bit 5, a consolidation follows), P (bit 6, parameters follow) and Z. Then
+the consolidation as a variable-length integer when C is set (0 auto, 1 none, 2 monotonic, 3
+latest; a receiver reads any other value as auto); the parameters when P is set, UTF-8 text
+after a variable-length integer length; and the extensions when Z is set: source info id 0x1
+byte sequence, body id 0x3 byte sequence and attachment id 0x5 byte sequence, each with M = 0.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/zenoh/query.rs` @ `///  |Z|P|C|  QUERY  |`',
+    '`commons/zenoh-codec/src/zenoh/query.rs` @ `_ => ConsolidationMode::Auto, // Fallback on Auto if Consolidation is unknown`',
+    '`commons/zenoh-protocol/src/zenoh/query.rs` @ `pub type Attachment = zextzbuf!(0x5, false);`',
+]
+issue = '''
+The definition draws the parameters as <u8;z16>; the base codec reads a length of any width.
+'''
+
+[[requirement]]
+id = "B-REPLY-1"
+strength = "MUST"
+kind = "dynamic"
+aspect = "encoding"
+binds = "both"
+text = '''
+Reply: header flags C (bit 5, a consolidation follows, as in B-QUERY-1) and Z, bit 6 reserved.
+Then the consolidation when C is set, the extensions when Z is set, and one Put or one Del
+(B-BODY-1).
+'''
+sources = [
+    '`commons/zenoh-protocol/src/zenoh/reply.rs` @ `///  |Z|X|C|  REPLY  |`',
+    '`commons/zenoh-codec/src/zenoh/reply.rs` @ `let payload: ReplyBody = self.codec.read(&mut *reader)?;`',
+]
+
+[[requirement]]
+id = "B-ERR-1"
+strength = "MUST"
+kind = "dynamic"
+aspect = "encoding"
+binds = "both"
+text = '''
+Err: header flags E (bit 6, an encoding follows) and Z, bit 5 reserved. Then the encoding when E
+is set (B-ZENC-1), the extensions when Z is set (source info id 0x1 byte sequence with M = 0,
+shared memory id 0x2 unit with M = 1), and the payload as <u8;z32>.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/zenoh/err.rs` @ `///  |Z|E|X|   ERR   |`',
+    '`commons/zenoh-codec/src/zenoh/err.rs` @ `let payload: ZBuf = bodec.read(&mut *reader)?;`',
+]
+
+# ---------------------------------------------------------------------------------------------
+# Common encodings
+
+[[requirement]]
+id = "B-ZENC-1"
+strength = "MUST"
+kind = "dynamic"
+aspect = "encoding"
+binds = "both"
+text = '''
+An encoding is a variable-length integer whose bit 0 is the flag S and whose other bits are the
+encoding id, then, when S is set, a schema as <u8;z8>.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/core/encoding.rs` @ `/// ~   id: z16   |S~`',
+    '`commons/zenoh-codec/src/core/encoding.rs` @ `imsg::has_flag(id as u8, flag::S as u8),`',
+    '`commons/zenoh-codec/src/core/encoding.rs` @ `let zodec = Zenoh080Bounded::<u8>::new();`',
+]
+issue = '''
+The definition draws the id in 16 bits; the base codec reads the integer in 32 bits and the id
+type is 16 bits wide. Which bound a receiver holds an id to is not stated.
+'''

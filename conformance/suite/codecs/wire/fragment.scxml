@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  Fragment: the channel (R), more to follow (M), the sequence number, the extensions (B-FRAG-2),
+  and the fragment's bytes to the end of the batch (B-FRAG-1).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="fragment">
+  <sce:import src="ext_entry.scxml" kind="codec" as="ext_entry"/>
+  <datamodel>
+    <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
+      <sce:flag name="mid" bit="0" width="5" fixed="0x06"/>
+      <sce:flag name="R" bit="5"/>
+      <sce:flag name="M" bit="6"/>
+      <sce:flag name="Z" bit="7"/>
+    </sce:flags>
+    <sce:field id="sn" sce:type="uint64" sce:byte="1" sce:bit-size="vle"/>
+    <sce:tlv-chain id="extensions" type="ext_entry" sce:byte="2" max-depth="ext_max=16"
+                   terminate-on="entry-flag" entry-flag-name="Z" sce:present-if="header.Z"/>
+    <sce:field id="payload" sce:type="bytes" sce:byte="3" sce:bit-size="tail" sce:max-size="fragment_max=65535"/>
+  </datamodel>
+</scxml>

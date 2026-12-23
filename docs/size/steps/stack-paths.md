@@ -80,6 +80,8 @@ through, on the path of a sample read (not one of the four runs above), holds th
 
 ### 4.1 ST-1: the pin's room a chunk, the walk fenced
 
+Taken into ST-8g (`open-in-place.md` section 8), where session 2's query answered is the cell.
+
 What is there **R**:
 
 - `PinnedRoom` (`crates/wz-session-core/src/session_tables.rs` @ `pub type PinnedRoom`) is
@@ -113,6 +115,8 @@ over the chunk.
 
 ### 4.2 ST-2: each kind's call by its own body
 
+Taken into ST-8h (`open-in-place.md` section 8).
+
 What is there **R**: `call_pinned` (`crates/wz-capi-coop/src/engine/pinned.rs` @
 `pub(super) fn call_pinned`) is the one hand-out of every kind; the sample's, the matching
 verdict's and the token's marshals are inlined in it, the reply's (`marshal_reply`) and the
@@ -128,6 +132,9 @@ main session's `--frames`) before the step lands; target `call_pinned` at most 2
 kind's body at most its zenoh-pico counterpart **E**.
 
 ### 4.3 ST-3: the send's layers to zenoh-pico's four
+
+The layers from `Answer::send_to` down are LC-7's (`send_on_place`); a reply's link write kept
+off the receive's frames is ST-8i (`open-in-place.md` section 8).
 
 What is there **M**: from the door to the socket a put passes 14 frames (section 2), a reply
 16; zenoh-pico passes `_z_write`, `_z_send_n_msg`, `_z_transport_tx_send_n_msg` and the

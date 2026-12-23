@@ -2673,20 +2673,32 @@ enum Behind {
     /// Not read, or read as what no receive goes on from: a length past the buffer, or the peer's
     /// end inside the framing.
     Unread,
-    /// The part of a unit, or nothing.
-    Part,
+    /// The part of a unit, or nothing; `more` as for `Whole`.
+    Part { more: bool },
     /// A whole batch, an empty one included: the next receive hands it over with no read.
-    Whole,
+    /// `more`: the last read of the stream filled the room it was given, so the stack may hold
+    /// more, which the next read takes with no wait (a socket's readiness read off its last read,
+    /// as an edge-triggered wait is consumed); a read short of its room, or one that found
+    /// nothing, says the stack held no more.
+    Whole { more: bool },
 }
 
 impl Behind {
     /// What a receive leaves behind its spent bytes when `last` is the front it read last, or
     /// `None` when it leaves the front to be read again.
-    fn after(last: Option<Front>) -> Self {
+    fn after(last: Option<Front>, more: bool) -> Self {
         match last {
-            Some(Front::Batch { .. } | Front::Skip(_)) => Self::Whole,
-            Some(Front::Partial { .. }) => Self::Part,
+            Some(Front::Batch { .. } | Front::Skip(_)) => Self::Whole { more },
+            Some(Front::Partial { .. }) => Self::Part { more },
             Some(Front::TooLong | Front::Closed | Front::Refused) | None => Self::Unread,
+        }
+    }
+
+    /// Whether the last read of the stream filled its room (`Self::Whole`'s `more`).
+    fn more(self) -> bool {
+        match self {
+            Self::Whole { more } | Self::Part { more } => more,
+            Self::Unread => false,
         }
     }
 }
@@ -2700,9 +2712,6 @@ const NO_WAIT: u64 = u64::MAX;
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
 mod tx_half {
-    #[cfg(feature = "keeps-rest")]
-    use crate::atomic::AtomicBool;
-    #[cfg(not(feature = "keeps-rest"))]
     use crate::atomic::AtomicU8;
     use crate::atomic::Ordering;
     use crate::link_storage::TxRegion;
@@ -2725,9 +2734,13 @@ mod tx_half {
     /// the half keeps no mark of a hold. A debug build on `std` checks that every hold of it made
     /// since a second thread first held it was made under one lock in common (`crate::lockset`).
     pub(super) struct TxHalf<C: CellFlag> {
-        /// Whether a [`TxHold`] of the half stands.
+        /// Whether a [`TxHold`] of the half stands ([`HELD`]), and whether the ring owed its stream
+        /// a record as the last hold let go ([`OWED`]), and, while a hold stands, whether a step
+        /// under it moved the ring ([`MOVED`]): the ring is reached only under a hold, so
+        /// what a let-go read of it stands until the next hold, and a teller of what the link owes
+        /// reads it with no hold ([`TxHalf::owed_if_free`]).
         #[cfg(feature = "keeps-rest")]
-        held: AtomicBool,
+        word: AtomicU8,
         /// The ring, and the memory it is laid over.
         region: TxRegion<C>,
         /// The locks every hold was made under since a second thread made one.
@@ -2762,6 +2775,19 @@ mod tx_half {
     #[cfg(not(feature = "keeps-rest"))]
     const WAIT_SPENT: u8 = 2;
 
+    /// A hold of the half stands (`TxHalf::word`).
+    #[cfg(feature = "keeps-rest")]
+    const HELD: u8 = 1;
+
+    /// The ring owed its stream a record as the last hold of the half let go (`TxHalf::word`).
+    #[cfg(feature = "keeps-rest")]
+    const OWED: u8 = 1 << 1;
+
+    /// A step under the standing hold moved the ring (`TxHold::ring_moves`): its let-go reads what
+    /// the ring owes again (`TxHalf::word`).
+    #[cfg(feature = "keeps-rest")]
+    const MOVED: u8 = 1 << 2;
+
     /// A close whose wait starts at its next turn (`StreamState::close_due_us`).
     pub(super) const CLOSE_UNTIMED: u64 = 0;
 
@@ -2773,7 +2799,7 @@ mod tx_half {
         pub(super) fn new(tx: TxRegion<C>) -> Self {
             Self {
                 #[cfg(feature = "keeps-rest")]
-                held: AtomicBool::new(false),
+                word: AtomicU8::new(0),
                 region: tx,
                 #[cfg(all(
                     debug_assertions,
@@ -2800,10 +2826,36 @@ mod tx_half {
         #[cfg(feature = "keeps-rest")]
         #[inline(never)]
         pub(super) fn try_hold(&self) -> Option<TxHold<'_, C>> {
-            self.held
-                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .ok()
-                .map(|_| TxHold { half: self })
+            let was = self.word.fetch_or(HELD, Ordering::Acquire);
+            // Made only where the take won: a hold made and dropped here would let go of another's.
+            (was & HELD == 0).then(|| TxHold { half: self })
+        }
+
+        /// Let go of the hold the caller has: the word kept with what the ring owes its stream,
+        /// read again where a step under the hold moved the ring ([`MOVED`]), else as the hold
+        /// found it. Under a hold only a try that fails touches the word besides its holder, and
+        /// it adds [`HELD`] alone. Out of line: every let-go is this one body.
+        #[cfg(feature = "keeps-rest")]
+        #[inline(never)]
+        fn let_go(&self) {
+            let word = self.word.load(Ordering::Relaxed);
+            let owed = if word & MOVED == 0 {
+                word & OWED
+            } else if self.region.owes() && !self.region.parked() {
+                OWED
+            } else {
+                0
+            };
+            self.word.store(owed, Ordering::Release);
+        }
+
+        /// Whether the ring owed its stream a record as the last hold of the half let go, read
+        /// with no hold of it; `None` while a hold stands, whose holder tells what it leaves as it
+        /// lets go.
+        #[cfg(feature = "keeps-rest")]
+        pub(super) fn owed_if_free(&self) -> Option<bool> {
+            let word = self.word.load(Ordering::Acquire);
+            (word & HELD == 0).then_some(word & OWED != 0)
         }
 
         /// The half, held, once a holder that has it now lets go ([`TxHalf`]). No reach of the
@@ -2893,8 +2945,17 @@ mod tx_half {
     }
 
     impl<C: CellFlag> TxHold<'_, C> {
-        /// The link's ring.
+        /// The link's ring, for a step that reads it or lends of it: neither changes what it owes.
         pub(super) fn region(&self) -> &TxRegion<C> {
+            &self.half.region
+        }
+
+        /// The link's ring, for a step that may change what it owes its stream (a publish, a
+        /// write, an abort, a park, a discard): the hold's let-go reads the ring again for it.
+        pub(super) fn ring_moves(&self) -> &TxRegion<C> {
+            // The holder's own word while it holds: a try beside it adds `HELD` alone.
+            #[cfg(feature = "keeps-rest")]
+            self.half.word.store(HELD | MOVED, Ordering::Relaxed);
             &self.half.region
         }
 
@@ -2917,7 +2978,7 @@ mod tx_half {
         // Where no hold is marked, a hold ends as it is let go of and has nothing to undo.
         fn drop(&mut self) {
             #[cfg(feature = "keeps-rest")]
-            self.half.held.store(false, Ordering::Release);
+            self.half.let_go();
         }
     }
 }
@@ -3371,11 +3432,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Whether the next receive takes input without a wait for the stream: a whole batch in the
-    /// buffer, which needs no read, or a buffer the last read filled to its end, behind which the
-    /// stream may hold the rest of what its peer sent (the next fragment of a message longer than
-    /// a batch), which the next receive reads at once. A read that finds nothing there leaves the
-    /// buffer short of its end, so a wait follows it; a pooled buffer spent to its end is given
-    /// back empty, and its link waits.
+    /// buffer, which needs no read, or a stack the last read left more in: that read filled the
+    /// room it was given, so the stream may hold the rest of what its peer sent, which the next
+    /// receive reads at once, whether or not the buffer still holds a part of it (a pooled buffer
+    /// spent to its end goes back to its pool, and the next receive takes one again). A read short
+    /// of its room, or one that finds nothing, says the stack held no more, so a wait follows it.
     fn input_held(&self) -> bool {
         if self.datagram().is_some() {
             return self.datagram_held();
@@ -3387,9 +3448,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return true;
         }
         let held = match self.rx.behind.get() {
-            Behind::Whole => true,
+            Behind::Whole { .. } => true,
             Behind::Unread => false,
-            Behind::Part => self.rx.held.get() == self.rx.len.get(),
+            Behind::Part { more } => more,
         };
         held || self.stream_holds_unread()
     }
@@ -3531,6 +3592,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let pooled = holders.is_some();
         let mut start = self.rx.spent.get();
         let mut held = self.rx.held.get();
+        // Whether the stack may hold more than the buffer took, as the last read left it
+        // (`Behind`), until this receive's own read says.
+        let mut more = self.rx.behind.get().more();
         // A link whose end awaits the answer to its opening request reads it first, where its
         // frames will lie; nothing is handed over until it upgraded the connection.
         #[cfg(feature = "ws")]
@@ -3658,6 +3722,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         start = 0;
                     }
                     let room = self.room_end(bytes, held, need, pooled);
+                    let asked = room.saturating_sub(held);
                     match self.read_room(bytes.get_mut(held..room).unwrap_or_default(), pooled) {
                         Ok(Some(0)) => {
                             // With the room the read was asked for: a read of no room reads no
@@ -3674,6 +3739,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         // A read fills at most the room after `held`.
                         Ok(Some(n)) => {
                             held = held.wrapping_add(n);
+                            more = n == asked;
                             #[cfg(feature = "handshake-sieve")]
                             if self.reading_through() {
                                 unit = self.read_through(
@@ -3689,6 +3755,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         // failed. A stream that failed a write has handed over all it holds, and
                         // the link ends for its first failure, as it does for a failed read.
                         read => {
+                            more = false;
                             if let Err(e) = read {
                                 self.error.set(e);
                             }
@@ -3720,7 +3787,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         self.rx.spent.set(start);
         self.rx.held.set(held);
-        self.rx.behind.set(Behind::after(last));
+        self.rx.behind.set(Behind::after(last, more));
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         self.keep_pool(&mut buf);
         self.rx.asked.get() != Asked::Lend
@@ -4038,7 +4105,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if !self.stream_socket().end_posted_write() {
             return;
         }
-        tx.region().discard();
+        tx.ring_moves().discard();
     }
 
     /// The stream failed a write with `error`: the link writes nothing more and what was published
@@ -4078,8 +4145,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 }
 
 // The entries of the link this flow is a variant of (`crate::link_body::LinkBody`), which answers
-// each call through them and is the one link type: each entry with more than a field to read is out
-// of line on the heap profile, so the body's tag test calls it and copies none of it in.
+// each call through them and is the one link type. An entry that is a branch and a call is inlined,
+// through the body's entry, in the session's ask, so a lend, a wait for room and a hand-over are each
+// one layer under that ask: the flow's own body. A body with one caller is inlined in it, and one
+// with more is out of line, called by each.
 impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // The bytes are copied into a slot the link lends and sent as one, so a frame handed over as
     // bytes takes the steps of a lent one, and the stream's answer to it is a lent frame's. The
@@ -4090,10 +4159,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)
     }
 
-    // The room is the link's own answer (`Self::room_for`), waited for within `wait`. Out of
-    // line where the link is reached through its table, which the session asks through the
-    // entries the trait derives from this one (`wait_for_room_for`): two entries, one body.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // The room is the link's own answer (`Self::room_for`), waited for within `wait`: a branch and
+    // a call, inlined in the body's entry and in `Self::wait_for_room_for`, its callers.
+    #[inline(always)]
     pub(crate) fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
         if let Some(peer) = self.datagram() {
             return self.datagram_room(peer, wait);
@@ -4103,7 +4171,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // The room and the slot are one take of the link's region, under its one hold: a slot of a
     // pool is not left free between the answer and the frame's acquire for another link to take.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // A branch and a call, inlined in the body's entry, its one caller.
+    #[inline(always)]
     pub(crate) fn wait_for_room_lent(
         &self,
         class: Reliability,
@@ -4122,9 +4191,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.room_for(true, TxLane::of(priority), wait)
     }
 
-    // A frame carried apart asks for the room of its own carriage, not the streams'.
+    // A frame carried apart asks for the room of its own carriage, not the streams'. Branches and a
+    // call, inlined in the body's entry, its one caller.
     #[cfg(feature = "quic")]
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    #[inline(always)]
     pub(crate) fn wait_for_room_for(
         &self,
         class: Reliability,
@@ -4240,7 +4310,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// A frame that goes in `lane` lent as the ring has room for it, promised or not: a promise's
     /// own frame, and the Close, which goes behind every other and ends every promise with the link.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: those three lends call it, each through entries inlined in the session's ask.
+    #[inline(never)]
     fn lend_in(&self, want: usize, lane: TxLane) -> Option<TxLent> {
         let tx = self.tx.hold();
         self.lend_held(&tx, want, lane)
@@ -4264,8 +4335,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // A frame handed back is published in the ring, never refused: it leaves once every frame lent
     // before it has, whichever conduit each is of, so frames leave whole, one after another, in the
-    // order the session opened them.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // order the session opened them. A branch and a call, inlined in each entry that offers a frame
+    // (the body's, and the copying send's), so the offer is one layer under the link's entry.
+    #[inline(always)]
     pub(crate) fn tx_offer(
         &self,
         slot: TxSlot,
@@ -4286,8 +4358,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // over as bytes) is published as any frame is. Upstream's tx task writes a KeepAlive between
     // the batches it writes, at the control priority, outside the transmit pipeline
     // (`io/zenoh-transport/src/unicast/universal/link.rs` @
-    // `let message: TransportMessage = KeepAlive.into();`).
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // `let message: TransportMessage = KeepAlive.into();`). A branch and a call, inlined in each entry
+    // that hands a frame over (the body's, and the copying send's `SlotLink`), so the hand-over is one
+    // layer under the link's entry.
+    #[inline(always)]
     pub(crate) fn tx_slot_send(
         &self,
         slot: TxSlot,
@@ -4317,7 +4391,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             not(any(feature = "quic", feature = "posted-writes"))
         )
     ))]
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Inlined in the body's entry (`LinkBody::ring_park`), its one caller: the body moves there.
+    #[inline(always)]
     pub(crate) fn tx_slot_park(
         &self,
         slot: TxSlot,
@@ -4337,7 +4412,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             drop(tx);
             return self.hand_over(slot, start, len, reliability, priority);
         }
-        let ring = tx.region();
+        let ring = tx.ring_moves();
         let parked = ring.park(
             slot,
             start,
@@ -4420,7 +4495,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         #[cfg(not(feature = "quic"))]
         let _ = reliability;
         let tx = self.tx.hold();
-        let ring = tx.region();
+        let ring = tx.ring_moves();
         if self.unwritable() {
             ring.abort(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
@@ -4480,10 +4555,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: the body's entry and the copying send's (`SlotLink`) call it.
+    #[inline(never)]
     pub(crate) fn tx_slot_abort(&self, slot: TxSlot) {
         let tx = self.tx.hold();
-        tx.region().abort(slot);
+        tx.ring_moves().abort(slot);
         // A datagram link's ring holds no write of its socket's to lead.
         if self.datagram().is_some() {
             return;
@@ -4510,7 +4586,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // holds (`LOOKS_LINGERING`): a count the loop spends, where a flag it only read would have the
     // compiler write the loop twice. A link whose peer is gone has a wait of naught
     // (`Self::peer_gone`), so its first turn writes what the stream takes and ends the stream.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: the loop of the close, whose entry the session's two callers inline.
+    #[inline(never)]
     pub(crate) fn close(&self, wait: CloseWait) {
         // A datagram link has no connection to close: the session's Close frame is its close.
         let Some(state) = self.stream() else {
@@ -4597,7 +4674,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // (`StreamSocket::CLOSE_WITH_UNREAD_RESETS`) is let go of once delivered. A close that lets
     // go before its peer's end tells it as the link's loss (`LostCause::CloseExpired`), which a
     // face's departure carries, and in the library's log.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: the close's loop and the driver's turn of a closing link call it.
+    #[inline(never)]
     pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
         // A datagram link has no stream to end, and its socket took each frame whole at its send.
         let Some(state) = self.stream() else {
@@ -4711,7 +4789,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         false
     }
 
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Inlined in the body's entry, its one caller.
+    #[inline(always)]
     pub(crate) fn link_ends(&self) -> Option<LinkEnds<'_>> {
         if let Some(peer) = self.datagram() {
             return self.datagram_ends(peer);
@@ -4800,7 +4879,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // length's room out of the batch itself, `batch_envelope_bytes`), so the bound is the whole
     // slot. One that lends nothing builds no frame in its storage and takes any batch the session
     // hands it.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: the body's entry and `Self::link_mtu_for` call it.
+    #[inline(never)]
     pub(crate) fn link_mtu(&self) -> usize {
         if self.datagram().is_some() {
             return self.datagram_mtu();
@@ -4837,7 +4917,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
             self.tx
                 .hold()
-                .region()
+                .ring_moves()
                 .shape(&shape, Some(shape.batch_bytes));
             return;
         }
@@ -4860,7 +4940,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             } else {
                 frame
             };
-            self.tx.hold().region().shape(&shape, frame);
+            self.tx.hold().ring_moves().shape(&shape, frame);
         }
     }
 
@@ -4964,10 +5044,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     fn send_apart(&self, slot: TxSlot, start: usize, len: usize) -> LinkSendOutcome {
         let tx = self.tx.hold();
         if self.unwritable() {
-            tx.region().abort(slot);
+            tx.ring_moves().abort(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
-        match tx.region().send_now(slot, start, len, |frame| {
+        match tx.ring_moves().send_now(slot, start, len, |frame| {
             self.stream_socket().send_apart(frame)
         }) {
             Some(Ok(true)) => LinkSendOutcome::Sent,
@@ -6978,6 +7058,47 @@ mod tests {
         assert_eq!(pool.in_use(), 0, "the last share gives the buffer back");
     }
 
+    /// A pooled link whose read filled its buffer with whole batches gives the buffer back once
+    /// they are handed over, and still holds input: the read filled the room it was given, so the
+    /// stack may hold more, and the next receive reads it with no wait, as a socket's readiness is
+    /// read off its last read. A read short of its room says the stack held no more. CONTROL: a
+    /// stack that held exactly the buffer's room is found empty by that next read, which leaves
+    /// nothing held, so the link waits. Turned red by a pooled buffer spent to its end answered as
+    /// no input (the link waits, and the wait finds the stack ready at once), or by a short read
+    /// answered as input.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_pooled_buffer_spent_to_its_end_behind_a_filled_read_holds_input() {
+        let full = batch(&[1; POOL_BUFFER_BYTES - 2]);
+        assert_eq!(full.len(), POOL_BUFFER_BYTES, "one batch fills the buffer");
+
+        let buffers = pool(2);
+        let link = pooled(buffers);
+        queue(&link, &full);
+        queue(&link, &batch(b"two"));
+        assert_eq!(received(&link), Some(full[2..].to_vec()));
+        assert_eq!(buffers.in_use(), 0, "the buffer spent to its end went back");
+        assert!(
+            link.holds_input(),
+            "the read filled its room: more may follow"
+        );
+        let reads = link.pipe().reads.get();
+        assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
+        assert_eq!(link.pipe().reads.get(), reads + 1, "read with no wait");
+        assert!(!link.holds_input(), "a read short of its room: no more");
+
+        let control = pooled(pool(2));
+        queue(&control, &full);
+        assert_eq!(received(&control), Some(full[2..].to_vec()));
+        assert!(control.holds_input());
+        assert_eq!(
+            received(&control),
+            None,
+            "CONTROL: the stack held nothing more"
+        );
+        assert!(!control.holds_input(), "CONTROL: so the link waits");
+    }
+
     /// Over a pool of one buffer, a link whose only buffer a payload keeps cannot leave it: it
     /// reads nothing, leaves the kept bytes as they lie and holds no input, so it waits for a
     /// buffer even where its part fills the buffer to its end; once the share goes it reads the
@@ -8012,6 +8133,86 @@ mod tests {
         assert_eq!(pool.in_use(), 0, "and gives it back");
     }
 
+    /// On a stream whose reads are posted, a read that completes in the call filling the room it
+    /// was posted with leaves input held: the stack may hold more, and the next receive posts its
+    /// read at once, which completes in the call where the stack held more. A read completed short
+    /// of its room says it held no more. CONTROL: where the stack held exactly the room, the next
+    /// posted read stands, which leaves no input held, so the link waits for the port. Turned red by
+    /// a completion that filled its room answered as no input, or by a read left standing answered
+    /// as input.
+    #[cfg(feature = "posted-reads")]
+    #[test]
+    fn a_posted_read_that_filled_its_room_holds_input_until_one_stands() {
+        let full = batch(&[1; 32]);
+        let link = posting();
+        let socket = link.held::<Posting>();
+        socket.arriving.borrow_mut().extend(full.iter().copied());
+        socket.arriving.borrow_mut().extend(batch(b"two"));
+        assert_eq!(posting_received(&link), Some(full[2..].to_vec()));
+        assert_eq!(
+            socket.posted_read(),
+            PostedRead::None,
+            "completed in the call"
+        );
+        assert!(
+            link.holds_input(),
+            "the read filled its room: more may follow"
+        );
+        assert_eq!(posting_received(&link).as_deref(), Some(&b"two"[..]));
+        assert_eq!(
+            socket.posts.get(),
+            2,
+            "posted at once, completed in the call"
+        );
+        assert!(!link.holds_input(), "a read short of its room: no more");
+
+        let control = posting();
+        let socket = control.held::<Posting>();
+        socket.arriving.borrow_mut().extend(full.iter().copied());
+        assert_eq!(posting_received(&control), Some(full[2..].to_vec()));
+        assert!(control.holds_input());
+        assert_eq!(posting_received(&control), None, "CONTROL: nothing more");
+        assert_eq!(
+            socket.posted_read(),
+            PostedRead::Pending,
+            "CONTROL: a read stands"
+        );
+        assert!(!control.holds_input(), "CONTROL: so the link waits");
+    }
+
+    /// A pooled link over a stream whose reads are posted reads in the call, and its read that
+    /// filled the buffer leaves input held once the buffer goes back, as over a stream read in
+    /// the call alone. CONTROL: a read in the call that finds nothing leaves no input held and no
+    /// read standing. Turned red by a pooled buffer spent to its end behind a filled read answered
+    /// as no input, or by a read that found nothing answered as input.
+    #[cfg(all(feature = "session-unicast-accept", feature = "posted-reads"))]
+    #[test]
+    fn a_pooled_posted_link_that_read_its_buffer_full_holds_input() {
+        let full = batch(&[1; POOL_BUFFER_BYTES - 2]);
+        let buffers = pool(2);
+        let link: StreamFlow =
+            StreamFlow::over(Posting::default(), RxRegion::pooled(buffers), slots());
+        let socket = link.held::<Posting>();
+        socket.arriving.borrow_mut().extend(full.iter().copied());
+        assert_eq!(posting_received(&link), Some(full[2..].to_vec()));
+        assert_eq!(buffers.in_use(), 0, "the buffer spent to its end went back");
+        assert!(
+            link.holds_input(),
+            "the read filled its room: more may follow"
+        );
+        assert_eq!(posting_received(&link), None, "CONTROL: nothing more");
+        assert_eq!(
+            (
+                socket.posts.get(),
+                socket.in_call.get(),
+                socket.posted_read()
+            ),
+            (0, 2, PostedRead::None),
+            "CONTROL: read in the call, nothing left standing"
+        );
+        assert!(!link.holds_input(), "CONTROL: so the link waits");
+    }
+
     /// A receive asked from inside the lend finds the buffer lent and reads nothing, and the batch
     /// behind waits for the next receive. Turned red by a receive that borrows its buffer with
     /// `borrow_mut`, which panics there.
@@ -8252,8 +8453,9 @@ mod tests {
 
     /// A receive that ends on a whole unit leaves it whole for the next, one that ends on the part
     /// of one leaves a part, and one that ends on any other front, or on none, leaves the front to
-    /// be read again. Turned red by a unit passed over left as unread, or a length past the buffer
-    /// left as a whole batch.
+    /// be read again; whether the stack may hold more is kept with a whole unit and a part, and
+    /// with neither else. Turned red by a unit passed over left as unread, a length past the buffer
+    /// left as a whole batch, or the stack's `more` dropped from what is left.
     #[test]
     fn a_receive_leaves_what_the_front_it_read_last_says() {
         let batch = Front::Batch {
@@ -8261,16 +8463,21 @@ mod tests {
             len: 3,
             used: 5,
         };
-        assert_eq!(Behind::after(Some(batch)), Behind::Whole);
-        assert_eq!(Behind::after(Some(Front::Skip(2))), Behind::Whole);
-        assert_eq!(
-            Behind::after(Some(Front::Partial { need: 9 })),
-            Behind::Part
-        );
-        assert_eq!(Behind::after(Some(Front::TooLong)), Behind::Unread);
-        assert_eq!(Behind::after(Some(Front::Closed)), Behind::Unread);
-        assert_eq!(Behind::after(Some(Front::Refused)), Behind::Unread);
-        assert_eq!(Behind::after(None), Behind::Unread);
+        for more in [false, true] {
+            assert_eq!(Behind::after(Some(batch), more), Behind::Whole { more });
+            assert_eq!(
+                Behind::after(Some(Front::Skip(2)), more),
+                Behind::Whole { more }
+            );
+            assert_eq!(
+                Behind::after(Some(Front::Partial { need: 9 }), more),
+                Behind::Part { more }
+            );
+            assert_eq!(Behind::after(Some(Front::TooLong), more), Behind::Unread);
+            assert_eq!(Behind::after(Some(Front::Closed), more), Behind::Unread);
+            assert_eq!(Behind::after(Some(Front::Refused), more), Behind::Unread);
+            assert_eq!(Behind::after(None, more), Behind::Unread);
+        }
     }
 
     #[test]
@@ -8753,6 +8960,43 @@ mod tests {
             (link.owes_write(), link.owes_write_if_free()),
             (false, Some(false)),
             "the half let go of"
+        );
+    }
+
+    /// What a holder of the send half leaves owed is recorded as it lets go, and a teller reads it
+    /// with no hold of the half: the rest of a frame the stream took part of is owed once its send
+    /// let go, owed still past a hold that changed nothing, and owed no more once a service wrote
+    /// it and let go. Turned red by a let-go that records nothing of the ring (`TxHold`'s drop),
+    /// whose teller then answers what the hold before it found, by one that forgets what the word
+    /// said as the hold took the half (`TxHalf::let_go`), or by a write that reads the ring by
+    /// `TxHold::region` and so leaves the let-go to answer what was owed before it.
+    #[cfg(feature = "keeps-rest")]
+    #[test]
+    fn a_teller_reads_what_the_last_holder_of_the_send_half_left_owed() {
+        let link = trying();
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(false),
+            "CONTROL: nothing sent"
+        );
+        assert_eq!(send_lent(&link, b"slow!", Some(3)), LinkSendOutcome::Sent);
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(true),
+            "the rest is owed as the send let go"
+        );
+        drop(link.tx.hold());
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(true),
+            "a hold that changed nothing leaves what the one before it found"
+        );
+        link.pipe().takes.set(None);
+        link.service();
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(false),
+            "the service wrote the rest as it held the half"
         );
     }
 

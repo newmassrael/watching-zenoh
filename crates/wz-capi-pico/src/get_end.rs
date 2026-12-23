@@ -103,7 +103,8 @@ pub const ZEXT_GET_FALLBACK_GROUP: u8 = 1;
 ))]
 pub const ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER: u8 = 2;
 
-/// What a wz door adds to its upstream twin's one body of a get (`crate::get::order_get`):
+/// What a wz door adds to its upstream twin's door of a get (`crate::get::get_on_session`,
+/// `crate::get::snapshot_on_session`):
 /// where the get's end is told (`get-options`), and a refusal of the door's own read before the get
 /// is asked. Nothing in a build without `zext_get`, where every door is a twin.
 #[derive(Clone, Copy)]
@@ -536,17 +537,15 @@ pub unsafe extern "C" fn zext_get(
         #[cfg(feature = "link-report")]
         let door = door.reporting(report.as_ref());
         told_door(callback, asked.ended, door, |door| {
-            crate::get::order_get(
-                crate::get::GetFrom::Session {
-                    on: crate::get::OnSession {
-                        zs,
-                        keyexpr,
-                        addressed,
-                        fallback,
-                        links,
-                    },
-                    options,
+            crate::get::get_on_session(
+                crate::get::OnSession {
+                    zs,
+                    keyexpr,
+                    addressed,
+                    fallback,
+                    links,
                 },
+                options,
                 crate::get::parameters_in(parameters, len),
                 callback,
                 door,
@@ -643,15 +642,12 @@ pub unsafe extern "C" fn zext_liveliness_get(
         }
         let links = links_of(zs, asked.links);
         told_door(callback, asked.ended, GetExt::refusing(refused), |door| {
-            crate::get::order_get(
-                crate::get::GetFrom::Liveliness {
-                    on: crate::get::OnSession {
-                        links,
-                        ..crate::get::OnSession::of(zs, keyexpr)
-                    },
-                    options,
+            crate::get::snapshot_on_session(
+                crate::get::OnSession {
+                    links,
+                    ..crate::get::OnSession::of(zs, keyexpr)
                 },
-                &[],
+                options,
                 callback,
                 door,
             )

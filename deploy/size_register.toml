@@ -786,11 +786,11 @@ path = "docs/size/win-budget/lang-rt.md"
 about = "Size: the language area, what each feature adds to it, and why"
 
 [[document]]
-path = "docs/size/win-budget/release-dll-2026-11-25.md"
+path = "docs/size/win-budget/all-doors-dll-by-crate-2026-11-25.md"
 about = "the shipped DLL by crate and feature, read from its PDB, and its first step"
 
 [[document]]
-path = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+path = "docs/size/win-budget/all-doors-dll-by-capability-2026-12-14.md"
 about = "the release DLL by capability, each linked out of it alone, and the steps that take it back"
 
 [[document]]
@@ -858,6 +858,10 @@ path = "docs/size/steps/dec.md"
 about = "The receive decode as one straight read a message: zenoh-pico's decode line by line, the walk it replaces, targets and where it lives (replacement DEC)"
 
 [[document]]
+path = "docs/size/steps/rx-session.md"
+about = "the receiving session: the wake-up's turn and link read, and the declaration tables, against zenoh-pico"
+
+[[document]]
 path = "docs/size/steps/get-order.md"
 about = "The get's order: one record written where it is read (replacement get-order)"
 
@@ -902,6 +906,10 @@ path = "docs/size/steps/rx-path.md"
 about = "Replacement RX: the wait of a received message's read against the reference's and zenoh-pico's, and its steps"
 
 [[document]]
+path = "docs/size/steps/tx-sys.md"
+about = "Replacement TX-sys: the sending thread's kernel calls a message against the reference's and zenoh-pico's"
+
+[[document]]
 path = "docs/size/steps/look-by-events.md"
 about = "The look told by its events: the read's part P2, one body tells a face's life (RD-1-P2)"
 
@@ -922,6 +930,10 @@ path = "docs/size/steps/open-stages.md"
 about = "ST-7: the open in stages, each stage's values alone on the stack (replacement ST-7)"
 
 [[document]]
+path = "docs/size/steps/open-in-place.md"
+about = "ST-8: the open built in place, every value written where the session keeps it (replacement ST-8)"
+
+[[document]]
 path = "docs/size/steps/payload-arena.md"
 about = "PA: the payload pools as one arena, values as large as the memory with no heap (replacement PA)"
 
@@ -936,3 +948,7 @@ about = "GET: one get by instructions beside zenoh-pico's, layer by layer, what 
 [[document]]
 path = "docs/size/steps/bss.md"
 about = "BSS: the library's static state in the context its first object lays, one word a fact the process keeps (replacement BSS)"
+
+[[document]]
+path = "docs/size/steps/session2-stack.md"
+about = "S2: session 2's stack, a query handed by its face's turn so the receive's frames are off the callback's stack (replacement S2)"

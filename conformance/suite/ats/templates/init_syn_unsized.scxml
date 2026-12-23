@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A batch of one InitSyn that leaves S clear: it states the default resolutions and batch size
+  (B-INIT-2).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="init_syn_unsized"
+       sce:type="record:StreamBatch">
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <sce:record-match>
+    <sce:record-match field="batch">
+      <sce:list-match field="messages">
+        <sce:record-match>
+          <sce:union-match field="arm" variant="init">
+            <sce:record-match>
+              <sce:any-value field="version"/>
+              <sce:any-value field="identity"/>
+              <sce:omit field="sizes"/>
+              <sce:omit field="cookie"/>
+              <sce:any-value-or-none field="extensions"/>
+            </sce:record-match>
+          </sce:union-match>
+        </sce:record-match>
+      </sce:list-match>
+    </sce:record-match>
+  </sce:record-match>
+</scxml>

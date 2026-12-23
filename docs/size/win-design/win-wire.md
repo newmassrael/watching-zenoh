@@ -17,7 +17,7 @@ The explain reports of the size ledger (schema 6) of 2026-12-15, reference pin `
 `2046ddc676` (no commit under `crates/` since). They are on main's area boundary: the engine's link modules
 (`engine::{direct, group, faces_added, standing, transport, lease_turn, keep_alive_judge}`) count in the
 transport area and its places (`arena`, `image`, `look_up`, `engine::{seat, owners, room_wait, owed,
-parked, driven}`) in the driver area (`docs/design/l3-sessions-1215.md` section 3). The register rows read at
+parked, driven}`) in the driver area (`docs/design/l3-session-owners.md` section 3). The register rows read at
 `59a1f16e3d` are on the boundary before that move (transport 40,731 B there, 73,907 B here, api): this note
 uses the moved boundary throughout. **L**.
 

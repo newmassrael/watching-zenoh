@@ -908,7 +908,7 @@ fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
                 &wz_capi_port::GetOrder::plain(
                     "demo/sets/q",
                     &WireKey::literal(),
-                    wz_capi_port::GetOf::Query(&super::get::remote_get().with_links(links).ask()),
+                    wz_capi_port::GetOf::Query(super::get::remote_get().with_links(links).ask()),
                 ),
                 None,
                 ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
@@ -970,7 +970,7 @@ fn a_queriers_get_goes_on_the_set_its_filters_row_keeps() {
                     ..wz_capi_port::GetOrder::plain(
                         "demo/sets/q",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::Query(&super::get::remote_get().ask()),
+                        wz_capi_port::GetOf::Query(super::get::remote_get().ask()),
                     )
                 },
                 None,
@@ -1345,7 +1345,7 @@ mod world {
                     &wz_capi_port::GetOrder::plain(
                         "demo/q/*",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::Query(&remote_get().with_links(links).ask()),
+                        wz_capi_port::GetOf::Query(remote_get().with_links(links).ask()),
                     ),
                     None,
                     ReplyCallback::shared(move |view: &ReplyRef<'_>| {
@@ -1533,7 +1533,7 @@ mod world {
                     &wz_capi_port::GetOrder::plain(
                         "demo/g/*",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::Query(&query.ask()),
+                        wz_capi_port::GetOf::Query(query.ask()),
                     ),
                     None,
                     ReplyCallback::shared(move |view: &ReplyRef<'_>| {
@@ -1766,7 +1766,7 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
                     &wz_capi_port::GetOrder::plain(
                         "demo/links/q",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::Query(&stated.ask())
+                        wz_capi_port::GetOf::Query(stated.ask())
                     ),
                     None,
                     {

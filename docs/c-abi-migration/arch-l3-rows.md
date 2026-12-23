@@ -173,7 +173,7 @@ keeps the wait set, the timers and the read task, and calls L3.
 Each lands on its own, is read on the case's sessions row and on the bodies its line names, and is
 reverted when its row does not move by its expectation. The code names in 6.1 to 6.8 are those of
 the tree each step landed on; the tables have since been carried on by
-`docs/design/u1-one-session-core.md`, which names what replaced them.
+`docs/design/one-session-core.md`, which names what replaced them.
 
 | step | holds once | status | files | expected, `pico-client-coop-nostd` | receive Ir | tests |
 |---|---|---|---|---:|---|---|

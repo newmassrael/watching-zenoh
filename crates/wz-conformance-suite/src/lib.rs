@@ -15,7 +15,8 @@
 //! [`check()`], [`check_answers()`] and [`structure::check_structure()`]. How each id is spelled
 //! where the abstract test suite reads it is [`names`]; the parts of the abstract test suite
 //! the proformas and the purposes decide are written from them by [`ats`]. The test management
-//! protocol's SCE codec documents are generated from its files by [`tmp_codec`].
+//! protocol's SCE codec documents are generated from its files by [`tmp_codec`], and the event
+//! schemas of the lower tester's adapter control port from `ac.toml` by [`ac`].
 //!
 //! The checks are the static ones a test system makes before it selects any test: every
 //! selection expression names a PICS item that exists and can be answered yes or no, every
@@ -30,6 +31,7 @@
 //! item; an item the implementation reads from its configuration is answered from the PIXIT
 //! ([`resolve()`]).
 
+pub mod ac;
 mod answer;
 pub mod ats;
 mod check;
@@ -58,6 +60,10 @@ pub const REQUIREMENT_FILES: &[(&str, &str)] = &[
     (
         "requirements/base-network.toml",
         include_str!("../../../conformance/suite/requirements/base-network.toml"),
+    ),
+    (
+        "requirements/base-zenoh.toml",
+        include_str!("../../../conformance/suite/requirements/base-zenoh.toml"),
     ),
 ];
 
@@ -385,6 +391,8 @@ mod tests {
             .collect();
         assert!(ids.contains(&"B-ENC-1"), "{ids:?}");
         assert!(ids.contains(&"B-JOIN-1"), "{ids:?}");
+        assert!(ids.contains(&"B-PUT-1"), "{ids:?}");
+        assert!(ids.contains(&"B-TOAM-1"), "{ids:?}");
         assert!(
             !ids.contains(&"B-INIT-5"),
             "a procedure is not codec input: {ids:?}"

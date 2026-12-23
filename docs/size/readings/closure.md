@@ -618,7 +618,7 @@ Allocations after open are won everywhere they are read: 41 of the 43 families o
 `deploy/no_heap_ratchet.json` are locked at 0, and the two of the library without `std` in its
 multi-threaded arm (`nostd-mt-put`, `nostd-mt-subscriber`) are declared and not yet read. The
 release DLL on Windows is read by its package test, which has no run yet
-(`docs/release-proof-pico-windows.md` W06).
+(`docs/pico-windows-proof.md` W06).
 Won and held, so not rows: the receive's instructions a message (0.79 on main), a put (0.92), an
 open and close (0.82), a publisher's declaration (0.85; `c-abi-architecture.md` 9.1). The MCU's
 heap and stack rows are in section 5.3, the AP matrix's heap and RSS rows in section 6, the

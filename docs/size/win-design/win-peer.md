@@ -72,7 +72,7 @@ that takes the job to its bound; section 5 says what that structure deletes in t
 
 | job | wz | zenoh-pico | over | step wz | step zenoh-pico | owner |
 |---|---:|---:|---:|---:|---:|---|
-| session | 66,115 | 25,936 | +40,179 | +13,056 | +216 | l3-sessions-1215, l3-readturn-1215, perf-tx-struct-1215, session-open-1215, pp-wait (by family, 3.2) |
+| session | 66,115 | 25,936 | +40,179 | +13,056 | +216 | l3-session-owners, l3-readturn-1215, perf-tx-struct-1215, session-open-1215, pp-wait (by family, 3.2) |
 | unicast | 24,843 | 13,697 | +11,146 | +9,527 | +1,615 | perf-rx-struct-1215, l3-readturn-1215; the handshake's binding none (5.10) |
 | links | 16,598 | 6,559 | +10,039 | +3,388 | 0 | link-widths-1215, perf-rx-struct-1215; the listeners' ports session-open-1215 (WP-2) |
 | doors | 28,136 | 20,510 | +7,626 | +1,219 | +381 | edge-doors |
@@ -108,7 +108,7 @@ register's next refresh, on the reading of section 1, replaces these rows.
 | doors | 33,942 | 19,616 | +14,326 | +3,245 | +582 | edge-doors (`left-doors-small`) |
 | rest | 13,285 | 784 | +12,501 | +7,050 | +12 | none (`S4-rest` reads it) |
 | read-turn | 15,614 | 3,343 | +12,271 | +7,802 | +1,109 | l3-readturn-1215 |
-| declare | 16,224 | 4,763 | +11,461 | +432 | 0 | l3-sessions-1215 |
+| declare | 16,224 | 4,763 | +11,461 | +432 | 0 | l3-session-owners |
 | publish-tx | 14,580 | 4,296 | +10,284 | +2,943 | 0 | perf-tx-struct-1215 |
 | open-close | 10,272 | 3,173 | +7,099 | +2,547 | +314 | session-open-1215 |
 | peers | 12,994 | 6,153 | +6,841 | +6,904 | +1,555 | l3-readturn-1215 |
@@ -292,7 +292,7 @@ Owner: pp-wait (2026-12-16). Design: `docs/size/steps/peer-rows.md` section 7.6,
 
 ### 5.4 The put of many faces is the put of one (publish-tx)
 
-Owner: perf-tx-struct-1215 (L3-3 of `docs/design/l3-sessions-1215.md`, `docs/design/one-message-paths.md`).
+Owner: perf-tx-struct-1215 (L3-3 of `docs/design/l3-session-owners.md`, `docs/design/one-message-paths.md`).
 Step **WP-4**.
 
 - **Goes**: the put's second forms over faces: `put_on_links` beside `put_on_dial` and
@@ -307,7 +307,7 @@ Step **WP-4**.
 
 ### 5.5 What a new face is told (declare, interest-replay)
 
-Owner: l3-sessions-1215 (L3-2 of `docs/design/l3-sessions-1215.md`, held as a debt behind L3-1).
+Owner: l3-session-owners (L3-2 of `docs/design/l3-session-owners.md`, held as a debt behind L3-1).
 Step **WP-5**.
 
 - **Goes**: `replay::at_once`'s own walk (`tell_rows`, `send`, `declared`, `retracted`) for a face
@@ -501,7 +501,7 @@ By the ledger's jobs (3.1), the bound being zenoh-pico's same job:
 
 | job | over | owner | the owner's target | covered |
 |---|---:|---|---|---|
-| session | 40,179 | l3-sessions-1215, l3-readturn-1215, perf-tx-struct-1215, session-open-1215, pp-wait | by family (3.2): declare, read-turn, peers, lease, publish-tx, matching, open-close, each at zenoh-pico's | by bound, but for its share of `rest` (3.4) |
+| session | 40,179 | l3-session-owners, l3-readturn-1215, perf-tx-struct-1215, session-open-1215, pp-wait | by family (3.2): declare, read-turn, peers, lease, publish-tx, matching, open-close, each at zenoh-pico's | by bound, but for its share of `rest` (3.4) |
 | unicast | 11,146 | perf-rx-struct-1215, l3-readturn-1215 | L3-4 (inbound), the one read | in part: the handshake's binding (family `transport`, +3,423) has none (5.10) |
 | links | 10,039 | link-widths-1215, perf-rx-struct-1215, session-open-1215 | the link's buffers; L3-4; WP-2's ports | by bound |
 | doors | 7,626 | edge-doors | the doors families (5.6) | by bound |
@@ -553,7 +553,7 @@ owner is the scouting job's members and interfaces (5.9) and section 5.10's: the
 binding (transport) and the client's share of `rest`; the system job is the peer case's form,
 stated by this lane (5.10).
 
-Each step is accepted as `docs/design/l3-sessions-1215.md` section 4 accepts its: on its tip
+Each step is accepted as `docs/design/l3-session-owners.md` section 4 accepts its: on its tip
 against its merge base, the four images (nostd, pdef, api, ship) each at or below the base, and the
 family's explain as stated; a step whose reading does not fall is not landed. The estimates order
 the steps; the bound judges them.

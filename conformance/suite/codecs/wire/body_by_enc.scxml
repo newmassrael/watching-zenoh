@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  An extension body read by the encoding its header states (B-EXT-1, B-EXT-2, B-EXT-3).
+  The reserved encoding is refused: nothing says where its body ends (B-EXT-5).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="body_by_enc">
+  <sce:import src="body_unit.scxml" kind="codec" as="body_unit"/>
+  <sce:import src="body_z64.scxml" kind="codec" as="body_z64"/>
+  <sce:import src="body_zbuf.scxml" kind="codec" as="body_zbuf"/>
+  <datamodel>
+    <sce:variant>
+      <sce:arm value="0x0" type="body_unit" default="true"/>
+      <sce:arm value="0x1" type="body_z64"/>
+      <sce:arm value="0x2" type="body_zbuf"/>
+      <sce:refuse mask="0x3" value="0x3"/>
+    </sce:variant>
+  </datamodel>
+</scxml>
