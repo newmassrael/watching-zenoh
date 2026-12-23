@@ -64,15 +64,15 @@ impl<'a> RowText<'a> {
         Some(Self::kept(endpoint, read))
     }
 
-    /// The row's text of `endpoint`, of which `view` is the reading, as far as its reading reads it
-    /// and whole where that refuses its form, for the dial or the listen to refuse by name.
-    pub fn whole(endpoint: &'a str, view: &EndpointView<'a>) -> Self {
-        Self::read(endpoint, view).unwrap_or(Self { text: endpoint })
+    /// The row's text of `endpoint` whose form its reading refuses ([`Self::read`]): the whole of
+    /// it, for the dial or the listen to refuse by name.
+    pub fn unread(endpoint: &'a str) -> Self {
+        Self { text: endpoint }
     }
 
-    /// [`Self::whole`] of `endpoint`, read here.
+    /// The row's text of `endpoint`, read here.
     pub fn of(endpoint: &'a str) -> Self {
-        Self::whole(endpoint, &read_endpoint(endpoint))
+        Self::read(endpoint, &read_endpoint(endpoint)).unwrap_or(Self::unread(endpoint))
     }
 
     /// The row's text of `endpoint` whose reading read `read` of it.
