@@ -937,33 +937,49 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
     use crate::link_step::{judge, LinkStep, Message, Verdict};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let policy = actions.params.policy.handshake_stray_message();
-    let (outcome, decided) = match judge(step, Message::of_header(unit.first().copied()), policy) {
-        Verdict::Pass => return None,
+    let got = Message::of_header(unit.first().copied());
+    let (outcome, decided) = match judge(step, got, policy) {
+        Verdict::Pass => {
+            #[cfg(all(wz_held_answer, wz_frame_admission))]
+            if crate::session_actions::HELD_ANSWER_SLOTS != 0
+                && matches!(got, Message::InitSyn | Message::InitAck)
+            {
+                actions.note_answered_init(unit);
+            }
+            return None;
+        }
         Verdict::Reject => (
             DriverLoopOutcome::HandshakeStrayRejected,
             Some(E::FramingError),
         ),
         Verdict::Drop if step == LinkStep::Shut => (DriverLoopOutcome::SideEffectOnly, None),
         Verdict::Drop => (DriverLoopOutcome::HandshakeStrayIgnored, None),
-        Verdict::Replay => (replay_held_answer(actions), None),
+        Verdict::Replay => (replay_held_answer(unit, actions), None),
     };
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(actions);
     Some((outcome, decided, unit.len()))
 }
 
-/// Send the held establishment answer again, for a peer that repeated the step it answers.
+/// Send the held establishment answer again, for a peer that sent `init`, the Init it answers,
+/// again. Another Init in the same step (of another node, or offering something else) is one that
+/// answer was not made for: it is dropped as any message the step does not take.
 #[cfg(feature = "codec-frame")]
 fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
+    init: &[u8],
     actions: &SessionLinkActions<R, T>,
 ) -> DriverLoopOutcome {
     // A build that writes neither answer holds none, so it has nothing to send again.
     #[cfg(all(wz_held_answer, wz_frame_admission))]
-    if actions.resend_held_answer() {
-        return DriverLoopOutcome::HandshakeStrayReplayed;
+    match actions.repeats_answered_init(init) {
+        Some(false) => return DriverLoopOutcome::HandshakeStrayIgnored,
+        Some(true) if actions.resend_held_answer() => {
+            return DriverLoopOutcome::HandshakeStrayReplayed;
+        }
+        _ => {}
     }
     #[cfg(not(all(wz_held_answer, wz_frame_admission)))]
-    let _ = actions;
+    let _ = (init, actions);
     DriverLoopOutcome::HandshakeStrayNotReplayed
 }
 

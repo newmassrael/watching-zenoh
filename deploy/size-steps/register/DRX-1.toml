@@ -10,6 +10,6 @@ owner = "decl-rx-1223"
 # Judged on instructions, measured (note 5): decl/sub -2,563, decl/qbl -2,566, undecl/sub -2,570,
 # decl/pub -907, undecl/pub -906; open and recover +34 at most, the stack's peaks as they were. One
 # arm of a match, so no body goes and the bytes are its check. Read over its own base: nostd +16,
-# pdef +112, RAM +0 in both; api and ship were not read when this was written.
+# pdef +112, api +48, ship +80, RAM +0 in all four.
 estimate = [-48, 16]
 deletes = []

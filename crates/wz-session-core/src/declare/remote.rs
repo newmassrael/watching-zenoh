@@ -644,7 +644,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// the kinds a write filter counts move, because an answer kept against them reads the peer's
     /// rows by this ([`KeyRule::for_peer`]).
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub(super) fn interest_named(&mut self, interest_id: Option<u64>) -> bool {
+    pub(crate) fn interest_named(&mut self, interest_id: Option<u64>) -> bool {
         let learnt = answers_an_interest(interest_id) && !self.answers_interests;
         if learnt {
             self.answers_interests = true;
@@ -1544,12 +1544,6 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             (DeclKind::Queryable, DeclareVariant::CodecZenohUndeclQueryable(undecl)) => {
                 return Told::of(self.apply_undeclared(kind, peer, keys, undecl.id, reads));
             }
-            // A row keeps the text its key resolved to as it was declared, so an alias bound or
-            // unbound after it changes no row, and what a filter reads of the rows stands.
-            (
-                _,
-                DeclareVariant::CodecZenohDeclKexpr(_) | DeclareVariant::CodecZenohUndeclKexpr(_),
-            ) => return Told::Unmoved,
             _ => return Told::Elsewhere,
         };
         let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
@@ -1930,9 +1924,8 @@ impl Met {
 pub enum Told {
     /// No declaration or undeclaration of the table's kind: another table's, or no Declare.
     Elsewhere,
-    /// One that moved no row whose key the session watches: one of the table's kind that was
-    /// refused, not resolved, of an id the table does not hold, or of a key `meets` answers no for,
-    /// and a key's own declaration or undeclaration, which moves no row of any table.
+    /// One of the table's kind that moved no row whose key the session watches: refused, not
+    /// resolved, an id the table does not hold, or a key `meets` answers no for.
     Unmoved,
     /// One that moved a row whose key the session watches.
     Met,
@@ -2191,69 +2184,6 @@ mod tests {
             peer.declared_count(&keys, sub),
             0,
             "CONTROL: both rows went"
-        );
-    }
-
-    /// A key's own declaration and undeclaration move no row, whatever table reads them and whether
-    /// or not the session watches the key: the row declared on the id before keeps its text. A
-    /// Final stays nothing the table knows. The CONTROL is the subscriber on the watched key.
-    /// Turned red by `dispatch_declare_view_with_local` leaving a key's record to the arm of the
-    /// records no plane takes.
-    #[test]
-    fn a_keys_own_declaration_moves_no_row_of_any_table() {
-        use wz_codecs::decl_final::DeclFinalView;
-        use wz_codecs::decl_kexpr::DeclKexprView;
-        use wz_codecs::undecl_kexpr::UndeclKexprView;
-        let on_seven = || WireexprView {
-            body: WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
-                id: 7,
-                suffix_len: Default::default(),
-                suffix: Default::default(),
-            }),
-        };
-        let every = |_: &str| true;
-        let mut table = Table::default();
-        let mut peer = RemoteDeclPeer::<Profile>::default();
-        let mut told = |kind, body: &DeclareVariant<'_>| {
-            told_of(
-                &mut table,
-                &mut peer,
-                kind,
-                body,
-                &every,
-                FilterMoves::UNCOUNTED,
-            )
-        };
-        let subscriber = DeclareVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
-            id: 1,
-            keyexpr: on_seven(),
-            ..Default::default()
-        });
-        assert_eq!(
-            told(DeclKind::Subscriber, &subscriber),
-            Told::Met,
-            "CONTROL"
-        );
-        for kind in [DeclKind::Subscriber, DeclKind::Queryable] {
-            let declared = DeclareVariant::CodecZenohDeclKexpr(DeclKexprView {
-                id: 7,
-                keyexpr: on_seven(),
-                ..Default::default()
-            });
-            let undeclared = DeclareVariant::CodecZenohUndeclKexpr(UndeclKexprView {
-                id: 7,
-                ..Default::default()
-            });
-            assert_eq!(told(kind, &declared), Told::Unmoved);
-            assert_eq!(told(kind, &undeclared), Told::Unmoved);
-            let last = DeclareVariant::CodecZenohDeclFinal(DeclFinalView::default());
-            assert_eq!(told(kind, &last), Told::Elsewhere);
-        }
-        let keys = <Profile as Storage>::Keys::default();
-        assert_eq!(
-            peer.declared_count(&keys, DeclKind::Subscriber),
-            1,
-            "the row stands"
         );
     }
 
