@@ -18957,7 +18957,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        feature = "threads"
+        feature = "threads",
+        not(feature = "quic")
     ))]
     pub(crate) fn steps_after(&self, between: impl FnOnce()) {
         let mut at = StepRead::default();
