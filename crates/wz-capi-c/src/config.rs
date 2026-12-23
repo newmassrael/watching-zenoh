@@ -236,6 +236,15 @@ fn set_below(at: &mut Json5Value, path: &str, value: Json5Value) -> Result<(), I
     }
 }
 
+/// A value can be a private key, a pre-shared key or a password, so each is overwritten before its
+/// memory is given back.
+impl Drop for ConfigState {
+    fn drop(&mut self) {
+        let values = self.entries.iter_mut().map(|(_, value)| value);
+        values.chain(&mut self.ext).for_each(Json5Value::wipe);
+    }
+}
+
 impl ConfigState {
     /// Store one json5 VALUE at `key`, decomposing an object into the leaves it
     /// states and REPLACING whatever stood at or beneath that key.
@@ -254,7 +263,7 @@ impl ConfigState {
     pub(crate) fn try_insert_value(
         &mut self,
         key: &str,
-        value: Json5Value,
+        mut value: Json5Value,
     ) -> Result<(), CapacityFull<()>> {
         let mut leaves = Vec::new();
         if matches!(&value, Json5Value::Object(entries) if !entries.is_empty()) {
@@ -262,6 +271,7 @@ impl ConfigState {
                 let path = heap_text_copy(path).ok_or(CapacityFull(()))?;
                 push_heap_row(&mut leaves, (path, leaf.try_clone()?)).map_err(|_| CapacityFull(()))
             })?;
+            value.wipe();
         } else {
             let key = heap_text_copy(key).ok_or(CapacityFull(()))?;
             push_heap_row(&mut leaves, (key, value)).map_err(|_| CapacityFull(()))?;
@@ -269,8 +279,13 @@ impl ConfigState {
         self.entries
             .try_reserve(leaves.len())
             .map_err(|_| CapacityFull(()))?;
-        self.entries
-            .retain(|(stored, _)| stored != key && !is_below(stored, key));
+        self.entries.retain_mut(|(stored, value)| {
+            let stays = stored != key && !is_below(stored, key);
+            if !stays {
+                value.wipe();
+            }
+            stays
+        });
         for (path, leaf) in leaves {
             self.put(path, leaf)?;
         }
@@ -296,6 +311,7 @@ impl ConfigState {
         match self.find(&key) {
             Ok(at) => {
                 if let Some((_, held)) = self.entries.get_mut(at) {
+                    held.wipe();
                     *held = value;
                 }
                 Ok(())

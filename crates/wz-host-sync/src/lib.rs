@@ -993,6 +993,8 @@ pub mod file;
 pub mod pages;
 #[cfg(target_has_atomic = "ptr")]
 pub mod turn;
+mod wipe;
+pub use wipe::{wipe, wipe_room};
 
 // The typed forms are the in-place ones on every host, with `std` or without: one lock, one
 // meaning, and no reading of a panic at a take or a release.

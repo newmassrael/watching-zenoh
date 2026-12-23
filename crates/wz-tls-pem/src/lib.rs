@@ -68,9 +68,18 @@ pub fn pem_of_file(bytes: Vec<u8>) -> Result<Vec<u8>, PemError> {
 /// internal non-alphabet bytes still error.
 #[cfg(feature = "base64")]
 pub fn pem_of_base64(b64: &str) -> Result<Vec<u8>, PemError> {
+    let mut pem = Vec::new();
+    pem_of_base64_into(b64, &mut pem)?;
+    Ok(pem)
+}
+
+/// [`pem_of_base64`] into `pem`, which holds no byte: for a private key, whose bytes a refused
+/// token leaves part of in the caller's own buffer, for the caller to wipe.
+#[cfg(feature = "base64")]
+pub fn pem_of_base64_into(b64: &str, pem: &mut Vec<u8>) -> Result<(), PemError> {
     use base64::{engine::general_purpose, Engine};
     general_purpose::STANDARD
-        .decode(b64.trim())
+        .decode_vec(b64.trim(), pem)
         .map_err(PemError::Base64)
 }
 
@@ -89,6 +98,12 @@ pub fn read_pem_file(path: impl AsRef<std::path::Path>) -> std::io::Result<Vec<u
 #[cfg(feature = "std")]
 pub fn decode_base64_pem(b64: &str) -> std::io::Result<Vec<u8>> {
     pem_of_base64(b64).map_err(invalid_data)
+}
+
+/// [`pem_of_base64_into`], spoken as the `io::Result` the TLS config surface speaks.
+#[cfg(feature = "std")]
+pub fn decode_base64_pem_into(b64: &str, pem: &mut Vec<u8>) -> std::io::Result<()> {
+    pem_of_base64_into(b64, pem).map_err(invalid_data)
 }
 
 /// `InvalidData` is the kind for malformed cert or key material.
@@ -166,6 +181,9 @@ mod tests {
         let token = format!(" {}\n", general_purpose::STANDARD.encode(PEM));
         assert_eq!(pem_of_base64(&token), Ok(PEM.to_vec()));
         assert!(matches!(pem_of_base64("!!!"), Err(PemError::Base64(_))));
+        let mut pem = Vec::new();
+        assert_eq!(pem_of_base64_into(&token, &mut pem), Ok(()));
+        assert_eq!(pem, PEM);
     }
 
     #[test]

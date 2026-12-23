@@ -39,6 +39,7 @@
 use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 use wz_codecs::whatami::WhatAmIMatcher;
 use wz_node_time::node_clock::TimestampingEnabled;
+use wz_platform::secret_bytes::{SecretBytes, WipedBytes};
 use wz_platform::tls_material::{CapiTlsConfig, TlsRole};
 use wz_router_core::gossip::SCOUTING_DELAY_MS;
 use wz_session_core::ext_member;
@@ -1388,7 +1389,8 @@ fn tls_of<E: EngineBuild>(
         connect_key_pem: read(
             node.tls_connect_private_key.as_ref(),
             &mut unread.connect_private_key,
-        )?,
+        )?
+        .map(SecretBytes::from),
         listen_cert_pem: read(
             node.tls_listen_certificate.as_ref(),
             &mut unread.listen_certificate,
@@ -1396,7 +1398,8 @@ fn tls_of<E: EngineBuild>(
         listen_key_pem: read(
             node.tls_listen_private_key.as_ref(),
             &mut unread.listen_private_key,
-        )?,
+        )?
+        .map(SecretBytes::from),
         require_client_auth: node.tls_enable_mtls.unwrap_or(false),
         // The session's policy, not the document's material: the open states it over this.
         refuse_empty_roots: false,
@@ -1490,25 +1493,45 @@ fn endpoint_tls_keys(endpoint: &str) -> std::io::Result<Option<LinkTlsMaterial>>
     Ok((!keys.is_empty()).then_some(keys))
 }
 
-/// The PEM `source` gives: its text, its base64 decoded, or its file read as [`tls_of`] reads the
-/// session's, at the open, or where `at_link`, kept unread in `kept` with why it was not.
-fn pem_of_source(
-    source: &PemSource,
+/// The PEM `source` gives in place of the session's `held`: its text, its base64 decoded, or its
+/// file read as [`tls_of`] reads the session's, at the open, or where `at_link`, kept unread in
+/// `kept` with why it was not. A material the endpoint leaves out keeps what the session's is, and
+/// a file it names is added to `files`. The bytes are wiped where the caller takes none.
+fn lay_source<Pem: From<Vec<u8>>>(
+    source: Option<&PemSource>,
     at_link: bool,
+    held: &mut Option<Pem>,
     kept: &mut Option<TlsFileUnread>,
-) -> std::io::Result<Option<Vec<u8>>> {
-    match source {
-        PemSource::Raw(pem) => Ok(Some(pem.clone().into_bytes())),
-        PemSource::Base64(token) => wz_tls_pem::decode_base64_pem(token).map(Some),
-        PemSource::File(path) if at_link => match read_at_link(path) {
-            Ok(pem) => Ok(Some(pem)),
-            Err(why) => {
-                *kept = Some(why);
-                Ok(None)
+    files: &mut Vec<String>,
+) -> std::io::Result<()> {
+    let Some(source) = source else {
+        return Ok(());
+    };
+    *kept = None;
+    let pem = match source {
+        PemSource::Raw(pem) => Some(pem.as_bytes().to_vec()),
+        PemSource::Base64(token) => {
+            let mut pem = WipedBytes::default();
+            wz_tls_pem::decode_base64_pem_into(token, &mut pem)?;
+            Some(std::mem::take(&mut *pem))
+        }
+        PemSource::File(path) => {
+            files.push(path.clone());
+            if at_link {
+                match read_at_link(path) {
+                    Ok(pem) => Some(pem),
+                    Err(why) => {
+                        *kept = Some(why);
+                        None
+                    }
+                }
+            } else {
+                Some(read_pem_file(path)?)
             }
-        },
-        PemSource::File(path) => read_pem_file(path).map(Some),
-    }
+        }
+    };
+    *held = pem.map(Pem::from);
+    Ok(())
 }
 
 /// The material of each endpoint of `connect` and `listen` whose `#` config states TLS keys of its
@@ -1553,14 +1576,18 @@ fn endpoint_material_of<E: EngineBuild>(
                     &mut own.unread.listen_certificate,
                 ),
                 (
-                    &keys.listen_private_key,
-                    &mut own.tls.listen_key_pem,
-                    &mut own.unread.listen_private_key,
-                ),
-                (
                     &keys.connect_certificate,
                     &mut own.tls.connect_cert_pem,
                     &mut own.unread.connect_certificate,
+                ),
+            ] {
+                lay_source(source.as_ref(), at_link, pem, kept, &mut files)?;
+            }
+            for (source, pem, kept) in [
+                (
+                    &keys.listen_private_key,
+                    &mut own.tls.listen_key_pem,
+                    &mut own.unread.listen_private_key,
                 ),
                 (
                     &keys.connect_private_key,
@@ -1568,14 +1595,7 @@ fn endpoint_material_of<E: EngineBuild>(
                     &mut own.unread.connect_private_key,
                 ),
             ] {
-                let Some(source) = source else {
-                    continue;
-                };
-                if let PemSource::File(path) = source {
-                    files.push(path.clone());
-                }
-                *kept = None;
-                *pem = pem_of_source(source, at_link, kept)?;
+                lay_source(source.as_ref(), at_link, pem, kept, &mut files)?;
             }
             if let Some(mtls) = keys.enable_mtls {
                 own.tls.require_client_auth = mtls;
@@ -4298,7 +4318,10 @@ mod tests {
             let slots = [
                 ("root_ca_certificate", tls.root_ca_pem),
                 ("listen_certificate", tls.listen_cert_pem),
-                ("listen_private_key", tls.listen_key_pem),
+                (
+                    "listen_private_key",
+                    tls.listen_key_pem.map(|key| key.to_vec()),
+                ),
             ];
             for (slot, value) in slots {
                 if slot == key {

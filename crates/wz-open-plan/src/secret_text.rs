@@ -4,6 +4,7 @@
 //! What a node's document states that holds a secret, in types no print of the document shows it
 //! by: a credential, and the endpoints, whose config can state a private key or a pre-shared one.
 
+use wz_session_core::bounded::wipe_text;
 use wz_session_core::endpoint::ShownEndpoint;
 use wz_session_core::json5::Json5Value;
 
@@ -58,6 +59,24 @@ fn shown_at(path: &str, value: &Json5Value) -> Json5Value {
     }
 }
 
+/// A document read, its values overwritten before their memory is given back: what the reader
+/// takes of it is held in types of their own.
+pub(crate) struct WipedDocument(pub(crate) Json5Value);
+
+impl Drop for WipedDocument {
+    fn drop(&mut self) {
+        self.0.wipe();
+    }
+}
+
+impl core::ops::Deref for WipedDocument {
+    type Target = Json5Value;
+
+    fn deref(&self) -> &Json5Value {
+        &self.0
+    }
+}
+
 /// A credential read from a config, which a `Debug` print of the config must not show.
 ///
 /// The document's typed form (`ZenohNodeConfig`) derives `Debug`, and a node's config is printed: in assertion failures, in
@@ -80,6 +99,13 @@ impl SecretText {
     }
 }
 
+/// The text is overwritten before its memory is given back.
+impl Drop for SecretText {
+    fn drop(&mut self) {
+        wipe_text(&mut self.0);
+    }
+}
+
 impl core::fmt::Debug for SecretText {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("SecretText(<redacted>)")
@@ -87,9 +113,16 @@ impl core::fmt::Debug for SecretText {
 }
 
 /// The endpoints of one list, each as the document states it: a `Vec<String>` in all but its
-/// `Debug`, which shows each as [`ShownEndpoint`] does.
+/// `Debug`, which shows each as [`ShownEndpoint`] does, and its drop, which overwrites each before
+/// its memory is given back. A text taken out of the list is its taker's to overwrite.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct EndpointTexts(Vec<String>);
+
+impl Drop for EndpointTexts {
+    fn drop(&mut self) {
+        self.0.iter_mut().for_each(wipe_text);
+    }
+}
 
 impl core::fmt::Debug for EndpointTexts {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -120,8 +153,8 @@ impl From<Vec<String>> for EndpointTexts {
 }
 
 impl From<EndpointTexts> for Vec<String> {
-    fn from(texts: EndpointTexts) -> Self {
-        texts.0
+    fn from(mut texts: EndpointTexts) -> Self {
+        core::mem::take(&mut texts.0)
     }
 }
 
@@ -136,7 +169,7 @@ impl IntoIterator for EndpointTexts {
     type IntoIter = std::vec::IntoIter<String>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
+        Vec::from(self).into_iter()
     }
 }
 

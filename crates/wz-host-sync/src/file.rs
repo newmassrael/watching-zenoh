@@ -10,6 +10,8 @@
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
+use crate::wipe_room;
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -48,15 +50,45 @@ pub fn read_as_fopen(path: &str, most: usize) -> Result<Vec<u8>, ReadRefused> {
 /// The least room a read of the file is made with, as the bytes grow.
 const ROOM: usize = 512;
 
+/// The bytes read so far. A file may hold a private key, so the block they lie in is wiped before
+/// it is given back: as they grow out of it, and where the read is refused.
+struct Growing(Vec<u8>);
+
+impl Growing {
+    /// Room for [`ROOM`] bytes past those read. The bytes are copied to a larger block here, as a
+    /// `Vec` that grows leaves its old block as it was.
+    fn make_room(&mut self) -> Result<(), ReadRefused> {
+        let len = self.0.len();
+        if self.0.capacity().saturating_sub(len) >= ROOM {
+            return Ok(());
+        }
+        let mut larger = Vec::new();
+        larger
+            .try_reserve_exact(len.saturating_add(len.max(ROOM)))
+            .map_err(|_| ReadRefused::NoMemory)?;
+        larger.extend_from_slice(&self.0);
+        *self = Self(larger);
+        Ok(())
+    }
+}
+
+impl Drop for Growing {
+    fn drop(&mut self) {
+        self.0.clear();
+        wipe_room(self.0.spare_capacity_mut());
+    }
+}
+
 /// The bytes of `file` from where it stands to its end, at most `most`.
 fn whole(mut file: File, most: usize) -> Result<Vec<u8>, ReadRefused> {
-    let mut bytes = Vec::new();
+    let mut growing = Growing(Vec::new());
     loop {
-        bytes.try_reserve(ROOM).map_err(|_| ReadRefused::NoMemory)?;
+        growing.make_room()?;
+        let bytes = &mut growing.0;
         let left = most.saturating_add(1).saturating_sub(bytes.len());
         let got = file.read(bytes.spare_capacity_mut(), left)?;
         if got == 0 {
-            return Ok(bytes);
+            return Ok(core::mem::take(bytes));
         }
         let len = bytes.len().saturating_add(got);
         // SAFETY: the read wrote `got` bytes at the start of the spare capacity, which holds them.

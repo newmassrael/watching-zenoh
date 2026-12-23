@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! No block a config's secret lay in is given back holding it: replaced, copied or dropped, and
+//! stated as a leaf or in an object. The allocator that looks is this executable's own, which is
+//! why the file is an executable of its own.
+
+use std::ffi::CStr;
+
+#[path = "../../wz-platform/tests/support/freed_secret.rs"]
+mod freed_secret;
+
+use freed_secret::{left_by, FreedSecrets};
+use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t};
+use wz_capi_c::config::{
+    z_config_clone, z_config_default, z_config_drop, z_config_loan, z_config_loan_mut,
+    zc_config_insert_json5,
+};
+use wz_capi_c::result::Z_OK;
+
+#[global_allocator]
+static GLOBAL: FreedSecrets = FreedSecrets;
+
+const SECRETS: &[&[u8]] = &[b"0badc0de-key", b"0badc0de-word"];
+
+fn insert(config: &mut z_owned_config_t, key: &CStr, value: &CStr) {
+    // SAFETY: a live config, and two NUL-terminated texts.
+    let code =
+        unsafe { zc_config_insert_json5(z_config_loan_mut(config), key.as_ptr(), value.as_ptr()) };
+    assert_eq!(code, Z_OK, "{key:?}");
+}
+
+fn end(mut config: z_owned_config_t) {
+    // SAFETY: a config this test owns, dropped once.
+    unsafe { z_config_drop((&mut config as *mut z_owned_config_t).cast::<z_moved_config_t>()) };
+}
+
+/// Turned red by a config with no `Drop`, or by an insert that drops the value it replaces, or
+/// the object it was stated in, as it is (`try_insert_value`, `put`).
+#[test]
+fn a_config_leaves_no_secret() {
+    let left = left_by(SECRETS, || {
+        let mut config = z_owned_config_t::null_value();
+        // SAFETY: a place for one config.
+        assert_eq!(unsafe { z_config_default(&mut config) }, Z_OK);
+        let connect = c"connect/endpoints";
+        insert(
+            &mut config,
+            connect,
+            c"['tls/h:1#connect_private_key_raw=0badc0de-key']",
+        );
+        let password = c"{ user: 'u', password: '0badc0de-word' }";
+        insert(&mut config, c"transport/auth/usrpwd", password);
+        let mut copy = z_owned_config_t::null_value();
+        // SAFETY: a place for one config, and a live one.
+        unsafe { z_config_clone(&mut copy, z_config_loan(&config)) };
+        insert(&mut config, connect, c"['tcp/h:2']");
+        insert(
+            &mut config,
+            c"transport/auth/usrpwd",
+            c"{ user: 'u', password: 'w' }",
+        );
+        end(config);
+        end(copy);
+    });
+    assert_eq!(left, 0);
+}
