@@ -4218,7 +4218,7 @@ fn a_reserved_get_dropped_unfilled_keeps_nothing_of_it() {
         deadline: 100,
         told: DeadlineTold::Reply,
     };
-    let reserved = tables.reserve_get(ask()).unwrap().begun();
+    let reserved = tables.reserve_get(&ask()).unwrap().begun();
     assert_eq!(
         tables
             .pending_get(reserved.request())
