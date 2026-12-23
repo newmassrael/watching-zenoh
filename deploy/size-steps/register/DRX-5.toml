@@ -2,13 +2,13 @@ title = "a control record's view read where it is handed from, and not copied ou
 design = "docs/size/steps/decl-receive.md"
 section = "6"
 status = "branch"
-branch = "drx-5-1224"
+branch = "drx-5-2-1224"
 change = "I3e5c25574c089755f535849d2afd26f0fd690615"
 families = ["declare", "matching"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["DRX-2b"]
 # Judged on instructions: 4 and one block copy of 168 bytes a Declare, about 32 (E, note 5.4). The call of
-# that copy is 24 bytes of code in nostd (D).
+# that copy is 24 bytes of code in nostd (D), and stands in pdef's body too (D).
 estimate = [-100, 0]
 deletes = ["the copy of the whole view in lend_where_read"]
