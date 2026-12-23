@@ -1,0 +1,22 @@
+title = "one walk of the faces of a take, for a take that keeps the set and one that judges faces"
+design = "docs/size/steps/get.md"
+section = "10.2.3"
+status = "branch"
+branch = "get-fr-1223"
+change = "Ib02b0411e29736371cb0b07b96b53320555104e7"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+after = ["GET-S4"]
+# Step S4c of GET: the payback of S4a's image. faces_reached grew by 751 (pdef), 727 (api) and 723
+# (ship) bytes, and it was one body already: it held three walks of the placed faces, the refill of
+# the kept set and the judging walk compiled once for each answer of its every-face test. One walk
+# is left, which fills the set and judges a reach that states one; a reach of every face reads the
+# kept set as before. A judged reach walks the placed faces, as it did before S4a, and not the kept
+# set. Its Ir is not told apart: S4a, S4b, S2 and S4c together take the asking side from 11,297.9 to
+# 11,106.9 (101af0bce23 against f296cfbac0f; get.md 10.8). Its images are not measured yet.
+deletes = [
+  "FacesUp::at and the walk that refilled the kept set in it",
+  "FaceWires::faces_up and FaceWires::reaches_face",
+  "the second compiled copy of faces_reached's judging walk",
+]

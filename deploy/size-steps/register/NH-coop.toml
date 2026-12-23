@@ -11,3 +11,5 @@ deletes = ["CoopConfig::counted", "EndpointList for Vec<String>", "EndpointTextL
 # 5 P below it (wz-runtime-coop's five modules built without alloc, then the three stores' heap
 # forms deleted; link_cells::OnHeap and link_storage::HeapBuffers are AO's), 6 A and extern
 # crate alloc off. Each measured step's deltas are its landing's.
+# The owner pool's P lines (engine.rs ready_set and the driver's box, direct.rs reached,
+# owners.rs, path_tasks/reads.rs) are RL-6 step 3's, given it by the coordinator.

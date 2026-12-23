@@ -1,0 +1,22 @@
+title = "a rejoined or kept Request lent by the lend's one read of a Request"
+design = "docs/size/steps/session2-stack.md"
+section = "5"
+status = "branch"
+branch = "s2q1b-1223"
+change = "Ibcf4f8bc503ebd6b21769704ee415b92b797300d"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Step 1b of S2: a message rejoined from its fragments lends its Request apart from the walk, as a
+# link's Frame does at S2Q-1, and the store's kept Requests are read by the lend's one read
+# (pull::lend_request, read_request out of line) with their key named by the lend's view, so
+# lend_kept_request keeps no reader of its own (read_request_view inlined in hand_kept_of). To be
+# read in the scene and by symbol at this step's tip. The walk's Request arm stays for a group's
+# walk and the lean path until S2Q-1c.
+estimate = [-700, 0]
+deletes = [
+    "lend_kept_request's own read of a Request (read_request_view inlined in hand_kept_of) and its key's rewrite",
+    "the hand of a rejoined message's Request under the walk of its records",
+]
+adds = ["walk_lending_requests", "LentView::name", "EachRecord::kept_key"]
+after = ["S2Q-1"]

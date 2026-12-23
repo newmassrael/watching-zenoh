@@ -415,6 +415,7 @@ PAST_A_ROLE = (
 NAMED_PAST_A_ROLE = {
     "crates/wz-host-sync/src/": "where a role names its threads, and the model checker's of the tests",
     "crates/wz-ap-demo/src/": "a program, whose threads are of no library a program links",
+    "crates/wz-capi-pico/src/link_stability_tests.rs": "a module the crate compiles in its tests alone",
     "crates/wz-integration-tests/src/": "tests: no package holds them",
     "crates/wz-platform/src/image_stand_in.rs": "the kernel a kernel-less image's tests link, not the library",
     "crates/wz-router-core/src/router_forward/test_engine.rs": "a module the crate compiles in its tests alone",

@@ -23,7 +23,7 @@ crates/wz-capi-c/src/sync.rs::tests	3
 crates/wz-capi-coop/src/engine.rs::clock_moves_tests	2
 crates/wz-capi-coop/src/engine.rs::session_monitor_tests	4
 crates/wz-capi-coop/src/engine/deliveries.rs::tests	3
-crates/wz-capi-coop/src/engine/owners.rs::tests	12
+crates/wz-capi-coop/src/engine/owners.rs::tests	10
 crates/wz-capi-coop/src/engine/plan.rs::tests	3
 crates/wz-capi-coop/src/engine/push/published.rs::tests	5
 crates/wz-capi-coop/src/engine/push/rows_moved.rs::host_tests	1
@@ -82,6 +82,7 @@ crates/wz-capi-core/src/scouting_node.rs::tests	1
 crates/wz-capi-dissect/src/lib.rs::tests	18
 crates/wz-capi-pico/src/drive_mode.rs::world_tests	1
 crates/wz-capi-pico/src/handlers.rs::tests	2
+crates/wz-capi-pico/src/link_stability_tests.rs	13
 crates/wz-capi-pico/src/os/windows.rs::tests	2
 crates/wz-capi-pico/src/sync.rs::tests	2
 crates/wz-capi-pico/src/time_base.rs::tests	2

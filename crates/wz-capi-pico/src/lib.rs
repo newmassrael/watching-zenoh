@@ -856,6 +856,18 @@ pub mod query;
 #[cfg(test)]
 mod heap_refusal_tests;
 mod refusal;
+// A listener held by two clients and a dialling peer under a load of large payloads and gets, in
+// one process over TCP, each link's end read from the records of a logger of the test's own.
+#[cfg(all(
+    test,
+    feature = "link-tcp",
+    feature = "peer",
+    feature = "multi-thread",
+    feature = "query",
+    feature = "queryable",
+    feature = "log-sink"
+))]
+mod link_stability_tests;
 // The slot a wz door writes the reason of its refusal in. The segment sender's in the core alone,
 // and the doors' too where they are linked in.
 #[cfg(any(
