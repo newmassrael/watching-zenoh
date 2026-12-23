@@ -3,6 +3,7 @@ design = "docs/size/steps/session2-stack.md"
 section = "5"
 status = "branch"
 branch = "s2q1d-1223"
+change = "I7172391264daf67bdcf59d24918ff34b15163032"
 families = ["query", "inbound", "read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "s2stack-1222"
