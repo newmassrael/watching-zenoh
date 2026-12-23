@@ -30,7 +30,7 @@ use wz_session_core::WhatAmI;
 
 use super::sim::{SeededEntropy, SetClock, Sim};
 use super::{app_links, client_config, config_zid, AppLinks};
-use crate::{CoopConfig, EngineHold, Session};
+use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// The seed of the sessions' entropy, which no test here reads.
 const SEED: u64 = 0x5eed_57e9;
@@ -81,6 +81,17 @@ impl Net {
         far.insert((session, link), (SUBJECT, accepted));
         far.insert((SUBJECT, accepted), (session, link));
         true
+    }
+
+    /// The transport of the next session, bound to the test's thread.
+    fn joined_by(self: &Arc<Self>) -> TransportHold {
+        let mut transports = self.transports.lock().unwrap();
+        let end = End(Arc::clone(self), transports.len());
+        let transport = AppTransport::over_port(AppLinkTable::new(), end, Some(this_thread));
+        transports.push(Some(TransportHold::loose(&transport)));
+        drop(transports);
+        transport.bind_drive().expect("the test's thread binds");
+        transport
     }
 
     fn transport(&self, session: usize) -> TransportHold {
@@ -225,14 +236,7 @@ impl Driven {
         owner_waits: bool,
     ) -> Self {
         use crate::open_source::OpenSource;
-        let transport = {
-            let mut transports = net.transports.lock().unwrap();
-            let end = End(Arc::clone(net), transports.len());
-            let transport = AppTransport::over_port(AppLinkTable::new(), end, Some(this_thread));
-            transports.push(Some(TransportHold::loose(&transport)));
-            transport
-        };
-        transport.bind_drive().expect("the test's thread binds");
+        let transport = net.joined_by();
         let storage = crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
@@ -436,24 +440,7 @@ impl World {
     /// Subscribe the session reported on to [`KEY`]: the first byte of each sample it is handed,
     /// in the order handed, once each peer's first put was heard.
     fn subscribed(&self) -> Arc<Mutex<Vec<u8>>> {
-        let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
-        let into = Arc::clone(&heard);
-        self.subject
-            .engine
-            .declare_entity_on_wire(
-                KEY,
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::subscriber(
-                    Locality::Any,
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        into.lock()
-                            .unwrap()
-                            .push(sample.payload.first().copied().unwrap_or(0));
-                    }),
-                ),
-            )
-            .expect("the session declares the subscriber");
+        let heard = hears(&self.subject.engine);
         self.settles("the declaration to cross", |_| true);
         for peer in &self.peers {
             peer.put(b"first");
@@ -464,6 +451,28 @@ impl World {
         heard.lock().unwrap().clear();
         heard
     }
+}
+
+/// Subscribe `engine` to [`KEY`]: the first byte of each sample it is handed, in the order handed.
+fn hears<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> Arc<Mutex<Vec<u8>>> {
+    let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let into = Arc::clone(&heard);
+    engine
+        .declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push(sample.payload.first().copied().unwrap_or(0));
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    heard
 }
 
 /// Whatever a peer sent while the session was not stepped, a program that steps until a report is
@@ -851,4 +860,244 @@ fn a_step_beside_a_dial_not_answered_gathers_no_wait_and_takes_the_answer() {
     world.settles("the link to come up again", |world| {
         world.peers[0].engine.faces_up() == 1
     });
+}
+
+/// Steps of sessions whose build holds the system's sockets and the program's transport as one
+/// type, which only the transport tells of with no call of the system's.
+#[cfg(feature = "link-settings")]
+mod two_stacks {
+    use core::net::{IpAddr, Ipv4Addr};
+
+    use wz_session_core::link_settings::{LinkCarrier, LinkSettings, LinkStatements};
+
+    use super::*;
+    use crate::either_links::EitherLinks;
+    use crate::tests::sim::{SimIpLinks, SESSION_HOST};
+    use crate::tests::Stated;
+    use crate::ComposedLinks;
+
+    /// The place every socket of the two stacks fits.
+    type Place = crate::OneOf<<SimIpLinks as ComposedLinks>::Place, crate::app_link::AppSockets>;
+    type Sockets = <SimIpLinks as ComposedLinks>::PlacedIn<Place>;
+    type Program = crate::app_link::AppLinks<crate::LinkCount, Place, SeededEntropy>;
+    type Engine = Session<EitherLinks<Sockets, Program>, SetClock>;
+
+    /// Where the session reported on listens on the world's sockets.
+    const ON_SOCKETS: &str = "tcp/10.0.0.2:7447";
+
+    /// The steps each count is read over.
+    const IDLE_STEPS: usize = 50;
+
+    fn open(sim: &Sim, config: Stated, links: EitherLinks<Sockets, Program>) -> EngineHold<Engine> {
+        use crate::open_source::OpenSource;
+        let storage = crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(),
+        };
+        config
+            .open_with(|input| {
+                Session::assemble(
+                    links,
+                    sim.clock(),
+                    sim.entropy(),
+                    input,
+                    SessionPolicy::defaults(),
+                    crate::OpenKeyIds::none(),
+                    storage,
+                )
+            })
+            .and_then(|engine| Session::open_assembled_until(engine, crate::OpenUntil::DialBegun))
+            .expect("the session opens")
+    }
+
+    fn sockets(sim: &Sim, host: IpAddr) -> Sockets {
+        sim.ip_links::<SeededEntropy>(host).placed_in::<Place>()
+    }
+
+    /// The session reported on: it listens on `at`, for `faces` peers.
+    fn listening(faces: usize, at: &[&str]) -> Stated {
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa0),
+                max_faces: faces + 1,
+                ..config
+            })
+            .listen(at.iter().copied())
+    }
+
+    /// Peer `peer`, which dials the session reported on over the world's sockets.
+    fn dialler(sim: &Sim, peer: u8) -> EngineHold<Engine> {
+        let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9 + peer));
+        let config = client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xd1 + peer),
+                ..config
+            })
+            .dial([ON_SOCKETS]);
+        open(sim, config, EitherLinks::Left(sockets(sim, host)))
+    }
+
+    fn step(engine: &Engine) -> u32 {
+        engine
+            .step_reported(0)
+            .expect("a session the program drives steps")
+            .next_due_ms
+    }
+
+    fn put(engine: &Engine, payload: u8) {
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        engine
+            .publish_on_wire_all(KEY, &WireKey::literal(), &[payload], &remote)
+            .expect("a put the link carries");
+    }
+
+    /// Step `engines`, and `beside`, until `done` holds and none is due at once.
+    fn settles(engines: &[&Engine], beside: Option<&Driven>, what: &str, done: impl Fn() -> bool) {
+        for _ in 0..STEPS {
+            let mut rests = beside.is_none_or(|driven| driven.step() != 0);
+            for engine in engines {
+                rests &= step(engine) != 0;
+            }
+            if rests && done() {
+                return;
+            }
+        }
+        panic!("STALL: {what} never came about");
+    }
+
+    /// What [`IDLE_STEPS`] steps of `engine` with nothing to do came to: the rows its passes
+    /// walked, the reads of the world's streams, and the steps that asked its links' stack.
+    fn idle(sim: &Sim, engine: &Engine) -> [usize; 3] {
+        let read = || {
+            [
+                engine.takes.face_passes.load(Ordering::SeqCst),
+                sim.stream_reads(),
+                engine.takes.links_asked.load(Ordering::SeqCst),
+            ]
+        };
+        // The wait that names what the session waits on is gathered, and its links asked, once.
+        for _ in 0..2 {
+            let _ = step(engine);
+        }
+        let before = read();
+        for _ in 0..IDLE_STEPS {
+            let _ = step(engine);
+        }
+        let after = read();
+        core::array::from_fn(|at| after[at] - before[at])
+    }
+
+    /// A step with nothing to do of a session over sockets turns no row, reads no socket and does
+    /// not ask again what the stack cannot tell, whether it dialled or listens, with one link and
+    /// with several. The CONTROL is the put each peer sends after, which the listener's steps read
+    /// off its socket and hand out. Turned red by a stack that cannot tell read as one that holds
+    /// input (`LinkHolds::Untold` read as `LinkHolds::Something` in `Session::step_asks`), whose
+    /// every step reads every socket, and by a session that asks at each step.
+    #[test]
+    fn an_idle_step_over_sockets_turns_no_row_and_reads_no_socket() {
+        for faces in [1_u8, 4] {
+            let sim = Sim::new(SEED);
+            let subject = open(
+                &sim,
+                listening(usize::from(faces), &[ON_SOCKETS]),
+                EitherLinks::Left(sockets(&sim, SESSION_HOST)),
+            );
+            let peers: Vec<_> = (0..faces).map(|peer| dialler(&sim, peer)).collect();
+            let heard = hears(&subject);
+            let all: Vec<&Engine> = core::iter::once(&*subject)
+                .chain(peers.iter().map(|peer| &**peer))
+                .collect();
+            settles(&all, None, "every link to come up", || {
+                subject.faces_up() == usize::from(faces)
+            });
+            for (who, engine) in [("listens", all[0]), ("dialled", all[1])] {
+                assert_eq!(
+                    idle(&sim, engine),
+                    [0; 3],
+                    "{who}, {faces} peers: rows, reads and asks in {IDLE_STEPS} steps"
+                );
+            }
+            let reads = sim.stream_reads();
+            for (peer, engine) in (0..faces).zip(&all[1..]) {
+                put(engine, peer);
+            }
+            settles(&all, None, "CONTROL: each peer's put", || {
+                heard.lock().unwrap().len() == usize::from(faces)
+            });
+            assert!(sim.stream_reads() > reads, "CONTROL: read off the sockets");
+            for engine in all {
+                wz_capi_port::SessionDrive::close(engine);
+            }
+        }
+    }
+
+    /// A session with a link of each stack turns no row and reads no socket at a step with nothing
+    /// to do, and hands out what comes on either. Turned red by a socket's untold answer read as
+    /// input beside a program's link that tells.
+    #[test]
+    fn an_idle_step_over_both_stacks_turns_no_row_and_hands_out_what_either_brings() {
+        let sim = Sim::new(SEED);
+        let net = Arc::new(Net::default());
+        let transport = net.joined_by();
+        let mut statements = LinkStatements::new();
+        statements
+            .state(
+                ON_SOCKETS,
+                LinkSettings::default().with_carrier(LinkCarrier::System),
+            )
+            .expect("a carrier");
+        let config = listening(2, &[AT, ON_SOCKETS]).stating(statements);
+        let program = crate::app_link::AppLinks::new(SessionTransport::new(
+            transport.clone(),
+            &config.limits,
+        ))
+        .counted_by::<crate::LinkCount>()
+        .drawing::<SeededEntropy>()
+        .waited_by_owner()
+        .placed_in::<Place>();
+        let subject = open(
+            &sim,
+            config,
+            EitherLinks::both(sockets(&sim, SESSION_HOST), program),
+        );
+        let near = Driven::open(
+            &net,
+            &sim,
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    ..config
+                })
+                .dial([AT]),
+            SessionPolicy::defaults(),
+            true,
+        );
+        let far = dialler(&sim, 0);
+        let heard = hears(&subject);
+        settles(
+            &[&subject, &far],
+            Some(&near),
+            "both links to come up",
+            || subject.faces_up() == 2,
+        );
+        assert_eq!(
+            idle(&sim, &subject),
+            [0; 3],
+            "rows, reads and asks in {IDLE_STEPS} steps"
+        );
+        near.put(&[1]);
+        settles(&[&subject, &far], Some(&near), "the program's put", || {
+            *heard.lock().unwrap() == [1]
+        });
+        put(&far, 2);
+        settles(&[&subject, &far], Some(&near), "the socket's put", || {
+            *heard.lock().unwrap() == [1, 2]
+        });
+        for engine in [&subject, &far] {
+            wz_capi_port::SessionDrive::close(&**engine);
+        }
+        drop(near);
+        transport.release_drive(this_thread());
+    }
 }

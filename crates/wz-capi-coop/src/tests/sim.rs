@@ -530,6 +530,8 @@ struct NetState {
     /// How often a link waited on its own stream for its peer's input, which an engine's waits,
     /// made by its owner over every link, never do (`Sim::waits_on_one_stream`).
     stream_waits: usize,
+    /// How often a stream was read, whether or not anything waited on it (`Sim::stream_reads`).
+    stream_reads: usize,
     /// The stream ends whose next write reaches the other end only in the bytes beside each,
     /// though its writer is told of the whole, by the address each is bound at
     /// (`Sim::tear_the_next_write_of`).
@@ -2645,6 +2647,7 @@ impl StreamSocket for SimStream {
 
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, StreamReset> {
         let mut net = self.net.state();
+        net.stream_reads += 1;
         if net.reset.contains(&self.id) {
             return Err(StreamReset);
         }
@@ -4806,6 +4809,17 @@ impl Sim {
     ))]
     pub(super) fn waits_on_one_stream(&self) -> usize {
         self.net.state().stream_waits
+    }
+
+    /// How often a stream of the world was read, as a host's stack counts its receive calls.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "listen",
+        feature = "push",
+        feature = "link-settings"
+    ))]
+    pub(super) fn stream_reads(&self) -> usize {
+        self.net.state().stream_reads
     }
 
     /// What waits at the session's host, read by none of its steps yet (`Net::waiting_on`).

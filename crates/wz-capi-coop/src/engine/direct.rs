@@ -11107,6 +11107,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> StepFinds {
         use wz_runtime_coop::faces::{row_wait, FaceEntry};
         use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
+        #[cfg(test)]
+        self.takes.links_asked.fetch_add(1, Ordering::Relaxed);
         let named = own.kept_ms != NOT_KEPT || own.dials_named;
         if !named || !lent.none() || !self.dial_opened.load(Ordering::Relaxed) {
             return StepFinds::Untold;
