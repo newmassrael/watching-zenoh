@@ -1044,10 +1044,10 @@ struct LaneState {
     /// The number the next entry put on a lane is given: entries are numbered in the order they
     /// were queued, across lanes, so "queued before" is a comparison of two numbers.
     next_seq: u64,
-    /// The FENCE ([`OutboundTx::fence`]): the control lane may not leave while a lane that is
-    /// not it holds an entry numbered below this, and until then no entry numbered at or above
-    /// it leaves either. `0` is no fence, and an entry numbered below a fence that has been
-    /// passed never comes back, so a passed fence needs no lowering.
+    /// The FENCE ([`OutboundTx::fence`]): while a lane that is not the control lane holds an
+    /// entry numbered below this, no entry numbered at or above it leaves, and those below it
+    /// keep the order of control frames and data ([`Self::leaves_before`]). `0` is no fence,
+    /// and an entry numbered below a fence that has been passed never comes back.
     fence: u64,
     /// Where the handshake ends: an entry numbered below this was queued before the session gave
     /// the link its established shape ([`Self::reshape`]), and no urgent frame may leave while
@@ -1416,14 +1416,12 @@ impl LaneState {
         if let Some(urgent) = self.take_urgent() {
             return (urgent, freed);
         }
-        let held = self.control_held_by_fence();
-        let control = self.control_lane();
-        let fence = self.fence;
+        let before = self.leaves_before();
         for lane in 0..Priority::NUM {
             // While the fence holds, a frame queued after it waits with the control frame, which
             // strict priority sends ahead of it once the fence is passed: a lane above the one the
             // fence is owed would otherwise pass the control frame with frames sent after it.
-            if held && (lane == control || !self.queued_before(lane, fence)) {
+            if !self.queued_before(lane, before) {
                 continue;
             }
             match self.take_from(lane) {
@@ -1446,40 +1444,56 @@ impl LaneState {
         self.lane_of(Priority::Control)
     }
 
-    /// Whether the fence ([`OutboundTx::fence`]) holds the control lane back now: a lane that is
-    /// not it still has an entry that was queued before the fence was raised.
+    /// The number the next take stays below: no entry numbered at or above it may leave now.
+    /// `u64::MAX`, which bounds nothing, unless the fence ([`OutboundTx::fence`]) holds, which
+    /// it does while a lane that is not the control lane still has an entry queued before it was
+    /// raised.
     ///
-    /// Lanes are FIFO, so a lane's first entry is its oldest, and the question is asked of
-    /// that one. A slot a lend has opened and written nothing into holds no frame yet (the
-    /// session lends under the lock of the conduit it sends on, and raises the fence only after
-    /// it has taken every conduit's lock, so no lend that matters is open); it is passed over
-    /// here as `take_from` passes it over, since waiting for it would be waiting for a commit
-    /// or a give-back that wakes no one.
+    /// While it holds, the control lane and the others leave in the order they were queued in,
+    /// because one number stands for every fence that was raised: the data queued before the
+    /// oldest control frame, that control frame ahead of the data queued after it (the puts on
+    /// an alias it declares), and so on to the fence. So whichever side has the older front is
+    /// bounded by the other's, and the side that waits has no entry below the bound.
     ///
-    /// A fence that is found passed is dropped, so the common case, no fence, costs one compare.
-    fn control_held_by_fence(&mut self) -> bool {
+    /// Lanes are FIFO, so a lane's first entry is its oldest. A fence that is found passed is
+    /// dropped, so the common case, no fence, costs one compare.
+    fn leaves_before(&mut self) -> u64 {
         if self.fence == 0 {
-            return false;
+            return u64::MAX;
         }
         let control = self.control_lane();
-        let fence = self.fence;
-        let older = (0..Priority::NUM)
+        let data = (0..Priority::NUM)
             .filter(|&lane| lane != control)
-            .any(|lane| self.queued_before(lane, fence));
-        if !older {
+            .filter_map(|lane| self.front(lane))
+            .min()
+            .filter(|&oldest| oldest < self.fence);
+        let Some(data) = data else {
             self.fence = 0;
+            return u64::MAX;
+        };
+        match self.front(control) {
+            Some(control) if control < data => data,
+            Some(control) => control.min(self.fence),
+            None => self.fence,
         }
-        older
     }
 
-    /// Whether the oldest frame of `lane` was queued before `fence`. Lanes are FIFO, so the
-    /// frames of a lane queued before a fence are the front of it. A slot a lend has written
-    /// nothing into is passed over, as `take_from` passes it over.
-    fn queued_before(&self, lane: usize, fence: u64) -> bool {
+    /// The number of the oldest frame of `lane`. A slot a lend has opened and written nothing
+    /// into holds no frame yet (the session lends under the lock of the conduit it sends on, and
+    /// raises the fence only after it has taken every conduit's lock, so no lend that matters is
+    /// open); it is passed over as `take_from` passes it over, since waiting for it would be
+    /// waiting for a commit or a give-back that wakes no one.
+    fn front(&self, lane: usize) -> Option<u64> {
         self.lanes[lane]
             .iter()
             .find(|entry| !entry.holds_nothing_yet())
-            .is_some_and(|entry| entry.seq() < fence)
+            .map(Entry::seq)
+    }
+
+    /// Whether the oldest frame of `lane` was queued before the entry numbered `before`. Lanes
+    /// are FIFO, so the frames of a lane queued before it are the front of it.
+    fn queued_before(&self, lane: usize, before: u64) -> bool {
+        self.front(lane).is_some_and(|oldest| oldest < before)
     }
 
     /// The next urgent frame, if one is waiting: the keepalive that passes the lanes.
@@ -1692,13 +1706,10 @@ impl LaneState {
         if let Some(urgent) = self.take_urgent() {
             return (urgent, freed);
         }
-        // Asked once, before any frame is taken: the control lane is held if a lane behind it
-        // has a frame the fence is owed (see `take_next`), and the take then packs the frames
-        // queued before the fence and none queued after it, which wait for the control frame.
-        let held = self.control_held_by_fence();
-        let control = self.control_lane();
-        let before = if held { self.fence } else { u64::MAX };
-        let lanes = (0..Priority::NUM).filter(move |&lane| !held || lane != control);
+        // Asked once, before any frame is taken: the take packs what may leave before the frames
+        // that wait for it (see `leaves_before`) and none of those.
+        let before = self.leaves_before();
+        let lanes = 0..Priority::NUM;
         (self.pack_heap(lanes, budget, before), freed)
     }
 
@@ -1722,11 +1733,9 @@ impl LaneState {
         if let Some(urgent) = self.take_urgent() {
             return (urgent, freed);
         }
-        let held = self.control_held_by_fence();
-        let control = self.control_lane();
-        let before = if held { self.fence } else { u64::MAX };
+        let before = self.leaves_before();
         for lane in 0..Priority::NUM {
-            if held && (lane == control || !self.queued_before(lane, before)) {
+            if !self.queued_before(lane, before) {
                 continue;
             }
             #[cfg(feature = "runtime-zero-copy")]
@@ -2335,8 +2344,9 @@ impl OutboundTx {
         Ok(())
     }
 
-    /// Raise the FENCE: what is on the lanes now leaves before any control frame does, however
-    /// full the other lanes are. A control frame queued before, or after, waits for it alike.
+    /// Raise the FENCE: what is on the lanes now leaves before any control frame queued from now
+    /// on, however full the other lanes are, and keeps its order with the control frames already
+    /// queued: a declaration still on its lane leaves ahead of the puts that were queued after it.
     ///
     /// The lanes are served in strict priority, so a control frame (a declaration, its
     /// retraction) leaves ahead of every data frame that is queued, including the ones that were
@@ -5593,6 +5603,70 @@ mod tests {
             order.push(String::from_utf8(frame).expect("ascii"));
         }
         assert_eq!(order, ["data", "bg-1", "ctl", "rt"]);
+    }
+
+    /// Control frames and data fenced in turn leave in the order they were queued: the fence a
+    /// later control frame raises does not hold back an earlier one, whose declaration the data
+    /// between the two is sent on. In each way a writer takes frames.
+    #[tokio::test]
+    async fn control_frames_and_data_fenced_in_turn_leave_in_the_order_queued() {
+        for mode in ["one", "packed", "by lane"] {
+            let (tx, rx) = outbound_channel();
+            let mut rx = if mode == "by lane" {
+                rx.with_stream_lanes()
+            } else {
+                rx
+            };
+            tx.reshape(session_shape(true));
+            let mut queued = Vec::new();
+            for (priority, frame) in [
+                (Priority::Control, "declare-1"),
+                (Priority::Data, "put-1"),
+                (Priority::Control, "declare-2"),
+                (Priority::RealTime, "put-2"),
+                (Priority::Control, "undeclare-1"),
+            ] {
+                if priority == Priority::Control {
+                    tx.fence();
+                }
+                tx.send(priority, frame.as_bytes().to_vec())
+                    .expect("enqueue");
+                queued.push(frame);
+            }
+            drop(tx);
+
+            let mut left = Vec::new();
+            while let Some(wire) = match mode {
+                "one" => rx.recv_wire().await,
+                "packed" => rx.recv_wire_packed().await,
+                _ => rx.recv_wire_by_lane().await.map(|(_, wire)| wire),
+            } {
+                left.push(String::from_utf8(wire.into_vec()).expect("ascii"));
+            }
+            assert_eq!(left, queued, "{mode}");
+        }
+    }
+
+    /// The same order on a pooled queue, whose slots are numbered as heap frames are.
+    #[cfg(feature = "runtime-zero-copy")]
+    #[test]
+    fn slots_of_control_frames_and_data_fenced_in_turn_leave_in_the_order_queued() {
+        let (tx, mut rx) = outbound_channel_pooled();
+        for (priority, frame) in [
+            (Priority::Control, b"declare-1"),
+            (Priority::Data, b"put-on-1."),
+            (Priority::Control, b"declare-2"),
+        ] {
+            if priority == Priority::Control {
+                tx.fence();
+            }
+            tx.send_framed(priority, b"", frame).expect("a slot");
+        }
+
+        assert_eq!(rx.try_recv(), Some(b"declare-1".to_vec()));
+        assert_eq!(rx.try_recv(), Some(b"put-on-1.".to_vec()));
+        assert_eq!(rx.try_recv(), Some(b"declare-2".to_vec()));
+        assert_eq!(rx.try_recv(), None);
     }
 
     /// A fence waits for what was queued before it and for nothing queued later: once those
