@@ -102,8 +102,10 @@ profile_min="wz-session-mcu:session-slot wz-session-lwip:session-slot wz-mcu-ses
 # are a build of `std` (`src/lib.rs`, `all(test, feature = "std")`), and an item a test-only
 # `cfg(test)` keeps that only those tests read is dead code in a test build without `std`, which
 # neither the bare point nor any largest set compiles. Each point reaches a different part of the
-# crate: the listening role with groups, queries and a read team, and the publishing role.
-sweep_points="wz-capi-coop:listen,group,query,queryable,read-team wz-capi-coop:push,listen"
+# crate: the listening role with groups, queries and a read team, and the publishing role. The
+# listening role alone is graded with `std`, its host tests beside its library: every other form
+# that listens turns on a role that may bring in what the listening role forgot to name.
+sweep_points="wz-capi-coop:listen,group,query,queryable,read-team wz-capi-coop:push,listen wz-capi-coop:std,listen"
 
 # The features of each tier 5 point of $1, a line each, or nothing.
 sweep_points_of() {

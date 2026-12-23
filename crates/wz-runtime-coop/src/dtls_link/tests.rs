@@ -15,7 +15,7 @@ use core::net::{IpAddr, Ipv4Addr};
 use wz_session_core::link::{BoxedLinkDriver, LinkEndsText, LinkKind, LinkSendOutcome};
 use wz_session_core::reliability::Reliability;
 
-use crate::erased_socket::OneOf;
+use crate::erased_socket::{OneDatagram, OneOf};
 use crate::ip_stack::{IpLinks, IpSockets};
 use crate::link_cells::OneTask;
 use crate::session_drive::{
@@ -194,8 +194,10 @@ impl DtlsOpen for TestOpen {
 type Place = OneOf<
     IpSockets<NoDatagram, NoDial, NoDial, OneTask>,
     OneOf<
-        Session,
-        LinkSocket<Session, <OneTask as CountKind>::Shared, <OneTask as CountKind>::Ports>,
+        OneDatagram<Session>,
+        OneDatagram<
+            LinkSocket<Session, <OneTask as CountKind>::Shared, <OneTask as CountKind>::Ports>,
+        >,
     >,
 >;
 
