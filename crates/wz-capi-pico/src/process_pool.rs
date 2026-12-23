@@ -676,11 +676,11 @@ impl Plan {
         if !holds {
             return Err(Unplanned::Empty);
         }
-        planned!(self.bytes());
         self.table = match table_of(&self.classes) {
             Some(table) => table,
             None => return Err(Unplanned::TooLarge),
         };
+        planned!(self.bytes());
         Ok(self)
     }
 
@@ -779,47 +779,12 @@ impl Plan {
         self.payload_bytes
     }
 
-    /// The bytes every pool's slots take together.
-    const fn slot_bytes(&self) -> Result<usize, Unplanned> {
-        let mut total: usize = 0;
-        let mut pools: &[ChunkClass] = &self.classes;
-        while let [class, rest @ ..] = pools {
-            total = match class.count.checked_mul(class.size) {
-                Some(bytes) => match total.checked_add(bytes) {
-                    Some(total) => total,
-                    None => return Err(Unplanned::TooLarge),
-                },
-                None => return Err(Unplanned::TooLarge),
-            };
-            pools = rest;
-        }
-        Ok(total)
-    }
-
-    /// The bytes of the marks of every pool's slots, each pool's laid before its slots
-    /// ([`mark_bytes`]).
-    const fn mark_bytes(&self) -> usize {
-        let mut bytes: usize = 0;
-        let mut pools: &[ChunkClass] = &self.classes;
-        while let [class, rest @ ..] = pools {
-            bytes = bytes.saturating_add(mark_bytes(class.count));
-            pools = rest;
-        }
-        bytes
-    }
-
-    /// The bytes the pools take together: their slots and the marks laid before each pool's, the
-    /// span of the table of its classes ([`ChunkTable::span`]), and the payload arena, its control
-    /// laid before the table and its blocks after it ([`arena_control`]).
+    /// The bytes the pools of a checked plan ([`Self::checked`]) take together: the span of the
+    /// table its classes lay, their slots and the marks laid before each pool's, and the payload
+    /// arena, its control laid before the table and its blocks after it ([`arena_control`]). The
+    /// table counted its span when it was made, so nothing walks the classes here.
     pub(crate) const fn bytes(&self) -> Result<usize, Unplanned> {
-        let slots = match self.slot_bytes() {
-            Ok(slots) => slots,
-            Err(unplanned) => return Err(unplanned),
-        };
-        let Some(bytes) = slots.checked_add(self.arena_bytes()) else {
-            return Err(Unplanned::TooLarge);
-        };
-        match bytes.checked_add(self.mark_bytes()) {
+        match self.table.bytes().checked_add(self.arena_bytes()) {
             Some(bytes) => Ok(bytes),
             None => Err(Unplanned::TooLarge),
         }
@@ -3008,8 +2973,7 @@ mod tests {
             [0; KINDS],
             "no kind's pool is touched"
         );
-        assert_eq!(plan.slot_bytes(), Ok(0));
-        assert_eq!(plan.bytes(), Ok(4096));
+        assert_eq!(plan.bytes(), Ok(4096), "the arena's alone");
     }
 
     /// Memory for pools in a test, aligned as a slot.
@@ -3284,8 +3248,11 @@ mod tests {
                 "a build that asks for no get counts none"
             );
         }
-        let plan = plan_of(&[(Kind::Config, usize::MAX, slot_bytes(CLASSES - 1))]);
-        assert_eq!(plan.bytes(), Err(Unplanned::TooLarge));
+        let configs = Counts {
+            configs: usize::MAX,
+            ..counts()
+        };
+        assert_eq!(Plan::of(&configs), Err(Unplanned::TooLarge));
     }
 
     /// Counts of nothing make no pool.
@@ -3394,8 +3361,8 @@ mod tests {
         let mut memory = Memory([0; 512]);
         let plan = plan_of(&[(Kind::Config, 7, 16), (Kind::Sample, 10, 16)]);
         assert_eq!(
-            plan.mark_bytes(),
-            2 * SLOT_ALIGN,
+            plan.bytes(),
+            Ok(17 * 16 + 2 * SLOT_ALIGN),
             "a pool's marks before its slots"
         );
         assert_eq!(mark_bytes(8 * SLOT_ALIGN), SLOT_ALIGN);
@@ -3532,7 +3499,11 @@ mod tests {
             (report.slot_bytes, report.slots, report.bytes),
             (64, 3, 2 * 48 + 64)
         );
-        assert_eq!(plan.slot_bytes(), Ok(report.bytes));
+        assert_eq!(
+            plan.bytes(),
+            Ok(report.bytes + 2 * SLOT_ALIGN),
+            "the slots and each pool's marks"
+        );
     }
 
     /// A class past the last the pools count reports no slot and nothing held, its slot size
