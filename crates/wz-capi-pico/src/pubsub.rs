@@ -91,21 +91,31 @@ use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
 /// tells any failure of its send, its encoding's too, so
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl, NULL) != _Z_RES_OK) {`).
+#[inline]
 pub(crate) fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     match sent {
         Ok(_) => Z_OK,
+        Err(refused) => refused_code(refused),
+    }
+}
+
+/// [`publish_code`] of a publication that was refused, one body for the doors that answer it.
+#[cold]
+#[inline(never)]
+fn refused_code(refused: FanoutError) -> ZResult {
+    match refused {
         // A write to a set of nodes one of which nothing reached is sent to none, which its report
         // says (`ZEXT_SEND_NO_ROUTE`), and answered as a write to one node no link reaches is.
         #[cfg(feature = "publication-targets")]
-        Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => Z_OK,
+        FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached) => Z_OK,
         // Only a write that states a retry is answered so: its passes are spent and nothing took
         // it, which the program may act on where pico's congestion drop tells it nothing.
         #[cfg(feature = "publish-retry")]
-        Err(FanoutError::RetrySpent) => crate::result::ZEXT_ERR_BUSY,
-        Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush) => {
+        FanoutError::RetrySpent => crate::result::ZEXT_ERR_BUSY,
+        FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
-        Err(_) => Z_ERR_TRANSPORT_TX_FAILED,
+        _ => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
 
@@ -3254,6 +3264,20 @@ pub(crate) mod send_rows {
         HANDED.with(|handed| handed.set(facts));
     }
 
+    std::thread_local! {
+        static KEPT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A bare put was sent from its publisher's plan (`super::bare_put`).
+    pub(super) fn keep() {
+        KEPT.with(|kept| kept.set(kept.get() + 1));
+    }
+
+    /// How many bare puts of this thread were sent from their publisher's plan.
+    pub(crate) fn kept() -> usize {
+        KEPT.with(Cell::get)
+    }
+
     /// The row last handed to the write family's body, null before any.
     pub(crate) fn handed() -> *const SendFacts {
         HANDED.with(Cell::get)
@@ -3334,14 +3358,14 @@ mod put_options_tests {
         parts.sent_attachment().ok().flatten().map(<[u8]>::to_vec)
     }
 
-    /// A publisher's put with no options goes through the write family's one body with its row,
-    /// reads no options row there, and answers as one with the default options does: refused for
+    /// A publisher's put with no options that no plan sends goes through the write family's one body
+    /// with its row, reads no options row there, and answers as one with the default options does: refused for
     /// no publisher with its payload spent first, and for no payload. Turned red by a put with no
     /// options that reads an options row (`SendParts::of` taking from NULL options), or one sent by
     /// a body of its own (it hands the one body no row).
     #[test]
     fn a_publisher_put_with_no_options_reads_no_options() {
-        use super::send_rows::{handed, last};
+        use super::send_rows::{handed, kept, last};
         use super::z_publisher_put;
         use crate::result::Z_ERR_NULL;
         // SAFETY: each options struct is a live local its door filled; each moved value is moved
@@ -3382,6 +3406,7 @@ mod put_options_tests {
                 core::ptr::from_ref(&PUT_SEND),
                 "no options row is read"
             );
+            assert_eq!(kept(), 0, "no plan sends what names no publisher");
             assert_eq!(
                 z_publisher_put(core::ptr::null(), core::ptr::null_mut(), core::ptr::null()),
                 Z_ERR_NULL,
@@ -5139,17 +5164,6 @@ pub(crate) unsafe fn write_family(
         } else {
             Ok(None)
         };
-        // A publisher's put that brings nothing of its own is sent from the plan a take of its
-        // filter kept where one stands, before anything else of the write is judged: the plan
-        // stands for every answer those judgements give such a put (`publisher_kept`). Its options
-        // are null, so they move nothing in.
-        if let (WriteSource::Publisher(publisher), Ok(Some(buf))) = (source, &taken) {
-            if write.options.is_null() && stated.is_none() && matches!(retry.admitted(), Ok(None)) {
-                if let Some(sent) = publisher_kept(publisher, buf.flat().unwrap_or_default()) {
-                    return publish_code(sent);
-                }
-            }
-        }
         let parts = SendParts::of(write.options, write.facts);
         if let Err(no_room) = parts.sent_attachment() {
             return no_room.code();
@@ -5208,6 +5222,35 @@ pub(crate) unsafe fn write_family(
             ),
         }
     })
+}
+
+/// A bare put of `payload` on the publisher at `publisher`, one that brings nothing of its own, sent
+/// from the plan a take of its filter kept (`publisher_kept`), before the write is made the
+/// family's ([`write_family`]) and in the door's own frame: the plan stands for every answer the
+/// family's judgements give such a put. The payload is read where the program holds it and spent
+/// once the put is answered. `None`, with nothing sent and nothing spent, for what the family
+/// answers: no plan, no payload, or one of several pieces.
+///
+/// # Safety
+/// `publisher` is null or a live loan; `payload` as [`write_family`] requires a put's.
+#[inline(always)]
+unsafe fn bare_put(
+    publisher: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+) -> Option<ZResult> {
+    if payload.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's: a live place of a payload, which nothing else reads or takes until the
+    // put is answered.
+    let held = unsafe { crate::bytes::bytes_ref(core::ptr::addr_of!((*payload)._this).cast()) }?;
+    // SAFETY: the caller's.
+    let sent = unsafe { publisher_kept(publisher, held.flat()?) }?;
+    #[cfg(test)]
+    send_rows::keep();
+    // SAFETY: the caller's payload, let go of once: its bytes were read above and not kept.
+    unsafe { crate::bytes::z_bytes_drop(payload) };
+    Some(publish_code(sent))
 }
 
 /// A bare put of the publisher at `publisher` sent from the plan a take of its filter kept
@@ -5692,6 +5735,11 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
 ) -> ZResult {
+    if options.is_null() {
+        if let Some(answer) = bare_put(publisher, payload) {
+            return answer;
+        }
+    }
     write_family(
         WriteSource::Publisher(publisher),
         payload,

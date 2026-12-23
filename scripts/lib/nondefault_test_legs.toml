@@ -9136,6 +9136,9 @@
 
 # The same build's lent frame a link refuses (`session_actions::bundle_tests::lent_frame_refusal::`,
 # built with `tx-lend-only` and `codec-push`): no SN is taken for a frame whose slot is not lent.
+# `transport-batching` and `pubsub-qos` build the module's tests of a put written from its head
+# into a batch and under another QoS; the same module without the two is in the unfiltered
+# `wz-session-core:*:742376dd`.
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491" = "wz-session-core|hook|session_actions::bundle_tests::lent_frame_refusal::|"
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 codec-close" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 codec-frame" = ""
@@ -9144,9 +9147,11 @@
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 codec-open-body" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 pubsub-put" = ""
+"wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 pubsub-qos" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 session-fixed-storage" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 session-unicast-open" = ""
+"wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 transport-batching" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 tx-lend-only" = ""
 "wz-session-core:session_actions::bundle_tests::lent_handshake:::41cdb491" = "wz-session-core|hook|session_actions::bundle_tests::lent_handshake::|"

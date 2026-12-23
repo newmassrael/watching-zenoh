@@ -1,0 +1,23 @@
+title = "a head's put laid in one run of its window"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc8-n-r-1223"
+change = "Id45275d4a684a281701f4c0a40bc99bea2eb9688"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# Step N of LC-8. The head, a payload length of one or two VLE bytes and a flat payload go down in
+# one run whose room is asked for once: the head and the length as one eight-byte word, then the
+# payload. Any other put of a head (of pieces, of 16,384 bytes or more, shorter than the word) is
+# written by write_plain_put. A batch with no room for a put laid in one run is told its length, and
+# nothing of it is laid.
+# Stores of the kept 8 B put, counted by instruction in the client image's code (3fd6b042758), the
+# copy routine's own left out: the writer took 30 (two calls of Layout::bytes 16), it takes 5, so
+# -25; estimated -20. With step R on the measuring machine (fea6d6e7cb0 against 4b5e47a8740), a
+# message sent on end: stores 325.5 to 283.4 at 8 B, 330.9 to 288.1 at 64 B, 551 to 484 at 1,024 B;
+# cycles 680.6 to 623.2 and 732.8 to 671.3; locked operations unchanged.
+# Images against 4b5e47a8740 (dcbf11b893c, with R): nostd -128, pdef -128, api -96, the DLL -16;
+# RAM +0. The DLL gives back no publish_stated, whose body its write_family held in line.
+deletes = ["PutHead::write_front", "a kept put's two Layout::bytes calls and its front on the stack"]
+after = ["LC-6"]
