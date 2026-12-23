@@ -115,7 +115,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # its version (`schema_version_findings`).
 REFERENCE_SCHEMA = Path("deploy/capi-reference.schema.json")
 REFERENCE_VERSIONS = Path("deploy/capi-reference-versions.json")
-EXPORT_SCHEMA = "wz-capi-reference/1"
+EXPORT_SCHEMA = "wz-capi-reference/2"
 CATALOG_SCHEMA = Path("deploy/message-catalog.schema.json")
 WORKSPACE_MANIFEST = Path("Cargo.toml")
 ERRORS_HEADER = "zext/errors.h"
@@ -2772,6 +2772,9 @@ def selftest() -> int:
             recorded = versions.read_text(encoding="utf-8")
             schema_path = root / REFERENCE_SCHEMA
             schema_text = schema_path.read_text(encoding="utf-8")
+            # The version the export is of, and the record of every version before it, as the tree holds them.
+            number = int(EXPORT_SCHEMA.rsplit("/", 1)[-1])
+            earlier = {key: value for key, value in json.loads(recorded)["versions"].items() if int(key) != number}
             expect("a schema read as its version was recorded holds, at a base that recorded it so",
                    schema_version_findings(root, recorded) == [] and schema_version_findings(root, None) == [])
             put(schema_path, schema_text.replace('"title"', '"title" ', 1))
@@ -2779,17 +2782,19 @@ def selftest() -> int:
             expect("a schema that changed under its version is a finding, and --check exits 1",
                    has(changed, "a schema that changes takes the next version")
                    and run(["--check"], root, sink, sink, base_versions=no_base) == 1, changed)
-            put(versions, json.dumps({"versions": {"1": sha256(schema_path.read_text(encoding="utf-8"))}}))
+            put(versions, json.dumps({"versions": {**earlier,
+                                                   str(number): sha256(schema_path.read_text(encoding="utf-8"))}}))
             moved = schema_version_findings(root, recorded)
             expect("a recorded version's digest written over is a finding against the merge base",
-                   has(moved, "version 1 was recorded as", "never changes"), moved)
-            put(versions, json.dumps({"versions": {"1": sha256(schema_text), "2": "f" * 64}}))
+                   has(moved, f"version {number} was recorded as", "never changes"), moved)
+            put(versions, json.dumps({"versions": {**earlier, str(number): sha256(schema_text),
+                                                   str(number + 1): "f" * 64}}))
             ahead = schema_version_findings(root, recorded)
             expect("a version recorded past the export's is a finding",
-                   has(ahead, "the newest version recorded is 2"), ahead)
+                   has(ahead, f"the newest version recorded is {number + 1}"), ahead)
             put(schema_path, schema_text)
             put(versions, recorded)
-            overwritten = json.dumps({"versions": {"1": "0" * 64}})
+            overwritten = json.dumps({"versions": {**earlier, str(number): "0" * 64}})
             expect("--check holds the versions file to the record its base reader hands",
                    run(["--check"], root, sink, sink, base_versions=lambda _root: recorded) == 0
                    and run(["--check"], root, sink, sink, base_versions=lambda _root: overwritten) == 1)
