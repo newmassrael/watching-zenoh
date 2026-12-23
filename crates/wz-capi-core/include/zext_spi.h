@@ -309,8 +309,6 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_interface_declare_history_queryable_t)(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
     const z_queryable_options_t *options);
-typedef z_result_t (ZEXT_CALL *zext_pfn_interface_tell_subscriber_first_t)(
-    const z_loaned_subscriber_t *subscriber);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_after_answer_t)(
     const z_loaned_query_t *query, void (ZEXT_CALL *run)(void *context),
     void *context);
