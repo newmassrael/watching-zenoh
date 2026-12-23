@@ -1971,6 +1971,15 @@
 "wz-capi-coop:tests::declare_on_use:::6e77cc47" = "wz-capi-coop|hook|tests::declare_on_use::|"
 "wz-capi-coop:tests::declare_on_use:::6e77cc47 keyexpr-declare-on-use" = ""
 "wz-capi-coop:tests::declare_on_use:::6e77cc47 liveliness" = ""
+
+# The reads of a face in a build that joins groups and listens on no port, whose step bounded at 0
+# has no port to ask (`Session::seat_wait`): one of a session that names no group and owes nothing
+# ends at its look, with no row turned. NOT YET MEASURED.
+"wz-capi-coop:tests::direct_receive:::5925a59e" = "wz-capi-coop|hook|tests::direct_receive::|"
+"wz-capi-coop:tests::direct_receive:::5925a59e app-transport" = ""
+"wz-capi-coop:tests::direct_receive:::5925a59e group" = ""
+"wz-capi-coop:tests::direct_receive:::5925a59e query" = ""
+"wz-capi-coop:tests::direct_receive:::5925a59e queryable" = ""
 "wz-capi-coop:tests::direct_receive:::74c98ed0" = "wz-capi-coop|hook|tests::direct_receive::|"
 "wz-capi-coop:tests::direct_receive:::74c98ed0 -default" = ""
 "wz-capi-coop:tests::direct_receive:::74c98ed0 face-send-places" = ""
