@@ -11911,7 +11911,7 @@ layer_c1pc_capi_pico_engines() {
         local -a release_lines=() release_args=()
         if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico \
             "configs/profiles/$release.conf")"; then
-            echo "  C1pc FAIL: release profile $release did not resolve" >&2
+            echo "  C1pc FAIL: host profile $release did not resolve" >&2
             return 1
         fi
         mapfile -t release_lines <<<"$resolved"
@@ -11919,7 +11919,7 @@ layer_c1pc_capi_pico_engines() {
         (cd crates && env "${release_lines[@]:1}" cargo clippy -p wz-capi-pico \
             "${release_args[@]}" --lib --target-dir "$WZ_ARTIFACTS/target/release-profiles" \
             --quiet -- -D warnings) || {
-            echo "  C1pc FAIL: the library of release profile $release does not pass clippy" >&2
+            echo "  C1pc FAIL: the library of host profile $release does not pass clippy" >&2
             return 1
         }
     }
@@ -11932,13 +11932,13 @@ layer_c1pc_capi_pico_engines() {
         local -a release_lines=() tests_args=()
         if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico \
             "configs/profiles/$release.conf")"; then
-            echo "  C1pc FAIL: release profile $release did not resolve" >&2
+            echo "  C1pc FAIL: host profile $release did not resolve" >&2
             return 1
         fi
         mapfile -t release_lines <<<"$resolved"
         features="${release_lines[0]#--no-default-features --features }"
         if [[ "$features" == "${release_lines[0]}" || "$features" == *[[:space:]]* || -z "$features" ]]; then
-            echo "  C1pc FAIL: release profile $release resolved to no one feature list: ${release_lines[0]}" >&2
+            echo "  C1pc FAIL: host profile $release resolved to no one feature list: ${release_lines[0]}" >&2
             return 1
         fi
         tests_args=(--no-default-features
@@ -11946,7 +11946,7 @@ layer_c1pc_capi_pico_engines() {
         (cd crates && env "${release_lines[@]:1}" cargo clippy -p wz-capi-pico -p wz-capi-coop \
             "${tests_args[@]}" --all-targets --target-dir "$WZ_ARTIFACTS/target/release-profiles" \
             --quiet -- -D warnings) || {
-            echo "  C1pc FAIL: the tests of release profile $release do not pass clippy" >&2
+            echo "  C1pc FAIL: the tests of host profile $release do not pass clippy" >&2
             return 1
         }
     }
@@ -11990,7 +11990,7 @@ layer_c1pc_capi_pico_engines() {
     # threaded link cannot hold, and a `tls/` link's stream that outgrows the place a link holds
     # its socket in, which the host's links state where they are composed (`stream_fits_a_link`).
     # The tests are compiled in that build too: a test compiled in the host's builds alone names
-    # what the release's build has in another form, and is seen first by whoever runs it there.
+    # what the package build has in another form, and is seen first by whoever runs it there.
     _runci_leg provision-kconfiglib -- bash scripts/provision-kconfiglib.sh
     _runci_leg release-profiles -- _c1pc_release_profiles
     for release in $releases; do
@@ -12031,12 +12031,12 @@ layer_c1pw_pico_windows_release_check() {
 # host links it too: `--dll-check-release` links each host profile for x64 and for x86,
 # its debug and its release build, as the packager links them, and reads each DLL and import
 # library as the packager reads them, its exports held to what the package's headers declare. It
-# links, for x64, each arm of a release profile with one zenoh-pico switch at 0 whose headers
+# links, for x64, each arm of a host profile with one zenoh-pico switch at 0 whose headers
 # declare other doors, and holds its exports to its headers the same way: a door a switch leaves in
-# the headers and out of the DLL is found in the build that has the switch off, which no release
+# the headers and out of the DLL is found in the build that has the switch off, which no host
 # profile is. Mbed TLS and its C side, which no C compiler of this host builds for Windows, are stood
 # in for, so what is read is the DLL less their objects; the Windows package job reads the whole.
-# Each link of a release profile also holds the package's input digest to what the link read: a file
+# Each link of a host profile also holds the package's input digest to what the link read: a file
 # its units' dep-info or its build scripts name that the digest leaves out fails it (build_inputs.py).
 layer_c1pd_pico_windows_release_dll() {
     bash scripts/provision-kconfiglib.sh || return 1
@@ -14247,7 +14247,7 @@ layer_ird_opcount_declare() {
 # ─── Layer Zpu — zenoh-pico's own programs on the library, on Linux ─────────
 #
 # zenoh-pico's API tests, its other test programs, its examples and its test scripts on the POSIX
-# library without std of the release profile, each against zenoh-pico's own counterparts through a
+# library without std of the host profile, each against zenoh-pico's own counterparts through a
 # stock zenohd, zenoh-pico in the library's place first as the control
 # (scripts/pico-upstream-programs.sh over scripts/lib/pico_upstream_programs.py; pico Windows proof row
 # L23). It is where the scenarios a Windows host cannot carry are judged on the library: zenoh-pico
@@ -14716,7 +14716,7 @@ layer_c1nh_no_heap_after_open() {
             ;;
     esac
     # The libraries of every capability (configs/profiles/host-peer-all*.conf, the Windows
-    # packages of each arm among them) turn on capabilities the release profile has not, and a path
+    # packages of each arm among them) turn on capabilities the host profile has not, and a path
     # that takes the heap only under one of them is read by no leg built from that profile: each of
     # them is measured too, a library without `std` and a reading of its own, judged by the rows of
     # its arm (`--check --arm`) as the package test judges the Windows library built from it.
@@ -19531,12 +19531,12 @@ layer_c2_cargo_clippy() {
     }
     # The packages outside crates/ that build on its crates, each a workspace of its own, were
     # compiled by no lane of a push: Layer Qz builds the Rust halves of its Zephyr images with the
-    # Zephyr SDK and Layer Fzl the pico C ABI's fuzz targets with the release profile's features,
+    # Zephyr SDK and Layer Fzl the pico C ABI's fuzz targets with the host profile's features,
     # both at night, so a public type that moved under them was found a night late. They are
     # linted here, as the workspace is. An image takes the stand-ins the no-allocator census
     # builds a Zephyr staticlib with, constants no item depends on, as Layer C1bf's Zephyr set
     # does; the fuzz package takes every door it forwards, the largest host form of the library,
-    # of which the release profile is a subset. Its library's tests run beside its lint: they hold
+    # of which the host profile is a subset. Its library's tests run beside its lint: they hold
     # the table its targets judge each door's answer by, which a fuzz run reads and does not check.
     _c2_zephyr_images() {
         local standins image
@@ -31195,11 +31195,11 @@ layer_fz_fuzz_regress() {
 
 # ─── Layer Fzl — the fuzz workspace through clippy, at the landing ──
 # Every package of `crates/wz-fuzz`, all its targets, in the features its build
-# takes (the pico targets' are the release profile's, resolved), through clippy
+# takes (the pico targets' are the host profile's, resolved), through clippy
 # with every warning denied (`fuzz.sh lint`). Layer Fz builds the same targets
 # instrumented on their pinned nightly and runs them, which costs too much for
 # every landing; this compiles them only, on the product's toolchain, so a
-# capability the release profile gains that no row of the pico package forwards,
+# capability the host profile gains that no row of the pico package forwards,
 # or a door that moves out from under a target, is red on the landing that does it.
 layer_fzl_fuzz_lint() {
     bash scripts/fuzz.sh lint

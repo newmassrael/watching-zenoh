@@ -543,7 +543,7 @@ warnings = "deny"
 debug = "line-tables-only"
 
 # The optimized build of the work in this tree (`cargo build --release`, the lanes and benches
-# that want optimized code), never what a deployer receives: `ship` below builds that. Thin LTO
+# that want optimized code), never the packaged build: `ship` below builds that. Thin LTO
 # links in a fraction of the time and keeps each crate's code apart, so a generic function
 # instantiated in two crates is carried twice.
 [profile.release]
@@ -551,7 +551,7 @@ lto = "thin"
 codegen-units = 1
 opt-level = 3
 
-# Every artifact a deployer receives is built with this profile or one that inherits it: the C
+# Every packaged artifact is built with this profile or one that inherits it: the C
 # ABI libraries and executables a package carries (`scripts/lib/wz_package.py`,
 # `scripts/lib/pico_windows_package.py`) and the builds the size gate holds to zenoh-pico
 # (`scripts/lib/capability_cost_gate.py`). It is linked as one program (`fat`, one codegen unit):
@@ -569,7 +569,7 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 
-# The C ABI libraries for a deployer who wants the smallest binary, selected with
+# The C ABI libraries for a build that wants the smallest binary, selected with
 # `cargo build --profile capi-small`. A panic ABORTS the process without unwinding. Under `ship`
 # a panic of the pico ABI aborts at the C boundary too (its `ffi::catch` is a plain call) and one of
 # the zenoh-c ABI is caught and answered with an error code (`ffi::guarded`); what this profile

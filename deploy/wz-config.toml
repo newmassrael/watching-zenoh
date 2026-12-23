@@ -7,7 +7,7 @@
 # Every switch a build can turn is declared here, and everything else is derived from this file by
 # `scripts/lib/wz_config.py`, which `--check`s each derived file against it:
 #
-#   * `deploy/Kconfig.capabilities`   the capabilities a Zephyr or Linux deployer selects from
+#   * `deploy/Kconfig.capabilities`   the capabilities a Zephyr or Linux build selects from
 #                                     (generated; `--check` fails when it is stale);
 #   * `deploy/Kconfig.limits`         the limits an image states for itself (generated);
 #   * `crates/wz-session-core/src/caps_generated.rs`
@@ -51,7 +51,7 @@
 # has in its own default build what any ABI that exports the capability has in its. The generated
 # Kconfig states the pico ABI's default, as an image built from it is a pico node, and each crate's
 # Cargo `default` states its own ABI's. zenoh-pico's own switches for a capability are the `maps`
-# rows to it under the upstream switches below, so a deployer who already writes a pico `config.h` can state the same
+# rows to it under the upstream switches below, so a build that already writes a pico `config.h` can state the same
 # intent: the capability is on when one of them is on, or when all are where it says
 # `pico_combine = "all"`. `pico_flags_all` is for a capability no row reaches but which pico has
 # whenever several switches are all on (the liveliness get, which pico declares inside both the
@@ -14033,7 +14033,7 @@ defaults = "off"
 # The policies the Zephyr node reads. A policy is a field of the build's session policy, and a build
 # gives it a value only where the code that reads it is in the image and is run by it, so the image
 # names the policies it reads and a policy it does not name has no symbol in its Kconfig tree: a
-# deployer who asks for one gets Zephyr's refusal of an undefined symbol, not a setting that changes
+# build that asks for one gets Zephyr's refusal of an undefined symbol, not a setting that changes
 # nothing. What each row rests on is the call path from the image's own sources, not the crates it
 # links: the session factory of every profile builds its transmit queue from the build's policy
 # (`TxQueueConf::default()`), which is where the two transmit policies are read, and the declaration

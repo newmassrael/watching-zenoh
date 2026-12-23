@@ -2041,7 +2041,7 @@ jobs:
   # to wz's build alone (docs/design/capi-library-build.md, sections 4 and 5.6). x64, in the one
   # package form; no package of wz carries it. Its all-doors DLL is held to the ceiling row of wz's
   # own x64 package by the same action, so the plan and the judge are shown to read a package of
-  # another name; a red row is the release row's, as `package-windows` reads it. No Rust cache, as
+  # another name; a red row is the all-doors row's, as `package-windows` reads it. No Rust cache, as
   # for `package-windows`.
   package-windows-pinned-library:
     name: pico library package x64 of a pinning repository's name (windows-latest)
