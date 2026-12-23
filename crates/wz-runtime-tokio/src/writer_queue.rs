@@ -169,6 +169,7 @@ pub fn outbound_channel_with_capacity(
             carry: None,
             next_seq: 0,
             fence: 0,
+            handshake_end: 0,
             #[cfg(feature = "runtime-zero-copy")]
             pool: None,
             #[cfg(feature = "runtime-zero-copy")]
@@ -1048,6 +1049,10 @@ struct LaneState {
     /// it leaves either. `0` is no fence, and an entry numbered below a fence that has been
     /// passed never comes back, so a passed fence needs no lowering.
     fence: u64,
+    /// Where the handshake ends: an entry numbered below this was queued before the session gave
+    /// the link its established shape ([`Self::reshape`]), and no urgent frame may leave while
+    /// one is queued ([`Self::take_urgent`]).
+    handshake_end: u64,
     /// R3239 — ARCHITECTURE section 9.1 under `runtime-zero-copy`: the link's
     /// transmit pool, on a queue built by [`outbound_channel_pooled`] or
     /// [`outbound_channel_datagram`]. While it is here every frame a sender
@@ -1267,8 +1272,10 @@ impl LaneState {
 
     /// R2924 — take the shape an established session gives its link. Frames
     /// already queued keep their lanes and drain as before; only the bounds
-    /// and where new frames go change.
+    /// and where new frames go change. What is queued now is the handshake's, which the
+    /// session's urgent frames stay behind ([`Self::take_urgent`]).
     fn reshape(&mut self, shape: wz_session_core::link::TxQueueShape) {
+        self.handshake_end = self.next_seq;
         self.single_lane = !shape.qos;
         self.batch_bytes = shape.batch_bytes;
         // A lane is bounded in the configured unit, not in the batch the link
@@ -1476,16 +1483,30 @@ impl LaneState {
     }
 
     /// The next urgent frame, if one is waiting: the keepalive that passes the lanes.
+    ///
+    /// It passes data and never the handshake. A peer that has not read the OpenAck is not
+    /// established and ends the session on a KeepAlive, and an accepting session is established
+    /// here from the moment its OpenAck is queued: where the writer has not run since, a frame
+    /// of the handshake still queued is what the urgent frame's turn takes. Upstream's tx task,
+    /// which writes its keepalives, starts once the OpenAck has been written.
     fn take_urgent(&mut self) -> Option<Taken> {
+        if self.urgent.is_empty() {
+            return None;
+        }
+        // The lane of the handshake, whatever lanes the established session has.
+        let handshake = usize::from(Priority::Control.wire_byte());
+        if self.queued_before(handshake, self.handshake_end) {
+            return Some(self.take_from(handshake).on_lane(handshake));
+        }
         let home = self.lane_of(Priority::Control);
         self.urgent
             .pop_front()
             .map(|frame| Taken::Frame(Priority::Control, Out::Heap(frame, home)))
     }
 
-    /// The urgent frames alone, made the taker's: what a thread that carries only the
-    /// session's liveness takes ([`OutboundTx::send_urgent`]), so that it writes a keepalive
-    /// and never someone's data.
+    /// The urgent frames alone, made the taker's, behind what is left of the handshake
+    /// ([`Self::take_urgent`]): what a thread that carries only the session's liveness takes
+    /// ([`OutboundTx::send_urgent`]), so that it writes a keepalive and never someone's data.
     fn take_urgent_only(&mut self) -> (Taken, bool) {
         let freed = self.release_in_flight();
         (self.take_urgent().unwrap_or(Taken::Empty), freed)
@@ -2240,8 +2261,9 @@ impl OutboundTx {
 
     /// Queue `frame` as an URGENT frame: a whole wire frame that carries no sequence number (the
     /// keepalive), which the writer takes ahead of every lane at its next frame boundary, as
-    /// zenoh's tx task writes a keepalive between batches. It is not counted against a lane's
-    /// bound and is never refused for room.
+    /// zenoh's tx task writes a keepalive between batches. Only what was queued before the link
+    /// took its established shape ([`Self::reshape`]), the handshake, leaves before it. It is
+    /// not counted against a lane's bound and is never refused for room.
     ///
     /// The writer of a link whose runtime is short of CPU may not run for seconds, and a
     /// keepalive that waits for it is a peer's lease spent for nothing; so on a link that can be
@@ -4323,6 +4345,86 @@ mod tests {
             tx.ms_since_wire_write().is_some(),
             "a finished urgent write is the line speaking"
         );
+    }
+
+    /// What the link queued before its established shape is the handshake, and an urgent frame
+    /// stays behind it: the thread that sends the keepalive writes the OpenAck the writer has not
+    /// reached, then the keepalive, and leaves the data to the writer. With one lane and with a
+    /// lane per priority alike, since the handshake was queued before either.
+    #[tokio::test]
+    async fn an_urgent_frame_written_inline_stays_behind_the_handshake() {
+        for qos in [false, true] {
+            let (tx, mut rx) = outbound_channel();
+            let link = FakeLink::new(usize::MAX, 0);
+            tx.set_inline_write(link.clone());
+            tx.send(Priority::Control, b"openack,".to_vec())
+                .expect("open");
+            tx.reshape(session_shape(qos));
+            tx.send(Priority::Data, b"data".to_vec()).expect("open");
+
+            tx.send_urgent(b"keepalive".to_vec()).expect("open");
+
+            assert_eq!(link.bytes(), b"openack,keepalive", "qos {qos}");
+            assert_eq!(rx.try_recv(), Some(b"data".to_vec()), "qos {qos}");
+        }
+    }
+
+    /// The writer keeps the same order in each way it takes frames: the handshake, the urgent
+    /// frame, the data. Once the handshake has left, an urgent frame passes every lane.
+    #[tokio::test]
+    async fn an_urgent_frame_the_writer_takes_stays_behind_the_handshake() {
+        for mode in ["one", "packed", "by lane"] {
+            let (tx, rx) = outbound_channel();
+            let mut rx = if mode == "by lane" {
+                rx.with_stream_lanes()
+            } else {
+                rx
+            };
+            tx.send(Priority::Control, b"openack".to_vec())
+                .expect("open");
+            tx.reshape(session_shape(true));
+            tx.send(Priority::Control, b"ctl".to_vec()).expect("open");
+            tx.send_urgent(b"ka-1".to_vec()).expect("open");
+            let mut order = Vec::new();
+            for turn in 0..4 {
+                let wire = match mode {
+                    "one" => rx.recv_wire().await,
+                    "packed" => rx.recv_wire_packed().await,
+                    _ => rx.recv_wire_by_lane().await.map(|(_, wire)| wire),
+                };
+                order.push(wire.expect("a frame").into_vec());
+                if turn == 1 {
+                    tx.send_urgent(b"ka-2".to_vec()).expect("open");
+                }
+            }
+            assert_eq!(
+                order,
+                [
+                    b"openack".to_vec(),
+                    b"ka-1".to_vec(),
+                    b"ka-2".to_vec(),
+                    b"ctl".to_vec()
+                ],
+                "{mode}"
+            );
+        }
+    }
+
+    /// On a pooled queue the handshake lies in a slot, and an urgent frame stays behind it too.
+    #[cfg(feature = "runtime-zero-copy")]
+    #[test]
+    fn an_urgent_frame_stays_behind_the_handshake_in_a_slot() {
+        let (tx, mut rx) = outbound_channel_pooled();
+        tx.send_framed(Priority::Control, b"", b"openack")
+            .expect("a slot");
+        tx.reshape(session_shape(true));
+        tx.send_framed(Priority::Data, b"", b"data")
+            .expect("a slot");
+        tx.send_urgent(b"keepalive".to_vec()).expect("open");
+
+        assert_eq!(rx.try_recv(), Some(b"openack".to_vec()));
+        assert_eq!(rx.try_recv(), Some(b"keepalive".to_vec()));
+        assert_eq!(rx.try_recv(), Some(b"data".to_vec()));
     }
 
     /// Without a way to write from another thread an urgent frame waits for the writer, which
