@@ -229,7 +229,7 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
 /// own batch, are each heard by the read's next rest, and cost the face a few turns between them,
 /// not one a batch. The CONTROL is the face found quiet beside the group at the first rest, and
 /// each put heard. Turned red by a look that refuses a face for a joined group
-/// (`Session::turn_rows`), or a wait that leaves the group's input out (`Timing::own_waits`), whose
+/// (`Session::row_turn`), or a wait that leaves the group's input out (`Timing::own_waits`), whose
 /// datagrams would then wait for the face's deadline.
 #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
 #[test]
