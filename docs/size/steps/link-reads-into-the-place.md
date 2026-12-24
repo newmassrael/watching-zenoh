@@ -229,10 +229,30 @@ were 40 to 75 lower.
 The 54 left of the payload's length is the length read in two bytes on the path of a repeated Push, which
 is not the place's.
 
-**The let go, cheaper (built, not measured).** As the four steps built it, it settled both places after
+**The let go, cheaper.** As the four steps built it, it settled both places after
 every read and looked for the link's row a second time to ask whether the row goes. Only the place just
 read can have gone free, and the link already found says whether it is done; the row is looked for again
 only where it goes. About 40 less a message on each row above (E).
+
+**The replacement, measured** with the let go in it, the three arms as below, Ir a message (M,
+e5968c0080f):
+
+| build | payload | A, off | B1, on and not lent | B2, on and lent | B2 less A |
+|---|---:|---:|---:|---:|---:|
+| threads | 8 B | 3,459 | 3,387 | 3,326.5 | -132.5 |
+| threads | 64 B | 3,481 | 3,398 | 3,326.5 | -154.5 |
+| threads | 1,024 B | 3,740 | 3,554 | 3,379.5 | -360.5 |
+| one thread | 8 B | 3,035 | 2,956 | 2,895.5 | -139.5 |
+| one thread | 64 B | 3,057 | 2,967 | 2,895.5 | -161.5 |
+| one thread | 1,024 B | 3,314 | 3,121 | 2,946.5 | -367.5 |
+
+The one thread's A is of the build that hands a repeated Push as one, not the 4,851 above. The
+targets at 8 B are missed by 26.5 with threads and 15.5 with one, those at 1,024 B by 14.5 and 1.5.
+Of what is left in the new bodies, a commit is 217 and the let go 115.
+
+**An answered send, cheaper (built, not measured).** `send_answered` had found the link's row and
+looked for it again, to ask whether it goes: 45 a send (M, the same commit). It now asks the link it
+found, as the let go does, so a send pays the test of six fields in place of the search.
 
 The comparison build, whose figures are kept with its runs, wins one of the three with threads, 1,024 B,
 which this step is to turn. It wins all three with one thread there; what became of those since is below.
@@ -331,6 +351,7 @@ the arms and counted in none.
    taken out for each promise.
 5. A datagram handed in as in a build without the places (section 7, arm B1), and the ABI record.
 6. The let go settles the one place it read (section 7).
+7. An answered send looks for its row once (section 7).
 
 Tests, the first in the model too: no place goes free with the program told full and owed nothing;
 messages one at a time cost one commit each and no `drained`; receives that fill each place to its
