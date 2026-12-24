@@ -210,6 +210,14 @@ impl AheadBlock {
         memory.reserves_zeroed().then_some(taken)
     }
 
+    /// Whether an image was taken in the block.
+    pub(crate) fn holds_image(&self) -> bool {
+        let image = self.image.take();
+        let holds = image.is_some();
+        self.image.set(image);
+        holds
+    }
+
     /// Where the engine of an image of `S` and `E` taken in this block is written
     /// ([`Taken::engine`]).
     pub(crate) fn engine_at<S: ZeroEmpty, E: RetiresFirst>(&self) -> NonNull<E> {

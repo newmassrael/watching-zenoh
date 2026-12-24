@@ -6574,7 +6574,7 @@ unsafe fn place_session(
 ) -> Result<Opening, ZResult> {
     #[cfg(wz_open_ahead)]
     if let Some(mut ahead) = ahead_of(&placed, placed.purpose()) {
-        return place_in(
+        let opening = place_in(
             zs,
             placed,
             options,
@@ -6582,6 +6582,9 @@ unsafe fn place_session(
             start_later,
             ahead.places(),
         );
+        #[cfg(test)]
+        open_ahead_tests::GUESSED.set(Some(ahead.holds_session()));
+        return opening;
     }
     place_apart(
         zs,
@@ -6590,6 +6593,88 @@ unsafe fn place_session(
         #[cfg(feature = "open-declared")]
         start_later,
     )
+}
+
+#[cfg(all(test, wz_open_ahead))]
+pub(crate) mod open_ahead_tests {
+    use super::*;
+    use crate::config::Z_CONFIG_CONNECT_KEY;
+
+    std::thread_local! {
+        /// Whether the last open of the thread that took its block before it read its config
+        /// assembled its session in it; none where it took no block so.
+        pub(crate) static GUESSED: core::cell::Cell<Option<bool>> =
+            const { core::cell::Cell::new(None) };
+    }
+
+    /// What `z_open` answers of a config of `entries`, and [`GUESSED`] of its open. The session is
+    /// closed.
+    fn opened(entries: &[(u8, &str)]) -> (ZResult, Option<bool>) {
+        GUESSED.set(None);
+        // SAFETY: the config and the session are this frame's, each used as its door asks, and the
+        // session is closed where the open made one.
+        let code = unsafe {
+            let mut config = core::mem::zeroed();
+            assert_eq!(crate::z_config_default(&mut config), Z_OK);
+            for (key, value) in entries {
+                let value = std::ffi::CString::new(*value).expect("no NUL in a config's value");
+                let config = crate::z_config_loan_mut(&mut config);
+                let code = crate::zp_config_insert(config, *key, value.as_ptr());
+                assert_eq!(code, Z_OK, "{value:?}");
+            }
+            let mut session = core::mem::zeroed();
+            let code = z_open(
+                &mut session,
+                crate::z_config_move(&mut config),
+                core::ptr::null(),
+            );
+            if code == Z_OK {
+                z_session_drop(z_session_move(&mut session));
+            }
+            code
+        };
+        (code, GUESSED.get())
+    }
+
+    /// An open of each kind of session lies in the block it took before it read its config: one that
+    /// listens, one that listens and dials, one that dials a port nobody listens at, whose dial is
+    /// refused after. Turned red by a guess that names another kind than the open does, by rows
+    /// counted under other limits than the open's, or by a count of the links' queues that is not the
+    /// open's: each asks its memory twice for every session.
+    #[cfg(feature = "link-tcp")]
+    #[test]
+    fn an_open_lies_in_the_block_it_took_before_it_read_its_config() {
+        let bound = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let nobodys = std::format!("tcp/{}", bound.local_addr().expect("bound"));
+        drop(bound);
+        let dials = (Z_CONFIG_CONNECT_KEY, nobodys.as_str());
+        let (code, guessed) = opened(&[(Z_CONFIG_MODE_KEY, "client"), dials]);
+        assert_ne!(code, Z_OK, "nobody listens there");
+        assert_eq!(guessed, Some(true));
+        #[cfg(feature = "peer")]
+        {
+            const PEER: (u8, &str) = (Z_CONFIG_MODE_KEY, "peer");
+            const LISTENS: (u8, &str) = (Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0");
+            assert_eq!(opened(&[PEER, LISTENS]), (Z_OK, Some(true)));
+            assert_eq!(opened(&[PEER, LISTENS, dials]).1, Some(true));
+        }
+    }
+
+    /// A config refused as it is read is refused with a block taken, which its open gives back
+    /// unused, and one whose mode is none before any is taken. Turned red by a refusal that assembles
+    /// a session, or by a guess made of a mode no session opens in.
+    #[test]
+    fn a_config_refused_as_it_is_read_leaves_its_block_unused() {
+        let (code, guessed) = opened(&[(Z_CONFIG_CONNECT_KEY, "no locator")]);
+        assert_ne!(code, Z_OK);
+        assert_eq!(guessed, Some(false));
+        let (code, guessed) = opened(&[
+            (Z_CONFIG_MODE_KEY, "neither"),
+            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
+        ]);
+        assert_ne!(code, Z_OK);
+        assert_eq!(guessed, None);
+    }
 }
 
 /// [`place_in`] of a config read into this frame, whose values the engine moves into the session:

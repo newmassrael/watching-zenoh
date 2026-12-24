@@ -73,6 +73,16 @@ impl OpenAhead {
         let places = match self.none {};
         places
     }
+
+    /// Whether a session was assembled in the block: the size its caller guessed was the
+    /// session's.
+    pub fn holds_session(&self) -> bool {
+        #[cfg(wz_open_ahead)]
+        let held = self.block.holds_image();
+        #[cfg(not(wz_open_ahead))]
+        let held = match self.none {};
+        held
+    }
 }
 
 /// The block the config of an [`OpenInput`](crate::open_source::OpenInput) was read into, which the
