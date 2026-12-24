@@ -974,7 +974,7 @@ fn a_read_of_a_session_that_waits_makes_its_wait_though_a_step_found_nothing() {
 /// A step made inside a callback the session's own put runs reads nothing: with nothing there it ends
 /// as any step does, and where a peer's sample came it is told a read is under way and hands the
 /// sample to no callback inside another; the next step hands it out. The CONTROL is that next step.
-/// Turned red by a door that turns a marked row whose reader is a callback (`Session::read_seated`
+/// Turned red by a door that turns a marked row whose reader is a callback (`Session::read_direct`
 /// asked nothing), or that looks where nothing is there.
 #[cfg(feature = "local-subscriber")]
 #[test]
@@ -1036,11 +1036,19 @@ fn turned_or_asked(session: &Driven) -> [usize; 2] {
     [&takes.marked_turns, &takes.links_asked].map(|count| count.load(Ordering::SeqCst))
 }
 
+/// The steps of `session` that read a link's session for what its row tells of it.
+#[cfg(not(feature = "quic"))]
+fn sessions_read(session: &Driven) -> usize {
+    session.engine.takes.sessions_read.load(Ordering::SeqCst)
+}
+
 /// Once a look asked each link, a step that hands a sample out turns its link's row with no look
-/// before or after, until a link comes: the next look names it too, and its samples are handed out
-/// the same. The CONTROLs are the samples. Turned red by a step that looks again before its turn or
+/// before or after, and with nothing read of its session, until a link comes: the next look names
+/// it too, and its samples are handed out the same. The CONTROLs are the samples, and the sessions
+/// the later link's handshake had read. Turned red by a step that looks again before its turn or
 /// after it (`Session::turn_marked`), by bits kept past a wait gathered anew
-/// (`SessionWaits::MARKED` in `Session::seat_wait`), and by a look that names no later link. A build
+/// (`SessionWaits::MARKED` in `Session::seat_wait`), by a look that names no later link, and by a
+/// step that reads a session no mark says moved (`stands` in `DirectFace::tell_facts`). A build
 /// whose stacks keep a timer of their own asks each link at every look, as no row tells of one that
 /// moved.
 #[cfg(not(feature = "quic"))]
@@ -1056,6 +1064,7 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
     let heard = world.subscribed();
     let hands_out = |world: &World, peer: usize, sample: u8| {
         let before = turned_or_asked(&world.subject);
+        let sessions = sessions_read(&world.subject);
         world.peers[peer].put(&[sample]);
         let next_ms = world.subject.step();
         assert_eq!(
@@ -1067,6 +1076,11 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
         let after = turned_or_asked(&world.subject);
         let made: [usize; 2] = core::array::from_fn(|at| after[at] - before[at]);
         assert_eq!(made, [1, 0], "sample {sample}");
+        assert_eq!(
+            sessions_read(&world.subject),
+            sessions,
+            "sample {sample} reads no session"
+        );
         assert_eq!(short(&world.subject, 5), [5, 0], "after sample {sample}");
     };
     let _ = short(&world.subject, 2);
@@ -1074,8 +1088,13 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
         hands_out(&world, 0, sample);
     }
     let asked = turned_or_asked(&world.subject)[1];
+    let sessions = sessions_read(&world.subject);
     world.joins(None);
     world.settles("the later link's declarations", |_| true);
+    assert!(
+        sessions_read(&world.subject) > sessions,
+        "CONTROL: the later link's handshake is read"
+    );
     assert!(
         turned_or_asked(&world.subject)[1] > asked,
         "a later link is asked by itself"
