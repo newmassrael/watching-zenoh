@@ -27,6 +27,9 @@ pub mod fed_input;
 // The tasks of a test, polled where it says or turned to their ends in the order of a seed.
 pub mod turns;
 
+// What the rounds of an operation allocate, over an allocator that counts.
+pub mod heap_count;
+
 // The kernel buffers of this process's own sockets, found by their port.
 #[cfg(unix)]
 pub mod socket_buffers;
