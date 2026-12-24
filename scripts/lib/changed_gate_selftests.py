@@ -74,6 +74,16 @@ the same rule, so a module that comes to read a file its table leaves out is ref
 lands and not by Layer C0 after. It prints how many of the modules with a `--selftest` declare what it
 reads: the population the input rule does not reach yet.
 
+## A shell script's selftest runs where the script changes
+
+A shell script below `scripts/` that takes `--selftest` is selected by its own source alone, as a
+module with no declaration is: the audit sees into no shell. `scripts/wz-verify.sh` is one, which
+the hook's gates and every filing of a round run: its selftest ran only in Layer C0, after the
+landing, so a change that broke it would have stopped every landing before any verdict named it.
+Taking the word is told by the text (`takes_selftest`), not by its presence, which is the rule of
+the modules: `scripts/run-ci.sh` hands the word to over a hundred programs and takes it itself
+nowhere, so presence would run it with an argument it refuses.
+
     python3 scripts/lib/changed_gate_selftests.py --range A..B   the arms A..B selects, run
     python3 scripts/lib/changed_gate_selftests.py --check        every declaration, audited
     python3 scripts/lib/changed_gate_selftests.py --selftest
@@ -82,8 +92,9 @@ reads: the population the input rule does not reach yet.
 
 It runs the arms selected and nothing wider: a module's `--check` runs here only where the
 module declares it, and a changed module with neither a `--selftest` arm nor a declaration
-is not a member. A module that declares nothing is not selected by what it imports either:
-whether its selftest builds, or takes minutes, is not known until it declares.
+is not a member. A module that declares nothing is not selected by what it imports either, nor
+a shell script by what it sources: whether its selftest builds, or takes minutes, is not known
+until it declares.
 """
 
 from __future__ import annotations
@@ -102,6 +113,7 @@ from typing import Callable, NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LIB_PREFIX = "scripts/lib/"
+SHELL_PREFIX = "scripts/"
 SELFTEST = "--selftest"
 #: The name of the top-level table a module declares what its build-free arms read by.
 ARM_READS_NAME = "ARM_READS"
@@ -130,6 +142,26 @@ def carries_constant(source: str, word: str) -> bool:
 def carries_selftest_constant(source: str) -> bool:
     """True when `--selftest` is a string constant somewhere in the code."""
     return carries_constant(source, SELFTEST)
+
+
+#: Where a shell text takes `--selftest` as an argument of its own: compared with one (`= --selftest`),
+#: or a pattern of a `case`, which only other patterns precede on its line. A program handed the word
+#: has the program's name before it.
+_TAKES_SELFTEST = re.compile(
+    r"""(?:^|\s)==?\s+["']?--selftest(?![\w-])"""
+    r"""|^\s*\(?\s*(?:["']?[^\s"'|()]+["']?\s*\|\s*)*["']?--selftest["']?\s*(?:\)|\|(?!\|))""", re.M)
+
+
+def takes_selftest(text: str) -> bool:
+    """True when the shell text takes `--selftest` as an argument, its comment lines left out."""
+    return _TAKES_SELFTEST.search("\n".join(
+        line for line in text.split("\n") if not line.lstrip().startswith("#"))) is not None
+
+
+def shell_members(changed: list[str], read) -> list[str]:
+    """Changed shell scripts below scripts/ that take a selftest arm. Pure, as `members` is."""
+    return sorted(rel for rel in changed if rel.startswith(SHELL_PREFIX) and rel.endswith(".sh")
+                  and takes_selftest(read(rel) or ""))
 
 
 def is_lib_module(rel: str) -> bool:
@@ -289,13 +321,13 @@ class Arm(NamedTuple):
 def selection(changed: list[str], read, modules: list[str],
               through: dict[str, tuple[str, ...]] = READ_THROUGH) -> list[Arm]:
     """The arms a change of `changed` selects among `modules` (the modules of scripts/lib):
-    the `--selftest` of a changed module that has one, and each declared arm whose globs, whose
+    the `--selftest` of a changed module or shell script that has one, and each declared arm whose globs, whose
     reads through a module it imports (`through`), or whose import closure hold a changed path.
     A declaration that cannot be read is a ValueError naming its module. Pure over `read`
     (path -> source or None)."""
     siblings = set(modules)
     picked: dict[tuple[str, str], str] = {}
-    for rel in members(changed, read):
+    for rel in members(changed, read) + shell_members(changed, read):
         picked[(rel, SELFTEST)] = "its source changed"
     for rel in modules:
         source = read(rel)
@@ -346,10 +378,15 @@ def run_arms(arms: list[Arm], run: Callable[[Arm], tuple[int, str, float]]) -> l
         return [(arm, *done) for arm, done in zip(arms, pool.map(run, arms))]
 
 
+def arm_command(arm: Arm) -> list[str]:
+    runner = ["bash"] if arm.module.endswith(".sh") else [sys.executable, "-B"]
+    return [*runner, arm.module, arm.arm]
+
+
 def run_one(arm: Arm) -> tuple[int, str, float]:
     began = time.monotonic()
-    result = subprocess.run([sys.executable, "-B", arm.module, arm.arm], cwd=REPO_ROOT, capture_output=True,
-                            text=True, stdin=subprocess.DEVNULL, check=False)
+    result = subprocess.run(arm_command(arm), cwd=REPO_ROOT, capture_output=True, text=True,
+                            stdin=subprocess.DEVNULL, check=False)
     return result.returncode, result.stdout + result.stderr, time.monotonic() - began
 
 
@@ -361,14 +398,15 @@ def run(diff_range: str) -> int:
         print(f"changed-gate-selftests: FAIL -- a declaration cannot be read: {err}", file=sys.stderr)
         return 1
     if not arms:
-        print(f"changed-gate-selftests: no gate module changed in {diff_range}, and no declared arm reads "
-              "what it changes")
+        print(f"changed-gate-selftests: no gate module or shell script with a {SELFTEST} changed in {diff_range}, "
+              "and no declared arm reads what it changes")
         return 0
     failed = []
     tracked, gitlinks = tracked_paths()
 
     def one(arm: Arm) -> tuple[int, str, float]:
-        globs = declared_reads(read_tracked(arm.module) or "").get(arm.arm)
+        globs = (declared_reads(read_tracked(arm.module) or "").get(arm.arm) if is_lib_module(arm.module)
+                 else None)
         if globs is None:
             return run_one(arm)
         began = time.monotonic()
@@ -590,6 +628,32 @@ def selftest() -> int:
         got = members(changed, read)
         expect(name, got == want, got)
 
+    # A shell script. Red when one that takes the word is passed over, or one that only hands it to a
+    # program is run with an argument it refuses.
+    for name, text, want in (
+        ("a compare", 'if [ "${1:-}" = "--selftest" ]; then\n', True),
+        ("a bash compare with the word bare", 'if [[ "${1:-}" == --selftest ]]; then\n', True),
+        ("a pattern of a case", "case $1 in\n    --selftest)\n", True),
+        ("one pattern among others", "    --plan | --check | --selftest)\n", True),
+        ("a pattern others follow", '    "--selftest" | --check)\n', True),
+        ("a call of a program", "    python3 scripts/lib/a.py --selftest || return 1\n", False),
+        ("a call into a pipe", "python3 scripts/lib/a.py --selftest | tail -1\n", False),
+        ("a call in a substitution", 'out="$(bash scripts/b.sh --selftest)"\n', False),
+        ("a comment", '# [ "$1" = "--selftest" ]\n', False),
+        ("a compare that excludes it", '[[ "$1" != --selftest ]] || usage\n', False),
+        ("another word that begins as it does", "    --selftest-only)\n", False),
+    ):
+        expect(f"{name} {'takes' if want else 'does not take'} the arm", takes_selftest(text) is want)
+    shells = {"scripts/a.sh": "    --selftest) selftest ;;\n", "scripts/lib/deep/b.sh": '[ "$1" = --selftest ]\n',
+              "scripts/caller.sh": "bash scripts/a.sh --selftest\n", "tools/c.sh": "    --selftest) x ;;\n"}
+    picked = selection([*shells, "scripts/gone.sh"], shells.get, [])
+    expect("a changed shell script below scripts/ that takes the arm is selected, at any depth, and no other",
+           picked == [Arm(rel, SELFTEST, "its source changed") for rel in ("scripts/a.sh", "scripts/lib/deep/b.sh")],
+           picked)
+    ran = [arm_command(Arm(rel, SELFTEST, ""))[-3:] for rel in ("scripts/a.sh", "scripts/lib/a.py")]
+    expect("it is run by bash, and a module by python",
+           ran == [["bash", "scripts/a.sh", SELFTEST], ["-B", "scripts/lib/a.py", SELFTEST]], ran)
+
     # The declaration. Red when a table the module states is not read as stated, or one that
     # cannot be read passes as no declaration.
     stated = 'ARM_READS = {"--selftest": ("deploy/a.toml", "configs/**"), "--check": ("crates/*/Cargo.toml",)}\n'
@@ -724,6 +788,9 @@ def selftest() -> int:
     for name, changed, arm in INCIDENTS:
         got = [(a.module, a.arm) for a in selection(list(changed), read_tracked, on_disk)]
         expect(f"{name} selects {arm[0]} {arm[1]}", arm in got, got)
+    got = [(a.module, a.arm) for a in selection(["scripts/wz-verify.sh", "scripts/run-ci.sh"], read_tracked, on_disk)]
+    expect("the script the landing's gates are run by is selected where it changes, and the lanes' is not",
+           got == [("scripts/wz-verify.sh", SELFTEST)], got)
     got = selection(["docs/notes.md"], read_tracked, on_disk)
     expect("CONTROL: a change no arm reads selects nothing", got == [], got)
 

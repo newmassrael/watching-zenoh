@@ -301,7 +301,8 @@ TIP_GATES = (
             reads=(":(glob)crates/*/Cargo.toml", "sources/features", "scripts/lib/sce_feature_model.py"),
             judge="the lanes judge it after the landing", waited=True),
     # No gate of the hook: the arms of the gate modules the item changes, or that declare they read
-    # a path it changes, each an arm that builds nothing (changed_gate_selftests.py). Without it a
+    # a path it changes, and the selftest of a shell script it changes, each an arm that builds
+    # nothing (changed_gate_selftests.py). Without it a
     # table changed by one commit met the module that reads it only in a lane after the landing.
     # They read the checkout, so it must be the commit's.
     TipGate("arms", "scripts/lib/changed_gate_selftests.py",
