@@ -338,10 +338,10 @@ mod tests {
         type Host = HostRouter;
         let lock = Host::rw_lock(5u64);
         let lets_in = || {
-            (
-                lock.try_read_recursive().is_some(),
-                lock.try_write().is_some(),
-            )
+            // Each guard is let go of before the next is asked for.
+            let reader = lock.try_read_recursive().is_some();
+            let writer = lock.try_write().is_some();
+            (reader, writer)
         };
         assert_eq!(lets_in(), (true, true), "CONTROL: no one holds it");
         assert_eq!(
