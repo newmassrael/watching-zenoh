@@ -20,7 +20,7 @@ owner = "stack-paths-1221"
 # The stage is stack bought with a call, and not in every image. The frames of place_session and
 # assemble_unpublished together, read off the code (what each takes off the stack, no run):
 # nostd 1,376 to 1,392 (+16), pdef 2,080 to 1,920 (-160), api 2,032 to 1,984 (-48); ship not read.
-measured = ["nostd=144", "pdef=-96", "api=-16", "ship=-40"]
+measured = ["nostd=+144", "pdef=-96", "api=-16", "ship=-40"]
 estimate = [-300, 100]
 deletes = [
     "place_session's destructuring of the reading, a second copy of it",

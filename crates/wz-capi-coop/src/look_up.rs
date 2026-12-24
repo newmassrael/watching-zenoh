@@ -468,7 +468,8 @@ impl Lookup {
         };
         let mut written = 0usize;
         let Some(summary) = hello.read_each(caps::SCOUT_HELLO_LOCATORS, &mut |_, text| {
-            let read = wz_runtime_coop::locator_text::endpoint_extent(text).unwrap_or(text);
+            let view = wz_session_core::endpoint::read_endpoint(text);
+            let read = wz_runtime_coop::locator_text::endpoint_extent(text, &view).unwrap_or(text);
             if write(read) {
                 written = written.saturating_add(1);
             }
