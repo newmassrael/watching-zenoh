@@ -1077,10 +1077,17 @@ pub(crate) enum RecordView<'a, 'f> {
     /// A Request: its view, its extension chains as the bytes they occupy, and the extensions its
     /// dispatch reads, picked out as they were decoded.
     Request(&'a crate::network_message::RequestRead<'f>),
-    /// A Request whose body is a Query, as what it asks: the view it was read by is let go of
-    /// (`EventSink::takes_asks`).
+    /// A Request as what it asks (`EventSink::takes_asks`), with the view it was read by where it is
+    /// handed under its read: a Query's is let go of by then.
     #[cfg(wz_asked_requests)]
-    Asked(&'a crate::query::RequestAsk<'f>),
+    Asked(
+        &'a crate::query::RequestAsk<'f>,
+        Option<&'a crate::network_message::RequestRead<'f>>,
+    ),
+    /// A Request left in its host's place as what it asks, which lies beside it (`LeftAsk`): no
+    /// host is handed one.
+    #[cfg(wz_asked_requests)]
+    Left,
     /// A Request whose body is a Put or a Del, lent to the subscribers as the Push of that body
     /// (`InPlaceRecord::lend_publication`): no walk lends one.
     #[cfg(wz_request_publication)]
@@ -1408,12 +1415,12 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         })
     }
 
-    /// What the Query this record is handed as asks, where its host takes one so
-    /// ([`EventSink::takes_asks`]): `None` for a record handed as its view.
+    /// What the Request this record lends asks, where its host takes one so
+    /// ([`EventSink::takes_asks`]): `None` for a record handed as its view alone.
     #[cfg(wz_asked_requests)]
     pub(crate) fn asked(&self) -> Option<&'a crate::query::RequestAsk<'f>> {
         match self.record {
-            RecordView::Asked(ask) => Some(ask),
+            RecordView::Asked(ask, _) => Some(ask),
             _ => None,
         }
     }
@@ -1426,6 +1433,8 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         match self.record {
             #[cfg(feature = "rx-request")]
             RecordView::Request(request) => Some(request),
+            #[cfg(wz_asked_requests)]
+            RecordView::Asked(_, view) => view,
             #[allow(unreachable_patterns)]
             _ => None,
         }
@@ -1623,7 +1632,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             #[cfg(all(feature = "codec-request", feature = "rx-request"))]
             RecordView::Request(_) => RecordKind::Request,
             #[cfg(wz_asked_requests)]
-            RecordView::Asked(_) => RecordKind::Request,
+            RecordView::Asked(..) | RecordView::Left => RecordKind::Request,
             #[cfg(all(feature = "codec-response", feature = "rx-response"))]
             RecordView::Response(_) => RecordKind::Response,
             #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
@@ -1803,11 +1812,26 @@ pub trait EventSink {
     /// Whether this host is handed a Query as what it asks and not as its view: a record whose
     /// [`InPlaceRecord::request`] is `None`, dispatched as any other, handed once the read of the
     /// Request has returned, so what its queryables are called under holds no view of it. A
-    /// host that reads the view itself answers `false`, as this defaults to. A sink around another
-    /// asks that one.
+    /// host that reads the view itself answers `false`, as this defaults to; the answer is a
+    /// constant of the host's build, and one that answers `true` has a place for each
+    /// ([`Self::ask_place`]). A sink around another asks that one.
     fn takes_asks(&self) -> bool {
         false
     }
+
+    /// Where a walk leaves a Request for this host as what it asks ([`Self::takes_asks`]), for
+    /// [`Self::hand_asked`] to hand. Asked with none being handed, the place of a host that takes
+    /// asks is always there; `None`, the default, for one that takes none.
+    fn ask_place(&mut self) -> Option<&mut AskPlace> {
+        None
+    }
+
+    /// Hand this host the Request left in its place ([`Self::ask_place`], [`AskPlace::hand`]), if
+    /// one was: asked by the walk that left it once the read of it has returned, or, of a place
+    /// whose Queries wait for the take ([`AskPlace::after_take`]), by the face's read after each
+    /// take of the link's input, before anything else is read or served. Nothing for a host with
+    /// no place.
+    fn hand_asked(&mut self) {}
 
     /// Whether this host keeps a Request to dispatch later and lends it again
     /// ([`LentWalk::kept`]). One that answers `false` is lent none so, and its read of a Request
@@ -2162,81 +2186,185 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
     place: RecordPlace<'_, 'f>,
     sink: &mut S,
 ) {
-    hand_lent_record(
-        one,
-        place,
-        sink,
-        #[cfg(wz_asked_requests)]
-        None,
-    );
+    hand_lent_record(one, place, sink, false);
 }
 
-/// Leave the Query `record` lends in `left` as what it asks, for a host that takes one so
-/// ([`EventSink::takes_asks`]). Whether it was: any other record is handed as it was read, and so
-/// is one whose key is a member's literal, which is lent for the hand alone.
+/// Leave the Request `read`, which `record` lends, in `sink`'s place as what it asks
+/// ([`EventSink::ask_place`]), for the walk's caller to have it handed once the read of it has
+/// returned (`leaves`), or hand it here (`AskPlace::leave`).
 #[cfg(wz_asked_requests)]
 #[inline(always)]
-fn leave_asked<'f, S: EventSink + ?Sized>(
-    record: &InPlaceRecord<'_, 'f>,
-    sink: &S,
-    left: Option<&mut Option<crate::query::RequestAsk<'f>>>,
-) -> bool {
-    let (Some(left), Some(read)) = (left, record.request_read()) else {
-        return false;
-    };
-    #[cfg(feature = "multicast-declarations")]
-    if record.literal_key().is_some() {
-        return false;
-    }
-    if sink.takes_asks() {
-        *left = crate::query::RequestAsk::of_query(read, record.effective_qos());
-    }
-    left.is_some()
-}
-
-/// Hand `ask`, a Query [`leave_asked`] left, to `sink` as the record of `place` it is, judged as it
-/// was read.
-#[cfg(wz_asked_requests)]
-#[inline(always)]
-fn report_asked<S: EventSink + ?Sized>(
-    ask: &crate::query::RequestAsk<'_>,
-    place: RecordPlace<'_, '_>,
+fn leave_asked<'a, 'f, S: EventSink + ?Sized>(
+    read: &'a crate::network_message::RequestRead<'f>,
+    record: InPlaceRecord<'a, 'f>,
     sink: &mut S,
+    kept: bool,
+    leaves: bool,
 ) {
-    #[allow(unused_mut)]
-    let mut record = InPlaceRecord::of_frame(
-        RecordView::Asked(ask),
-        place.reliable,
-        place.sn,
-        place.priority,
-    );
-    #[cfg(feature = "rx-shared-bytes")]
-    {
-        record.frame = place.frame;
-    }
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    if let Some(member) = place.member {
-        record = record.sent_by(member);
-    }
-    #[cfg(feature = "alloc")]
-    record.set_effective_qos(ask.qos());
-    #[cfg(feature = "session-unicast")]
-    if sink.keeps_requests() && place.kept.is_some() {
-        sink.kept_request(record);
+    let Some(place) = sink.ask_place() else {
+        debug_assert!(false, "a host is lent a Request while it is handed one");
         return;
+    };
+    if place.leave(read, record, kept, leaves) {
+        sink.hand_asked();
     }
-    sink.record(record);
 }
 
-/// [`report_lent_record`], a Query left in `asked` for the lend to hand ([`leave_asked`]).
+/// A Request a walk left for its host ([`EventSink::ask_place`]): what it asks, and the record it is
+/// handed as.
+#[cfg(wz_asked_requests)]
+struct LeftAsk<'a, 'f> {
+    ask: crate::query::RequestAsk<'f>,
+    /// The record as it was judged, which lends its view where it is handed under its read, and
+    /// [`RecordView::Left`] where it is handed after it.
+    record: InPlaceRecord<'a, 'f>,
+    /// Whether the reader kept it and lends it again ([`EventSink::kept_request`]).
+    #[cfg(feature = "session-unicast")]
+    kept: bool,
+}
+
+/// Where a walk leaves the Request it read last for a host that takes one as what it asks
+/// ([`EventSink::ask_place`]). At most one lies here: the walk hands it before it reads on, or ends
+/// after it, and the face's read hands it before it takes more.
+pub struct AskPlace {
+    #[cfg(wz_asked_requests)]
+    left: Option<LeftAsk<'static, 'static>>,
+    /// Whether a Query of a datagram its link keeps waits here for the take that read it to
+    /// return.
+    #[cfg(wz_asked_requests)]
+    waits: bool,
+}
+
+impl AskPlace {
+    /// A place each of whose Requests is handed by the walk that left it.
+    ///
+    /// # Safety
+    ///
+    /// What is left here borrows the datagram it was read from, and a Request handed under its read
+    /// that read's view, with no lifetime to say so. Whoever makes a place answers for its host's
+    /// [`EventSink::hand_asked`] handing what is left ([`Self::hand`]) whenever it is asked.
+    pub const unsafe fn under_walk() -> Self {
+        Self {
+            #[cfg(wz_asked_requests)]
+            left: None,
+            #[cfg(wz_asked_requests)]
+            waits: false,
+        }
+    }
+
+    /// A place where a Query of a datagram its link keeps waits for the take that read it to
+    /// return, so the host's queryables are called under none of the receive's frames. The walk
+    /// ends after it, and the face's read goes on from there.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::under_walk`]; and the host is asked to hand what waits here, or the place is
+    /// dropped, before the datagram's link is next asked to receive or let go of: a datagram its
+    /// link keeps ([`LentDatagram::kept`](crate::drive::LentDatagram::kept)) lies unwritten until
+    /// then, and a Query of any other never waits.
+    pub const unsafe fn after_take() -> Self {
+        Self {
+            #[cfg(wz_asked_requests)]
+            left: None,
+            #[cfg(wz_asked_requests)]
+            waits: true,
+        }
+    }
+
+    /// Whether a Request lies here.
+    #[inline(always)]
+    pub fn holds(&self) -> bool {
+        #[cfg(wz_asked_requests)]
+        {
+            self.left.is_some()
+        }
+        #[cfg(not(wz_asked_requests))]
+        {
+            false
+        }
+    }
+
+    /// Leave `read`, the Request `record` lends, as what it asks. Whether it is to be handed now,
+    /// under its read: where the caller hands it at once (`leaves` being false), where it is a
+    /// publication, whose body is its view's, and where its key is a member's literal, which is lent
+    /// for the hand alone.
+    #[cfg(wz_asked_requests)]
+    #[inline(always)]
+    fn leave<'a, 'f>(
+        &mut self,
+        read: &'a crate::network_message::RequestRead<'f>,
+        record: InPlaceRecord<'a, 'f>,
+        kept: bool,
+        leaves: bool,
+    ) -> bool {
+        #[cfg(not(feature = "session-unicast"))]
+        let _ = kept;
+        // SAFETY: the lifetimes alone are changed. What is handed under its read is handed before
+        // this lend of it ends; what is not lends no view, and is handed before the datagram it
+        // borrows is written again or let go of, by the walk that left it or by the face's read
+        // (`Self::under_walk`, `Self::after_take`).
+        let place = unsafe {
+            core::mem::transmute::<
+                &mut Option<LeftAsk<'static, 'static>>,
+                &mut Option<LeftAsk<'a, 'f>>,
+            >(&mut self.left)
+        };
+        let left = place.insert(LeftAsk {
+            ask: crate::query::RequestAsk::envelope(read, record.effective_qos()),
+            record,
+            #[cfg(feature = "session-unicast")]
+            kept,
+        });
+        left.ask.read_query(read);
+        let under_read = !leaves || (cfg!(wz_request_publication) && !left.ask.carries_query());
+        #[cfg(feature = "multicast-declarations")]
+        let under_read = under_read || left.record.literal_key().is_some();
+        if !under_read {
+            left.record.record = RecordView::Left;
+        }
+        under_read
+    }
+
+    /// Hand `sink` the Request left here, if one was, as the record its walk would have handed
+    /// ([`EventSink::record`]), and let go of it.
+    #[inline(always)]
+    pub fn hand<S: EventSink + ?Sized>(&mut self, sink: &mut S) {
+        #[cfg(wz_asked_requests)]
+        if let Some(left) = &self.left {
+            let record = InPlaceRecord {
+                record: RecordView::Asked(&left.ask, left.record.request_read()),
+                ..left.record
+            };
+            #[cfg(feature = "session-unicast")]
+            let kept = sink.keeps_requests() && left.kept;
+            #[cfg(not(feature = "session-unicast"))]
+            let kept = false;
+            if kept {
+                sink.kept_request(record);
+            } else {
+                sink.record(record);
+            }
+            self.left = None;
+        }
+        #[cfg(not(wz_asked_requests))]
+        let _ = sink;
+    }
+}
+
+/// Whether the walk just made left its host a Request ([`EventSink::ask_place`]), after which
+/// nothing more is read before the host is handed it.
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
+#[inline(always)]
+pub(crate) fn left_ask<S: EventSink + ?Sized>(sink: &mut S) -> bool {
+    sink.ask_place().is_some_and(|place| place.holds())
+}
+
+/// [`report_lent_record`]; a Request of a host that takes one as what it asks left in the host's
+/// place where the caller has it handed once the read of it has returned (`leaves`), and handed
+/// from there under its read where it does not ([`leave_asked`]).
 #[cfg(all(
     feature = "codec-frame",
     any(feature = "session-unicast", wz_group_frames)
@@ -2246,8 +2374,10 @@ fn hand_lent_record<'f, S: EventSink + ?Sized>(
     one: crate::network_message::WalkedRecord<'_, 'f>,
     place: RecordPlace<'_, 'f>,
     sink: &mut S,
-    #[cfg(wz_asked_requests)] asked: Option<&mut Option<crate::query::RequestAsk<'f>>>,
+    leaves: bool,
 ) {
+    #[cfg(not(wz_asked_requests))]
+    let _ = leaves;
     let RecordPlace {
         reliable,
         sn,
@@ -2299,7 +2429,8 @@ fn hand_lent_record<'f, S: EventSink + ?Sized>(
             .filter(|record| record.request_read().is_some())
         {
             #[cfg(wz_asked_requests)]
-            if leave_asked(&record, sink, asked) {
+            if let Some(read) = record.request_read().filter(|_| sink.takes_asks()) {
+                leave_asked(read, record, sink, true, leaves);
                 return;
             }
             sink.kept_request(record);
@@ -2367,7 +2498,8 @@ fn hand_lent_record<'f, S: EventSink + ?Sized>(
             Admission::Drop => return,
         }
         #[cfg(wz_asked_requests)]
-        if leave_asked(&record, sink, asked) {
+        if let Some(read) = record.request_read().filter(|_| sink.takes_asks()) {
+            leave_asked(read, record, sink, false, leaves);
             return;
         }
         sink.record(record);
@@ -2662,10 +2794,6 @@ struct LentRecords<'w, 'f, F: ?Sized, K> {
     dispatched: bool,
     /// Whether the walk stopped before a Request, which its caller lends.
     before_request: bool,
-    /// Where a Query is left as what it asks, for the lend to hand once the read of it returned
-    /// ([`EventSink::takes_asks`]); `None` for a walk, which stops before a Request.
-    #[cfg(wz_asked_requests)]
-    asked: Option<&'w mut Option<crate::query::RequestAsk<'f>>>,
     knows: K,
 }
 
@@ -2720,14 +2848,9 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
         if !self.lends {
             return Ok(());
         }
-        // One place makes the record and hands it on, whichever column it goes on with.
-        hand_lent_record(
-            one,
-            *self.place,
-            &mut *self.on_event,
-            #[cfg(wz_asked_requests)]
-            self.asked.as_deref_mut(),
-        );
+        // One place makes the record and hands it on, whichever column it goes on with. A Request
+        // comes from the one lend of one alone (`lend_request`), which has one left handed.
+        hand_lent_record(one, *self.place, &mut *self.on_event, true);
         self.dispatched = true;
         // What the member's row keeps is asked of the next record before it is handed.
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -3057,8 +3180,6 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
         asks,
         dispatched: false,
         before_request: false,
-        #[cfg(wz_asked_requests)]
-        asked: None,
         knows,
     };
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
@@ -3255,8 +3376,6 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
     }
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     let reaches = walk.reaches();
-    #[cfg(wz_asked_requests)]
-    let mut asked = None;
     let mut records = LentRecords::<F, KnowsNone> {
         on_event: &mut *on_event,
         place: &walk.place,
@@ -3267,8 +3386,6 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
         asks: false,
         dispatched: false,
         before_request: false,
-        #[cfg(wz_asked_requests)]
-        asked: Some(&mut asked),
         knows: KnowsNone,
     };
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
@@ -3277,7 +3394,7 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
             Some(counted) => counted,
             None => &mut uncounted,
         };
-    let left = crate::network_message::lend_one_request(
+    let read = crate::network_message::lend_one_request(
         walk.rules,
         walk.payload,
         &mut records,
@@ -3289,20 +3406,31 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
             Some(admit) => Some(&mut **admit),
             None => None,
         },
-    )?;
-    // Handed here, before the walk goes on: no record of the frame is read between a Query and its
-    // hand, so the aliases and the declarations it is dispatched against are those it was sent
-    // under.
+    );
+    // Handed here, before the walk goes on, or once the link's take has returned, before its next:
+    // no record of the frame is read between a Query and its hand, so the aliases and the
+    // declarations it is dispatched against are those it was sent under. One left is handed
+    // whatever its read came to, for the place holds nothing past this lend but what waits: a Query
+    // of a datagram the link keeps where it lies, which the walks that may stop read, in no frame
+    // lent as shareable storage, which is the lend's.
     #[cfg(wz_asked_requests)]
-    if let Some(ask) = &asked {
-        report_asked(ask, walk.place, on_event);
-        // As after a record (`LentRecords::take_record`).
-        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-        if reaches {
-            on_event.hold();
+    {
+        let stays = walk.may_stop;
+        #[cfg(feature = "rx-shared-bytes")]
+        let stays = stays && walk.place.frame.is_none();
+        if on_event
+            .ask_place()
+            .is_some_and(|place| place.holds() && !(stays && place.waits))
+        {
+            on_event.hand_asked();
+            // As after a record (`LentRecords::take_record`).
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+            if reaches {
+                on_event.hold();
+            }
         }
     }
-    walk.payload = left;
+    walk.payload = read?;
     Ok(())
 }
 
@@ -3372,7 +3500,8 @@ pub fn walk_lending_requests<F: EventSink + ?Sized>(
                 .payload
                 .first()
                 .is_some_and(|header| !crate::network_message::is_transport_mid(header & 0x1F));
-            let stopped = left || (follows && walk.may_stop && !sink.takes_another());
+            let stopped =
+                left || (follows && walk.may_stop && (left_ask(sink) || !sink.takes_another()));
             if !follows || stopped {
                 break stopped;
             }
@@ -5517,15 +5646,26 @@ mod kept_request_tests {
     /// handed as its view, the bytes of its Request, and whether it was a kept one. The id and the
     /// key each names are read whichever way it is handed.
     #[cfg(wz_asked_requests)]
-    #[derive(Default)]
     struct Asking {
         takes: bool,
+        place: Option<crate::driver_loop::AskPlace>,
         named: Option<&'static str>,
         handed: Vec<(bool, Vec<u8>, bool)>,
     }
 
     #[cfg(wz_asked_requests)]
     impl Asking {
+        fn new(takes: bool, named: Option<&'static str>) -> Self {
+            // SAFETY: `hand_asked` hands what is left whenever it is asked.
+            let place = takes.then(|| unsafe { crate::driver_loop::AskPlace::under_walk() });
+            Self {
+                takes,
+                place,
+                named,
+                handed: Vec::new(),
+            }
+        }
+
         fn push(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>, kept: bool) {
             assert_eq!(record.kind(), RecordKind::Request);
             let wire = record.request_wire().expect("a Request").to_vec();
@@ -5551,6 +5691,17 @@ mod kept_request_tests {
             self.takes
         }
 
+        fn ask_place(&mut self) -> Option<&mut crate::driver_loop::AskPlace> {
+            self.place.as_mut()
+        }
+
+        fn hand_asked(&mut self) {
+            if let Some(mut place) = self.place.take() {
+                place.hand(self);
+                self.place = Some(place);
+            }
+        }
+
         fn takes_units(&mut self, _begun: bool) {}
     }
 
@@ -5561,11 +5712,7 @@ mod kept_request_tests {
         wire: &[u8],
         named: Option<&'static str>,
     ) -> Vec<(bool, Vec<u8>, bool)> {
-        let mut host = Asking {
-            takes,
-            named,
-            ..Asking::default()
-        };
+        let mut host = Asking::new(takes, named);
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
         let mut walk = LentWalk::new(
@@ -5585,8 +5732,8 @@ mod kept_request_tests {
 
     /// A Query is handed once, its view let go of, to a host that takes one so, a kept one to that
     /// host's hand of a kept one; the CONTROL, a host that does not, is handed its view. Turned red
-    /// by a lend that hands the Query it left twice or not at all (`lend_request`), and by one that
-    /// asks no `takes_asks`.
+    /// by a lend that hands the Query it left twice or not at all (`lend_request`), by one that
+    /// asks no `takes_asks`, and by a place that keeps the view (`AskPlace::leave`).
     #[cfg(wz_asked_requests)]
     #[test]
     fn a_query_is_handed_as_what_it_asks_to_a_host_that_takes_one_so() {
@@ -5601,11 +5748,7 @@ mod kept_request_tests {
             [(true, query.to_vec(), false)],
             "CONTROL: a host that reads the view is handed it"
         );
-        let mut host = Asking {
-            takes: true,
-            named: Some("demo/resolved"),
-            ..Asking::default()
-        };
+        let mut host = Asking::new(true, Some("demo/resolved"));
         host.lend_request(&mut LentWalk::kept(
             &query,
             "demo/resolved",
@@ -5616,15 +5759,35 @@ mod kept_request_tests {
         assert_eq!(host.handed, [(false, query.to_vec(), true)]);
     }
 
-    /// A Request whose body is a Put is handed as its view, off which its subscribers are lent the
-    /// publication, to a host that takes a Query as what it asks too. Turned red by an ask made of
-    /// a Request that carries no Query (`RequestAsk::of_query`).
-    #[cfg(all(wz_asked_requests, feature = "request-put-del"))]
+    /// A Request whose body is a Put is handed with its view, off which its subscribers are lent the
+    /// publication, to a host that takes a Query as what it asks too, and once. Turned red by a
+    /// view let go of before the hand of a Request that carries no Query (`AskPlace::leave`).
+    #[cfg(all(wz_asked_requests, wz_request_publication))]
     #[test]
-    fn a_publications_request_is_handed_as_its_view() {
+    fn a_publications_request_is_handed_with_its_view() {
         // Header (mid 0x1C, M set), id 7, key id 5; then a Put of one byte.
         let put = [0x5C, 0x07, 0x05, 0x01, 0x01, b'v'];
         assert_eq!(asked_of(true, &put, None), [(true, put.to_vec(), false)]);
+    }
+
+    /// The records of a batch its host holds itself (`lend_batch`) are handed under their read, a
+    /// Query as what it asks with its view: that lend has no caller who hands one left. Turned red
+    /// by a Request left there for a hand that never comes (`report_lent_record`).
+    #[cfg(wz_asked_requests)]
+    #[test]
+    fn a_query_of_a_batch_its_host_holds_is_handed_under_its_read() {
+        let query = crate::request_build::laid_out::literal(5, "demo/sent");
+        let mut host = Asking::new(true, Some("demo/sent"));
+        crate::driver_loop::lend_batch(
+            crate::ext_admit::ChainRules::BUILD,
+            &query,
+            true,
+            0,
+            Priority::Data,
+            &mut host,
+        )
+        .expect("the batch is read");
+        assert_eq!(host.handed, [(true, query.to_vec(), false)]);
     }
 
     /// A host that keeps no Request ([`EventSink::keeps_requests`]).

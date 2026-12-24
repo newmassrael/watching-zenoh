@@ -133,7 +133,12 @@ pub(crate) fn walk_units<F: EventSink + ?Sized, P: Copy>(
             break;
         }
         at = at.saturating_add(used);
-        if at < datagram.len() && may_stop && !on_event.takes_another() {
+        // A Query left for its host ends the walk even where nothing follows it, so the link keeps
+        // the datagram it lies in until it is handed.
+        if may_stop
+            && (crate::driver_loop::left_ask(on_event)
+                || (at < datagram.len() && !on_event.takes_another()))
+        {
             return (first, Some((at, None, None)));
         }
     }
