@@ -751,8 +751,6 @@ mod searches {
     use super::super::DoorPut;
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    #[cfg(wz_prepared_puts)]
-    use wz_capi_port::FilterPlane;
     use wz_host_sync::model::scope;
     use wz_host_sync::Parker;
 
