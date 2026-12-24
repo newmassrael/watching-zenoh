@@ -64,5 +64,10 @@ features = [
     "Win32_Networking_WinSock",
 ]
 
+[dev-dependencies]
+# The network a group test enters for itself (`enter_network`): a join on no interface needs a
+# multicast route, which a network of its own gives it wherever it runs.
+wz-codegen-build = { path = "../wz-codegen-build" }
+
 [lints]
 workspace = true
