@@ -277,6 +277,8 @@ pub(super) use row_site::RowSite;
 // at its place's first face or its group's join.
 #[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
 use wz_runtime_coop::once_rows::OnceRows;
+#[cfg(feature = "queryable")]
+use wz_session_core::driver_loop::AskPlace;
 #[cfg(feature = "group")]
 use wz_session_core::response_sink::FaceSink;
 use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
@@ -989,6 +991,12 @@ struct DirectSink<
     /// handed neither.
     #[cfg(feature = "query")]
     read_us: u64,
+    /// Where a walk leaves the Request it read last as what it asks (`EventSink::ask_place`): a
+    /// link's Query for its queryables to be called once the take of the link's input has returned,
+    /// a group's or a kept one for its walk to hand. None while one is handed (`Self::hand_asked`),
+    /// and in a sink whose step lends no Request (`Session::resume_answer_owed`).
+    #[cfg(feature = "queryable")]
+    asked: Option<&'a mut AskPlace>,
     /// Whether the sink is handed the units of one take (`EventSink::takes_units`), within which
     /// the hold of a Declare that called nothing is kept for the record after it
     /// (`Self::end_declare`).
@@ -1025,6 +1033,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(any(feature = "queryable", wz_place_waits))] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut LinkRecords<C, SinkOf<L>, Abi>,
         #[cfg(feature = "query")] read_us: u64,
+        #[cfg(feature = "queryable")] asked: Option<&'a mut AskPlace>,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Self {
         #[cfg(any(wz_owes_answers, wz_place_waits))]
@@ -1054,6 +1063,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             kept_left: super::push::repeats::KEPT_A_FRAME,
             #[cfg(feature = "query")]
             read_us,
+            #[cfg(feature = "queryable")]
+            asked,
             #[cfg(feature = "threads")]
             in_take: false,
         }
@@ -1091,6 +1102,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(any(wz_owes_answers, wz_place_waits))] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>,
         #[cfg(feature = "query")] read_us: u64,
+        #[cfg(feature = "queryable")] asked: &'a mut AskPlace,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Self {
         Self {
@@ -1117,6 +1129,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             kept_left: 0,
             #[cfg(feature = "query")]
             read_us,
+            #[cfg(feature = "queryable")]
+            asked: Some(asked),
             #[cfg(feature = "threads")]
             in_take: false,
         }
@@ -2380,9 +2394,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// queryable is handed sends what its dispatch owes; one the lent
     /// form does not represent is handed by its owned projection.
     #[cfg(feature = "queryable")]
-    // Out of line, as each kind's own arm: its room stays in its own frame, so the dispatch's frame
-    // holds no kind's room.
-    #[inline(never)]
+    // A part of the one body a Request is handed by (`Self::hand_asked`), so its queryables are
+    // called on one frame of the two; out of line where a Request its reader kept is handed here
+    // too.
+    #[cfg_attr(wz_owes_answers, inline(never))]
+    #[cfg_attr(not(wz_owes_answers), inline(always))]
     fn request(&mut self, mut held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
         let face = self.records.face;
         let mut room = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
@@ -2726,9 +2742,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // The planes read a query off what it asks (`queries`), so the queryables are called under none
-    // of the view it was read by.
+    // of the view it was read by. A build with no queryable reads a publication's Request alone,
+    // off its view.
+    #[cfg(feature = "queryable")]
     fn takes_asks(&self) -> bool {
         true
+    }
+
+    #[cfg(feature = "queryable")]
+    fn ask_place(&mut self) -> Option<&mut AskPlace> {
+        self.asked.as_deref_mut()
+    }
+
+    // The place is out of the sink while its Request is handed, for the record borrows it.
+    // Out of line: the one body a Request is handed by, whichever walk or read asks for it.
+    #[cfg(feature = "queryable")]
+    #[inline(never)]
+    fn hand_asked(&mut self) {
+        if let Some(asked) = self.asked.take() {
+            asked.hand(self);
+            self.asked = Some(asked);
+        }
     }
 
     // No plane reads a fragment, and the chain it completes is handed out as records. Handed to
@@ -2796,8 +2830,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if super::replay::ANSWER_ONCE_ALLOWED {
             self.answer_put_off();
         }
+        // A walk that left a Query ends at it, so what ended the run of Pushes before it is a
+        // record of their frame.
         #[cfg(all(test, feature = "std", feature = "queryable"))]
-        self.end_push_run(false);
+        {
+            let left = self.asked.as_ref().is_some_and(|place| place.holds());
+            self.end_push_run(left);
+        }
         #[cfg(wz_push_runs)]
         {
             self.kept_left = super::push::repeats::KEPT_A_FRAME;
@@ -5590,6 +5629,7 @@ fn let_group_go<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     feature = "group",
     feature = "router",
     wz_plans,
+    wz_request_places,
     all(
         any(wz_send_waits, wz_in_place),
         all(wz_send_lock, any(wz_send_legs, feature = "queryable"))
@@ -5619,7 +5659,8 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
         any(
             feature = "router",
             all(wz_send_lock, any(wz_send_legs, feature = "queryable")),
-            wz_plans
+            wz_plans,
+            wz_request_places
         )
     ))]
     fn lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U>;
@@ -5630,7 +5671,7 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     #[cfg(all(feature = "router", feature = "group"))]
     fn relay_to_group(&self, send: &wz_session_core::owned_send::OwnedSend) -> bool;
 
-    #[cfg(wz_plans)]
+    #[cfg(any(wz_plans, wz_request_places))]
     fn try_lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Lend<U>;
 
     #[cfg(all(wz_owes_answers, wz_send_legs, wz_send_lock))]
@@ -5667,6 +5708,7 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     feature = "group",
     feature = "router",
     wz_plans,
+    wz_request_places,
     all(
         any(wz_send_waits, wz_in_place),
         all(wz_send_lock, any(wz_send_legs, feature = "queryable"))
@@ -5737,13 +5779,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// on the link told to the place as it lets go; `None` while the place holds no link.
     // A router's messages to a face, and a put's legs written after the take that decided them where
     // the faces share the session's send lock (`Session::legs_after_take`), reach the face's link
-    // with its place waited for, as is what a plan's decision left a face owed.
+    // with its place waited for, as are what a plan's decision left a face owed and a get's request
+    // written after its take to a face with a place of its own (`Session::own_after_take`).
     #[cfg(all(
         any(wz_send_waits, wz_in_place),
         any(
             feature = "router",
             all(wz_send_lock, any(wz_send_legs, feature = "queryable")),
-            wz_plans
+            wz_plans,
+            wz_request_places
         )
     ))]
     fn lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U> {
@@ -5780,7 +5824,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
 
     /// [`Self::lend_actions`] that waits for nothing: [`Lend::Held`] while another holder has the
     /// place, [`Lend::Empty`] while it holds no link.
-    #[cfg(wz_plans)]
+    #[cfg(any(wz_plans, wz_request_places))]
     fn try_lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Lend<U> {
         let site = &self.site;
         let lent = site.try_lend(|parts| {
@@ -12448,6 +12492,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.direct.dial().words.read.marks.owes_parts() {
             return 0;
         }
+        // A publish dropped behind a send on one face is kept for the others from a thread that
+        // found the session held (`Session::hand_off`): the end of the read's pass sends it
+        // (`Self::settle_pass`), so a read that finds nothing else owed makes one.
+        #[cfg(all(feature = "push", wz_one_lock))]
+        if self.owed.load(Ordering::SeqCst) {
+            return 0;
+        }
         self.due.due_us(self.epoch_us).unwrap_or(0)
     }
 
@@ -13746,6 +13797,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             pump.note_step(true);
             return Took::of_step(0, || false);
         };
+        // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`).
+        #[cfg(feature = "queryable")]
+        let mut asked = unsafe { AskPlace::under_walk() };
         let mut hand = DirectSink::group(
             self,
             #[cfg(any(wz_owes_answers, wz_place_waits))]
@@ -13753,6 +13807,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             records,
             #[cfg(feature = "query")]
             now_us,
+            #[cfg(feature = "queryable")]
+            &mut asked,
             #[cfg(feature = "threads")]
             Some(core),
         );
@@ -15071,6 +15127,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The row's receive judges each unit by the gates of the row's peer.
         // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
         let as_rx = |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() });
+        // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`); the
+        // walk asks it after the take that left a Query (`FaceRead`'s run), before the link is asked
+        // for more, and the row's read slot, held for the walk, keeps the link and its buffer from
+        // every other reader and from their end.
+        #[cfg(feature = "queryable")]
+        let mut asked = unsafe { AskPlace::after_take() };
         #[cfg(not(feature = "router"))]
         {
             read.walk_beside(input, pass.now_ms, as_rx, |records| {
@@ -15080,6 +15142,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     records,
                     #[cfg(feature = "query")]
                     pass.now_us,
+                    #[cfg(feature = "queryable")]
+                    Some(&mut asked),
                     #[cfg(feature = "threads")]
                     held,
                 )
@@ -15098,6 +15162,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         records,
                         #[cfg(feature = "query")]
                         pass.now_us,
+                        #[cfg(feature = "queryable")]
+                        Some(&mut asked),
                         held,
                     )
                 },
@@ -15122,12 +15188,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn hand_kept_of(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
         if let RowRecords::Link(records) = slot.beside_mut() {
+            // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`).
+            #[cfg(feature = "queryable")]
+            let mut asked = unsafe { AskPlace::under_walk() };
             DirectSink::link(
                 self,
                 face,
                 records,
                 #[cfg(feature = "query")]
                 0,
+                #[cfg(feature = "queryable")]
+                Some(&mut asked),
                 #[cfg(feature = "threads")]
                 None,
             )
@@ -15145,6 +15216,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "queryable", wz_place_waits))] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut RowRecords<L, C, Abi>,
         #[cfg(feature = "query")] read_us: u64,
+        #[cfg(feature = "queryable")] asked: Option<&'a mut AskPlace>,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Option<DirectSink<'a, L, C, Abi>> {
         match records {
@@ -15155,6 +15227,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 records,
                 #[cfg(feature = "query")]
                 read_us,
+                #[cfg(feature = "queryable")]
+                asked,
                 #[cfg(feature = "threads")]
                 held,
             )),
@@ -15512,6 +15586,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             records,
             #[cfg(feature = "query")]
             0,
+            #[cfg(feature = "queryable")]
+            None,
             #[cfg(feature = "threads")]
             None,
         )
@@ -15637,7 +15713,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// An operation's write to the face it decided for found the face's place holding no link:
     /// the link went between the decision and the write, and nothing was written.
-    #[cfg(wz_plans)]
+    #[cfg(any(wz_plans, wz_request_places))]
     #[inline(always)]
     pub(super) fn wrote_off_link(&self) {
         #[cfg(test)]
@@ -17835,7 +17911,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// refused under the lock does (`Replays::exclude_refused_now`), under the session's lock, taken
     /// after the place as the locks' order has it; the face is then marked due and the reader
     /// woken. Without the feature a refusal is the refusing face's miss alone.
-    #[cfg(wz_plans)]
+    #[cfg(any(wz_plans, wz_request_places))]
     #[cold]
     #[inline(never)]
     pub(super) fn leg_refused(&self, face: &DirectFace<L, C, Abi>, at: usize) {
@@ -17874,9 +17950,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Mark `face` due and wake the reader, so the face's turn is made.
-    #[cfg(wz_plans)]
+    #[cfg(any(wz_plans, wz_request_places))]
     fn wake_face(&self, face: &DirectFace<L, C, Abi>) {
         self.arm_pump_earlier(face, 0);
+        // On one thread no reader waits beside this call.
+        #[cfg(feature = "threads")]
         if let Some(waker) = &self.reader_wake {
             waker.wake_by_ref();
         }
@@ -20238,6 +20316,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         else {
             return None;
         };
+        // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`).
+        #[cfg(feature = "queryable")]
+        let mut asked = unsafe { AskPlace::under_walk() };
         let mut sink = DirectSink::group(
             self,
             #[cfg(any(wz_owes_answers, wz_place_waits))]
@@ -20245,6 +20326,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             records,
             #[cfg(feature = "query")]
             0,
+            #[cfg(feature = "queryable")]
+            &mut asked,
             Some(self.lock()),
         );
         sink.waits();

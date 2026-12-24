@@ -30,6 +30,16 @@ extern crate alloc;
 
 pub mod face;
 
+// The atomics threads share with no lock held: the host's own, which are the model checker's in a
+// run of a test that searches its threads' schedules, and the core's where there is no host.
+#[cfg(any(feature = "routing-peer", feature = "access-downsampling"))]
+mod atomic {
+    #[cfg(not(any(test, feature = "std")))]
+    pub(crate) use core::sync::atomic::*;
+    #[cfg(any(test, feature = "std"))]
+    pub(crate) use wz_host_sync::atomic::*;
+}
+
 // The spans of upstream's routing, which the router opens round what it registers and a session
 // that is no node round what its link declares, on either engine; empty without `tracing-spans`.
 pub mod routing_spans;
@@ -84,7 +94,12 @@ pub(crate) mod rows;
 
 // The keys declarations stand on, as a tree of their chunks over those rows.
 #[cfg(feature = "routing-peer")]
-pub(crate) mod key_tree;
+pub mod key_tree;
+
+// Members standing on keys of that tree, each with a value: what a mesh's nodes declared, and what
+// an index of members by keyexpr holds.
+#[cfg(feature = "routing-peer")]
+pub(crate) mod member_rows;
 
 // An index of members by keyexpr over that tree, so that a declaration finds the interests it
 // meets without trying every face's (`docs/router-table-snapshots.md`, section 7).

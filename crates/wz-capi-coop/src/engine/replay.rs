@@ -273,9 +273,9 @@ pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// The face at place `at` was written nothing of it at a plan's write: the link its leg was
     /// decided on is no longer the face's, having ended between the decision and the write. By
     /// default what an operation keeps of a face whose link refused it ([`Self::told`]). Read by
-    /// a plan's write and, where another thread can stand behind the session's lock and no plan is
-    /// written, by a get's request written after the take (`Session::own_after_take`).
-    #[cfg(any(wz_plans, all(any(wz_one_lock, wz_send_lock), feature = "query")))]
+    /// a plan's write and, where a get's request is written after the take that decides it or by
+    /// passes that go on from it, by that write (`Session::own_after_take`).
+    #[cfg(any(wz_plans, wz_request_passes, wz_request_after_take))]
     fn told_no_link(&self, at: usize) {
         self.told(at, false);
     }

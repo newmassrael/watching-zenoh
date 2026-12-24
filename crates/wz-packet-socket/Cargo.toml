@@ -39,6 +39,20 @@ default = []
 # should not be charged for the analyzer's half.
 tap = ["dep:wz-capture"]
 
+# The tests whose subject is the host itself, what the kernel grants and hands a packet socket, as one
+# executable named after the crate: a run of several packages prints a test by its executable's name
+# alone (`scripts/lib/test_sets.py`).
+[[test]]
+name = "wz_packet_socket_system"
+path = "tests/system/main.rs"
+
+# How fast a tap reads an interface (benches/live_tap_rate.rs). `harness = false` because the
+# libtest bench harness is nightly-only and this toolchain is pinned stable.
+[[bench]]
+name = "live_tap_rate"
+harness = false
+required-features = ["tap"]
+
 [dependencies]
 libc = { version = "0.2" }
 # The raweth FRAMING SSOT — `raweth_socket` carries frames it does not define.
@@ -56,3 +70,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 wz-capture = { path = "../wz-capture", optional = true, default-features = false, features = [
     "reassembly",
 ] }
+
+# The one wait of a test whose subject is the host (docs/design/system-test-place.md, section 3).
+[dev-dependencies]
+wz-host-test-support = { path = "../wz-host-test-support" }
