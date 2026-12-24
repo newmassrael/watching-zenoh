@@ -2042,7 +2042,8 @@ fn a_listener_that_dials_nothing_reads_its_clients_face_alone() {
 fn an_on_use_listener_makes_its_first_row_at_its_first_client() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |_| {});
+        // One face at most: a port with room for another makes the next one's row as it looks.
+        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 1);
         assert_eq!(listener.faces_made(), 0, "no row at the open");
         let _client = world_client(&sim, &endpoint, 3, 0xc1);
         sim.turns_until("the client's face", || listener.faces_up() == 1);
