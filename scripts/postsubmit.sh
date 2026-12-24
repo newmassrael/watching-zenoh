@@ -31,11 +31,11 @@
 # bx writes the commit out itself (`bx --checks --at`), so this runs in any checkout, on a branch or
 # with work in it, and moves nothing: `scripts/lib/postsubmit_forms.py` runs it after each landing.
 #
-# A lane that fails at the tip is confirmed once at the same digest, as bx's landing queue
-# confirms a failure (`bx --checks --unit --confirm`, bx RFC 0083, 4.6): a pass then makes it
+# A lane that fails at the tip, and that no tip before confirmed red, is confirmed once at the same
+# digest, as bx's landing queue confirms a failure (`bx --checks --unit --confirm`, bx RFC 0083, 4.6): a pass then makes it
 # flaky, recorded with both runs' logs and machines and printed, and the tip exits 3; a second
 # fail on the machine of the first is said as red (same host) (`postsubmit.py`, "Flakes").
-# A lane red at the tip is then attributed: the landings since its last pass that moved its
+# A lane newly red at the tip is then attributed: the landings since its last pass that moved its
 # inputs are bisected, the lane alone run at each step, and the first landing that turns it red is
 # written as the files of the round that will repay it, with the `scripts/land.sh` line that
 # files them beside the fix (`postsubmit.py`, "Finding the culprit"). Nothing is reverted.

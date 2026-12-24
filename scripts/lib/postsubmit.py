@@ -58,6 +58,12 @@ when the two runs shared one. A receipt's `retried` is bx's count of machines th
 verdict of the unit before one did (bx RFC 0004, a lost machine): the unit ran to one verdict, so
 it is not a second run and classifies nothing; it is kept as a fact of the run.
 
+A lane main already knows is red is not confirmed again. Where the runs of the landings before the
+tip end in a confirmed red with no pass after it (`reds_before`), one failure at inputs that moved
+is red, its landing the one named when it was confirmed: it is run when what it reads moves, once,
+and neither its flake nor its culprit is looked for. What a red gate newly finds is so not told
+apart from what it found before.
+
 A digest that holds both verdicts is flaky from then on, at every tip that shares it: it is not
 run again there and never read as a pass, here or by the culprit search. What leaves that state is
 a change of the lane's inputs (a fix moves the digest). Meanwhile the lane can be quarantined
@@ -240,9 +246,10 @@ CEILINGS_KEPT, CEILINGS_WRITTEN, CEILINGS_UNREAD = 0, 10, 8
 # ---------------------------------------------------------------------------
 
 
-def plan_state(cls: str, verdicts: list[str], sampled_here: bool = False) -> str:
+def plan_state(cls: str, verdicts: list[str], sampled_here: bool = False, carried: bool = False) -> str:
     """What a tip's run does with a lane, from its class and the verdicts its digest holds
-    (`gate_ledger.verdicts_of`): one fail is run once more, two are red. An S lane's verdicts
+    (`gate_ledger.verdicts_of`): one fail is run once more, two are red, and so is one of a lane
+    `carried` red from a tip before (`reds_before`). An S lane's verdicts
     are its samples (`sample_verdict`), and a passing sample is never reused (RFC 0001, 5.5):
     taken at another tip, it is no pass here, and the lane is deferred to the next tip that
     moves its inputs; `sampled_here` says it was taken at this tip."""
@@ -251,7 +258,7 @@ def plan_state(cls: str, verdicts: list[str], sampled_here: bool = False) -> str
         return "flaky"
     if stands == "pass":
         return "inherited" if cls != "S" or sampled_here else "deferred"
-    if stands == "fail" and len(verdicts) >= 2:
+    if stands == "fail" and (len(verdicts) >= 2 or carried):
         return "red"
     return "run"
 
@@ -305,9 +312,39 @@ def observation(row: dict) -> dict | None:
     return {"observed": row["observed"], "key": row.get("key")}
 
 
-def retry_wanted(verdicts: list[str]) -> bool:
-    """Whether a lane is run once more at the same digest: its one verdict there is a fail."""
-    return verdicts == ["fail"]
+def retry_wanted(verdicts: list[str], carried: bool = False) -> bool:
+    """Whether a lane is run once more at the same digest: its one verdict there is a fail, and the
+    lane is not `carried` red from a tip before (`reds_before`)."""
+    return verdicts == ["fail"] and not carried
+
+
+def confirmed_at(runs: list[dict], chain: list[str]) -> str:
+    """The tip a lane's red was confirmed at, from its measured receipts `runs` at every digest and
+    the tips before the one asked about, `chain`, newest first: "" where the nearest digest that
+    says anything does not say red, or no tip confirmed one. One failure at a digest says nothing
+    alone, and the digest before it is read."""
+    order = {commit: n for n, commit in enumerate(chain)}
+    keys: dict[str, list[dict]] = {}
+    for rec in runs:
+        if rec["commit"] in order:
+            keys.setdefault(str(rec.get("digest")), []).append(rec)
+    for recs in sorted(keys.values(), key=lambda recs: min(order[r["commit"]] for r in recs)):
+        verdicts = ledger.verdicts_of(recs)
+        if ledger.standing(verdicts) != "fail":
+            return ""
+        if len(verdicts) >= 2:
+            return min((r["commit"] for r in recs), key=order.__getitem__)
+    return ""
+
+
+def reds_before(root: Path, facts: list[tuple[dict, str, list[dict]]], tip: str) -> dict[str, str]:
+    """Of each lane of `facts` (`lane_facts` at `tip`) whose digest says fail, the tip before on
+    main's first parents it was confirmed red at (`confirmed_at`), "" where its red is new."""
+    failed = [lane["id"] for lane, _, recs in facts if ledger.standing(ledger.verdicts_of(recs)) == "fail"]
+    if not failed:
+        return {}
+    before = ledger.git(root, "rev-list", "--first-parent", tip).split()[1:]
+    return {lane_id: confirmed_at(runs, before) for lane_id, runs in ledger.measured_receipts(root, failed).items()}
 
 
 def flake_record(lane_id: str, digest: str, receipts: list[dict], ids: list[str]) -> dict:
@@ -333,7 +370,8 @@ def describe(lane_id: str, state: str, digest: str, receipts: list[dict]) -> str
     if state == "flaky":
         return f"  flaky      {lane_id}  passed and failed at digest {digest[:12]}; not run again here"
     if state == "red":
-        return f"  red        {lane_id}  failed twice at digest {digest[:12]}; not run again here"
+        times = "twice" if len(ledger.verdicts_of(receipts)) >= 2 else "again, red at a tip before,"
+        return f"  red        {lane_id}  failed {times} at digest {digest[:12]}; not run again here"
     measured = [r for r in receipts if r.get("verdict") in ("pass", "fail")]
     last = measured[-1] if measured else None
     if state == "inherited" and last is not None:
@@ -612,9 +650,11 @@ def lane_facts(root: Path, provider, head_sha: str,
 
 def plan(root: Path, provider, head: str, ids_out: Path | None, only: list[str] | None = None) -> int:
     head_sha = ledger.resolve(root, head)
-    rows = [(lane["id"], plan_state(lane["class"], ledger.verdicts_of(recs), sampled_here(recs, head_sha)),
-             digest, recs)
-            for lane, digest, recs in lane_facts(root, provider, head_sha, only)]
+    facts = lane_facts(root, provider, head_sha, only)
+    carried = reds_before(root, facts, head_sha)
+    rows = [(lane["id"], plan_state(lane["class"], ledger.verdicts_of(recs), sampled_here(recs, head_sha),
+                                    bool(carried.get(lane["id"]))), digest, recs)
+            for lane, digest, recs in facts]
     counts: dict[str, int] = {}
     for _, state, _, _ in rows:
         counts[state] = counts.get(state, 0) + 1
@@ -1067,7 +1107,7 @@ def rows(root: Path, head: str, write: Path) -> int:
     have, problems = red_lanes.load(text)
     if problems:
         raise ledger.LedgerError(f"{red_lanes.RED_LANES} at {head_sha[:12]} does not read: {'; '.join(problems)}")
-    firsts = {unit: first_red(root, unit, head_sha) for unit in rec.get("red") or []}
+    firsts = {unit: first_red(root, unit, rec["lanes"][unit].get("red_at") or head_sha) for unit in rec.get("red") or []}
     want = red_rows(have, rec, firsts, ledger.today_utc().isoformat())
     want = cleared_rows(want, rec, {str(r.get("lane")) for r in have if repaid_at(root, r, head_sha)})
     added = [r for r in want if red_lanes.row_of(have, r["lane"]) is None]
@@ -1155,8 +1195,8 @@ def keep_flake(root: Path, lane_id: str, digest: str, recs: list[dict]) -> Path:
 
 
 def retry(root: Path, provider, head: str, ids: list[str], results: Path, out: Path) -> int:
-    """Write to `out` one line per lane of `ids` whose one verdict at its digest is a fail, those
-    to confirm: the lane id, a tab, `unit` or `sample`, a tab, and the file of its first run's
+    """Write to `out` one line per lane of `ids` whose one verdict at its digest is a fail and that
+    no tip before confirmed red, those to confirm: the lane id, a tab, `unit` or `sample`, a tab, and the file of its first run's
     observation (empty when bx observed none), written beside `out`. The possibly empty field is
     last, since `read` joins adjacent tabs. A D or E lane is confirmed as one unit
     (`bx --unit --confirm`); an S lane by a second sample, whose runs are units of their own, so
@@ -1169,8 +1209,10 @@ def retry(root: Path, provider, head: str, ids: list[str], results: Path, out: P
             if line.strip():
                 row = json.loads(line)
                 rows[str(row.get("name"))] = row
-    again = [(lane["id"], lane["class"]) for lane, _, recs in lane_facts(root, provider, head_sha)
-             if lane["id"] in wanted and retry_wanted(ledger.verdicts_of(recs))]
+    facts = [f for f in lane_facts(root, provider, head_sha) if f[0]["id"] in wanted]
+    carried = reds_before(root, facts, head_sha)
+    again = [(lane["id"], lane["class"]) for lane, _, recs in facts
+             if retry_wanted(ledger.verdicts_of(recs), bool(carried.get(lane["id"])))]
     lines = []
     for lane_id, cls in again:
         seen = observation(rows.get(lane_id, {})) if cls != "S" else None
@@ -1210,12 +1252,15 @@ def close(root: Path, provider, head: str, clock: Clock, red_out: Path | None = 
           only: list[str] | None = None, outcomes: Path | None = None) -> int:
     """Each lane's outcome at the tip, said and written as the tip's record; of the units `only`
     names, said alone, as a tip is judged when every lane of it is. `outcomes` is given the same
-    record, for a caller that asked for those units (`postsubmit_forms.py`)."""
+    record, for a caller that asked for those units (`postsubmit_forms.py`). `red_out` names the
+    reds whose landing is to be found: one red at a tip before had its own search there (`red_at`)."""
     head_sha = ledger.resolve(root, head)
     entries = ledger.quarantine_at(root, head_sha)
     today = clock.today()
     lanes: dict[str, dict] = {}
-    for lane, digest, recs in lane_facts(root, provider, head_sha, only):
+    facts = lane_facts(root, provider, head_sha, only)
+    carried = reds_before(root, facts, head_sha)
+    for lane, digest, recs in facts:
         lanes[lane["id"]] = {
             "class": lane["class"],
             "digest": digest,
@@ -1226,6 +1271,8 @@ def close(root: Path, provider, head: str, clock: Clock, red_out: Path | None = 
         if lanes[lane["id"]]["outcome"] == "red" and same_host(recs):
             lanes[lane["id"]]["same_host"] = True
         if lanes[lane["id"]]["outcome"] == "red":
+            if carried.get(lane["id"]):
+                lanes[lane["id"]]["red_at"] = carried[lane["id"]]
             legs = kept_legs(root, lane["id"], recs)
             if legs is not None:
                 lanes[lane["id"]]["legs"] = legs
@@ -1250,8 +1297,8 @@ def close(root: Path, provider, head: str, clock: Clock, red_out: Path | None = 
     if outcomes is not None:
         outcomes.write_bytes(ledger.encode(rec))
     if red_out is not None:
-        red_out.write_text(",".join(i for i in rec["red"] if lanes[i].get("outcome") == "red"),
-                           encoding="utf-8")
+        red_out.write_text(",".join(i for i in rec["red"] if lanes[i].get("outcome") == "red"
+                                    and "red_at" not in lanes[i]), encoding="utf-8")
     return tip_code(rec)
 
 
@@ -1343,6 +1390,28 @@ def selftest() -> int:
         expect(f"the search reads {verdicts} as {want}", got == want, got)
     got = bisect_step(["a", "b", "c"], {"b": "flaky", "c": "fail"})
     expect("a flaky landing is not read as a pass by the search", got == ("judge", "a"), got)
+
+    # Red when a lane main already knows is red is asked twice, when a red nobody confirmed or one a
+    # pass came after is taken as known, or when a digest judged only off main's tips is read.
+    expect("one fail of a lane red before is red, not run again, and one of any other lane is run again",
+           plan_state("D", ["fail"], False, True) == "red" and plan_state("D", ["fail"]) == "run"
+           and plan_state("D", [], False, True) == "run" and plan_state("D", ["fail", "pass"], False, True) == "flaky"
+           and not retry_wanted(["fail"], True) and retry_wanted(["fail"]))
+
+    def runs(*rows: tuple[str, str, str]) -> list[dict]:
+        return [{"commit": c, "digest": d, "verdict": v} for c, d, v in rows]
+    for what, recs, want in (
+            ("confirmed at the tip before", runs(("t3", "c", "fail"), ("t3", "c", "fail")), "t3"),
+            ("failed once since it was confirmed", runs(("t1", "a", "fail"), ("t1", "a", "fail"), ("t2", "b", "fail"),
+                                                        ("t3", "c", "fail")), "t1"),
+            ("failed once and never confirmed", runs(("t2", "b", "fail")), ""),
+            ("passed since it was confirmed", runs(("t1", "a", "fail"), ("t1", "a", "fail"), ("t2", "b", "pass")), ""),
+            ("flaky since it was confirmed", runs(("t1", "a", "fail"), ("t1", "a", "fail"), ("t2", "b", "fail"),
+                                                  ("t2", "b", "pass")), ""),
+            ("confirmed on a branch alone", runs(("x", "a", "fail"), ("x", "a", "fail")), ""),
+            ("never judged", [], "")):
+        got = confirmed_at(recs, ["t3", "t2", "t1"])
+        expect(f"a lane {what} is known red from {want or 'nowhere'}", got == want, got)
 
     # Red when two fails on unnamed or different machines are said to share one, or one fail is.
     def on(verdict: str, host: str | None) -> dict:
@@ -1729,6 +1798,33 @@ def selftest() -> int:
                and any(ln.split()[:2] == ["red", "Vasan:a.x"] for ln in said.splitlines())
                and any(ln.split()[:2] == ["pass", "Vasan:b.y"] for ln in said.splitlines())
                and "Other" not in said, (code, said))
+        # The next tip, which moved what each part reads: the red part failed there once, the other too.
+        ledger.git(root, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                   "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", "d")
+        later = ledger.resolve(root, "HEAD")
+
+        class Moved(Parts):
+            def digest(self, rev: str, lane_id: str, decls_from: str | None = None) -> str:
+                return hashlib.sha256(f"{lane_id} moved".encode()).hexdigest()
+
+        for n, lane_id in enumerate(("Vasan:a.x", "Vasan:b.y")):
+            ledger.write_receipt(root, {
+                "schema": ledger.SCHEMA, "lane": "Vasan", "lane_id": lane_id, "part_or_leg": lane_id[6:],
+                "class": "D", "digest": Moved().digest(later, lane_id), "verdict": "fail", "commit": later,
+                "host": "h9", "ended": "t9", "recorded_ns": n + 10, "mode": "postsubmit"})
+        again = root / "again"
+        told(lambda: retry(root, Moved(), later, ["Vasan:a.x", "Vasan:b.y"], root / "nowhere", again))
+        expect("of two parts that failed at the next tip the one not red before is confirmed, and that one alone",
+               again.read_text(encoding="utf-8") == "Vasan:b.y\tunit\t\n", again.read_text(encoding="utf-8"))
+        ids = root / "ids"
+        code, _ = told(lambda: plan(root, Moved(), later, ids, ["Vasan"]))
+        expect("a plan runs the known red no more at that digest", code == 1 and ids.read_text(encoding="utf-8") == "Vasan:b.y",
+               ids.read_text(encoding="utf-8"))
+        told(lambda: close(root, Moved(), later, clock, red_out, ["Vasan"], kept))
+        read = json.loads(kept.read_text(encoding="utf-8"))["lanes"]
+        expect("the known red names the tip it was confirmed at, and the landing of the new one alone is searched for",
+               read["Vasan:a.x"].get("red_at") == tip and "red_at" not in read["Vasan:b.y"]
+               and red_out.read_text(encoding="utf-8") == "Vasan:b.y", read)
         code, said = told(lambda: close(root, provider, tip, clock, red_out, ["Vasan:b.y"]))
         expect("a red part keeps no other part from green", code == GREEN and not red_out.read_text(encoding="utf-8")
                and "Vasan:a.x" not in said, (code, said))

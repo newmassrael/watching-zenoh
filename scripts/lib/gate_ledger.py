@@ -791,21 +791,37 @@ def _is_ancestor(root: str, commit: str, head: str) -> bool:
     return run.returncode == 0
 
 
+def _owners(here: Path) -> set[str]:
+    """The lane ids the receipts of a key's directory name; "" beside them for one that does not read."""
+    names = set()
+    for path in here.glob("*.json"):
+        try:
+            names.add(str(json.loads(path.read_bytes())["lane_id"]))
+        except (ValueError, KeyError, TypeError):
+            names.add("")
+    return names
+
+
+def measured_receipts(root: Path, lane_ids: list[str]) -> dict[str, list[dict]]:
+    """The measured receipts of each lane or part named at every digest the store holds, oldest
+    first. A lane's directory is walked once, whatever number of its parts is named."""
+    found: dict[str, list[dict]] = {lane_id: [] for lane_id in lane_ids}
+    for lane in sorted({split_id(lane_id)[0] for lane_id in found}):
+        for directory in sorted(p for p in (store_root(root) / safe(lane)).glob("*/*") if p.is_dir()):
+            names = _owners(directory)
+            for lane_id in (i for i in found if split_id(i)[0] == lane and (i in names or "" in names)):
+                sound = _sound_receipts(directory, directory.name, "lane_id", lane_id,
+                                        kin=lambda other: isinstance(other, str) and split_id(other)[0] == lane)
+                found[lane_id] += [r for r in (stood(root, lane_id, judged(root, s)) for s in sound)
+                                   if r.get("verdict") in ("pass", "fail") and isinstance(r.get("commit"), str)]
+    return {lane_id: sorted(recs, key=lambda r: (int(r.get("recorded_ns") or 0), str(r.get("ended"))))
+            for lane_id, recs in found.items()}
+
+
 def line_verdict(root: Path, lane_id: str, head: str) -> dict | None:
     """The newest measured receipt of the lane, at any digest, judged on `head` or an ancestor of
     it: what this line of history last said of the lane ("The plans", only-red)."""
-    lane, _ = split_id(lane_id)
-    here = store_root(root) / safe(lane)
-    if not here.is_dir():
-        return None
-    found: list[dict] = []
-    for directory in sorted(p for p in here.glob("*/*") if p.is_dir()):
-        sound = _sound_receipts(directory, directory.name, "lane_id", lane_id,
-                                kin=lambda other: isinstance(other, str) and split_id(other)[0] == lane)
-        found += [r for r in (stood(root, lane_id, judged(root, s)) for s in sound)
-                  if r.get("verdict") in ("pass", "fail") and isinstance(r.get("commit"), str)]
-    found.sort(key=lambda r: (int(r.get("recorded_ns") or 0), str(r.get("ended"))))
-    for rec in reversed(found):
+    for rec in reversed(measured_receipts(root, [lane_id])[lane_id]):
         if is_ancestor(root, rec["commit"], head):
             return rec
     return None

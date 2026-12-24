@@ -108,8 +108,9 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   the command and of every file it reads (`leg_forms.key_of`). Its units
   ask for the fleet's lowest band, so what a landing waits for goes first
   and bx decides how many run at once. Beside the forms a turn judges the
-  lanes of `postsubmit_forms.LANES` (E19, zenoh on the cooperative engine),
-  each by what it reads. `scripts/land.sh` starts a turn
+  lanes of `postsubmit_forms.LANES` (E19, zenoh on the cooperative engine;
+  C0, a verdict for each static gate, and C0s), each by what it reads; one
+  main already knows is red is run once when that moves and not confirmed. `scripts/land.sh` starts a turn
   after each submission, one at a time in a clone, and prints what is known,
   as `--status` does: each red form with the landing it starts failing at,
   each red lane with the landing that turned it red, how old the oldest

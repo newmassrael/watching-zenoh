@@ -40,8 +40,11 @@ moves faster than its forms compile, so what is said of a tip is how old the old
 
 A lane of `LANES` is judged at each turn beside the forms, in the same band, by `scripts/postsubmit.sh --only`:
 its receipts are the lane's by the digest of what it reads, so a main that did not move them runs nothing, a failure
-is confirmed once and its landing searched for, and the outcomes come back here (`--outcomes`). A lane is one of them
-when a landing can break it and nothing else on the way of that landing runs it.
+is confirmed once and its landing searched for, and the outcomes come back here (`--outcomes`). One already red is run
+again only when what it reads moves, once, and keeps the landing it was charged to (`postsubmit.py`, "Flakes"). A lane
+is one of them when a landing can break it and nothing else on the way of that landing runs it: zenoh on the cooperative
+engine (E19), and the static gates (C0, a verdict a gate with what follows it, and C0s), which the hosted run judges at
+the commits it is not cancelled at.
 
 ## The plan of a turn bx takes
 
@@ -112,7 +115,7 @@ HOME = ("postsubmit", "forms")
 KNOWN, LOG = "known.json", "log"
 MAIN_REF = "refs/wz/postsubmit-forms/main"
 #: The lanes each turn judges beside the forms ("The lanes of a turn").
-LANES = ("E19",)
+LANES = ("E19", "C0", "C0s")
 #: The lanes a unit of which is a leg of a table, by the table: a landing asks for the legs of the forms it asks for.
 LEG_LANES = {"C1bnl": row_table.LEGS_TABLE}
 #: The lanes whose parts, `<package>.<feature>`, no landing asks for: each is judged when it has waited longest.
@@ -496,7 +499,9 @@ def lanes_said(root: Path, code: int, outcomes: Path, now: float) -> dict[str, d
         tip, units = "", {}
     out = {}
     for unit, lane in units.items():
-        since, change = postsubmit.first_red(root, unit, tip) if lane.get("outcome") == "red" else ("", None)
+        since, change = "", None
+        if lane.get("outcome") == "red":
+            since, change = postsubmit.first_red(root, unit, lane.get("red_at") or tip)
         out[unit] = {"at": now, "tip": tip, "outcome": str(lane.get("outcome")), "legs": lane.get("legs") or [],
                      "since": since if change else "", "why": "",
                      "owner": landed_item(root, since)[1] if change else ""}
@@ -878,18 +883,27 @@ def selftest() -> int:
             out.write_text(json.dumps({"tip": later, "lanes": units}), encoding="utf-8")
             return lanes_said(root, 1, out, 100.0)
 
+        def lines_of(lanes: dict) -> list[str]:
+            """What is said of `lane` and its parts, the other lanes of a turn left out."""
+            return [x for x in lane_lines({**fresh(), "lanes": lanes}, 160.0) if re.search(rf" {lane}[ :]", x)]
+
         broke = said_of(**{lane: {"outcome": "red", "legs": ["edges"]}})
-        lines = lane_lines({**fresh(), "lanes": broke}, 160.0)
+        lines = lines_of(broke)
         expect("a red lane names the landing it turned red at, its item and its leg", broke[lane]["since"] == merge
                and lines == [f"RED: the lane {lane} is red at {later[:12]}, 1 min ago, since {merge[:12]}, "
                              f"{landed_item(root, merge)[1]}; its red leg(s): edges"] and "Take the table" in lines[0], lines)
+        # Red if a lane that was red already loses the landing it was charged to at the next tip.
+        known = said_of(**{lane: {"outcome": "red", "red_at": later}, f"{lane}:p": {"outcome": "red", "red_at": quiet}})
+        out.write_text(json.dumps({"tip": quiet, "lanes": {lane: {"outcome": "red", "red_at": later}}}), encoding="utf-8")
+        expect("a lane red since a tip before keeps the landing it was charged to there", known[lane]["since"] == merge
+               and known[f"{lane}:p"]["since"] == "" and lanes_said(root, 1, out, 1.0)[lane]["since"] == merge, known)
         for word, red_too in (("pass", False), ("quarantined", False), ("flaky", True), ("unmeasured", True)):
-            lines = lane_lines({**fresh(), "lanes": said_of(**{lane: {"outcome": word}})}, 160.0)
+            lines = lines_of(said_of(**{lane: {"outcome": word}}))
             expect(f"a lane that is {word} is {'red' if red_too else 'said'}", len(lines) == 1 and word in lines[0]
                    and lines[0].startswith("RED") == red_too, lines)
         split = said_of(**{f"{lane}:a": {"outcome": "pass"}, f"{lane}:b": {"outcome": "red"}})
         expect("each part of a lane is said, and none stands for another",
-               [x.startswith("RED") for x in lane_lines({**fresh(), "lanes": split}, 160.0)] == [False, True], split)
+               [x.startswith("RED") for x in lines_of(split)] == [False, True], split)
         out.write_text("cut", encoding="utf-8")
         for none in (said_of(), lanes_said(root, 2, at / "nowhere", 1.0)):
             lines = lane_lines({**fresh(), "lanes": none}, 160.0)
