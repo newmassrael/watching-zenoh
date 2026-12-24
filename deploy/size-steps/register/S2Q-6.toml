@@ -21,6 +21,7 @@ estimate = [-320, -190]
 deletes = [
     "the read of a Request as a kept one in a build that keeps none: the kept key's write into the view and the second hand in lend_view",
     "DirectSink::kept_request's empty hand of a build that keeps none",
+    "PinReach's next, resume_at, fence and fence_at, each asking which walk it is, with their copies in PinnedFanOut and PinnedQuery",
 ]
 adds = []
 after = ["S2Q-3"]
