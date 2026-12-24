@@ -318,24 +318,25 @@ fn a_query_is_called_for_once_the_receive_has_returned() {
 
 /// A query that ends its datagram has it taken once: its link passes over the datagram, which
 /// lies where it was lent until the query is handed, and no second lend of it finds nothing left.
-/// So a query costs one receive beside the one each read ends with, which finds nothing. The
-/// CONTROL is the same world over links that do not say the datagram lies on: each query costs a
-/// second receive. Turned red by a take that keeps a datagram it read to its end
-/// (`SessionDatagramLink::leaves_lent`, `InputTurn::ends_datagram`).
+/// The CONTROL is the same world over links that do not say the datagram lies on: each query is
+/// lent twice, and costs one receive more. Turned red by a take that keeps a datagram it read to
+/// its end (`SessionDatagramLink::leaves_lent`, `InputTurn::ends_datagram`).
 #[cfg(all(feature = "push", feature = "queryable"))]
 #[test]
 fn a_query_that_ends_its_datagram_has_it_taken_once() {
     each_seed(|seed| {
-        assert_eq!(receives_beside_the_reads(seed, false), 3, "one a query");
-        assert_eq!(receives_beside_the_reads(seed, true), 6, "CONTROL");
+        let (lent, received) = taken_of_three_queries(seed, false);
+        let (lent_again, received_again) = taken_of_three_queries(seed, true);
+        assert_eq!((lent, lent_again), (3, 6), "lends");
+        assert_eq!(received_again - received, 3, "receives");
     });
 }
 
-/// How many receives three queries, each a datagram of its own, cost beside the one every read ends
-/// with, over links that lend a datagram they passed over again (`lend_again`) or not. A sample
-/// after them is still delivered.
+/// How many datagrams the links lent and how often they were asked to receive for three queries,
+/// each a datagram of its own, over links that lend a datagram they passed over again
+/// (`lend_again`) or not. A sample after them is still delivered.
 #[cfg(all(feature = "push", feature = "queryable"))]
-fn receives_beside_the_reads(seed: u64, lend_again: bool) -> usize {
+fn taken_of_three_queries(seed: u64, lend_again: bool) -> (usize, usize) {
     let sim = Sim::new(seed);
     if lend_again {
         sim.links_lend_again();
@@ -380,19 +381,19 @@ fn receives_beside_the_reads(seed: u64, lend_again: bool) -> usize {
     sim.reads_until(&engine, "the router to see the declarations", || {
         router.seen(|s| s.declares) >= declares_before + 2
     });
-    let before = sim.receives();
+    let (lent, received) = (sim.lends(), sim.receives());
     for id in 0..3 {
         router.send(Command::Query(id, "demo/a"));
     }
-    let reads = sim.reads_until(&engine, "the answers", || {
+    sim.reads_until(&engine, "the answers", || {
         router.seen(|s| s.answers.len()) >= 6
     });
-    let receives = sim.receives() - before;
+    let taken = (sim.lends() - lent, sim.receives() - received);
     router.send(Command::Push("demo/s", b"p"));
     sim.reads_until(&engine, "the sample", || {
         samples.load(Ordering::Relaxed) == 1
     });
-    receives - reads
+    taken
 }
 
 /// One hand-out makes the calls of every kind one pin of the one table of entities began: a

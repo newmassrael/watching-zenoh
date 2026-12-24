@@ -1471,7 +1471,10 @@ impl SessionDatagramLink for SimEnd {
             uncounted(|| run_beside_the_last_receive(&self.net, self.local));
         }
         self.keeping.set(false);
-        WORLD.with(|world| world.lending.set(true));
+        WORLD.with(|world| {
+            world.lending.set(true);
+            world.lends.set(world.lends.get() + 1);
+        });
         f(rx.as_slice());
         WORLD.with(|world| world.lending.set(false));
         self.kept.set(self.keeping.replace(false));
@@ -2933,6 +2936,8 @@ struct World {
     lends_again: Cell<bool>,
     /// How often the world's links were asked to receive (`Sim::receives`).
     receives: Cell<usize>,
+    /// How many datagrams they lent, one lent again counted again (`Sim::lends`).
+    lends: Cell<usize>,
     /// Whether a link of the world is lending a datagram now (`link_lends`).
     lending: Cell<bool>,
     /// How many datagrams the world's links were asked to read on from (`Sim::read_ons`).
@@ -3378,6 +3383,7 @@ impl Sim {
             world.keeps_nothing.set(false);
             world.lends_again.set(false);
             world.receives.set(0);
+            world.lends.set(0);
             world.lending.set(false);
             world.read_ons.set(0);
             #[cfg(all(feature = "router", debug_assertions))]
@@ -4918,6 +4924,12 @@ impl Sim {
     #[cfg(all(feature = "push", feature = "queryable"))]
     pub(super) fn receives(&self) -> usize {
         WORLD.with(|world| world.receives.get())
+    }
+
+    /// How many datagrams the world's links lent, one kept and lent again counted again.
+    #[cfg(all(feature = "push", feature = "queryable"))]
+    pub(super) fn lends(&self) -> usize {
+        WORLD.with(|world| world.lends.get())
     }
 
     /// How many datagrams the world's links were asked to read on from
