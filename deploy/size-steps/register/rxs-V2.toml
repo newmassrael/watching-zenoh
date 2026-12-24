@@ -14,7 +14,8 @@ owner = "rx-session-1223"
 # 4551322e15f with it on: an attachment 5,800 to 3,288 (5,566), all options 6,312 to 3,799 (6,001), a batch of
 # deletes with options 53,520 to 17,792 (52,832), and every receive won. A delete is 1,603 below the build with
 # push-runs off, and a query 136 above it. Lost to the main before it: 297 to 329 on a batch of sixteen with a
-# time or an encoding, about 20 a message, which rxs-N takes back. Threads are not measured yet.
+# time or an encoding, about 20 a message, which rxs-N is to take back. With threads, the same pair:
+# cells lost 131 to 116, every cell of an attachment and of all options won; 234 to 266 more on the same batches.
 # Images: +0 in all four, as none carries push-runs; on, an x86-64 library has 9,584 B of text more than off.
 deletes = ["the header of a kept Push found by counting back from its end", "the refusal to keep a deletion, an attachment or an empty payload", "the call of a run held by the sink of a frame"]
 after = ["rxs-F1s"]
