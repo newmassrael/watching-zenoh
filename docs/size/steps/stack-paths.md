@@ -220,6 +220,26 @@ taken into this replacement where it too holds a value it hands on; in `pico-pee
 `pico-api-coop-nostd`, the open's frames read at each step's build, none larger than before.
 Each step is measured by the four images of the size verdict and the open's stack peak.
 
+### 4.5 RL-10e: a declaration told on the frames its telling needs
+
+The deepest chain under a session's entity calls is a declaration told to a face, 4,536 B in the
+single-threaded package form **M** (10b58cbeeeb), where the compared library's whole session peaks at
+3,224 B in the same run. Three of its frames held what the send under them has no use for:
+
+| frame | B **M** | what the send stood on | where it goes |
+|---|---:|---|---|
+| `Session::declare_row` | 928 | the values the declaration was decided in | `decided_apart`, a frame that has returned before a face is told |
+| `write_face` | 736 | the walk of what the face is owed, inlined | `ToldRows::next_owed`, out of line, returned before the change is sent |
+| `send_change` | 464 | the buffer of a retraction's named key, about 264 | `write_retraction`, which alone writes it |
+| `AppTransport::send_once` | 240 | what an answer leaves due, the close's words among it | `perform`, entered on a failure alone |
+
+The frames of the push under it (`push_within`, `TxRoute::push`, `dispatch_network_message_in`,
+640 B together) are LC-9's. Where a declaration is told as it is decided (`wz_told_at_once`) the
+telling stands inside the decision and nothing of the first row moves.
+
+The estimate is 1,200 B less, to about 3,300: this step alone does not bring the chain under the
+compared library's peak. The rest is LC-9's and `tell_owed`'s own frame, 432 B **M**.
+
 ## 5. Completion
 
 - every path of section 2, read the same way, at or under zenoh-pico's: put 1,416, get 1,536,

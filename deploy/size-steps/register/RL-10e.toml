@@ -1,0 +1,13 @@
+title = "a declaration told on the frames its telling needs"
+design = "docs/size/steps/stack-paths.md"
+section = "4.5"
+status = "branch"
+branch = "tell-frames-1224"
+change = "I316ff0cbed5fbdb489aa056c82368e2cc2b3053d"
+families = ["declare"]
+cases = ["*"]
+owner = "one-owner"
+# This step alone does not win the entities' stack: 4,536 B against 3,224 in the single-threaded
+# package form at 10b58cbeeeb. Estimated 1,200 less. Measured: not yet.
+# No body goes: the values move from the frames above a send into frames that return before it.
+deletes = ["the decision's values, the owed walk, a retraction's key and a due close held under every send"]
