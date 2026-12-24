@@ -1,0 +1,15 @@
+title = "the document's text and the open's keys read in fewer steps"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.2"
+status = "branch"
+branch = "open-names-1224"
+change = "I2b9e10bde1d0a78df80c6eecaa10727281f9cc00"
+families = ["text", "rest"]
+cases = ["*"]
+owner = "relocation"
+# The searches and walks of a document's text, the id's digits and the four keys of an open's
+# persistence. Estimated for the open call of session 2: 5,978 to about 2,600. Measured: not yet.
+deletes = [
+    "the id cut out of the names for each row a search passes",
+    "a walk of the config's rows for each of the four persistence keys",
+]

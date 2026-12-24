@@ -1059,6 +1059,30 @@ Tests: a statement of a lower layer leaves a higher one's value; a second docume
 what the first stated and no more; a refused door leaves the snapshot as it was; every order of
 the doors ends in the snapshot `resolve_layers_under` resolves, which stays the tests' oracle.
 
+#### 7.3.2 The document's text and the keys, read in fewer steps (RL-21)
+
+The document is read when it is handed to its door, once, into the build's own ids, and `z_open`
+reads no text of it. Its cost stands in the open call because a program states its config there. So
+what is left is the reading itself (instructions of session 2 at `d2cae01c119`, single-threaded):
+
+| what | now | why it is more than the text asks |
+|---|---:|---|
+| `LimitEntry::id`, 134 calls | 1,541 | an id is cut out of the names for each row before it is compared; the row holds its length |
+| `Walk::read_node` | 1,523 | the same for the members of an object |
+| `Lexer::member_name` | 1,373 | the cursor written and held to its end at each letter |
+| `skip_trivia`, 60 calls | 620 | called between two tokens that touch |
+| `pico_uuid_wire` | 577 | a digit at a time, and a step of an iterator for each |
+| `open_persistence` | 344 | four keys that follow one another, a walk of the rows each |
+
+Each keeps its body and its refusals: the length is asked first, the letters are looked through
+where they lie, a gap is stepped over where one begins, eight digits are read together and written
+back to be compared, and one walk fills the four keys.
+
+Not a step here: a program that states its policies and limits by typed doors, and hands no text.
+The policy's door is there (`zext_config_set_policy`), a limit's is not. **That makes no part of the
+library faster; it changes the call that is measured**, and it adds a public door, so it is the
+owner's decision and no number of this table counts on it.
+
 ### 7.4 The rest of the cell, by owner
 
 | Item | Bytes | Owner, structure |
