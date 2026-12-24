@@ -1026,51 +1026,50 @@ impl<T: TransportFaces> TransportState<T> {
     /// Listen on the endpoint the config lists in `row`: [`TransportRefusal::Listen`] when it
     /// does not parse, the network opens no listener for it, or its port is taken, nothing of it
     /// bound then.
+    ///
+    /// An endpoint that names its host (`listen-host-names`) is listened on at the first of the
+    /// addresses the network answers for it that takes the port, as zenoh-pico's listener tries
+    /// each (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+    /// `for (struct addrinfo *it = endpoint._iptcp; it != NULL; it = it->ai_next) {`) and zenoh's
+    /// (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `for da in addrs {`). Refused as the last
+    /// address was, and as a text that names no address where the network answers none, or resolves
+    /// no name.
     #[cfg(feature = "listen")]
     pub fn listen_row(&mut self, row: usize) -> Result<(), TransportRefusal> {
         let refused =
             |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
-        let at = match parse_listen_locator(self.endpoints.listen_text(row)) {
-            Ok(at) => at,
-            // Asked of the links, so a stack whose constant says it resolves no name links no walk
-            // of a host's addresses.
+        // Asked of the links, so over a stack whose constant says it resolves no name the walk of a
+        // host's addresses is no code.
+        #[cfg(feature = "listen-host-names")]
+        let resolves = self.links.links().resolves();
+        #[cfg(feature = "listen-host-names")]
+        let mut walk = crate::dial::HostWalk::NONE;
+        let text = self.endpoints.listen_text(row);
+        let at = match parse_listen_locator(text) {
             #[cfg(feature = "listen-host-names")]
-            Err(DialRefused::BadAddress) if self.links.links().resolves() => {
-                return self.listen_host(row).map_err(refused)
+            Err(DialRefused::BadAddress) if resolves => {
+                let links = self.links.links();
+                crate::locator_text::read_listen_host(text)
+                    .and_then(|name| walk.begin(&name, |name, found| links.resolve(name, found)))
+                    .ok_or(DialRefused::BadAddress)
             }
-            Err(why) => return Err(refused(Refusal::Locator(why))),
+            read => read,
         };
-        self.listen_at(row, at)
-            .map_err(|why| refused(Refusal::Link(why)))
-    }
-
-    /// Listen on the endpoint the config lists in `row`, which names no address, on the first of
-    /// the addresses the network answers its host with that takes the port, as zenoh-pico's
-    /// listener tries each (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
-    /// `for (struct addrinfo *it = endpoint._iptcp; it != NULL; it = it->ai_next) {`) and zenoh's
-    /// (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `for da in addrs {`). The resolver is the
-    /// dial's. Refused as the last address was, and as a text that names no address where it names
-    /// no host either, or one the network answers no address of.
-    #[cfg(feature = "listen-host-names")]
-    fn listen_host(&mut self, row: usize) -> Result<(), Refusal> {
-        let mut found = [crate::dial::UNRESOLVED; crate::dial::HOST_ADDRESSES];
-        let (link, count) = {
-            let name = crate::locator_text::read_listen_host(self.endpoints.listen_text(row))
-                .ok_or(Refusal::Locator(DialRefused::BadAddress))?;
-            (name.link(), self.links.links().resolve(&name, &mut found))
-        };
-        let mut refused = Refusal::Locator(DialRefused::BadAddress);
-        for at in found.iter().take(count) {
-            match self.listen_at(row, link.locator(*at)) {
-                Ok(()) => return Ok(()),
-                Err(why) => refused = Refusal::Link(why),
-            }
+        let mut at = at.map_err(|why| refused(Refusal::Locator(why)))?;
+        loop {
+            let Err(why) = self.listen_at(row, at) else {
+                return Ok(());
+            };
+            #[cfg(feature = "listen-host-names")]
+            let next = if resolves { walk.next_locator() } else { None };
+            #[cfg(not(feature = "listen-host-names"))]
+            let next = None;
+            at = next.ok_or(refused(Refusal::Link(why)))?;
         }
-        Err(refused)
     }
 
     /// Listen at `at`, the locator of the endpoint the config lists in `row`.
-    // Always inlined: a build that listens on addresses alone has the one caller.
+    // Always inlined: it has the one caller.
     #[cfg(feature = "listen")]
     #[inline(always)]
     fn listen_at(
