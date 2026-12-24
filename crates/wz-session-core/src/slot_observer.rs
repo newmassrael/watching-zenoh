@@ -466,10 +466,6 @@ pub struct SlotObserverOf<
     /// queryables, in the registries of the storage policies ([`RegistryTables`]) or the
     /// session's one table set. One registration serves every session.
     pub tables: K::Tables<P>,
-    /// Where a key of any of the session's peers that has to be composed is, while the peer's
-    /// record is read: the session's one, however many faces it holds. Whoever holds the session
-    /// exclusively lends it to one record at a time, beside [`Self::tables`] and the peer's side.
-    pub room: P::Compose,
     /// The statechart switchboard (the keyexpr -> event table).
     #[cfg(all(feature = "alloc", feature = "switchboard"))]
     pub switchboard: SwitchboardRegistry,
@@ -488,6 +484,11 @@ pub struct SlotObserverOf<
     /// The faces' peers holding a token on each key, for a half several faces share.
     #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
     pub(crate) token_holders: TokenHolders,
+    /// Where a key of any of the session's peers that has to be composed is, while the peer's
+    /// record is read: the session's one, however many faces it holds. Whoever holds the session
+    /// exclusively lends it to one record at a time, beside [`Self::tables`] and the peer's side.
+    // Last: a key's whole text before the others would put them out of a short displacement.
+    pub room: P::Compose,
 }
 
 /// The faces' peers holding a token on each key, counted by a half several faces share, by the link

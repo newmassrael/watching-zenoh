@@ -1732,6 +1732,36 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         one
     }
 
+    /// The Declare's own entry: the peer's aliases and the declaration planes, and what they staged
+    /// sent after it. A token's record alone is lent, in a room of its own. Whether it was
+    /// dispatched (`Self::on_record`): a closed session hands it nothing.
+    #[inline(always)]
+    fn on_declare(&mut self, record: &InPlaceRecord<'_, '_>) -> bool {
+        let Some(declare) = record.lent_declare() else {
+            return false;
+        };
+        // Used in the place it is taken to: a hold moved is written again and asked again whether
+        // it is one, for each Declare of a peer's run.
+        let mut taken = self.take_session();
+        #[cfg(feature = "liveliness")]
+        let token = DeclKind::named_by(&declare.view().body) == Some(DeclKind::Token);
+        let Some(held) = &mut taken else {
+            return false;
+        };
+        #[cfg(feature = "liveliness")]
+        if token {
+            self.declare_token(&mut taken, declare);
+        } else {
+            self.declare(&mut held.0, declare, None);
+        }
+        #[cfg(not(feature = "liveliness"))]
+        self.declare(&mut held.0, declare);
+        if let Some(held) = taken {
+            self.end_declare(held);
+        }
+        true
+    }
+
     /// The one dispatch of a record, as zenoh-pico's switches on the record's tag once
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): one match, the session
     /// taken once for the record, each arm the one plane that reads the kind, which lets the
@@ -1808,6 +1838,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             ) {
                 return false;
             }
+        }
+        if kind == RecordKind::Declare {
+            return self.on_declare(record);
         }
         // A closed session hands the record nothing. Only the arms that write through the hold take
         // it mutably, and a build may leave out all of them.
@@ -1946,32 +1979,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
                 false
             }
-            // The Declare's own entry: the peer's aliases and the declaration planes, and what
-            // they staged sent after it. A token's record alone is lent, in a room of its own.
-            RecordKind::Declare => {
-                let Some(declare) = record.lent_declare() else {
-                    return false;
-                };
-                #[cfg(feature = "liveliness")]
-                {
-                    let mut held = Some(held);
-                    if DeclKind::named_by(&declare.view().body) == Some(DeclKind::Token) {
-                        self.declare_token(&mut held, declare);
-                    } else if let Some(held) = &mut held {
-                        self.declare(&mut held.0, declare, None);
-                    }
-                    if let Some(held) = held {
-                        self.end_declare(held);
-                    }
-                }
-                #[cfg(not(feature = "liveliness"))]
-                {
-                    let mut held = held;
-                    self.declare(&mut held.0, declare);
-                    self.end_declare(held);
-                }
-                true
-            }
+            // Returned before the session was taken.
+            RecordKind::Declare => false,
             // The Interest's own arm: answered from the session's tables as it is read.
             #[cfg(all(feature = "interest-answer", not(all(wz_plans, wz_face_places))))]
             RecordKind::Interest => {
