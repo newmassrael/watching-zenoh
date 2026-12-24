@@ -923,6 +923,15 @@ app-transport = [
     "wz-session-core/app-link",
     "wz-capi-coop?/app-transport",
 ]
+# `app-transport-lend`: the place a stream's next bytes are received into, lent to the program's
+# stack (`zext_transport_receive_lend`, `zext_transport_receive_commit`), so a stack that is handed
+# its buffer ahead writes where the session reads. wz's own, so off as `app-transport` is; the
+# session's links read the places only where it is named, and copy what is handed in elsewhere.
+app-transport-lend = [
+    "app-transport",
+    "wz-session-core/app-link-lend",
+    "wz-capi-coop?/app-transport-lend",
+]
 # `time-base`: a time base the program supplies (`zext_time_base_*`, `zext_config_set_time_base`),
 # which the timers of a session opened from the config that names it run on in place of the
 # system's clock, for a program that runs its sessions on a time of its own (a simulation, paused,
@@ -2086,6 +2095,7 @@ pinning-lock = [
     "instance-key",
     "proto-text",
     "app-transport",
+    "app-transport-lend",
     "time-base",
     "entropy-source",
     "object-pool",
