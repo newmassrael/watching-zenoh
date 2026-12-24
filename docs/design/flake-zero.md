@@ -303,13 +303,17 @@ through. What `cfg(not(feature = "model"))` holds no search reaches. A lock in a
 searched test calls into is not seen.
 
 How many sites there are is no table's: the count is the code's, and a second record of it would
-make two changes that each take sites out contradict each other's rows. The gate counts two trees
-with one reader, this one and the commit it left main at (on main, its first parent), and refuses
-a crate that has more sites of a rule than before, naming the modules that grew. In a crate's
-`tests/system/` it refuses any site, whatever the tree before had. Fewer or as many
+make two changes that each take sites out contradict each other's rows. Where a change lands, the
+gate counts two trees with one reader, this one and the commit it left main at, and refuses
+a crate that has more sites of a rule than before, naming the modules that grew. Fewer or as many
 pass, a module that moves within its crate is no new site, and a crate made later starts at none.
-A clone in which git has no such commit fails the gate, which says so. The two trees take 29 s in
-the test profile on a build host where one took 16: a file both hold alike is parsed once.
+Main's tip is named to it (`--base`) by who asks: the push hook as origin gives it, the check
+before a submission as it merges onto it. It reads no `origin/main` of the clone's own, which is as
+old as the clone's last fetch and lays on one item what others landed before it; and a clone in
+which git has no such commit fails the gate, which says so. The two trees take 29 s in
+the test profile on a build host where one took 16: a file both hold alike is parsed once. In a
+crate's `tests/system/` it refuses any site, whatever the tree before had; that is all a lane asks
+of it, with no base, so its verdict there is the tree's alone.
 `--census` prints the layer table's rows by crate with the sites of each rule: what is left to
 move, and where. The
 `wall-clock-lines.tsv` ratchet stays as it is.

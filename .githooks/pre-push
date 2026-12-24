@@ -757,19 +757,25 @@ fi
 # A test on the host reads the wall clock, sleeps and bounds a wait through one function
 # (`until` of crates/wz-host-test-support/src/stall.rs), reads no process as ready from its output,
 # writes no port down and hands none back (docs/design/flake-zero.md section 5.4). The gate counts
-# what does otherwise here and at the commit this one left main at, and refuses a crate that has
-# more: a landing that adds one is a flake main then carries, which no single run shows. It reads
-# the checkout, so it is read only when that is the commit for main's, as gate 1g.
+# what does otherwise here and at main's tip on origin, which it is told: this clone's own
+# origin/main may be weeks old. It refuses a crate that has more: a landing that adds one is a flake
+# main then carries, which no single run shows. It reads the checkout, so it is read only when that
+# is the commit for main's, as gate 1g.
 if [[ $pushes_main -eq 1 ]]; then
-    if [[ "$(git rev-parse HEAD)" != "$main_sha" ]] \
+    if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
+        echo "pre-push: [gate 1n] main has no tip on origin to count the host tests against;" >&2
+        echo "          they were NOT counted." >&2
+        _prepush_refuse 2
+    elif [[ "$(git rev-parse HEAD)" != "$main_sha" ]] \
         || [[ -n "$(git status --porcelain --untracked-files=normal --ignore-submodules=all \
             -- crates)" ]]; then
         echo "pre-push: [gate 1n] the checkout is not the commit for main ($main_sha), clean;" >&2
         echo "          its host tests were NOT counted against main's." >&2
         _prepush_refuse 2
-    elif ! _prepush_judged bash scripts/wz-verify.sh host_test_rule_gate --check; then
+    elif ! _prepush_judged bash scripts/wz-verify.sh host_test_rule_gate --check \
+            --base "$main_base"; then
         echo "pre-push: [gate 1n] a crate's tests wait on the host in more places than main's, or" >&2
-        echo "          git has no main to count against (above). Wait through the guard." >&2
+        echo "          this clone lacks main's tip (above). Wait through the guard." >&2
         _prepush_refuse
     fi
 fi

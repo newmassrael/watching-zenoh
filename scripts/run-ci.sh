@@ -3804,9 +3804,10 @@ layer_c0_test_discipline() {
     _runci_leg deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --selftest
     _runci_leg deterministic_test_layer_gate --after deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --check
     # What a test may do on the host it reaches (docs/design/flake-zero.md section 5.4): it waits
-    # through one guard, and no crate has more clock reads, sleeps, bounded waits, log lines read as
-    # readiness, written ports and ports handed back outside it than the commit this one stands on
-    # (on main, its first parent), which the clone must hold.
+    # through one guard, and a module of the system layer's place reads no clock, sleeps, bounds no
+    # wait, reads no log line as readiness and writes or hands back no port outside it. That no
+    # crate gained such a site is the landing's to say, against the main it lands on (pre-push gate
+    # 1n): here the verdict is this tree's alone.
     _runci_leg host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --selftest
     _runci_leg host_test_rule_gate --after host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --check
     # The emulator's clock (docs/deterministic-tests.md section 12): QEMU starts only through

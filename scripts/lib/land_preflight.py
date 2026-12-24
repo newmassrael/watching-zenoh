@@ -289,7 +289,7 @@ TIP_GATES = (
     TipGate("1m", "scripts/lib/neutral_basis_gate.py",
             ("python3", "-I", "-B", "scripts/lib/neutral_basis_gate.py", "--range", "{range}")),
     TipGate("1n", WZ_VERIFY,
-            ("bash", WZ_VERIFY, "host_test_rule_gate", "--check"),
+            ("bash", WZ_VERIFY, "host_test_rule_gate", "--check", "--base", "{start}"),
             clean=("crates",), reads=("crates", "tools/wz-verify"), binary=True),
     # No gate of the hook: what the lanes declare held to the workspaces and the dispatch table. An item
     # that moved a workspace left every package 42 lanes declared naming none, each of them then keyed by
