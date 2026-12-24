@@ -527,6 +527,8 @@ pub(crate) fn documents_for_the_gates() -> Vec<String> {
     docs.push(encoding_chosen_document());
     // Revision 6 — the pieces of described transfers.
     docs.push(crate::transfer_row_tests::values_document_for_the_gates());
+    // Revision 7 — a payload let go of before the walk.
+    docs.push(crate::let_go_tests::values_document_for_the_gates());
     docs
 }
 

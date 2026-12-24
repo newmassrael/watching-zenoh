@@ -981,8 +981,13 @@ pub fn payloads_json(c: &crate::payload::PayloadCensus) -> String {
         let _ = write!(
             out,
             ",\"payloads\":{},\"consistent\":{},\"not_as_declared\":{},\
-             \"descriptors\":{},\"bytes\":{}}}",
-            row.payloads, row.consistent, row.not_as_declared, row.descriptors, row.bytes,
+             \"descriptors\":{},\"retired\":{},\"bytes\":{}}}",
+            row.payloads,
+            row.consistent,
+            row.not_as_declared,
+            row.descriptors,
+            row.retired,
+            row.bytes,
         );
     }
     out.push_str("],\"contradictions\":[");
@@ -1020,10 +1025,11 @@ pub fn payloads_json(c: &crate::payload::PayloadCensus) -> String {
     }
     let _ = write!(
         out,
-        "],\"payloads\":{},\"unknown_ids\":{},\"descriptors\":{},",
+        "],\"payloads\":{},\"unknown_ids\":{},\"descriptors\":{},\"retired\":{},",
         c.payloads(),
         c.unknown_ids(),
         c.descriptors(),
+        c.retired(),
     );
     push_selection(&c.selection(), true, &mut out);
     out.push(',');

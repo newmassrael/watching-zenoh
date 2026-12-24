@@ -282,6 +282,15 @@ pub enum Verdict<'a> {
         /// Bytes of DESCRIPTOR in the payload slot -- not bytes of data.
         descriptor_bytes: usize,
     },
+    /// The payload was let go of before this plane read it, to stay inside the
+    /// capture's byte ceiling. Like [`Self::NotOnTheWire`] a named absence:
+    /// nothing agreed with the declaration and nothing contradicted it.
+    Retired {
+        /// The name the sender declared.
+        declared: &'static str,
+        /// How many bytes it was.
+        bytes: usize,
+    },
     /// The payload does not match its own declaration.
     ///
     /// The FINDING this plane exists to produce.
@@ -299,7 +308,8 @@ impl Verdict<'_> {
     /// An [`Verdict::Opaque`] payload counts as consistent: nothing was claimed
     /// beyond "bytes", so nothing can contradict it.
     ///
-    /// R311y622 — [`Verdict::NotOnTheWire`] does NOT. A descriptor agreed with
+    /// R311y622 — [`Verdict::NotOnTheWire`] does NOT, nor does
+    /// [`Verdict::Retired`]. A descriptor agreed with
     /// nothing, and answering `true` here would let a caller checking "did
     /// everything verify" get a yes for traffic it never saw.
     pub fn is_consistent(&self) -> bool {
@@ -977,6 +987,9 @@ pub struct EncodingRow {
     /// of the data. Its own column because it is neither: nothing agreed and
     /// nothing contradicted, because there was nothing here to read.
     pub descriptors: usize,
+    /// Of those, how many had been let go of before they were read, to stay
+    /// inside the capture's byte ceiling ([`Verdict::Retired`]).
+    pub retired: usize,
     /// Payload bytes under this declaration.
     pub bytes: u64,
 }
@@ -1218,6 +1231,7 @@ pub struct PayloadCensus {
     payloads: usize,
     unknown_ids: usize,
     descriptors: usize,
+    retired: usize,
     gaps: crate::agg::ThroughputGaps,
     selection: crate::filter::Selection,
     /// R311y638 (§1.1r) — where the capture began, for the `elapsed` term. Set
@@ -1287,6 +1301,14 @@ impl PayloadCensus {
     /// clean or broken, both of which are false.
     pub fn descriptors(&self) -> usize {
         self.descriptors
+    }
+
+    /// Payloads the capture had let go of before this plane read them. A census
+    /// a live handle keeps counts each payload as it arrives, so none is counted
+    /// here unless more arrived between two calls than the ceiling holds, or the
+    /// census is asked for the first time.
+    pub fn retired(&self) -> usize {
+        self.retired
     }
 
     /// Traffic this plane could not read at all — the same shape
@@ -1540,7 +1562,7 @@ impl PayloadCensus {
                         .is_none()
                         .then(|| (u64::from(id), suffix.filter(|s| !s.is_empty()))),
                     payload: bytes,
-                    elsewhere: shm,
+                    slot: Slot::of(frame, bytes, shm),
                     sender: ctx.zid(direction),
                     observed_at_ns: frame.observed_at_ns,
                     round_trip_ns: ctx.round_trip_ns(direction),
@@ -1566,7 +1588,7 @@ impl PayloadCensus {
             payload_bytes,
             // The bytes the `bytes` term counted, from the same classifier
             // module, so the two terms cannot disagree about a record.
-            value: crate::agg::payload_content(message),
+            value: crate::agg::payload_content(frame, message),
             // R2757 (open debt 790) — the node plane's answer, asked with the
             // same `direction` this record already carries.
             zid: ctx.zid(direction),
@@ -1638,7 +1660,7 @@ impl PayloadCensus {
                 from_low: crate::agg::dir_index(direction) == 0,
                 declared: encoding,
                 bytes,
-                elsewhere: shm,
+                slot: Slot::of(frame, bytes, shm),
                 observed_at_ns: frame.observed_at_ns,
                 carrier,
             }));
@@ -1648,13 +1670,17 @@ impl PayloadCensus {
         // the bytes are not the data. `inspect` would judge a descriptor
         // against the declaration and manufacture a finding against a publisher
         // that did nothing wrong.
-        let verdict = if shm {
-            Verdict::NotOnTheWire {
-                declared: encoding.name().unwrap_or("zenoh/bytes"),
+        let declared = encoding.name().unwrap_or("zenoh/bytes");
+        let verdict = match Slot::of(frame, bytes, shm) {
+            Slot::Elsewhere => Verdict::NotOnTheWire {
+                declared,
                 descriptor_bytes: bytes.len(),
-            }
-        } else {
-            inspect(encoding, bytes)
+            },
+            Slot::Retired => Verdict::Retired {
+                declared,
+                bytes: bytes.len(),
+            },
+            Slot::Here => inspect(encoding, bytes),
         };
         self.record(encoding, keyexpr, bytes.len() as u64, verdict);
     }
@@ -1703,6 +1729,10 @@ impl PayloadCensus {
                 row.descriptors += 1;
                 self.descriptors += 1;
             }
+            Verdict::Retired { .. } => {
+                row.retired += 1;
+                self.retired += 1;
+            }
             _ => row.consistent += 1,
         }
     }
@@ -1715,6 +1745,40 @@ impl PayloadCensus {
 /// descriptor slot's length as a byte total. One function, one answer.
 #[cfg(feature = "network-codecs")]
 use crate::agg::carries_shm_marker;
+
+/// Whether a record's payload stands in its slot, for a reader of its bytes.
+#[cfg(feature = "network-codecs")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Slot {
+    /// The bytes are the payload.
+    Here,
+    /// The payload rides shared memory: the bytes are a descriptor of it.
+    Elsewhere,
+    /// The row let go of its body: the bytes are a stand-in of its length.
+    Retired,
+}
+
+#[cfg(feature = "network-codecs")]
+impl Slot {
+    /// Of the `bytes` in the payload slot of a record of `frame`, which carry a
+    /// descriptor when `shm`.
+    fn of(frame: &wz_session_core::passive::PassiveFrame, bytes: &[u8], shm: bool) -> Self {
+        // A descriptor first: whether its own bytes stand changes nothing of
+        // where the payload is.
+        if shm {
+            Self::Elsewhere
+        } else if frame.payload_let_go(bytes.len()) {
+            Self::Retired
+        } else {
+            Self::Here
+        }
+    }
+
+    /// Whether the bytes are the payload.
+    pub(crate) fn is_here(self) -> bool {
+        self == Self::Here
+    }
+}
 
 /// One payload a selector said `yes` to, as the payload plane found it: what
 /// [`PayloadCensus::observe_frame_selecting`] hands its sink.
@@ -1739,10 +1803,11 @@ pub(crate) struct SelectedPayload<'a> {
     pub(crate) from_low: bool,
     /// The encoding the sample declared.
     pub(crate) declared: Encoding<'a>,
-    /// The payload's bytes; a descriptor's when `elsewhere`.
+    /// The bytes of the payload's slot, which are the payload where `slot` says
+    /// they are.
     pub(crate) bytes: &'a [u8],
-    /// The payload slot holds a shared-memory descriptor, not the data.
-    pub(crate) elsewhere: bool,
+    /// Whether the payload is in its slot.
+    pub(crate) slot: Slot,
     /// The capture's instant for the row, where it has one.
     pub(crate) observed_at_ns: Option<u64>,
     /// What carried it when a piece of a split message may ride in it (a
@@ -2184,6 +2249,7 @@ impl crate::ordered_fold::OrderedFold for PayloadFold {
             payloads: _,
             unknown_ids: _,
             descriptors: _,
+            retired: _,
             gaps: _,
             selection: _,
             capture_origin_ms: _,

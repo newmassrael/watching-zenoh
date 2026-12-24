@@ -105,6 +105,11 @@ pub struct RecordTree {
     root: TreeNode,
     envelope: Envelope,
     beside: Option<alloc::boxed::Box<RecordTree>>,
+    /// The row let go of its bodies: the leaves that go with it
+    /// (`Field::goes_with_the_body`) hold a stand-in, so what a term asks of
+    /// their bytes is undecided.
+    #[cfg(feature = "dissect")]
+    retired: bool,
 }
 
 /// What a [`RecordTree`] knows of the transport message its record was carried in.
@@ -145,6 +150,17 @@ impl RecordTree {
             root,
             envelope,
             beside: None,
+            #[cfg(feature = "dissect")]
+            retired: false,
+        }
+    }
+
+    /// This tree, read off the bytes the list holds for `frame`.
+    #[cfg(feature = "dissect")]
+    fn read_off(self, frame: &wz_session_core::passive::PassiveFrame) -> Self {
+        Self {
+            retired: frame.body.is_let_go(),
+            ..self
         }
     }
 
@@ -154,6 +170,8 @@ impl RecordTree {
         Self {
             root: self.root,
             envelope: self.envelope,
+            #[cfg(feature = "dissect")]
+            retired: self.retired,
             beside: Some(alloc::boxed::Box::new(match self.beside {
                 Some(first) => first.beside(other),
                 None => other,
@@ -627,24 +645,38 @@ pub(crate) enum PathTest {
     Len { op: Op, value: u64 },
 }
 
+#[cfg(feature = "dissect")]
+impl PathTest {
+    /// Whether the test asks what the field holds, and not only whether it is
+    /// there or how wide it is, which the wire's own headers say.
+    fn reads_the_value(&self) -> bool {
+        !matches!(self, Self::Present | Self::Len { .. })
+    }
+}
+
 /// Judge one path term over one record's tree, and over the tree beside it.
 ///
 /// Over one tree: `Some(true)` when any field on the path satisfies the test.
 /// `Some(false)` when none does or there is none, unless the path can stand in
 /// a transport message the tree did not read ([`Envelope::Unread`]) or in a
 /// record it did not read ([`Envelope::Remainder`]): then `None`, because the
-/// field the term asks about may be in the bytes that were not read. With a
+/// field the term asks about may be in the bytes that were not read. `None`
+/// too where the one it names was let go with its row's body. With a
 /// tree beside, the two answers are joined by the selector's three-valued `or`.
 /// The tree being absent is the caller's `Unknown` and never reaches here.
 pub(crate) fn judge(tree: &RecordTree, path: &FieldPath, test: &PathTest) -> Option<bool> {
     #[cfg(feature = "dissect")]
     {
-        let own = if path
-            .occurrences(&tree.root)
-            .into_iter()
-            .any(|field| satisfies(field, test))
+        let retired =
+            |field: &TreeNode| tree.retired && field.goes_with_the_body() && test.reads_the_value();
+        let found = path.occurrences(&tree.root);
+        let own = if found
+            .iter()
+            .any(|field| !retired(field) && satisfies(field, test))
         {
             Some(true)
+        } else if found.iter().any(|field| retired(field)) {
+            None
         } else {
             match tree.envelope {
                 Envelope::Unread if path.reads_envelope => None,
@@ -886,7 +918,7 @@ pub(crate) fn remainder_tree(
             let root = wz_session_core::dissect::dissect_network_message(&payload[start..], start)
                 .ok()
                 .flatten()?;
-            return Some(RecordTree::message(root));
+            return Some(RecordTree::message(root).read_off(frame));
         }
     };
     Some(RecordTree::with(root, Envelope::Remainder))
@@ -1031,12 +1063,12 @@ pub(crate) fn record_tree(
             .ok()
             .flatten()?;
         Some(match envelope {
-            FrameEnvelope::Absent => RecordTree::message(root),
+            FrameEnvelope::Absent => RecordTree::message(root).read_off(frame),
             // No transport message stands around a joined record; the one that
             // completed it stands beside it.
-            FrameEnvelope::Joined { carrier } => {
-                RecordTree::message(root).beside(RecordTree::transport(carrier.clone()))
-            }
+            FrameEnvelope::Joined { carrier } => RecordTree::message(root)
+                .read_off(frame)
+                .beside(RecordTree::transport(carrier.clone())),
             // The walk read the `Frame` and not this record: the record stands
             // in the `Frame`'s payload as the session read it.
             FrameEnvelope::Walked {
@@ -1056,8 +1088,12 @@ pub(crate) fn record_tree(
                 shell,
                 payload: None,
                 ..
-            } => RecordTree::message(root).beside(RecordTree::transport(shell.clone())),
-            FrameEnvelope::Unread => RecordTree::with(root, Envelope::Unread),
+            } => RecordTree::message(root)
+                .read_off(frame)
+                .beside(RecordTree::transport(shell.clone())),
+            // Where the row's bodies were let go, the message around the record
+            // is not walked again and stands here as unread.
+            FrameEnvelope::Unread => RecordTree::with(root, Envelope::Unread).read_off(frame),
         })
     }
     #[cfg(not(feature = "dissect"))]

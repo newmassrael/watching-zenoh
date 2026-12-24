@@ -53,7 +53,7 @@ pub mod abi {
     /// Whether a drop is counted instead of let go: never in this library, which has no test
     /// of the gravestones of its own.
     #[cfg(test)]
-    pub(crate) fn counted_instead() -> bool {
+    pub(crate) fn counted_instead(_made_up: impl FnOnce() -> bool) -> bool {
         false
     }
 
