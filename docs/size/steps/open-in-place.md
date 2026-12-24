@@ -607,10 +607,10 @@ assembly finds them there and moves neither. The block's size is a guess: the op
 session its locators seem to open and asks for that kind's region, under the limits the region was
 laid out by. The guess decides nothing. The assembly asks for its block from the config as before,
 and lies in the one taken where both asks are the same: the layout, where the arena starts, the rows
-committed late. Where they are not, it takes its own, the config moves there, and the first goes
-back when the open's first step ends. So a session of limits of its own, of several places to dial
-or groups, or of `udp/` alone maps two blocks for that step and one after it, and one with no room
-for the second is refused where it was not before.
+committed late. Where they are not, the assembly takes nothing, the block goes back, and the open
+reads the config again in a frame apart and takes the block it asks, as before this step. So no open
+holds two blocks at once, and a session of limits of its own, of several places to dial or groups,
+or of `udp/` alone reads its config twice.
 
 | memory | the open reads its config |
 |---|---|

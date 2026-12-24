@@ -6573,8 +6573,9 @@ fn seeming_kind(cfg: &ConfigState, open: &OpenConfig<'_>, policy: &SessionPolicy
 }
 
 /// The first step of the open ([`place_in`]), its config read into the session's block where the
-/// build takes one before it reads ([`ahead_of`]), and into this open's frame elsewhere
-/// ([`place_apart`]). The block is held here, past everything of the open that may lie in it.
+/// build takes one before it reads ([`ahead_of`]), and into a frame apart elsewhere, the config of a
+/// session that asks another block read again there once the first has gone back
+/// (`wz_capi_coop::open_ahead::read_into`).
 ///
 /// # Safety
 /// As [`place_in`]'s.
@@ -6586,26 +6587,21 @@ unsafe fn place_session(
     #[cfg(feature = "open-declared")] start_later: bool,
 ) -> Result<Opening, ZResult> {
     #[cfg(wz_open_ahead)]
-    if let Some(mut ahead) = ahead_of(&placed, placed.purpose()) {
-        let opening = place_in(
+    let ahead = ahead_of(&placed, placed.purpose());
+    #[cfg(not(wz_open_ahead))]
+    let ahead = None;
+    wz_capi_coop::open_ahead::read_into(ahead, |places| {
+        #[cfg(all(test, wz_open_ahead))]
+        open_ahead_tests::READS.with_borrow_mut(|reads| reads.push(places.ahead.is_some()));
+        place_in(
             zs,
-            placed,
+            &placed,
             options,
             #[cfg(feature = "open-declared")]
             start_later,
-            ahead.places(),
-        );
-        #[cfg(test)]
-        open_ahead_tests::GUESSED.set(Some(ahead.holds_session()));
-        return opening;
-    }
-    place_apart(
-        zs,
-        placed,
-        options,
-        #[cfg(feature = "open-declared")]
-        start_later,
-    )
+            places,
+        )
+    })
 }
 
 #[cfg(all(test, wz_open_ahead))]
@@ -6614,16 +6610,16 @@ pub(crate) mod open_ahead_tests {
     use crate::config::Z_CONFIG_CONNECT_KEY;
 
     std::thread_local! {
-        /// Whether the last open of the thread that took its block before it read its config
-        /// assembled its session in it; none where it took no block so.
-        pub(crate) static GUESSED: core::cell::Cell<Option<bool>> =
-            const { core::cell::Cell::new(None) };
+        /// Whether each reading of a config the opens of the thread made was into a block taken
+        /// before it, in their order.
+        pub(crate) static READS: core::cell::RefCell<Vec<bool>> =
+            const { core::cell::RefCell::new(Vec::new()) };
     }
 
-    /// What the first step of an open of `entries` answers, and [`GUESSED`] of it. The step opens no
+    /// What the first step of an open of `entries` answers, and [`READS`] of it. The step opens no
     /// link; the session it made is dropped.
-    fn placed(entries: &[(u8, &str)]) -> (Option<ZResult>, Option<bool>) {
-        GUESSED.set(None);
+    fn placed(entries: &[(u8, &str)]) -> (Option<ZResult>, Vec<bool>) {
+        READS.take();
         // SAFETY: the config and the session are this frame's, each used as its door asks.
         let refused = unsafe {
             let mut config = core::mem::zeroed();
@@ -6647,20 +6643,20 @@ pub(crate) mod open_ahead_tests {
             z_session_drop(z_session_move(&mut session));
             refused
         };
-        (refused, GUESSED.get())
+        (refused, READS.take())
     }
 
     /// The session of each kind of open lies in the block taken before its config was read: one that
     /// dials, one that listens, one that does both, over a stream and over `udp/`, a group's member and
     /// one that looks its node up. Turned red by a guess that names another kind than the open does, by
     /// rows counted under other limits than the open's, or by a count of the links' queues that is not
-    /// the open's: each asks its memory twice for every session.
+    /// the open's: each reads every config twice.
     #[cfg(feature = "link-tcp")]
     #[test]
     fn an_open_lies_in_the_block_it_took_before_it_read_its_config() {
         const DIALS: (u8, &str) = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
         let lies = |entries: &[(u8, &str)]| {
-            assert_eq!(placed(entries), (None, Some(true)), "{entries:?}");
+            assert_eq!(placed(entries), (None, vec![true]), "{entries:?}");
         };
         lies(&[(Z_CONFIG_MODE_KEY, "client"), DIALS]);
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
@@ -6682,46 +6678,34 @@ pub(crate) mod open_ahead_tests {
         }
     }
 
-    /// A config refused as it is read is refused with a block taken, which its open gives back
-    /// unused, and one whose mode is none before any is taken. Turned red by a refusal that assembles
-    /// a session, or by a guess made of a mode no session opens in.
+    /// A session whose limits ask another block than its kind's is opened of its config read again
+    /// apart, and one whose limits ask the same is read once. Turned red by an open that refuses the
+    /// first, or by a limit no table is counted by that moves the block.
+    #[cfg(all(feature = "link-tcp", feature = "config-limits"))]
     #[test]
-    fn a_config_refused_as_it_is_read_leaves_its_block_unused() {
-        let (refused, guessed) = placed(&[(Z_CONFIG_CONNECT_KEY, "no locator")]);
+    fn a_session_of_limits_of_its_own_is_read_again_where_they_ask_another_block() {
+        use crate::config_limits::ZEXT_CONFIG_LIMITS_KEY as LIMITS;
+        const DIALS: (u8, &str) = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
+        let of_limits = |limits| placed(&[DIALS, (LIMITS, limits)]);
+        assert_eq!(of_limits("PICO_SOCKET_TIMEOUT_MS=0"), (None, vec![true]));
+        assert_eq!(of_limits("MAX_SUBSCRIPTIONS=1"), (None, vec![true, false]));
+    }
+
+    /// A config refused as it is read is refused with a block taken and read once, and one whose mode
+    /// is none before any is taken. Turned red by a refusal read again apart, or by a guess made of
+    /// a mode no session opens in.
+    #[test]
+    fn a_config_refused_as_it_is_read_is_read_once() {
+        let (refused, reads) = placed(&[(Z_CONFIG_CONNECT_KEY, "no locator")]);
         assert!(refused.is_some());
-        assert_eq!(guessed, Some(false));
-        let (refused, guessed) = placed(&[
+        assert_eq!(reads, [true]);
+        let (refused, reads) = placed(&[
             (Z_CONFIG_MODE_KEY, "neither"),
             (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
         ]);
         assert!(refused.is_some());
-        assert_eq!(guessed, None);
+        assert_eq!(reads, [false]);
     }
-}
-
-/// [`place_in`] of a config read into this frame, whose values the engine moves into the session:
-/// the open of a memory asked for a session's block once, for the size its config came to.
-///
-/// # Safety
-/// As [`place_in`]'s.
-#[cfg_attr(wz_open_ahead, inline(never))]
-#[cfg_attr(not(wz_open_ahead), inline(always))]
-unsafe fn place_apart(
-    zs: *mut z_owned_session_t,
-    placed: OpenOf,
-    options: *const z_open_options_t,
-    #[cfg(feature = "open-declared")] start_later: bool,
-) -> Result<Opening, ZResult> {
-    let mut limits = core::mem::MaybeUninit::uninit();
-    let mut config = core::mem::MaybeUninit::uninit();
-    place_in(
-        zs,
-        placed,
-        options,
-        #[cfg(feature = "open-declared")]
-        start_later,
-        wz_capi_coop::open_ahead::ReadPlaces::apart(&mut limits, &mut config),
-    )
 }
 
 /// The first step of the open, in one frame: the config `placed` and `options` read, every
@@ -6741,12 +6725,12 @@ unsafe fn place_apart(
 #[cfg_attr(not(wz_open_ahead), inline(always))]
 unsafe fn place_in(
     zs: *mut z_owned_session_t,
-    placed: OpenOf,
+    placed: &OpenOf,
     options: *const z_open_options_t,
     #[cfg(feature = "open-declared")] start_later: bool,
     places: wz_capi_coop::open_ahead::ReadPlaces<'_>,
 ) -> Result<Opening, ZResult> {
-    let cfg: &ConfigState = &placed;
+    let cfg: &ConfigState = placed;
     let purpose = placed.purpose();
     // pico reads the options only when they are given and otherwise takes
     // `z_open_options_default`, whose read task starts.

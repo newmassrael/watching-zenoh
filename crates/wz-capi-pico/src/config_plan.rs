@@ -340,15 +340,15 @@ mod tests {
     #[cfg(wz_open_ahead)]
     #[test]
     fn a_plan_takes_no_block_before_its_config_is_read() {
-        use crate::session::open_ahead_tests::GUESSED;
+        use crate::session::open_ahead_tests::READS;
         let mut cfg = ConfigState::default();
         let dials = (crate::Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
         assert_eq!(cfg.insert(dials.0, dials.1), Z_OK);
-        GUESSED.set(None);
+        READS.take();
         let (code, out) = asked(&loaned(&cfg));
         assert_eq!(code, Z_OK);
         assert!(out.session_bytes > 0, "CONTROL: the plan ran the open");
-        assert_eq!(GUESSED.get(), None);
+        assert_eq!(READS.take(), [false]);
     }
 
     /// A config `z_open`'s reading refuses is refused a plan with the same code, and nothing is

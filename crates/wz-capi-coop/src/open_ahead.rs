@@ -7,10 +7,11 @@
 //! That place is in the session's block, whose size the open knows only once the config is read. So
 //! a build that lays its regions out when it is compiled takes the block first
 //! ([`Session::take_ahead`](crate::Session::take_ahead)), of the size the region of the kind of
-//! session the config seems to open asks, and reads the config into it. The guess decides nothing:
-//! the assembly counts the session's block from the config as ever, and lies in the one taken where
-//! it is the same. Where it is not, the assembly takes its own, the values are moved there, and the
-//! first goes back. An open refused at any step gives it back as it ends.
+//! session the config seems to open asks, and reads the config into it ([`read_into`]). The guess
+//! decides nothing: the assembly counts the session's block from the config as ever, and lies in the
+//! one taken where it is the same. Where it is not, the assembly takes none, the one taken goes back,
+//! and the config is read again apart, so no open holds two blocks at once. An open refused at any
+//! step gives its block back as it ends.
 //!
 //! Only a memory of pages is asked so (`ArenaMemory::takes_ahead`). An open over any other, or
 //! handed no block, reads its config in its caller's frame ([`ReadPlaces::apart`]) and asks its
@@ -59,7 +60,7 @@ pub struct OpenAhead {
 #[cfg(wz_open_ahead)]
 impl OpenAhead {
     /// Where the open reads its config to: in the block.
-    pub fn places(&mut self) -> ReadPlaces<'_> {
+    pub(crate) fn places(&mut self) -> ReadPlaces<'_> {
         // SAFETY: the two places lie apart in the block, aligned for their types, and the borrow of
         // the block hands them out once for as long as they are used; the block stands past it.
         unsafe {
@@ -71,23 +72,10 @@ impl OpenAhead {
         }
     }
 
-    /// Whether a session was assembled in the block: the size its caller guessed was the
-    /// session's.
-    pub fn holds_session(&self) -> bool {
-        self.block.holds_image()
-    }
-}
-
-#[cfg(not(wz_open_ahead))]
-impl OpenAhead {
-    /// Where the open reads its config to.
-    pub fn places(&mut self) -> ReadPlaces<'_> {
-        match self.none {}
-    }
-
-    /// Whether a session was assembled in the block.
-    pub fn holds_session(&self) -> bool {
-        match self.none {}
+    /// Whether a session was refused the block for asking another: the size its caller guessed was
+    /// not the session's.
+    fn asked_another(&self) -> bool {
+        self.block.asked_another()
     }
 }
 
@@ -123,4 +111,33 @@ impl<'a> ReadPlaces<'a> {
             ahead: None,
         }
     }
+}
+
+/// What `place` answers of a config it reads to the places it is handed and assembles a session of:
+/// those of `ahead`, or places of a frame apart where no block was taken. A session that asks another
+/// block than `ahead` is refused by its assembly, having taken nothing; `ahead` then goes back, and
+/// `place` is called again with the places apart, so it may act on nothing an open refused for want of
+/// memory would leave.
+#[inline(always)]
+pub fn read_into<T>(ahead: Option<OpenAhead>, mut place: impl FnMut(ReadPlaces<'_>) -> T) -> T {
+    #[cfg(wz_open_ahead)]
+    if let Some(mut ahead) = ahead {
+        let placed = place(ahead.places());
+        if !ahead.asked_another() {
+            return placed;
+        }
+    }
+    #[cfg(not(wz_open_ahead))]
+    let _ = ahead;
+    read_apart(&mut place)
+}
+
+/// [`read_into`] of no block, whose places are this frame's: out of line beside the read into a block,
+/// whose caller's frame would hold them otherwise.
+#[cfg_attr(wz_open_ahead, inline(never))]
+#[cfg_attr(not(wz_open_ahead), inline(always))]
+fn read_apart<T>(place: &mut impl FnMut(ReadPlaces<'_>) -> T) -> T {
+    let mut limits = MaybeUninit::uninit();
+    let mut config = MaybeUninit::uninit();
+    place(ReadPlaces::apart(&mut limits, &mut config))
 }

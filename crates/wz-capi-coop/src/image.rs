@@ -167,7 +167,10 @@ pub(crate) struct AheadBlock {
     rows_late: Option<usize>,
     block: Reserved,
     memory: &'static dyn ArenaMemory,
+    /// The count of the image taken in the block.
     image: core::cell::Cell<Option<KeptHold>>,
+    /// Whether an image was refused the block for asking another.
+    another: core::cell::Cell<bool>,
 }
 
 #[cfg(wz_open_ahead)]
@@ -204,18 +207,16 @@ impl AheadBlock {
             block,
             memory,
             image: core::cell::Cell::new(None),
+            another: core::cell::Cell::new(false),
         };
         // Asked with the block out, which settles the answer of a memory a program may provide for:
         // a head written zero as the image is taken would take what the open read into it.
         memory.reserves_zeroed().then_some(taken)
     }
 
-    /// Whether an image was taken in the block.
-    pub(crate) fn holds_image(&self) -> bool {
-        let image = self.image.take();
-        let holds = image.is_some();
-        self.image.set(image);
-        holds
+    /// Whether an image was refused the block for asking another.
+    pub(crate) fn asked_another(&self) -> bool {
+        self.another.get()
     }
 
     /// Where the engine of an image of `S` and `E` taken in this block is written
@@ -257,8 +258,9 @@ impl Drop for AheadBlock {
 /// the rows wait for their owner's walk (`ImageState::late`).
 ///
 /// With `ahead`, a block taken before the open knew what it asks, that block is the image's where it
-/// is what is asked here, whatever the open wrote at the places of its engine standing; any other is
-/// left to its owner.
+/// is what is asked here, whatever the open wrote at the places of its engine standing. Where it is
+/// not, the image is refused with nothing asked of `memory`, which has the block out: its owner is
+/// told ([`AheadBlock::asked_another`]), gives it back and opens again without one.
 #[inline(never)]
 fn take_block(
     head: Layout,
@@ -271,13 +273,18 @@ fn take_block(
     #[cfg(not(wz_open_ahead))]
     let _ = ahead;
     #[cfg(wz_open_ahead)]
-    let ahead = ahead.map(|AheadRef(block)| block).filter(|block| {
+    let ahead = ahead.map(|AheadRef(block)| block);
+    #[cfg(wz_open_ahead)]
+    if let Some(block) = ahead {
         #[cfg(wz_rows_late)]
         let same_rows = block.rows_late == rows_late;
         #[cfg(not(wz_rows_late))]
         let same_rows = true;
-        block.ask == ask && same_rows
-    });
+        if block.ask != ask || !same_rows {
+            block.another.set(true);
+            return Err(ArenaRefused::NoMemory { bytes: ask.bytes });
+        }
+    }
     let own = || {
         reserve_block(
             &ask,
@@ -767,7 +774,7 @@ mod tests {
         #[cfg(wz_rows_late)] late: bool,
         ahead: &AheadBlock,
         memory: &'static dyn ArenaMemory,
-    ) -> TakenWithArena<State, Engine> {
+    ) -> Result<TakenWithArena<State, Engine>, ArenaRefused> {
         take_with_arena(
             64,
             bytes,
@@ -776,7 +783,6 @@ mod tests {
             Some(AheadRef(ahead)),
             memory,
         )
-        .expect("the memory answers")
     }
 
     /// The block [`over_ahead`] of the same arguments takes, taken ahead.
@@ -815,8 +821,10 @@ mod tests {
             false,
             &ahead,
             &PAGES,
-        );
+        )
+        .expect("the block taken ahead is its own");
         assert_eq!(PAGES.counts(), (1, 0), "no other block was asked for");
+        assert!(!ahead.asked_another());
         assert_eq!(engine.value(), engine_at);
         assert_eq!(read_ahead(), 0x0123_4567_89ab_cdef);
         let _ = rows;
@@ -840,43 +848,46 @@ mod tests {
             false,
             &ahead,
             &PAGES,
-        );
+        )
+        .expect("the block taken ahead is its own");
         drop(ahead);
         assert_eq!(PAGES.counts(), (1, 0));
         drop(image);
         assert_eq!(PAGES.counts(), (1, 1));
     }
 
-    /// An image of another size, or one whose rows are committed another way, takes a block of its
-    /// own, and the one taken ahead goes back alone. Turned red by an image laid in a block of another
-    /// size, or in one whose rows were committed as another open asked.
+    /// An image of another size, or one whose rows are committed another way, is refused the block
+    /// taken ahead and asks its memory for none beside it, and the block goes back alone. Turned red by
+    /// an image laid in a block of another size, or in one whose rows were committed as another open
+    /// asked, by one that takes a second block, or by a refusal its owner is not told.
     #[cfg(wz_open_ahead)]
     #[test]
-    fn an_image_of_another_ask_takes_its_own_block() {
-        static AHEAD: Marking = Marking::new(true);
-        static OWN: Marking = Marking::new(true);
-        let ahead = ahead_of(256, &AHEAD).expect("a memory of pages gives one");
-        let image = over_ahead(
+    fn an_image_of_another_ask_is_refused_the_block_taken_ahead() {
+        static PAGES: Marking = Marking::new(true);
+        let refused = |bytes, #[cfg(wz_rows_late)] late| {
+            let before = PAGES.counts();
+            let ahead = ahead_of(256, &PAGES).expect("a memory of pages gives one");
+            assert!(!ahead.asked_another(), "CONTROL: nothing asked yet");
+            let image = over_ahead(
+                bytes,
+                #[cfg(wz_rows_late)]
+                late,
+                &ahead,
+                &PAGES,
+            );
+            assert!(matches!(image, Err(ArenaRefused::NoMemory { .. })));
+            assert!(ahead.asked_another());
+            assert_eq!(PAGES.counts(), (before.0 + 1, before.1), "the one block");
+            drop(ahead);
+            assert_eq!(PAGES.counts(), (before.0 + 1, before.1 + 1));
+        };
+        refused(
             512,
             #[cfg(wz_rows_late)]
             false,
-            &ahead,
-            &OWN,
         );
-        assert_eq!((AHEAD.counts(), OWN.counts()), ((1, 0), (1, 0)));
-        drop(ahead);
-        assert_eq!((AHEAD.counts(), OWN.counts()), ((1, 1), (1, 0)));
-        drop(image);
-        assert_eq!(OWN.counts(), (1, 1));
-
         #[cfg(wz_rows_late)]
-        {
-            let ahead = ahead_of(256, &AHEAD).expect("a memory of pages gives one");
-            drop(over_ahead(256, true, &ahead, &OWN));
-            assert_eq!(OWN.counts(), (2, 2));
-            drop(ahead);
-            assert_eq!(AHEAD.counts(), (2, 2));
-        }
+        refused(256, true);
     }
 
     /// A memory that is no pages' is asked for nothing ahead, nor is one that has none to give an

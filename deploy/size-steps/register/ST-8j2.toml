@@ -11,7 +11,7 @@ owner = "one-owner"
 # under everything it calls, and the assembly moved both into the session. A memory of the host's
 # pages now gives the session's block before the config is read, of the size of the region of the
 # kind the locators seem to open, and both are read into it. The assembly judges the guess by its
-# own count and takes its own block where they differ.
+# own count; where they differ the block goes back, and the open reads its config again apart.
 # By the frames of the pdef image: the open's body 1,128 B to 816, the assembly 496 to 504, the
 # reading 376 to 424. This step grows the images: the guess reads the locators a second time, and its code is
 # beside the reading's. The step after it hands that reading on.
