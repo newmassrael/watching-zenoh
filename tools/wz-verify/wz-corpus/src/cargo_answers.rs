@@ -146,6 +146,12 @@ fn portable(root: &Path, printed: &str) -> Option<String> {
     (!text.contains("(/")).then_some(text)
 }
 
+/// Whether the file at `path` of a tree decides what cargo answers of it, by its bytes or by being
+/// there.
+pub fn decides(path: &str) -> bool {
+    cargo_read("metadata", path).is_some()
+}
+
 /// What decides an answer of `cargo <subcommand>` (`tree` or `metadata`) asked in `cwd` of the
 /// checkout whose top level is `root`, but for the arguments; an error where one of them cannot be
 /// read, or `root` is no checkout's top level, whose files git would not list.
