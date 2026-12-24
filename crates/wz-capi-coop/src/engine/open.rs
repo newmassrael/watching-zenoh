@@ -20,6 +20,8 @@ pub(in crate::engine) use region::image_block_layout;
 #[cfg(not(wz_on_use))]
 pub(in crate::engine) use region::lend_session;
 
+mod ahead;
+
 #[cfg(wz_on_use)]
 mod on_use;
 #[cfg(wz_on_use)]
@@ -119,6 +121,10 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     pub(in crate::engine) clock: &'a C,
     /// The handles the session's links may hold at once, which the stack's waits keep for.
     pub(in crate::engine) handles: usize,
+    /// The block the config was read into, which the session lies in where it is the one the lend
+    /// asks.
+    #[cfg(not(wz_on_use))]
+    pub(in crate::engine) ahead: Option<crate::open_ahead::AheadRef<'a>>,
 }
 
 /// What the open's lend hands back ([`lend_session`]), the open's last refusal behind it: the

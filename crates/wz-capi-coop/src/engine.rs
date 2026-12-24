@@ -5542,12 +5542,15 @@ pub(crate) struct Again {
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 impl Again {
     /// What a pass made for the faces `faces` alone is handed, standing in no line, as a send
-    /// whose wait is spent stands in none.
-    #[cfg(feature = "link-times")]
+    /// whose wait is spent stands in none, and one that has not begun to wait.
+    #[cfg(any(feature = "link-times", all(feature = "gossip", not(wz_told_at_once))))]
     const fn outside_the_lines(faces: DroppedOn) -> Self {
+        #[cfg(not(any(wz_send_legs, feature = "link-times")))]
+        let _ = faces;
         Self {
+            #[cfg(any(wz_send_legs, feature = "link-times"))]
             faces,
-            #[cfg(wz_plans)]
+            #[cfg(all(feature = "link-times", wz_plans))]
             alone: true,
             #[cfg(wz_behind_waiters)]
             line: Line {
@@ -11458,25 +11461,6 @@ pub(crate) struct OpenHolds {
     /// engine's place, and one whose tables take their memory on use takes each of the allocator.
     #[cfg(wz_face_spans)]
     pub(crate) face_row: usize,
-    /// The bytes of the one wake the session's links park on, whose place the arena then holds
-    /// (`ArenaPlan::lay_links_wake`, of [`links_wake_bytes`]): links over a transport the program
-    /// supplies make one.
-    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    pub(crate) links_wake: usize,
-}
-
-/// The bytes of the place of the one wake the links of `L` park on (`SessionLinks::WAKE_LAYOUT`),
-/// which the arena lays on its own alignment: a stack whose wake asks a stricter one does not
-/// build, as its layout is the stack's, known before any open.
-#[cfg(all(feature = "app-transport", not(wz_on_use)))]
-pub(crate) const fn links_wake_bytes<L: SessionLinks<LinkCount>>() -> usize {
-    const {
-        assert!(
-            L::WAKE_LAYOUT.align() <= wz_session_core::bounded::ARENA_ALIGN,
-            "the links' wake lies on an arena's alignment"
-        )
-    };
-    L::WAKE_LAYOUT.size()
 }
 
 /// The bytes of the cell the session's entropy source lies in, a source of the platform `L` runs
@@ -11621,7 +11605,7 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     #[cfg(wz_rows_apart)]
     plan.lay_engine_rows(holds.engine_rows);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    plan.lay_links_wake(holds.links_wake);
+    plan.lay_links_wake(holds.links.wake_bytes);
     // The program's queues are the arena's last row: a memory that gives each link its own queues
     // takes the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -15029,18 +15013,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(wz_on_use)]
         let holds = Self::open_holds();
-        // Where every open is by a region, the wake is the one of the links of `S`; where an open
-        // may walk its config the region has the row the walk lays for either stack's, as its plan
-        // is the walk's.
-        #[cfg(all(
-            feature = "app-transport",
-            not(wz_on_use),
-            not(feature = "runtime-plan")
-        ))]
-        let holds = OpenHolds {
-            links_wake: links_wake_bytes::<S>(),
-            ..holds
-        };
         #[cfg(not(feature = "lookup-walk"))]
         let _ = held;
         // The place of the lookup's sockets, where the shape's dial role's walk looks its node up.
@@ -15172,10 +15144,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     };
 
     /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): what
-    /// its `links` hold of it, those the open is handed (`Self::from_config`) or of the stack a
-    /// region is laid out for (`Self::open_region_over`), its faces' rooms, the ABI's places, the
-    /// runtime's span of `runtime` bytes where the arena holds it and its planes': the engine's
-    /// own place lies in the session's image (`crate::image`).
+    /// its links of the shape `links` ask of it, their cells, their queues and their wake, its
+    /// faces' rooms, the ABI's places, the runtime's span of `runtime` bytes where the arena holds
+    /// it and its planes': the engine's own place lies in the session's image (`crate::image`). A
+    /// region and the walk of a config both hand it the shape of the stack the config chose, which
+    /// may ask less than the engine's own type of links does.
     pub(crate) const fn open_holds(
         #[cfg(not(wz_on_use))] links: wz_runtime_coop::session_drive::LinksShape,
         #[cfg(not(wz_on_use))] runtime: usize,
@@ -15204,8 +15177,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             port_rows: ListenRows::<ListenerOf<L>, wz_session_core::bounded::Lent>::ROW_BYTES,
             #[cfg(wz_face_spans)]
             face_row: Self::FACE_ROW_BYTES,
-            #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-            links_wake: links_wake_bytes::<L>(),
             // The lookup's place is a region's where its shape looks up (`Self::open_region_over`),
             // and the config's where the open lays its plan out from it (`Self::from_config`).
             #[cfg(feature = "lookup-walk")]
@@ -15601,8 +15572,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-settings")]
             link_settings,
             judged,
+            #[cfg(not(wz_on_use))]
+            ahead,
+            // Tables that take their memory on use lie in no block taken ahead.
+            #[cfg(wz_on_use)]
+                ahead: _,
         } = &mut *input;
         let (limits, judged) = (*limits, *judged);
+        #[cfg(not(wz_on_use))]
+        let ahead = *ahead;
+        let config: &mut CoopConfig = config;
         // Read where the input holds them: a copy is their three lists on the assembly's frame.
         let endpoints: &OpenEndpoints<'_> = endpoints;
         // A link's end tells its peer with a Close where the session's dialect does: its builder
@@ -15860,6 +15839,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 tables,
                 clock: &clock,
                 handles,
+                #[cfg(not(wz_on_use))]
+                ahead,
             },
             #[cfg(feature = "link-admission")]
             admit,
@@ -16185,12 +16166,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.group_redial_ms)
                 .write(NonZeroU64::new(limits.multicast_reopen_interval_ms() as u64));
-            // The config leaves the caller's place here, for good: nothing drops the input after.
-            addr_of_mut!((*at).engine.config).write(core::ptr::read(config));
+            // The config leaves the caller's place here, for good, or lies in the engine's already
+            // (`crate::open_ahead`): nothing drops the input after.
+            let config_at = addr_of_mut!((*at).engine.config);
+            if !cfg!(wz_open_ahead) || !core::ptr::eq(config, config_at) {
+                config_at.write(core::ptr::read(config));
+            }
             input.keep();
             #[cfg(feature = "time-base")]
             drop((*at).engine.config.clock_moves.take());
-            addr_of_mut!((*at).engine.limits).write(*limits);
+            let limits_at = addr_of_mut!((*at).engine.limits);
+            if !cfg!(wz_open_ahead) || !core::ptr::eq(limits, limits_at) {
+                limits_at.write(*limits);
+            }
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).engine.namespace).write(namespace);
             #[cfg(feature = "router")]
@@ -17267,7 +17255,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The waits for room a publish that finds the session held asks. Compiled where its
-    /// readers are: the tests of a full group's stage over the program's transport, in both forms
+    /// readers are: the tests of a full group's stage, in both forms
     /// of the engine's calls, where a held session waits for room on a group whose driver holds
     /// the frame its socket refused (`tests::group_congested`, under `tx-held-wait` and
     /// `multicast-send-hold`).
@@ -17275,7 +17263,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         test,
         feature = "std",
         feature = "group",
-        feature = "app-transport",
         wz_held_waits,
         feature = "multicast-send-hold"
     ))]
@@ -17286,7 +17273,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How many messages the session put on its groups were dropped for want of room on the group's
     /// link: `None` in a build whose links count none (`transport-stats`). Compiled where its
     /// readers are, as [`Self::rooms`] is.
-    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    #[cfg(all(test, feature = "std", feature = "group"))]
     pub(crate) fn group_congestion_drops(&self) -> Option<usize> {
         #[cfg(feature = "transport-stats")]
         {
@@ -17911,20 +17898,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn link_polls(&self) -> usize {
         self.lock().0.engine.link_polls.get()
-    }
-
-    /// Whether a read of the session waits on its wake now (`direct::RowWake::reader_waits`):
-    /// what a test that has a put meet a waiting read waits for, rather than a time it guesses
-    /// the read takes to reach its wait. Built where that test is (`tests::group`).
-    #[cfg(all(
-        test,
-        feature = "group",
-        feature = "app-transport",
-        feature = "threads",
-        wz_tx_coalesce
-    ))]
-    pub(crate) fn a_read_waits_on_the_wake(&self) -> bool {
-        self.readers_waiting.load(Ordering::Acquire) > 0
     }
 
     /// How often the faces' tables were handed out to a write since the open

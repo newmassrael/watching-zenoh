@@ -45,11 +45,34 @@ pub(in crate::engine) const fn image_block_layout<
 
 /// The bytes an open under `limits` takes past its arena: the application's rows and right past them
 /// the blocks of the session's keys, which no plan counts. `None` past the address space.
-const fn past_arena<Abi: EngineCallbacks>(limits: &SessionLimits) -> Option<usize> {
+pub(super) const fn past_arena<Abi: EngineCallbacks>(limits: &SessionLimits) -> Option<usize> {
     match wz_session_core::bounded::Arena::span(limits.key_arena_bytes()) {
         Some(keys) => AfterArena::<Abi>::BYTES.checked_add(keys),
         None => None,
     }
+}
+
+/// The rows of each of the application's tables an open under `limits` commits, a guarantee of every
+/// row being all of them.
+#[cfg(wz_rows_late)]
+pub(super) const fn rows_kept(limits: &SessionLimits) -> usize {
+    match limits.open_committed_rows().most() {
+        Some(kept) => kept,
+        None => usize::MAX,
+    }
+}
+
+/// Whether an open that commits `kept` rows of each table leaves any of them to commit later: one
+/// that leaves none takes its block whole.
+#[cfg(wz_rows_late)]
+pub(super) const fn rows_wait<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    kept: usize,
+) -> bool {
+    kept < RegistryRegion::<FaceRec<C, L, Abi>, Abi>::LATE_ROOM
 }
 
 /// Judge, before the open takes anything, that the span its plan laid out for the faces' table
@@ -128,6 +151,7 @@ pub(in crate::engine) fn lend_session<
         tables,
         clock,
         handles,
+        ahead,
     } = asks;
     // Where the memory gives each link over a program's transport its queues as the link takes its
     // row, the arena holds the rows of their table and no queue; asked once, so the arena and its
@@ -153,12 +177,10 @@ pub(in crate::engine) fn lend_session<
     let face_place = Session::<L, C, Abi>::FACE_ROW_BYTES;
     #[cfg(wz_face_spans)]
     admit_face_rows(plan, face_place)?;
-    // The rows of each of the application's tables the open commits, and whether that leaves any of
-    // them to commit later: a guarantee of every row is a block taken whole, as without it.
     #[cfg(wz_rows_late)]
-    let rows_kept = limits.open_committed_rows().most().unwrap_or(usize::MAX);
+    let rows_kept = rows_kept(limits);
     #[cfg(wz_rows_late)]
-    let late = rows_kept < RegistryRegion::<FaceRec<C, L, Abi>, Abi>::LATE_ROOM;
+    let late = rows_wait::<L, C, Abi>(rows_kept);
     // The session's image, the one block the open takes, zeroed: its state (the region the build
     // lays out, which holds the registry and the key space's state), the place its engine is written in,
     // the arena of what the open sizes at run time after it and last the rows its application's half's
@@ -177,6 +199,7 @@ pub(in crate::engine) fn lend_session<
         reserved,
         #[cfg(wz_rows_late)]
         late,
+        ahead,
         memory,
     )?;
     let arena = SessionArena::over(tail);

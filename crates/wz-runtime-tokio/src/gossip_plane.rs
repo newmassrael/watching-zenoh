@@ -20,9 +20,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::linkstate_list::LinkstateListView;
-use wz_router_core::gossip::rows::{
-    GossipTable, GrowingGossipStore, Owed, OwedRecord, OwedRecords,
-};
+use wz_router_core::gossip::rows::{GossipTable, GrowingGossipStore, Owed, OwedDials};
 use wz_routing_graph::WhatAmI;
 use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
@@ -117,12 +115,11 @@ impl GossipPlane {
         text
     }
 
-    /// A face came up. The messages to send are returned; the dials are posted.
+    /// A face came up. The messages to send are returned.
     pub fn face_up(&self, face: u64, who: &FaceIdentity) -> Vec<Outbound> {
-        let mut owed = Vec::new();
-        self.table()
-            .face_up(face, who.seen(), &mut Owed::growing(&mut owed));
-        self.post(&owed)
+        let mut table = self.table();
+        table.face_up(face, who.seen());
+        take_lists(&mut table)
     }
 
     /// A face went down.
@@ -149,37 +146,42 @@ impl GossipPlane {
             self.table()
                 .received(face, &view, &mut Owed::growing(&mut owed));
         }
-        self.post(&owed)
+        self.post(&owed);
+        take_lists(&mut self.table())
     }
 
-    /// Post the dials `owed` names and hand back its lists as the messages that carry them. A
-    /// list the codec cannot carry is not sent: a node that cannot be told rather than one that is
-    /// lied to.
-    fn post(&self, owed: &[u8]) -> Vec<Outbound> {
-        let mut sends = Vec::new();
-        for record in OwedRecords::of(owed) {
-            match record {
-                OwedRecord::List { face, list } => match linkstate_oam_owned_of(list) {
-                    Ok(oam) => sends.push(Outbound { face, oam }),
-                    Err(err) => {
-                        wz_session_core::diag_debug!(
-                            "gossip: a topology list did not encode: {err:?}"
-                        );
-                    }
-                },
-                OwedRecord::Dial(dial) => {
-                    // An unbounded send that fails means the session is closing and nothing drains
-                    // the dials any more; there is nothing to do with the node then.
-                    let _ = self.dials.send(DialIntent {
-                        zid: dial.zid().to_vec(),
-                        locators: dial.locators().map(String::from).collect(),
-                        origin: DialIntentOrigin::Gossip,
-                    });
+    /// Post the dials `owed` names.
+    fn post(&self, owed: &[u8]) {
+        for dial in OwedDials::of(owed) {
+            // An unbounded send that fails means the session is closing and nothing drains the
+            // dials any more; there is nothing to do with the node then.
+            let _ = self.dials.send(DialIntent {
+                zid: dial.zid().to_vec(),
+                locators: dial.locators().map(String::from).collect(),
+                origin: DialIntentOrigin::Gossip,
+            });
+        }
+    }
+}
+
+/// The messages that carry what `table` owes its faces, one for each. A list the codec cannot
+/// carry is not sent: a node that cannot be told rather than one that is lied to.
+fn take_lists(table: &mut GossipTable<GrowingGossipStore>) -> Vec<Outbound> {
+    let faces: Vec<u64> = table.owing_faces().collect();
+    let mut sends = Vec::with_capacity(faces.len());
+    let mut room = Vec::new();
+    for face in faces {
+        table.tell(face, &mut Owed::growing(&mut room), |list| {
+            match linkstate_oam_owned_of(list) {
+                Ok(oam) => sends.push(Outbound { face, oam }),
+                Err(err) => {
+                    wz_session_core::diag_debug!("gossip: a topology list did not encode: {err:?}");
                 }
             }
-        }
-        sends
+            true
+        });
     }
+    sends
 }
 
 #[cfg(test)]
