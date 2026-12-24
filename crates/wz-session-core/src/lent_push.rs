@@ -624,6 +624,8 @@ std::thread_local! {
     /// How many times [`write_plain_put`] ran on this thread: what a test of how often a Put is
     /// written counts, here and in `session_actions`'s lent frame tests.
     pub(crate) static WRITER_RUNS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// How many Puts a [`PutHead`] laid in one run on this thread.
+    pub(crate) static HEAD_RUNS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// The bytes of a plain Put on a key a declaration names whole, up to the payload's length: what
@@ -651,10 +653,10 @@ pub struct KeptHead(pub(crate) PutHead);
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 const PUT_HEAD_ROOM: usize = 8;
 
-/// The room a [`PutHead`] and the length of a payload take together: the head's eight bytes and
-/// the room an integer is encoded in, which a `u32`'s five bytes fill only in part.
+/// The first payload length whose VLE takes three bytes, which a [`PutHead`] lays apart from its
+/// word.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
-const PUT_ROOM: usize = PUT_HEAD_ROOM + wz_codecs::vle::VLE_LEN;
+const PUT_RUN_MAX: usize = 1 << 14;
 
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 impl PutHead {
@@ -717,55 +719,68 @@ impl PutHead {
 
     /// The bytes [`Self::write`] writes for `value`.
     pub fn len_with(&self, value: &crate::byte_run::RunRef<'_>) -> usize {
+        let len = value.len();
         usize::from(self.len)
-            .saturating_add(vle_len(value.len() as u64))
-            .saturating_add(value.len())
+            .saturating_add(vle_len(len as u64))
+            .saturating_add(len)
     }
 
-    /// The Put carrying `value` next in `out`: the head and the payload's length in one store, then
-    /// the payload, the bytes [`write_plain_put`] writes for the head's key and QoS. A payload past
-    /// the protocol's `u32` length is refused with `LengthOutOfRange` before a byte is written, as
-    /// that writer refuses it.
+    /// The Put carrying `value` next in `out`: the head, the payload's length and the payload in one
+    /// run, whose room is asked for once, the bytes [`write_plain_put`] writes for the head's key and
+    /// QoS. A window with less room refuses it. A payload past the protocol's `u32` length is
+    /// refused with `LengthOutOfRange` before a byte is written, as that writer refuses it.
+    #[inline(always)]
     pub fn write(
         &self,
         out: &mut Layout<'_>,
         value: &crate::byte_run::RunRef<'_>,
     ) -> Result<(), CodecError> {
-        let mut front = [0u8; PUT_ROOM];
-        let len = self.write_front(&mut front, value)?;
-        out.bytes(front.get(..len).unwrap_or(&front));
-        value.each(crate::thin_call::OnBytes::new(&mut |piece| {
-            out.bytes(piece)
-        }));
-        Ok(())
+        if value.flat().is_some_and(|flat| self.write_run(out, flat)) {
+            return Ok(());
+        }
+        // A payload of pieces, a Put shorter than the head's word or past two bytes of length, and
+        // a sink, which is handed each store.
+        write_plain_put(out, self.id, None, value, self.qos)
     }
 
-    /// What the Put carrying `value` starts with, the head and the payload's length, into the
-    /// first bytes of `out`: how many they are. The bytes of `out` after them are not kept.
-    ///
-    /// # Errors
-    ///
-    /// `LengthOutOfRange`, with nothing written, for a payload past the protocol's `u32` length.
+    /// The Put carrying `flat` in one run of the window: the head and a length of one or two VLE
+    /// bytes as one word, stored whole, and the payload over what of the word is past them. Whether
+    /// the layout is answered: not where the length does not fit the word beside the head, where the
+    /// Put is shorter than the word, and where the layout is a sink. A layout that would keep nothing
+    /// of the Put, a count or a window too short for it, is told its length ([`Layout::passes`]).
     #[inline(always)]
-    fn write_front(
-        &self,
-        out: &mut [u8; PUT_ROOM],
-        value: &crate::byte_run::RunRef<'_>,
-    ) -> Result<usize, CodecError> {
-        let length = u32::try_from(value.len()).map_err(|_| CodecError::LengthOutOfRange)?;
+    fn write_run(&self, out: &mut Layout<'_>, flat: &[u8]) -> bool {
         let head_len = usize::from(self.len);
-        // All eight bytes are stored, which is one store, and the length lies over those past the
-        // head.
-        if let Some(to) = out.first_chunk_mut() {
-            *to = self.bytes;
+        let len = flat.len();
+        let (length, length_len) = if len < 0x80 {
+            (len, 1)
+        } else {
+            (
+                (len & 0x7f) | 0x80 | (len.wrapping_shr(7).wrapping_shl(8)),
+                2,
+            )
+        };
+        let front_len = head_len.saturating_add(length_len);
+        let size = front_len.saturating_add(len);
+        if len >= PUT_RUN_MAX || front_len > PUT_HEAD_ROOM || size < PUT_HEAD_ROOM {
+            return false;
         }
-        let length_len = out
-            .get_mut(head_len..)
-            .and_then(<[u8]>::first_chunk_mut)
-            .map_or(0, |rest| {
-                wz_codecs::vle::encode_zint(rest, u64::from(length))
-            });
-        Ok(head_len.saturating_add(length_len))
+        let Some(run) = out.run(size) else {
+            return out.passes(size);
+        };
+        #[cfg(test)]
+        HEAD_RUNS.with(|runs| runs.set(runs.get().saturating_add(1)));
+        let word = u64::from_le_bytes(self.bytes)
+            | (length as u64).wrapping_shl(u32::from(self.len).wrapping_mul(8));
+        if let Some(front) = run.first_chunk_mut() {
+            *front = word.to_le_bytes();
+        }
+        if let Some(to) = run.get_mut(front_len..) {
+            if to.len() == flat.len() {
+                to.copy_from_slice(flat);
+            }
+        }
+        true
     }
 }
 
@@ -852,6 +867,249 @@ mod tests {
             }
         }
         assert_eq!(compared, 7 * 5 * 5);
+    }
+
+    /// A Put laid from its head into a window is what the direct writer lays there, and a window one
+    /// byte short is refused with none of it: for the ids and QoS bytes a head differs by, and each
+    /// payload length up to the first of two VLE bytes and beside the first of three, in one slice
+    /// and in two. Turned red by a front word that covers a payload byte, a length laid beside the head's last byte, or a
+    /// front laid before the room of the whole Put is asked for.
+    #[test]
+    fn a_put_laid_from_its_head_fills_its_window_or_leaves_it() {
+        use crate::byte_run::{Pieces, Rest, RunRef};
+        let bytes: alloc::vec::Vec<u8> = (0..16_384u32).map(|n| (n % 251) as u8 + 1).collect();
+        let mut compared = 0usize;
+        for id in [1u16, 127, 128, 16_384, 65_535] {
+            for raw in [0x05u8, 0x1a, 0xff, crate::sample::QosLevel::DEFAULT.raw] {
+                let qos = crate::sample::QosLevel::from_raw(raw);
+                let head = PutHead::new(id, qos).expect("an id that is not the literal's");
+                for len in (0..=130).chain([300, 16_383, 16_384]) {
+                    let payload = &bytes[..len];
+                    let (first, second) = payload.split_at(len / 3);
+                    let pieces = Pieces(core::slice::from_ref(&second));
+                    let rest = Rest::walked(&pieces);
+                    let split = RunRef::along(first, &rest).expect("a put's run lends its rest");
+                    let whole = RunRef::of(payload);
+                    let mut want = alloc::vec![0u8; head.len_with(&whole)];
+                    let laid = crate::tx_buf::over_slice(&mut want, |out| {
+                        write_plain_put(out, id, None, &whole, qos)
+                    });
+                    assert_eq!(laid, Ok(want.len()), "the direct writer's");
+                    for value in [&whole, &split] {
+                        let ran = HEAD_RUNS.with(core::cell::Cell::get);
+                        let mut got = alloc::vec![0u8; want.len()];
+                        let laid =
+                            crate::tx_buf::over_slice(&mut got, |out| head.write(out, value));
+                        assert_eq!(laid, Ok(want.len()));
+                        assert_eq!(got, want, "id {id} qos {raw:#04x} {len} payload bytes");
+                        let mut roomy = alloc::vec![0u8; want.len() + 9];
+                        let laid =
+                            crate::tx_buf::over_slice(&mut roomy, |out| head.write(out, value));
+                        assert_eq!(laid, Ok(want.len()));
+                        assert_eq!(roomy[..want.len()], want[..], "in a longer window");
+                        assert_eq!(roomy[want.len()..], [0; 9], "nothing after the Put");
+                        let mut short = alloc::vec![0u8; want.len() - 1];
+                        let laid =
+                            crate::tx_buf::over_slice(&mut short, |out| head.write(out, value));
+                        assert_eq!(laid, Err(CodecError::BufferOverflow));
+                        assert!(
+                            HEAD_RUNS.with(core::cell::Cell::get) == ran
+                                || short.iter().all(|byte| *byte == 0),
+                            "none of a put laid in one run"
+                        );
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, 5 * 4 * 134 * 2);
+    }
+
+    /// A layout that would keep nothing of a Put its head lays in one run is told its length, and
+    /// neither writer runs: a window one byte short, which is refused with nothing laid, and a count.
+    /// A Put of pieces, and one shorter than the head's word, are the direct writer's to refuse and
+    /// to count, and a sink is written each byte. Turned red by a refusal that lays a long Put out to
+    /// count it, whose answer is the same and which every full batch pays.
+    #[test]
+    fn a_put_no_layout_keeps_is_not_laid_out() {
+        use crate::byte_run::{Pieces, Rest, RunRef};
+        let bytes = [0x5au8; 1024];
+        let qos = crate::sample::QosLevel::DEFAULT;
+        let head = PutHead::new(1, qos).expect("a declared key");
+        let (first, second) = bytes.split_at(8);
+        let pieces = Pieces(core::slice::from_ref(&second));
+        let rest = Rest::walked(&pieces);
+        let split = RunRef::along(first, &rest).expect("a put's run lends its rest");
+        let ran = || (WRITER_RUNS.with(|n| n.get()), HEAD_RUNS.with(|n| n.get()));
+        for (value, direct) in [
+            (&RunRef::of(&bytes), 0),
+            (&RunRef::of(&bytes[..1]), 1),
+            (&split, 1),
+        ] {
+            let len = head.len_with(value);
+            let before = ran();
+            let mut short = alloc::vec![0u8; len - 1];
+            assert_eq!(
+                crate::tx_buf::over_slice(&mut short, |out| head.write(out, value)),
+                Err(CodecError::BufferOverflow)
+            );
+            assert_eq!(ran(), (before.0 + direct, before.1), "a short window");
+            if direct == 0 {
+                assert!(short.iter().all(|byte| *byte == 0), "nothing laid");
+            }
+            let before = ran();
+            let mut count = Layout::count();
+            assert_eq!(head.write(&mut count, value), Ok(()));
+            assert_eq!(count.counted(), len);
+            assert_eq!(ran(), (before.0 + direct, before.1), "a count");
+            let before = ran();
+            let mut in_turn = alloc::vec::Vec::new();
+            crate::tx_buf::over_vec(&mut in_turn, |out| head.write(out, value))
+                .expect("a Vec grows");
+            assert_eq!(ran(), (before.0 + 1, before.1), "a sink is written the Put");
+            let mut plain = alloc::vec::Vec::new();
+            crate::tx_buf::over_vec(&mut plain, |out| write_plain_put(out, 1, None, value, qos))
+                .expect("a Vec grows");
+            assert_eq!(in_turn, plain, "each of its bytes");
+        }
+    }
+
+    /// A window too short for a Put counts it as the direct writer does, whatever lies in the
+    /// window before it: the bytes laid out so far come to the same, and each refuses. Turned red
+    /// by a refusal that counts the payload alone, or the bytes past the window's end alone.
+    #[test]
+    fn a_put_past_its_window_is_counted_as_the_direct_writer_counts_it() {
+        use crate::byte_run::{Pieces, Rest, RunRef};
+        use sce_forge_runtime::codec::SceSink;
+        let bytes = [0x5au8; 200];
+        let qos = crate::sample::QosLevel::DEFAULT;
+        let head = PutHead::new(1, qos).expect("a declared key");
+        let (first, second) = bytes.split_at(8);
+        let pieces = Pieces(core::slice::from_ref(&second));
+        let rest = Rest::walked(&pieces);
+        let split = RunRef::along(first, &rest).expect("a put's run lends its rest");
+        for value in [&RunRef::of(&bytes), &split] {
+            let len = head.len_with(value);
+            let laid = |headed: bool, room: usize| {
+                let mut window = alloc::vec![0u8; room];
+                let mut out = Layout::window(&mut window);
+                out.byte(0x11);
+                let answer = if headed {
+                    head.write(&mut out, value)
+                } else {
+                    write_plain_put(&mut out, 1, None, value, qos)
+                };
+                (answer, out.position(), out.stored())
+            };
+            for room in 1..=len {
+                let refused = (Ok(()), 1 + len, Err(CodecError::BufferOverflow));
+                assert_eq!(laid(false, room), refused, "CONTROL: {room} of {len}");
+                assert_eq!(laid(true, room), refused, "{room} of {len}");
+            }
+        }
+    }
+
+    /// A payload past the protocol's `u32` length is refused with `LengthOutOfRange` by a window
+    /// too short for it, a count and a sink, as the direct writer refuses it, and none is told a
+    /// length. Turned red by a layout told the length before the length is judged.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_payload_past_the_protocols_length_is_refused_before_it_is_counted() {
+        use crate::byte_run::{Pieces, Rest, RunRef};
+        // One block handed again and again: a payload longer than the test takes memory for.
+        let block = alloc::vec![0u8; 1 << 20];
+        let blocks = alloc::vec![block.as_slice(); 1 << 12];
+        let pieces = Pieces(&blocks);
+        let rest = Rest::walked(&pieces);
+        let value = RunRef::along(b"v", &rest).expect("a put's run lends its rest");
+        assert!(u32::try_from(value.len()).is_err(), "CONTROL: past a u32");
+        let head = PutHead::new(1, crate::sample::QosLevel::DEFAULT).expect("a declared key");
+        let mut short = [0u8; 16];
+        let mut stores = 0usize;
+        let mut on = |_: &[u8]| {
+            stores += 1;
+            Ok(())
+        };
+        for mut out in [
+            Layout::window(&mut short),
+            Layout::count(),
+            Layout::in_turn(crate::tx_buf::InTurn::new(&mut on)),
+        ] {
+            assert_eq!(
+                head.write(&mut out, &value),
+                Err(CodecError::LengthOutOfRange)
+            );
+            assert_eq!(out.counted(), 0, "told no length");
+        }
+        assert_eq!(short, [0; 16]);
+        assert_eq!(stores, 0);
+    }
+
+    /// The one run reaches from a put as long as its word to a front that fills it: a byte shorter,
+    /// or a front a byte longer, is the direct writer's. Turned red by either bound moved, which
+    /// leaves the bytes the same.
+    #[cfg(feature = "pubsub-qos")]
+    #[test]
+    fn a_heads_one_run_starts_and_ends_with_its_word() {
+        use crate::byte_run::RunRef;
+        let bytes = [0x5au8; 128];
+        // The id, the QoS byte, the head's length, and what the direct writer runs for a payload.
+        for (id, raw, head_len, len, direct) in [
+            (
+                1u16,
+                crate::sample::QosLevel::DEFAULT.raw,
+                3u8,
+                3usize,
+                1usize,
+            ),
+            (1, crate::sample::QosLevel::DEFAULT.raw, 3, 4, 0),
+            (128, 0x1a, 6, 128, 0),
+            (65_535, 0x1a, 7, 127, 0),
+            (65_535, 0x1a, 7, 128, 1),
+        ] {
+            let head = PutHead::new(id, crate::sample::QosLevel::from_raw(raw))
+                .expect("an id that is not the literal's");
+            assert_eq!(head.len, head_len, "the head of id {id}, qos {raw:#04x}");
+            let value = RunRef::of(&bytes[..len]);
+            let mut out = alloc::vec![0u8; head.len_with(&value)];
+            let before = WRITER_RUNS.with(core::cell::Cell::get);
+            let laid = crate::tx_buf::over_slice(&mut out, |out| head.write(out, &value));
+            assert_eq!(laid, Ok(out.len()));
+            let ran = WRITER_RUNS.with(core::cell::Cell::get) - before;
+            assert_eq!(ran, direct, "id {id}, qos {raw:#04x}, {len} payload bytes");
+        }
+    }
+
+    /// A flat payload goes down behind its head in one run, with no run of the direct writer, to the
+    /// last length of two VLE bytes; the first of three, and a payload of pieces, are the direct
+    /// writer's. Turned red by a run that ends at a shorter length, whose bytes are the same and
+    /// which only makes every longer put dearer.
+    #[test]
+    fn a_flat_payload_goes_down_in_one_run_to_the_last_two_byte_length() {
+        use crate::byte_run::{Pieces, Rest, RunRef};
+        let bytes = alloc::vec![0x5au8; PUT_RUN_MAX];
+        let head = PutHead::new(1, crate::sample::QosLevel::DEFAULT).expect("a declared key");
+        let direct = |value: &RunRef<'_>| {
+            let runs = || WRITER_RUNS.with(core::cell::Cell::get);
+            let mut out = alloc::vec![0u8; head.len_with(value)];
+            let before = runs();
+            let laid = crate::tx_buf::over_slice(&mut out, |out| head.write(out, value));
+            assert_eq!(laid, Ok(out.len()));
+            runs() - before
+        };
+        for len in [8, 64, 127, 128, 1024, PUT_RUN_MAX - 1] {
+            assert_eq!(direct(&RunRef::of(&bytes[..len])), 0, "{len} bytes");
+        }
+        assert_eq!(
+            direct(&RunRef::of(&bytes)),
+            1,
+            "a length of three VLE bytes"
+        );
+        let (first, second) = bytes[..1024].split_at(8);
+        let pieces = Pieces(core::slice::from_ref(&second));
+        let rest = Rest::walked(&pieces);
+        let split = RunRef::along(first, &rest).expect("a put's run lends its rest");
+        assert_eq!(direct(&split), 1, "a payload of pieces");
     }
 
     /// The literal key has no head, and a head names its own declaration alone: not that

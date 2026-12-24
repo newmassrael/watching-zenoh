@@ -2077,6 +2077,54 @@ mod routed_queries {
         });
     }
 
+    /// What the program runs after the answer to a query the router handed runs with the release
+    /// that has the router send its Final, not while the program keeps it. The CONTROL is the get
+    /// that asked, which ends. Turned red by a routed query's release that runs nothing
+    /// (`Session::answer`), or by one read as a link's, which holds no row (`Session::answers`).
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn what_runs_after_a_routed_answer_runs_with_its_release() {
+        use super::super::queryable::{after, RanAfter};
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let (kept, ran): (Arc<Mutex<Option<QueryRow>>>, RanAfter) = Default::default();
+            let (slot, told) = (kept.clone(), ran.clone());
+            let session = EngineHold::downgrade(hub.holder());
+            hub.declare_entity_on_wire(
+                ASKED,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    QueryableSink::shared(move |_query, row, _queryable| {
+                        let engine = session.upgrade().expect("the session answering its query");
+                        assert!(after(&engine, row, &told), "the query is being answered");
+                        *slot.lock().unwrap() =
+                            engine.keep_query(row).expect("room to keep the query");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+            sim.turns_to_rest();
+            let (_replies, ended) = asking(&b, ASKED);
+            sim.turns_until("the hub's keep", || kept.lock().unwrap().is_some());
+            sim.turns_to_rest();
+            assert!(ran.lock().unwrap().is_empty(), "kept");
+            let row = kept.lock().unwrap().take().expect("the kept query");
+            hub.release_query(row);
+            assert_eq!(ran.lock().unwrap().len(), 1, "the release ran it");
+            sim.turns_until("the get to end", || *ended.lock().unwrap());
+            assert!(!after(hub.holder(), row, &ran), "answered already");
+        });
+    }
+
     /// The routing session's get is asked of the faces by the router, and ends with the router's
     /// end of it: B's and C's queryables each answer it once, and a get no queryable answers still
     /// ends, with nothing. Turned red by a get the router is not asked (`Session::route_get` in
@@ -3495,7 +3543,7 @@ mod routed_namespace {
     #[test]
     fn a_routing_nodes_namespace_is_its_sessions_face_alone() {
         assert_eq!(
-            routed_under(crate::tests::sim::SEEDS[0], None),
+            routed_under(wz_host_test_support::seeds::SEEDS[0], None),
             Heard3 {
                 b_under: vec![sample(UNDER, b"c-under")],
                 b_bare: vec![sample(KEY, b"c"), sample(KEY, b"hub")],
@@ -3610,7 +3658,7 @@ mod routed_namespace {
         }
 
         assert_eq!(
-            asked_under(crate::tests::sim::SEEDS[0], None),
+            asked_under(wz_host_test_support::seeds::SEEDS[0], None),
             [vec![sample("demo/asked/c", b"c")], Vec::new()],
             "CONTROL: a hub under no namespace"
         );
@@ -3637,8 +3685,8 @@ mod routed_shared_memory {
     use wz_session_core::query_options::QueryOptions;
     use wz_shm_host::shm_buffer::IssuedBuffer;
 
-    use crate::tests::sim::SEEDS;
     use crate::SessionShm;
+    use wz_host_test_support::seeds::SEEDS;
 
     /// The bytes the routing session writes into the buffer it puts or asks with.
     const IN_BUFFER: &[u8] = b"in shared memory";
@@ -4433,7 +4481,7 @@ fn a_node_opens_under_every_key_wire_form() {
     use wz_session_core::policy::{KeyWireForm, SessionPolicy};
     use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
 
-    let sim = Sim::new(super::sim::SEEDS[0]);
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
     let dictionary = || Arc::new(KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary"));
     let opens = |form: KeyWireForm, key_ids: OpenKeyIds| {
         let mut policy = SessionPolicy::defaults();
