@@ -1739,7 +1739,11 @@ pub enum FilteredWrite<'a> {
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). An
     /// entity whose writes carry more than its row's facts (a time, a retry, metadata) states it
     /// in options of its own.
-    Bare(&'a FilterFacts),
+    ///
+    /// `OwnLevels::NONE` beside them for a put that rides as they say, and the levels it rides by
+    /// for a put that states its own, which its caller makes of the facts' with what the put states laid
+    /// over: their destination is the facts'. The plain way the row keeps stays the entity's.
+    Bare(&'a FilterFacts, wz_session_core::qos::OwnLevels),
 }
 
 /// What a put through a write filter did.
