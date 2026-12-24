@@ -1699,7 +1699,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn count_standing_tokens(
         role: &RouterRole<L, C, Abi>,
         app: &registry::App<Abi>,
-        faces: &dyn registry::FaceSets,
+        faces: &impl registry::FaceSets,
         #[cfg(feature = "liveliness-to-self")] tells_own: bool,
     ) {
         let mut tokens = role.local.tokens();
