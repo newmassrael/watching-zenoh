@@ -1611,25 +1611,24 @@ impl WriteStatements {
     }
 
     /// Whether the write states no more than its publisher's plan is sent with, and none of it
-    /// refused: the levels it rides by ([`Self::own_levels`]), the reports of the write and of its
-    /// sends, and a list of nodes sent to those reached ([`Self::asks`]). Such a write of a
-    /// publisher goes the plain way its filter keeps, and any other builds its options.
+    /// refused: the levels it rides by ([`Self::own_levels`]), its attachment, the reports of the
+    /// write and of its sends, and a list of nodes sent to those reached ([`Self::asks`]). Such a
+    /// write of a publisher goes the plain way its filter keeps, and any other builds its options.
     pub(crate) fn goes_by_plan(&self) -> bool {
         #[cfg(feature = "publication-options")]
         {
-            self.attachment.is_none()
-                && self.stated.as_ref().is_ok_and(|stated| {
-                    #[cfg(feature = "publication-reached-targets")]
-                    let set = stated.targets.is_some_and(|targets| !targets.reached);
-                    #[cfg(all(
-                        feature = "publication-targets",
-                        not(feature = "publication-reached-targets")
-                    ))]
-                    let set = stated.targets.is_some();
-                    #[cfg(not(feature = "publication-targets"))]
-                    let set = false;
-                    stated.destination.is_none() && !set
-                })
+            self.stated.as_ref().is_ok_and(|stated| {
+                #[cfg(feature = "publication-reached-targets")]
+                let set = stated.targets.is_some_and(|targets| !targets.reached);
+                #[cfg(all(
+                    feature = "publication-targets",
+                    not(feature = "publication-reached-targets")
+                ))]
+                let set = stated.targets.is_some();
+                #[cfg(not(feature = "publication-targets"))]
+                let set = false;
+                stated.destination.is_none() && !set
+            })
         }
         #[cfg(all(
             any(feature = "publish-retry", feature = "switch-doors"),
@@ -3708,7 +3707,8 @@ mod tests {
         // SAFETY: a live struct of its size whose attachment is a live moved payload.
         let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
         assert!(kept.handle.is_null(), "taken as the struct is read");
-        assert!(!stated.goes_by_plan());
+        assert!(stated.goes_by_plan(), "an attachment is the write's body");
+        assert_eq!(stated.attachment(), Some(&b"att"[..]));
         let mut opts = PublishOptions::default();
         assert_eq!(stated.admitted(false, None), Ok(()));
         stated.apply(&mut opts);
@@ -5787,9 +5787,10 @@ mod sessions {
     /// declared for one node is refused one, and so is a session whose `targeted-publication` is off,
     /// an empty list among them, each whether or not a plan of the publisher stands. The publisher's
     /// second write to a list, and its delete that asks what became of it on each link, are sent
-    /// from the plan its first made. Turned red by a list judged as a set, by an empty one sent to
-    /// every node, by a list past the policy, or by a plan that sends what the door refuses
-    /// (`kept_write`).
+    /// from the plan its first made, each put with the attachment it brings. Turned red by a list
+    /// judged as a set, by an empty one sent to every node, by a list past the policy, by a plan
+    /// that sends what the door refuses (`kept_write`), or by an attachment that turns the write
+    /// from the plan (`WriteStatements::goes_by_plan`).
     #[cfg(feature = "publication-reached-targets")]
     #[test]
     fn a_write_to_a_list_of_nodes_reaches_each_of_them_that_is_reached() {
@@ -5901,11 +5902,13 @@ mod sessions {
             world.turns_until("the publisher to match", || matching(&publisher));
             let (mut addressed, code) = declare_for(zs, "demo/list/addressed", &x_id);
             assert_eq!(code, Z_OK);
-            // How many of its writes a plan sent, past what it answers and reports.
+            // How many of its writes a plan sent, past what it answers and reports. Each brings an
+            // attachment beside its list.
             let publisher_put = |publisher: &z_owned_publisher_t, list: &[crate::zid::z_id_t]| {
                 let before = kept();
-                let mut report = fresh_report();
+                let (mut report, mut extra) = (fresh_report(), payload());
                 let stated = zext_publisher_put_options_t {
+                    attachment: z_bytes_move(&mut extra),
                     targets: list.as_ptr(),
                     target_count: list.len(),
                     targets_mode: ZEXT_TARGETS_REACHED,
@@ -5919,6 +5922,7 @@ mod sessions {
                     core::ptr::null(),
                     &stated,
                 );
+                assert!(extra.handle.is_null(), "its attachment spent");
                 (code, report.outcome, kept() - before)
             };
             let bare_put = |publisher: &z_owned_publisher_t| {
@@ -6011,6 +6015,9 @@ mod sessions {
                 (3, 1),
                 "two puts to the one listed, and the delete to both"
             );
+            for put in &heard_on(&to_x, "demo/list/publisher")[..2] {
+                assert_eq!(put.attachment.as_deref(), Some(&b"x"[..]), "either way");
+            }
             let deleted = &heard_on(&to_y, "demo/list/publisher")[0];
             assert_eq!((deleted.kind, deleted.priority), (Z_SAMPLE_KIND_DELETE, 2));
             z_publisher_drop(z_publisher_move(&mut addressed));
