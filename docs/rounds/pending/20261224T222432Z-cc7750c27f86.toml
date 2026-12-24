@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A kept put now holds its caller's report itself, so a leg of it is handed down as two words whatever the write asks. The step before handed the report by value with each leg, and a put that asks nothing paid for that place. The faces a write names are narrowed, and each noted in its report, before the kept put is made and once nothing is left that would hand the write to a take. This is step LC-K2 of the put's link choice, a structural replacement, and not its last: sixteen bare puts gathered in one thread are still to come under the reference's 20,358 instructions.
+'''
+changes = '''
+- crates/wz-session-core/src/session_actions.rs: KeptPut holds what its sender puts beside it, and lend takes it
+- crates/wz-capi-coop/src/engine/push/put.rs: a kept leg is a reference to its put alone, held to two words by the compiler; kept_parts and kept_report say what a kept put is made of, and lend_kept is gone, with the report handed by value
+- Tests: the calls of the kept put's tests state nothing beside it
+- docs/design/put-link-choice.md 12.7 and deploy/size-steps rows LC-K2
+'''
+verification = '''
+- wz-capi-coop put_targets and plain_put: ran 65 with --all-features, 28 in the build of one thread with one send lock, none failed; wz-session-core a_kept_: ran 39 with --all-features, none failed
+- cargo clippy --all-targets -D warnings exit 0: wz-capi-coop in its default build, with --all-features and in the leg of a router with namespaces; wz-session-core in one leg
+- Images of cc7750c27f8 over main 5ef54e15bd9, with every step of the branch under it: nostd +2,304, pdef +4,560, api +4,416, ship +4,784, RAM +0. This step's own share, told by the same sums at the step before over an earlier main: 0, and 112 less in each of the other three
+- Static gates: 18 exit 0
+- Not run: clippy of wz-capi-pico and of wz-session-core's default build
+'''
+carry = '''
+- Not measured yet: no instruction and no L1 miss of this step
+- A publisher that holds its own source keeps no plan, and its put is dearer by 194 instructions since LC-K and the kept bodies: 117 of them in the take, the rest at the door
+- A delete with a report in one thread, 56,938 against 49,586 for sixteen, is not told apart by function
+'''
