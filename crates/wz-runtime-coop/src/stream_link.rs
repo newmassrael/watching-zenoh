@@ -2182,12 +2182,10 @@ fn front_lean(held: &[u8], capacity: usize) -> Front {
     let len = lean_length(prefix);
     let whole = len.saturating_add(LEAN_LENGTH_BYTES);
     if whole > capacity {
-        cold_path();
         Front::TooLong
     } else if held.len() < whole {
         Front::Partial { need: whole }
     } else if len == 0 {
-        cold_path();
         Front::Skip(whole)
     } else {
         Front::Batch {
@@ -2287,12 +2285,10 @@ fn front(held: &[u8], capacity: usize) -> Front {
     let len = usize::from(u16::from_le_bytes(prefix));
     let whole = len.saturating_add(STREAM_BATCH_LENGTH_BYTES);
     if whole > capacity {
-        cold_path();
         Front::TooLong
     } else if held.len() < whole {
         Front::Partial { need: whole }
     } else if len == 0 {
-        cold_path();
         Front::Skip(whole)
     } else {
         Front::Batch {
