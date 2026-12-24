@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test that eight listeners reserve no queue for a link they were not given reads the address space their opens added. The C library's allocator gives each new thread 64 MiB of addresses of its own while the host's processor count allows, so the measure held the host as well as the library: the hosted run read 604,721,152 bytes, which is eight times 64 MiB and an 8 MiB stack with 0.7 MiB beside, against a bound of 536,870,912. The test now holds the allocator to its first arena before it measures. The bound stays.
+'''
+changes = '''
+- wz-capi-pico tests/app_transport_reserve.rs: the allocator is held to one arena before the first reading
+'''
+verification = '''
+- on 4189dde9804: the test passed in the features of the leg that failed on the hosted run, 1; clippy in the same features with warnings denied and all targets, exit 0; the static gates and the ported gates a lane may run, exit 0
+- the red was read from the hosted run's log; the test was not run here without the change, so that it turns red on this machine as well was not seen
+- not run: the whole suites, Layer C1bnl, sizes
+'''
+carry = '''
+- none
+'''
