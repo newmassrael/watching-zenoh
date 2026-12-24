@@ -1,0 +1,23 @@
+title = "a walk that took nothing asks its session once, and a receive's end asks once of a left batch"
+design = "docs/size/steps/session2-stack.md"
+section = "9.8"
+status = "branch"
+branch = "s2-b-end2-1225"
+change = "I733458f7511ca325277db83594f1fb9682c17c24"
+families = ["inbound", "read-turn", "open"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Pays back what S2Q-10 and S2Q-11 cost every receive and every read that finds nothing. Read at S2Q-11
+# (b4d6a6601e3), two threads, against main 98c14191105: a put received +4, recovery +142 in session 2 and
+# +106 in session 1, links up +109 and +75, in the walk of a face's read, the receive's end and the
+# unit's hand. The instructions of this step are not read yet: section 9.8 counts them from the code.
+# The images, read at 07bca26338e with S2Q-11 under it against main d930f3885dd, which holds S2Q-10:
+# nostd -64, pdef +192, api +192, static RAM 0 in each. Less S2Q-11's row this step is the figures
+# below, a difference of two readings. By the symbols in pdef over S2Q-11: the walk +32, let_go_lent +19,
+# the receive -18. S2Q-9 pays them, with the 160 of S2Q-11.
+measured = ["nostd=-16", "pdef=+32", "api=+32"]
+estimate = [-20, 40]
+deletes = [
+    "the walk's question of its handshake after a take that took nothing",
+]
+after = ["S2Q-11"]
