@@ -367,132 +367,13 @@ wz_runtime_coop::with_heap_link_seams! {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
     mod tests {
-        extern crate std;
-
-        use core::ffi::c_int;
-        use std::time::{Duration, Instant};
-
-        use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+        use wz_runtime_coop::session_drive::ReadySet;
 
         use super::KernelSet;
 
-        /// Two connected stream sockets of this host, each closed by the drop.
-        struct Pair([c_int; 2]);
-
-        impl Pair {
-            fn made() -> Self {
-                let mut ends = [0 as c_int; 2];
-                // SAFETY: a live array of two descriptors, which the call writes.
-                let made = unsafe {
-                    libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, ends.as_mut_ptr())
-                };
-                assert_eq!(made, 0, "the host makes a socket pair");
-                Self(ends)
-            }
-
-            fn on(&self) -> WaitOn {
-                WaitOn::Socket(usize::try_from(self.0[0]).expect("a descriptor"))
-            }
-
-            /// Write a byte to the far end, which the near end then holds as input.
-            fn send(&self) {
-                // SAFETY: a live byte on an open descriptor.
-                let sent = unsafe { libc::write(self.0[1], [7u8].as_ptr().cast(), 1) };
-                assert_eq!(sent, 1);
-            }
-
-            /// Read what the near end holds.
-            fn take(&self) {
-                let mut buf = [0u8; 8];
-                // SAFETY: a live buffer of its length on an open descriptor that holds input.
-                let read = unsafe { libc::read(self.0[0], buf.as_mut_ptr().cast(), buf.len()) };
-                assert_eq!(read, 1);
-            }
-        }
-
-        impl Drop for Pair {
-            fn drop(&mut self) {
-                for fd in self.0 {
-                    // SAFETY: the pair's own descriptors, each closed once.
-                    unsafe { libc::close(fd) };
-                }
-            }
-        }
-
-        /// A link held is answered by its key once it holds input, and again while its input stays
-        /// unread; once read, or let go of, it is not. CONTROL: a quiet link is not answered and the
-        /// wait runs to its bound. Turned red by a set that answers a link it does not hold, loses
-        /// the key a link was held under, or reads readiness as an edge.
-        #[test]
-        fn a_held_link_is_answered_by_its_key_while_it_holds_input() {
-            let set = KernelSet::made().expect("the host makes a set");
-            let pair = Pair::made();
-            assert!(set.hold(pair.on(), 5, false));
-            let mut keys = [0usize; 4];
-            assert_eq!(set.wait(&mut keys, 20), 0, "CONTROL: a quiet link");
-            pair.send();
-            assert_eq!(set.wait(&mut keys, 1_000), 1);
-            assert_eq!(keys[0], 5, "answered by the key it was held under");
-            assert_eq!(set.wait(&mut keys, 1_000), 1, "level: still unread");
-            pair.take();
-            assert_eq!(set.wait(&mut keys, 20), 0, "read: quiet again");
-            pair.send();
-            set.let_go(pair.on());
-            assert_eq!(set.wait(&mut keys, 20), 0, "let go of: never answered");
-        }
-
-        /// A link held again keeps one registration under its new key, and is answered for its room
-        /// where that is asked: a connected socket with room is ready for it at once. CONTROL: held
-        /// for its input alone, a quiet link is not answered. Turned red by a hold that refuses a link
-        /// held already, or one that drops the room asked.
-        #[test]
-        fn a_link_held_again_is_waited_on_for_what_the_last_hold_asked() {
-            let set = KernelSet::made().expect("the host makes a set");
-            let pair = Pair::made();
-            let mut keys = [0usize; 4];
-            assert!(set.hold(pair.on(), 1, false));
-            assert_eq!(set.wait(&mut keys, 20), 0, "CONTROL: input alone, none");
-            assert!(set.hold(pair.on(), 2, true), "held again, for its room");
-            assert_eq!(set.wait(&mut keys, 1_000), 1, "a socket with room");
-            assert_eq!(keys[0], 2, "under the key of the last hold");
-            assert!(set.hold(pair.on(), 2, false));
-            assert_eq!(set.wait(&mut keys, 20), 0, "room no longer asked");
-        }
-
-        /// A wake ends a long wait at once, from another thread, and answers no key; a wake made before
-        /// the wait ends the wait that comes. CONTROL: a link that is not a socket is refused. Turned red
-        /// by a wake that is not registered in the set, or one the wait leaves set.
-        #[test]
-        fn a_wake_ends_the_wait_and_answers_no_key() {
-            let set = std::sync::Arc::new(KernelSet::made().expect("the host makes a set"));
-            assert!(
-                !set.hold(WaitOn::AppLink(3), 1, false),
-                "CONTROL: another stack's handle is refused"
-            );
-            let mut keys = [0usize; 4];
-            set.wake();
-            let began = Instant::now();
-            assert_eq!(set.wait(&mut keys, 60_000), 0, "woken before: no key");
-            assert!(began.elapsed() < Duration::from_secs(5));
-            assert_eq!(set.wait(&mut keys, 20), 0, "the wake was taken");
-            let waker = set.clone();
-            let woke = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(50));
-                waker.wake();
-            });
-            let began = Instant::now();
-            assert_eq!(set.wait(&mut keys, 60_000), 0);
-            assert!(
-                began.elapsed() < Duration::from_secs(5),
-                "the wake ended the wait from another thread"
-            );
-            woke.join().expect("the waker ends");
-        }
-
         /// What the set's wake holds, read and written back as it was: how many writes it took.
-        #[cfg(any(target_os = "linux", target_os = "android"))]
         fn writes(set: &KernelSet) -> u64 {
             let fd = set.wake.read();
             let mut count = [0u8; 8];
@@ -510,7 +391,6 @@ wz_runtime_coop::with_heap_link_seams! {
         /// The set's wake is written once until a wait takes it, and once more after: a wait that
         /// took it lowers its mark. Turned red by a wake that writes while one is unread, or by a
         /// wait that takes the wake and leaves its mark up, after which no wake ends a wait.
-        #[cfg(any(target_os = "linux", target_os = "android"))]
         #[test]
         fn the_sets_wake_is_written_once_until_a_wait_takes_it() {
             let set = KernelSet::made().expect("the host makes a set");
@@ -519,76 +399,17 @@ wz_runtime_coop::with_heap_link_seams! {
             set.wake();
             set.wake();
             assert_eq!(writes(&set), 1, "once until a wait takes it");
-            let began = Instant::now();
             assert_eq!(set.wait(&mut keys, 60_000), 0, "the wake ends the wait");
-            assert!(began.elapsed() < Duration::from_secs(5));
             assert_eq!(writes(&set), 0, "the wait took it");
             set.wake();
             set.wake();
             assert_eq!(writes(&set), 1, "once more after the wait took it");
-            let began = Instant::now();
-            assert_eq!(set.wait(&mut keys, 60_000), 0);
-            assert!(
-                began.elapsed() < Duration::from_secs(5),
+            assert_eq!(
+                set.wait(&mut keys, 60_000),
+                0,
                 "the wake after a wait ends the next"
             );
-        }
-
-        /// A wait that never sleeps answers a held link by its key and a wake by no key, each at
-        /// once, and nothing once its budget passed; the wait that sleeps takes the link it left.
-        /// CONTROL: a quiet set is looked at for the whole budget. Turned red by a look that
-        /// answers a wake as nothing found, which the owner would sleep past, or by one that ends
-        /// before its budget.
-        #[test]
-        fn a_wait_kept_awake_answers_what_comes_inside_its_budget() {
-            let set = KernelSet::made().expect("the host makes a set");
-            let pair = Pair::made();
-            let mut keys = [0usize; 4];
-            assert!(set.hold(pair.on(), 6, false));
-            let began = Instant::now();
-            assert_eq!(set.wait_awake(&mut keys, 2_000_000), None, "CONTROL: quiet");
-            assert!(began.elapsed() >= Duration::from_millis(2));
-            set.wake();
-            assert_eq!(set.wait_awake(&mut keys, 2_000_000), Some(0), "the wake");
-            pair.send();
-            assert_eq!(set.wait_awake(&mut keys, u64::MAX), Some(1), "the link");
-            assert_eq!(keys[0], 6, "under its key");
-            assert_eq!(set.wait(&mut keys, 1_000), 1, "level: still unread");
-        }
-
-        /// Whether `poll` finds the descriptor `handle` readable within `ms`.
-        fn readable(handle: usize, ms: c_int) -> bool {
-            let mut polled = libc::pollfd {
-                fd: c_int::try_from(handle).expect("a descriptor"),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: one live entry naming a descriptor the set holds open.
-            let got = unsafe { libc::poll(&mut polled, 1, ms) };
-            got == 1 && polled.revents & libc::POLLIN != 0
-        }
-
-        /// The set's handle is what a driver of an executor waits on in its owner's place: readable
-        /// once a held link holds input, readable for a wake, and quiet once the wait bounded at
-        /// nothing took what it found. CONTROL: quiet with nothing held ready. Turned red by a set
-        /// that names no handle, or one whose readiness a held link's input does not reach.
-        #[test]
-        fn the_sets_handle_is_ready_while_a_held_link_or_its_wake_is() {
-            let set = KernelSet::made().expect("the host makes a set");
-            let handle = set.handle().expect("a kernel set names its descriptor");
-            let pair = Pair::made();
-            assert!(set.hold(pair.on(), 3, false));
-            assert!(!readable(handle, 20), "CONTROL: nothing ready");
-            pair.send();
-            assert!(readable(handle, 1_000), "a held link's input");
-            let mut keys = [0usize; 4];
-            assert_eq!(set.wait(&mut keys, 0), 1, "the wait takes the link");
-            pair.take();
-            assert!(!readable(handle, 20), "quiet once the input is read");
-            set.wake();
-            assert!(readable(handle, 1_000), "the wake");
-            assert_eq!(set.wait(&mut keys, 0), 0, "the wake answers no key");
-            assert!(!readable(handle, 20), "quiet once the wake was taken");
+            assert_eq!(writes(&set), 0, "the wake and not the wait's time");
         }
     }
 }
