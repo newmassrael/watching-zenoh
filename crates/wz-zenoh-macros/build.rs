@@ -21,6 +21,10 @@
 use std::{env, ffi::OsString, fs, path::PathBuf, process::Command};
 
 fn main() {
+    // What this reads: a script that says nothing is run again, with every crate above it built
+    // again, whenever any file of the package is newer. Another compiler builds the script again.
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=RUSTC");
     let rustc = env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
     let output = Command::new(rustc)
         .arg("-v")

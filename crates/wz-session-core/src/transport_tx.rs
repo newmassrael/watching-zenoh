@@ -1251,14 +1251,9 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// (`SessionLinkActions::count_link_as`).
     #[cfg(all(
         feature = "transport-stats",
-        any(
-            feature = "session-multicast",
-            all(
-                feature = "transport-multilink",
-                feature = "storage-profile",
-                feature = "session-unicast"
-            )
-        )
+        feature = "storage-profile",
+        feature = "session-unicast",
+        any(feature = "session-multicast", feature = "transport-multilink")
     ))]
     pub(crate) fn set_stats_slot(&self, slot: Option<crate::stats_registry::LinkSlot>) {
         crate::runtime_cell::WordCell::store(
@@ -2379,6 +2374,36 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             drained.lost |= lost == Some(true);
         }
         drained
+    }
+
+    /// Send the open batches of the conduits less urgent than `priority`'s while a frame waits
+    /// behind one of them in the link that takes `priority`'s, in ascending band, each conduit's
+    /// lock taken as [`Self::drain_conduits`] takes it. A link's ring sends its records in the order
+    /// they were lent, so a batch another window holds open stands before a frame lent after it, and
+    /// neither upstream's pipeline (a stage for each priority,
+    /// `io/zenoh-transport/src/common/pipeline.rs` @ `zlock!(self.stage_in[idx])`) nor zenoh-pico's one
+    /// buffer (`vendor/zenoh-pico/src/transport/common/tx.c` @ `// Send immediately`) makes an
+    /// urgent message wait for a window. The batch in front leaves first, as zenoh-pico's does.
+    ///
+    /// A caller that holds its own conduit's lock asks with `wait` false.
+    #[cfg(wz_bands_share_ring)]
+    #[inline(never)]
+    pub(crate) fn send_batches_before(
+        &self,
+        priority: crate::qos::Priority,
+        wait: bool,
+    ) -> Drained {
+        use crate::reliability::Reliability::{BestEffort, Reliable};
+        let band = TxConduits::<R>::conduit_index(priority);
+        let held_back = || {
+            [Reliable, BestEffort].into_iter().any(|reliability| {
+                self.with_conduit_link(reliability, priority, |link| {
+                    link.hold()
+                        .is_some_and(|driver| crate::link::BoxedLinkDriver::tx_held_back(&*driver))
+                })
+            })
+        };
+        self.drain_conduits(&|idx| idx > band && held_back(), wait)
     }
 
     /// Offer again, in ascending band, each conduit's batch its link had no room to begin
@@ -4160,10 +4185,7 @@ pub(crate) const REPLIES_HOLD: bool = cfg!(feature = "query-replies-with-final")
 /// A link let go of a frame while the face held its replies, or of what the hold left open as it
 /// ended, so a reply told as sent may be on no wire: no window, a mark beside them, raised by the
 /// send that learns it and taken by the hold's end (`SessionLinkActions::release_replies`).
-#[cfg(all(
-    feature = "transport-batching",
-    any(feature = "session-unicast", wz_data_send)
-))]
+#[cfg(all(feature = "transport-batching", feature = "session-unicast"))]
 pub(crate) const REPLIES_LOST: u64 = 1 << 3;
 /// One drain under way of a window just closed, counted above the window bits: while one is, a
 /// frame the window left open may still stand in a conduit the drain has not reached.

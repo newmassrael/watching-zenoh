@@ -51,3 +51,9 @@ zenoh_backend_traits = { git = "https://github.com/eclipse-zenoh/zenoh", tag = "
 zenoh-plugin-trait = { git = "https://github.com/eclipse-zenoh/zenoh", tag = "1.10.2" }
 zenoh-ext = { git = "https://github.com/eclipse-zenoh/zenoh", tag = "1.10.2" }
 zenoh-util = { git = "https://github.com/eclipse-zenoh/zenoh", tag = "1.10.2" }
+
+# RocksDB's C++ without debug information, as the root manifest's `[profile.dev]` says and why: the
+# storage backend `fs-backend` links compiles it here too, and cargo reads the profiles of the
+# workspace it builds alone.
+[profile.dev.package.librocksdb-sys]
+debug = false

@@ -1,0 +1,13 @@
+title = "the one stream dial's bodies, read again and folded"
+design = "docs/design/coop-dial-paths.md"
+section = "7"
+status = "not-started"
+families = ["links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "redial-step-1223"
+# What a stream dial begun without waiting added, at 1182aaff38d against fbd8ca1c57c, flash and RAM:
+# nostd +1872 and 0, pdef +1864 and 0, api +2296 and 0; ship not measured. To repay, each read in
+# section 7: the copy of LinkShape in LinkDial (104 B of each dial) goes, its caller handing the
+# shape to the answer; the five largest bodies are read line by line and folded; the 400 B that pdef
+# and api gained over a newer main are explained by their disassembly. No estimate: none of them
+# has been read yet for what can go.

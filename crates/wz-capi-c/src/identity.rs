@@ -267,7 +267,6 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
-    use std::process::Command;
     use wz_session_core::credential_identity::zid_from_spki_der;
     use wz_session_core::identity_provision::file_words;
 
@@ -315,16 +314,34 @@ mod tests {
             .to_string()
     }
 
-    /// The zid this door answers is the zid the declaration tools compute from the certificate
-    /// (`wz_node.py --zid-of`, a reader of the DER written apart from the Rust one), so the text a
-    /// lab writes into a node's commander list is the text this door gave.
+    /// The zid a certificate's key names is the one the declaration tools compute from it
+    /// (`wz_node.py --zid-of`, a reader of the DER written apart from this one, whose own test
+    /// holds this key to the digest OpenSSL makes of it), so the text a lab writes into a node's
+    /// commander list is the text this door gives. Turned red by another hash of the key, or its
+    /// bytes read in another order.
+    #[test]
+    fn the_zid_of_a_key_is_the_one_wz_node_computes() {
+        const KEY: &str = "-----BEGIN PUBLIC KEY-----\n\
+             MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAENliXVUMbYoGiJu3d7i82UMcY90B6\n\
+             d2PQdTzoPh4IVTvioS6SDKBGcKCAwaXZBWpC6CWR69uDR3EFZLkz7JXoEQ==\n\
+             -----END PUBLIC KEY-----\n";
+        let named = Provisioned {
+            zid: zid_from_spki_der(&der_of(KEY)),
+            made: false,
+        };
+        assert_eq!(named.zid_text(), "9483939cd313e6268b0a32609c712da");
+    }
+
+    /// The door makes an identity once and answers its zid, spelled as a node's zid is, from then
+    /// on. Turned red by a door that makes a second identity over the first, or a zid with a
+    /// leading zero.
     #[test]
     #[cfg_attr(
         miri,
         ignore = "the test writes and reads files in the host's temporary directory, which the \
                   interpreter keeps from its run"
     )]
-    fn the_door_makes_once_and_its_zid_is_the_one_wz_node_computes() {
+    fn the_door_makes_an_identity_once_and_answers_its_zid() {
         let dir = Dir::new("make");
         let (cert, key) = (dir.c_path("cert.pem"), dir.c_path("key.pem"));
         let (rc, first) = make(&cert, &key);
@@ -346,15 +363,6 @@ mod tests {
         assert_eq!(rc, Z_OK);
         assert!(!again.made, "both files there: nothing is made");
         assert_eq!(zid(&again), first_zid);
-
-        let printed = Command::new("python3")
-            .arg(wz_codegen_build::data("scripts/lib/wz_node.py"))
-            .arg("--zid-of")
-            .arg(dir.0.join("cert.pem"))
-            .output()
-            .expect("python3 runs");
-        assert!(printed.status.success(), "{printed:?}");
-        assert_eq!(String::from_utf8(printed.stdout).unwrap().trim(), first_zid);
     }
 
     #[test]
