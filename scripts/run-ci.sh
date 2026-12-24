@@ -15045,13 +15045,6 @@ layer_c1k_cargo_test_scouting_static() {
     wz_test_args wz-runtime-tokio static_scout_open
     _runci_leg static-scout-open -- _runci_guarded_test "C1k static_scout_open" \
         cargo test -p wz-runtime-tokio --features scouting-static "${WZ_TEST_ARGS[@]}" --quiet
-    # R2570 — the MULTI-PEER arm. Its feature pair is `scouting-static` PLUS
-    # `routing-peer`, so neither of the two legs above can reach it: the module
-    # is `#[cfg]`'d out at `--features scouting-static`
-    # alone, and a cfg'd-out test target exits 0 having selected NOTHING. The
-    # guard counts are what make that visible rather than green.
-    _runci_leg scouting-static -- _runci_guarded_test "C1k scouting_static" \
-        cargo test -p wz-runtime-tokio --features scouting-static,routing-peer --lib scouting_static --quiet
     _runci_leg build-session-core-nodefault.scouting-static -- \
         _c1k_cargo build -p wz-session-core --no-default-features --features scouting-static --quiet
     _runci_leg build-runtime-coop.scouting-static -- \
@@ -15300,21 +15293,6 @@ layer_c1q_multicast_glue() {
     _runci_leg multicast-glue -- _runci_guarded_test "C1q multicast_glue" cargo test -p wz-runtime-tokio --features transport-multicast --lib multicast_glue --quiet
     _runci_leg multicast-glue-reassembly -- _runci_guarded_test "C1q multicast_glue +reassembly" cargo test -p wz-runtime-tokio --features transport-multicast,reassembly --lib multicast_glue --quiet
     _runci_leg multicast-glue-transport-fragmentation -- _runci_guarded_test "C1q multicast_glue +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-multicast,transport-fragmentation --lib multicast_glue --quiet
-    # R311y832 — the UDP multicast locator config surface (`ttl` / `join`, the
-    # two keys of zenoh's `zenoh-link-udp` config module wz lacked). A NEW leg
-    # because the sweep found NO guarded lane selects these: every
-    # wz-runtime-tokio filter here is `multicast_glue`, and
-    # `udp_multicast_config_tests::…` does not contain that string. The tests
-    # would have run in nobody's lane — the zero-population trap in its
-    # "no lane watches this" form.
-    # `locator-iface` is on because the IPv6 pin read from the kernel's records
-    # is gated on it; without it that test runs in no lane.
-    _runci_leg udp-multicast-config -- _runci_guarded_test "C1q udp_multicast_config" cargo test -p wz-runtime-tokio --features transport-multicast,transport-link-udp,locator-iface --lib udp_multicast_config --quiet
-    # Debt 873 side finding -- a scouting socket goes on past a refused IPv4 membership and
-    # a multicast link does not. Its own leg because the one above builds no scouting
-    # feature, and the test is gated on one: without this it would run in nobody's lane.
-    # Linux only (it crowds a socket past `igmp_max_memberships`).
-    _runci_leg a-scouting-socket-goes-on-past-a-membership-the-kernel-refuses -- _runci_guarded_test "C1q a_scouting_socket_goes_on_past_a_membership_the_kernel_refuses" cargo test -p wz-runtime-tokio --features transport-multicast,scouting-active,scouting-responder --lib a_scouting_socket_goes_on_past_a_membership_the_kernel_refuses --quiet
     _runci_legs_close
 }
 

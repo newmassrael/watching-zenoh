@@ -910,6 +910,8 @@ wz-session-core:session_actions::bundle_tests::egress_gate::overwrite:::095eebaf
 wz-session-core:session_actions::bundle_tests::expiry_without_a_run:::c2f259c3 0  # wz-session-core --features <24> session_actions::bundle_tests::expiry_without_a_run::
 wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 0  # wz-session-core --features <4> session_actions::bundle_tests::facts_lock::
 wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 0  # wz-session-core --features <9> session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told
+wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 0  # wz-session-core --features <9> session_actions::bundle_tests::group_tx_tests::
+wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e 0  # wz-session-core --features <10> session_actions::bundle_tests::group_tx_tests::
 wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb 0  # wz-session-core --features <3> session_actions::bundle_tests::keep_alive_pace::
 wz-session-core:session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability:dd89fd4a 0  # wz-session-core --features <2> session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability
 wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a 0  # wz-session-core --features <2> session_actions::bundle_tests::lease_expiry::
@@ -936,6 +938,7 @@ wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no
 wz-session-core:session_tables::row_fact:::bf2ca060 0  # wz-session-core --features <1> session_tables::row_fact::
 wz-session-core:session_tables::tests:::08f80a50 0  # wz-session-core --features <25> session_tables::tests::
 wz-session-core:session_tables::tests:::2ca7426a 0  # wz-session-core --features <3> session_tables::tests::
+wz-session-core:session_tables::tests:::43253f51 0  # wz-session-core --features <1> session_tables::tests::
 wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678 0  # wz-session-core --features <1> session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other
 wz-session-core:session_tables::tests::a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names:c412d79b 0  # WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on wz-session-core --features <1> session_tables::tests::a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names
 wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b 0  # wz-session-core --features <1> session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone
