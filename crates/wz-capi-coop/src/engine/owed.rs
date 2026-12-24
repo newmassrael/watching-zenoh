@@ -196,7 +196,10 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// and cleared by the face's read. Two more tell the end of the session of the face's link, which
 /// a turn owes its life a look for: `ENDED`, set by the read whose step ended it, and `ASKED`, set
 /// by whoever asks it to end, on any thread, both cleared as the row lets the link go and as its
-/// next is placed. The bits above them say where the Finals kept beside the word
+/// next is placed. The last two are states the holder of the row's read slot alone writes, so that a
+/// turn asks neither place that keeps them: `ANSWER` while the read owes a peer's Interest the rest
+/// of its answer, which goes with the link too, and `WAITS` while a wait for room is under way or
+/// spent. The bits above them say where the Finals kept beside the word
 /// begin and end, which of them are written, and how many a group's read dropped for want of room.
 pub(super) struct OwesMark {
     word: MarkCell,
@@ -247,21 +250,54 @@ const ENDED: MarkWord = 32;
 const ASKED: MarkWord = 64;
 /// Both ways the session of a face's link is over.
 const OVER: MarkWord = ENDED | ASKED;
+/// The bit of a face's mark set while the read of its link owes a peer's Interest the rest of its
+/// answer (`replay::OwedAnswers::owes`). Apart from `OWES`: it keeps no Request undispatched.
+#[cfg(feature = "interest-answer")]
+const ANSWER: MarkWord = 128;
+/// The bit of a face's mark set while its wait for room for the answers owed is under way or spent
+/// (`DirectFace::mark_owed`).
+#[cfg(wz_owes_answers)]
+const WAITS: MarkWord = 256;
+/// What a link's own bits are, which go as the row lets the link go: its session's end, and the
+/// answer its read owes.
+const LINKS_OWN: MarkWord = {
+    #[cfg(feature = "interest-answer")]
+    {
+        OVER | ANSWER
+    }
+    #[cfg(not(feature = "interest-answer"))]
+    {
+        OVER
+    }
+};
+/// Everything a turn of the row serves beside its link's input: the answers and the changes of the
+/// declarations it is owed, the Requests kept, the rest of an Interest's answer, and a wait for
+/// room to end.
+const SERVED: MarkWord = {
+    let served = 0;
+    #[cfg(wz_owes_answers)]
+    let served = served | OWES | KEPT | WAITS;
+    #[cfg(not(wz_told_at_once))]
+    let served = served | TOLD;
+    #[cfg(feature = "interest-answer")]
+    let served = served | ANSWER;
+    served
+};
 /// Every bit that says the face owes answers.
 #[cfg(wz_owes_answers)]
 const OWES: usize = FINAL | REPLIES | ROW;
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
-const HEAD_SHIFT: u32 = 7;
+const HEAD_SHIFT: u32 = 9;
 #[cfg(wz_owes_answers)]
-const TAIL_SHIFT: u32 = 10;
+const TAIL_SHIFT: u32 = 12;
 /// The bits of one place's count.
 #[cfg(wz_owes_answers)]
 const RING_BITS: usize = 0b111;
 /// Where the bits start that say which kept Finals are written, one a slot.
 #[cfg(wz_owes_answers)]
-const READY_SHIFT: u32 = 13;
+const READY_SHIFT: u32 = 15;
 /// The ready bit of the ring's first slot; a slot's is this one shifted by the slot.
 #[cfg(wz_owes_answers)]
 const READY: usize = 1 << READY_SHIFT;
@@ -275,7 +311,7 @@ const DROPS_SHIFT: u32 = READY_SHIFT + REFUSED_FINALS as u32;
 #[cfg(wz_owes_answers)]
 const _: () = {
     assert!(RING_BITS + 1 == 2 * REFUSED_FINALS);
-    assert!(HEAD_SHIFT >= 7 && TAIL_SHIFT >= HEAD_SHIFT + 3 && READY_SHIFT >= TAIL_SHIFT + 3);
+    assert!(HEAD_SHIFT >= 9 && TAIL_SHIFT >= HEAD_SHIFT + 3 && READY_SHIFT >= TAIL_SHIFT + 3);
     assert!(DROPS_SHIFT + 4 <= usize::BITS);
 };
 
@@ -302,6 +338,29 @@ impl Debts {
     #[inline(always)]
     pub(super) fn end_asked(self) -> bool {
         self.0 & ASKED != 0
+    }
+
+    /// Whether a turn of the row has anything to serve beside its link's input: one test, past
+    /// which a face that owes nothing is asked nothing more of what it owes.
+    #[inline(always)]
+    pub(super) fn serves(self) -> bool {
+        self.0 & SERVED != 0
+    }
+
+    /// Whether the read owes a peer's Interest the rest of its answer
+    /// ([`OwesMark::tell_answer`]).
+    #[cfg(feature = "interest-answer")]
+    #[inline(always)]
+    pub(super) fn answer_owed(self) -> bool {
+        self.0 & ANSWER != 0
+    }
+
+    /// Whether a wait for room for the answers owed was under way or spent
+    /// ([`OwesMark::begin_wait`]).
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    pub(super) fn waits_room(self) -> bool {
+        self.0 & WAITS != 0
     }
 
     /// Whether the face owed answers ([`OwesMark::owes`]).
@@ -375,16 +434,44 @@ impl OwesMark {
         self.note(ASKED);
     }
 
-    /// The face holds a link whose session neither ended nor was asked to.
+    /// The face holds a link whose session neither ended nor was asked to, and whose read owes no
+    /// answer yet, or none.
     pub(super) fn ready_link(&self) {
-        self.take(OVER);
+        self.take(LINKS_OWN);
     }
 
     /// The face goes on past the end of its own link, over those that joined it: a request to end
     /// it stands.
     #[cfg(wz_face_joins)]
     pub(super) fn outlive_link(&self) {
-        self.take(ENDED);
+        self.take(LINKS_OWN & !ASKED);
+    }
+
+    /// Say whether the read owes a peer's Interest the rest of its answer, by the holder of the
+    /// row's read slot after each step of the answers. A word that says so already is left alone,
+    /// as no other writes the bit.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn tell_answer(&self, owes: bool) {
+        if self.word().answer_owed() == owes {
+            return;
+        }
+        if owes {
+            self.note(ANSWER);
+        } else {
+            self.take(ANSWER);
+        }
+    }
+
+    /// Say the face's wait for room began, by the holder of its read slot.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn begin_wait(&self) {
+        self.note(WAITS);
+    }
+
+    /// Say the face waits for no room, by the holder of its read slot.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn end_wait(&self) {
+        self.take(WAITS);
     }
 
     /// Say the read may keep Requests of the face's link undispatched: by the read, after the
@@ -1621,5 +1708,65 @@ mod link_end_tests {
         let debts = mark.word();
         assert!(!debts.link_ended());
         assert!(debts.end_asked());
+    }
+
+    /// A turn is told by one test of the word that it has something to serve: each debt of the face
+    /// says so by itself, and the end of its link, which is a look's to serve, does not. Turned red
+    /// by a debt left out of `SERVED`, which its turn would pass over.
+    #[test]
+    fn a_turn_serves_each_debt_and_no_end_of_the_link() {
+        let mark = OwesMark::new();
+        assert!(!mark.word().serves(), "a new row owes nothing");
+        mark.end_link();
+        mark.ask_end();
+        assert!(!mark.word().serves(), "an end is a look's to serve");
+        #[cfg(wz_owes_answers)]
+        {
+            mark.keep_requests();
+            assert!(mark.word().serves(), "a Request kept");
+            assert!(!mark.kept_none(|| false));
+            assert!(!mark.word().serves());
+            mark.begin_wait();
+            assert!(mark.word().serves() && mark.word().waits_room());
+            mark.ready_link();
+            assert!(mark.word().waits_room(), "a wait ends at a turn's asking");
+            mark.end_wait();
+            assert!(!mark.word().serves());
+        }
+        #[cfg(not(wz_told_at_once))]
+        {
+            let _ = mark.tell_told(true);
+            assert!(mark.word().serves(), "changes of the declarations");
+            let _ = mark.tell_told(false);
+            assert!(!mark.word().serves());
+        }
+        #[cfg(feature = "interest-answer")]
+        {
+            mark.tell_answer(true);
+            assert!(mark.word().serves(), "the rest of an Interest's answer");
+            mark.tell_answer(false);
+            assert!(!mark.word().serves());
+        }
+    }
+
+    /// The answer a read owes goes with its link, as the records that keep it do: the next link
+    /// placed owes none, and a face that goes on over the links that joined it owes none either.
+    /// Told twice the same, the word stands. Turned red by an answer's bit left standing past its
+    /// link (`LINKS_OWN`), whose turn would go on with an answer nobody asked.
+    #[cfg(feature = "interest-answer")]
+    #[test]
+    fn an_answer_owed_goes_with_its_link() {
+        let mark = OwesMark::new();
+        mark.tell_answer(true);
+        mark.tell_answer(true);
+        assert!(mark.word().answer_owed());
+        mark.ready_link();
+        assert!(!mark.word().answer_owed(), "the next link's read owes none");
+        #[cfg(wz_face_joins)]
+        {
+            mark.tell_answer(true);
+            mark.outlive_link();
+            assert!(!mark.word().answer_owed(), "nor one that went on over it");
+        }
     }
 }
