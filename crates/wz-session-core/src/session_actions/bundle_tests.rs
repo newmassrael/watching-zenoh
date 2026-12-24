@@ -866,9 +866,19 @@ fn bundle_with_handshake_cookie(value: crate::policy::HandshakeCookie) -> Option
 /// `None` where the build's domain leaves it out.
 #[cfg(feature = "codec-open-body")]
 fn bundle_with_link_lease(value: crate::policy::LinkLease) -> Option<Bundle> {
+    bundle_keeping_alive(value, params().keep_alive)
+}
+
+/// [`bundle_with_link_lease`] whose session divides its lease as `keep_alive` says.
+#[cfg(feature = "codec-open-body")]
+fn bundle_keeping_alive(
+    value: crate::policy::LinkLease,
+    keep_alive: KeepAliveConf,
+) -> Option<Bundle> {
     let link = Arc::new(CountingLink::default());
     let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
     let mut params = params();
+    params.keep_alive = keep_alive;
     params.policy.select_link_lease(value).ok()?;
     let actions =
         SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
@@ -6084,9 +6094,9 @@ mod chain_cut_without_a_stop_fragment {
 
     /// A spent fragment budget refuses a chain on a queue that credits its fragments, before any
     /// of it leaves and with no sequence number taken, which its peer would read as a hole, and
-    /// binds nothing on one that does not, whose chain leaves whole. Turned red by `admit_chain` or the walk drawing a credit whatever the queue says (the second chain
-    /// refused), by neither drawing one (the first chain leaves), or by a refused chain that keeps
-    /// the number it drew.
+    /// binds nothing on one that does not, whose chain leaves whole. Turned red by `admit_chain` or
+    /// the walk drawing a credit whatever the queue says (the second chain refused), by neither
+    /// drawing one (the first chain leaves), or by a refused chain that keeps the number it drew.
     #[cfg(feature = "tx-fragment-credit")]
     #[test]
     fn a_spent_budget_binds_only_a_queue_that_credits_its_fragments() {
@@ -9315,19 +9325,25 @@ mod facts_lock {
     /// A dialled link whose keepalive divides the adopted lease paces it by the smaller of its own
     /// lease and the one its peer advertised under either `link-lease` rule, so a peer holding it
     /// for its own shorter lease still hears it in time where it holds that peer for a longer one.
-    /// The CONTROL is the lease the link holds its peer for under `peers`: the longer one.
+    /// One that divides its own lease paces by that alone, whatever its peer advertised. The
+    /// CONTROL is the lease the link holds its peer for under `peers`: the longer one.
     /// Turned red by a keepalive that divides the lease held for the peer
-    /// (`SessionLinkActions::paced_lease_of` reading `adopted_lease_ms` alone).
+    /// (`SessionLinkActions::paced_lease_of` reading `adopted_lease_ms` alone), or by one that
+    /// divides the other lease than its session says.
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn a_dialled_links_keepalive_paces_by_the_smaller_lease_under_either_rule() {
         use crate::policy::LinkLease;
-        let session = super::params();
-        let own = session.lease_ms;
+        use crate::session_init_params::KeepAliveConf;
+        let own = super::params().lease_ms;
         let mut read = 0;
+        let rules = [LinkLease::Peers, LinkLease::DiallerAdopts];
         for advertised in [own / 2, own * 2] {
-            for value in [LinkLease::Peers, LinkLease::DiallerAdopts] {
-                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
+            for (value, keep_alive) in rules
+                .into_iter()
+                .flat_map(|value| [KeepAliveConf::PICO, KeepAliveConf::ZENOH].map(|k| (value, k)))
+            {
+                let Some((actions, _link)) = super::bundle_keeping_alive(value, keep_alive) else {
                     continue;
                 };
                 read += 1;
@@ -9339,10 +9355,15 @@ mod facts_lock {
                         "CONTROL: the peer held for its own"
                     );
                 }
+                let divided = if keep_alive == KeepAliveConf::PICO {
+                    advertised.min(own)
+                } else {
+                    own
+                };
                 assert_eq!(
                     actions.keepalive_interval_ms(),
-                    session.keep_alive.interval_ms(own, advertised.min(own)),
-                    "{value:?}: {advertised}"
+                    divided / u64::from(keep_alive.per_lease),
+                    "{value:?}: {advertised}, {keep_alive:?}"
                 );
             }
         }

@@ -355,8 +355,8 @@ fn a_blocking_put_past_its_deadline_is_refused_and_every_answered_put_arrives() 
 }
 
 /// A blocking put lost as its wait for room ends is told once on the link target, with what becomes
-/// of its session: closed, with no Close written to the peer that takes nothing, not one it reads
-/// once it reads again, as upstream deletes the transport and queues no frame
+/// of its session: closed, with no Close written to the peer, which reads again before the session
+/// takes the close, as upstream deletes the transport and queues no frame
 /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `tl.pipeline.mark_disabled();`), or kept
 /// under `tx-expiry-keeps-session`. CONTROL: nothing is told before the puts. Turned red by an
 /// expiry that settles in silence (`SessionLinkActions::settle_blocking_expiry`), or by a Close
@@ -406,8 +406,9 @@ fn a_blocking_put_lost_for_want_of_room_is_told_on_the_link_target() {
                 assert!(!SessionDrive::is_closed(&*publisher), "the session is kept");
                 continue;
             }
-            sim.steps_until_closed(&publisher, "the expiry to close the session");
+            // Room is back before the close is taken, so a Close sent behind it would be read.
             sim.give_room(STAND_IN_AT);
+            sim.steps_until_closed(&publisher, "the expiry to close the session");
             sim.turns_to_rest();
             assert!(!peer.read_a_close(), "the peer read a Close");
         }
