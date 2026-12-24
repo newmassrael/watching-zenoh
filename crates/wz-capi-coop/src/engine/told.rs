@@ -202,7 +202,7 @@ type Said = ();
 /// What the link of the face of `told`'s place said beyond its row.
 #[cfg(feature = "told-link-facts")]
 fn said_at(told: &super::registry::Told) -> Said {
-    told.said.clone()
+    told.said.as_ref().cloned()
 }
 
 /// See the one of a build that keeps it.
@@ -371,7 +371,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 let (kind, told) = match place.told.links.take_first() {
                                     Some(UntoldChange::Came(went)) => (
                                         FaceEventKind::LinkUp,
-                                        went.or_else(|| place.told.joined.clone()),
+                                        went.or_else(|| {
+                                            let row = *place.told.joined.as_ref()?;
+                                            Some((row, place.up.names.clone()))
+                                        }),
                                     ),
                                     Some(UntoldChange::Went(told)) => {
                                         (FaceEventKind::LinkDown, Some(told))
@@ -603,14 +606,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .faces
             .placed()
             .find(|(index, _)| *index == said.place)?;
-        let facts = FaceRec::facts(place)?;
-        (facts.row.as_ref()?.said == said).then(|| {
-            read(SaidLink {
-                interfaces: facts.interfaces.as_ref(),
-                cert_common_name: facts.cert_common_name.as_deref(),
-                priorities: facts.priorities,
-            })
-        })
+        let row = FaceRec::facts(place)?.row.as_ref()?;
+        let of_link = place.told.said.as_ref().filter(|_| row.said == said)?;
+        Some(read(SaidLink {
+            interfaces: of_link.interfaces.as_ref(),
+            cert_common_name: of_link.cert_common_name.as_deref(),
+            priorities: wz_session_core::qos::reported_priorities(row.is_qos, of_link.priorities),
+        }))
     }
 
     fn standing_faces(&self, direct: &direct::DirectRows<L, C, Abi>) -> Vec<FaceSnapshot> {

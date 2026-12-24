@@ -11,6 +11,7 @@
 //! behind and a read of how many faces stand walks no face.
 
 use super::UpFacts;
+use wz_session_core::bounded::ZeroOption;
 
 /// How many of the session's faces hold facts whose session stands: what a step's report counts
 /// as the faces up, kept by each move of a face's facts (`HeldFacts`).
@@ -44,7 +45,7 @@ impl FacesStanding {
 /// The facts a face's link said of its peer as it came up, kept until the link is lost, so the
 /// loss is told by them, and read as standing while the link's session does.
 pub(super) struct HeldFacts {
-    facts: Option<UpFacts>,
+    facts: ZeroOption<UpFacts>,
     /// Whether a step of the link was seen to end its session: the face no longer stands.
     ended: bool,
 }
@@ -55,11 +56,14 @@ impl Default for HeldFacts {
     // it is written, where this writes the two fields alone.
     fn default() -> Self {
         Self {
-            facts: None,
+            facts: ZeroOption::NONE,
             ended: false,
         }
     }
 }
+
+// No facts, of a session that did not end.
+wz_session_core::zero_empty!(HeldFacts { facts, ended });
 
 impl HeldFacts {
     /// The facts, while the link is up, whether or not its session stands.
@@ -98,7 +102,7 @@ impl HeldFacts {
         facts: impl FnOnce() -> UpFacts,
     ) -> &UpFacts {
         standing.moved(self.standing().is_some(), true);
-        self.facts = None;
+        self.facts.clear();
         self.ended = false;
         self.facts.insert(facts())
     }
@@ -114,7 +118,7 @@ impl HeldFacts {
     /// Let go of the facts with the link they were said over.
     pub(super) fn lose(&mut self, standing: &mut FacesStanding) {
         let was = self.standing().is_some();
-        self.facts = None;
+        self.facts.clear();
         self.ended = false;
         standing.moved(was, false);
     }

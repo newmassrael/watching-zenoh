@@ -2711,8 +2711,8 @@ mod state_look_tests {
             "the session ends with the last endpoint's refusal"
         );
         assert_eq!(
-            Parts::up_mut(&mut state.faces, 0).map(|up| up.refusal.clone()),
-            Some(None),
+            Parts::up_mut(&mut state.faces, 0).map(|up| up.refusal.is_none()),
+            Some(true),
             "the refusal is handed out once"
         );
     }

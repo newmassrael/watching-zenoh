@@ -25,7 +25,7 @@ use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 use core::ptr::{addr_of_mut, NonNull};
 
-use crate::bounded::PlacedRows;
+use crate::bounded::{PlacedRows, ZeroOption};
 use crate::session_zid::SessionZid;
 use crate::transport_refusal::{EndpointAt, Refusal, TransportRefusal};
 use crate::WhatAmI;
@@ -53,7 +53,7 @@ pub enum FaceKind {
 pub struct FaceUp {
     /// Why the last endpoint the life tried came to no link, the endpoint named by its row: what
     /// the session ends with when the life ends it, handed out once by the look that ends it.
-    pub refusal: Option<TransportRefusal>,
+    pub refusal: ZeroOption<TransportRefusal>,
     /// The names of the ends of the face's link its rows name, the face's table of texts: taken
     /// from what the link said as it came up, and kept with the place, so a departure untold is
     /// told with the names its row names.
@@ -64,6 +64,16 @@ pub struct FaceUp {
     ))]
     pub names: crate::face::EndNames,
 }
+
+crate::zero_empty!(FaceUp {
+    refusal,
+    #[cfg(all(
+        feature = "face-departures",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    names,
+});
 
 impl FaceUp {
     /// Keep why `endpoint` came to no link, `why`, in place of what was kept before: the last
@@ -80,7 +90,8 @@ impl FaceUp {
                 why.cause()
             );
         }
-        self.refusal = Some(TransportRefusal::unreachable(endpoint, why));
+        self.refusal
+            .put(TransportRefusal::unreachable(endpoint, why));
     }
 }
 
