@@ -1843,8 +1843,7 @@ mod codec_oracle {
     }
 }
 
-// Under the sender's own feature, which is the one place it is built without
-// the receive arm of `codec-keep-alive`.
+// Under the sender's own feature.
 #[cfg(all(test, feature = "transport-keepalive"))]
 mod keep_alive_tests {
     use sce_forge_runtime::codec::Maybe;

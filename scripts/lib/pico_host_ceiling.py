@@ -30,7 +30,13 @@ selftest run on every tree.
 
 A lock is held by the compiler that judges it (docs/upstream-parity.md D9 rule 11): a locked row
 graded by a reading of another C compiler than the one it was locked from fails, and prints the row
-that reading sets.
+that reading sets. On the Windows lane, whose host moves its compiler on its own, a case is graded
+within one compiler instead (`grade_by_compiler`): what one run's two sides answer, a WIN and a
+door's budget, is judged on them whatever compiler built both, and growth only against a reading of
+the same compiler. A row states its reading, and beside it (`others`) one of each other compiler the
+case has been read with, each naming the commit of wz it measured (`commit`) and the compiler of
+wz's side (`wz_compiler`). A compiler the row has no reading of is answered by the row's own commit
+built with it.
 
 A row of a library built from a build statement (the all-doors DLL, which
 `pico_windows_package.py --size-judge` reads from its package) states in its reading the digest of
@@ -82,8 +88,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 # The committed table: per pico case, the ratio it may not exceed, or its lock at WIN.
 HOST_CEILING = ROOT / "deploy" / "pico_host_ceiling.json"
 # Schema 2: the table states the growth registered to be taken back (`OWED`), and a ratchet row
-# names what it owes of it (`OWES`).
-HOST_CEILING_SCHEMA = 2
+# names what it owes of it (`OWES`). Schema 3: a reading names the commit it measured (`COMMIT`) and
+# the compiler of wz's side (`WZ_COMPILER`), and a row holds a reading of each compiler (`OTHERS`).
+HOST_CEILING_SCHEMA = 3
 # How far over its ratchet a ratio may read before the case fails, relative to the ratchet. Two
 # readings of one tree on one host are equal (both builds are deterministic), so this is only the
 # spread between hosts, and it is MEASURED, not assumed: on 2026-11-21 one tree read
@@ -134,6 +141,15 @@ OVER_BOUND = {
 # statement says it compiles (`wz_config.build_digest`), which names the product by its capabilities
 # on and its limits and policies set apart, and by nothing of the catalogue's other entries or of the
 # commit it was built at. A reading of a library with no statement omits it.
+# The commit of wz a reading measured, which a compiler the case has no reading of is answered by
+# building, and the version line of the compiler of wz's own C, as the build states it; the
+# reference's is the first part of the `toolchain`. The Linux lane states neither: its compiler is
+# the one the tree builds.
+COMMIT = "commit"
+COMMIT_FORM = re.compile(r"[0-9a-f]{40}")
+WZ_COMPILER = "wz_compiler"
+# A row's readings of other compilers than its `reading`'s, each one `compiler_row` sets a row from.
+OTHERS = "others"
 BUILD_DIGEST = "build_digest"
 BUILD_DIGEST_FORM = re.compile(r"sha256:[0-9a-f]{64}")
 # A row whose reading states a build names the landing whose build it measures: the commit and why
@@ -161,7 +177,7 @@ OWED_ID = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
 TABLE_KEYS = frozenset(("about", "schema", "cases", OWED))
 # The width a case of the Windows lanes names (`pico-release-windows-x64`, `pico-api-windows-x86-with-<feature>`).
 CASE_WIDTH = re.compile(r"-(x64|x86)(?=-|$)")
-ROW_KEYS = frozenset(("target", "verdict", "budget", "ratio_at_most", "debt", "reading", LANDING, OWES))
+ROW_KEYS = frozenset(("target", "verdict", "budget", "ratio_at_most", "debt", "reading", LANDING, OWES, OTHERS))
 # What a consumer reads of the table instead of the file (`--view --json`, `ceiling_view`): per case
 # of a Windows lane its cell (width, C runtime arm, form), its rule, its debt, its reading and what it
 # owes. A change of what the view states is a new name here, as a change of the table's shape is a
@@ -192,16 +208,22 @@ def ceil_ratio(wz_text: int, pico_text: int) -> float:
 
 
 def ceiling_reading(wz_text: int, pico_text: int, pin: str, toolchain: str, date: str,
-                    door_bytes: int | None = None, build_digest: str | None = None) -> dict:
+                    door_bytes: int | None = None, build_digest: str | None = None,
+                    commit: str | None = None, wz_compiler: str | None = None) -> dict:
     """A reading; `door_bytes` is what a door adds over the library without it, when the run built
-    that library too, and `build_digest` the digest of what the build statement the library was built
-    from says it compiles, when it was built from one."""
+    that library too, `build_digest` the digest of what the build statement the library was built
+    from says it compiles, when it was built from one, `commit` the commit of wz it measures and
+    `wz_compiler` the version line of the compiler of wz's C, where the lane states them."""
     reading = {"date": date, "wz_text": wz_text, "pico_text": pico_text, "pico_pin": pin,
                "toolchain": toolchain}
     if door_bytes is not None:
         reading[DOOR_BYTES] = door_bytes
     if build_digest is not None:
         reading[BUILD_DIGEST] = build_digest
+    if commit is not None:
+        reading[COMMIT] = commit
+    if wz_compiler is not None:
+        reading[WZ_COMPILER] = wz_compiler
     return reading
 
 
@@ -226,6 +248,86 @@ def moved_compiler(row: dict, reading: dict) -> str:
     if then == now:
         return ""
     return f"; the row was locked from a reading compiled by {then}, and this run's compiler is {now}"
+
+
+def compiler_row(row: dict, reading: dict) -> dict | None:
+    """The row a reading of `reading`'s compiler is graded by: `row` itself where its own reading is
+    of that compiler, the row its reading of it among `OTHERS` sets, or None where the case has not
+    been read with it."""
+    now = reading_compiler(reading)
+    if reading_compiler(row["reading"]) == now:
+        return row
+    then = next((one for one in row.get(OTHERS) or [] if reading_compiler(one) == now), None)
+    return None if then is None else row_from(row, then)
+
+
+def row_from(row: dict, reading: dict) -> dict:
+    """The row the reading `reading` of `row`'s case sets, held to what `row` is held to."""
+    return ceiling_row(reading, row.get("debt"), row_target(row), row.get("budget"), row.get(LANDING),
+                       row.get(OWES))
+
+
+def commit_to_build(case_id: str, row: object, reading: dict) -> str | None:
+    """The commit a lane that builds both sides in one run is to build with this run's compiler to
+    grade `reading` by the well-formed row `row` (`grade_by_compiler`): the one the row's reading
+    measures, where the row has no reading by that compiler and the run's two sides alone do not
+    answer it. None where they do, or where no build answers: an unfilled row, a library of another
+    build, a case locked at WIN, or a door locked at its budget that this run read no library without."""
+    then = row.get("reading") if isinstance(row, dict) else None
+    if not then or build_moved(case_id, row, reading, "") or compiler_row(row, reading) is not None:
+        return None
+    if "verdict" in row and (row_target(row) == TARGET_WIN or DOOR_BYTES not in reading
+                             or within_budget(row["budget"], reading)):
+        return None
+    return then.get(COMMIT)
+
+
+def grade_by_compiler(case_id: str, row: dict, reading: dict, remeasure: str = "", owed: dict | None = None,
+                      recorded: dict | None = None) -> tuple[list[str], list[str]]:
+    """`grade_ceiling` for a lane that builds both sides in the run it grades them in, with whatever
+    compiler its host holds (docs/upstream-parity.md D9 rules 4 and 11). A reading is compared with a
+    reading of its own compiler alone, so no compiler's move is read as the library's growth or gain:
+    `row`'s of that compiler (`compiler_row`), or `recorded`, what the commit `row` measures reads
+    built with it in this run. Where there is neither, a lock is judged on this run's two sides alone,
+    and a ratchet, or a door over its budget, is a finding that names the commit to build. A case
+    locked at WIN is held to it under every compiler; a door whose recorded commit is over its budget
+    too is over it by the compiler, and is held to grow no further, its distance printed."""
+    then = row.get("reading")
+    if not then or build_moved(case_id, row, reading, ""):
+        return grade_ceiling(case_id, row, reading, remeasure, owed=owed)
+    held = compiler_row(row, reading)
+    if held is row:
+        return grade_ceiling(case_id, row, reading, remeasure, owed=owed)
+    now, was = reading_compiler(reading), reading_compiler(then)
+    said = (f"{case_id}: wz text {reading['wz_text']} against zenoh-pico {reading['pico_text']} as the same "
+            f"build, both compiled by {now}")
+    locked_win = "verdict" in row and row_target(row) == TARGET_WIN
+    if locked_win and verdict_size(reading["wz_text"], reading["pico_text"]) != "WIN":
+        return [f"{said}. The case is locked at WIN (since {then['date']}, by {was}); {CEILING_NO_BUDGET}"], []
+    notes: list[str] = []
+    if held is None and recorded is not None:
+        if reading_compiler(recorded) != now or recorded.get(COMMIT) != then.get(COMMIT):
+            return [f"{said}: the reading given as its recorded commit's is of {recorded.get(COMMIT)} by "
+                    f"{reading_compiler(recorded)}, not of {then.get(COMMIT)} by {now}"], []
+        notes.append(f"{case_id}: commit {then[COMMIT][:12]} reads {recorded['wz_text']} against "
+                     f"{recorded['pico_text']} by {now}, and read {then['wz_text']} against {then['pico_text']} by "
+                     f"{was}: the compiler's part, held by nothing. Add its reading to the row's `{OTHERS}`: "
+                     f"{json.dumps(recorded)}")
+        held = row_from(row, recorded)
+    if held is not None:
+        found, more = grade_ceiling(case_id, held, reading, remeasure, owed=owed)
+        return found, notes + more
+    door = reading.get(DOOR_BYTES)
+    if locked_win or ("verdict" in row and within_budget(row["budget"], reading)):
+        return [], [f"{said}: its lock holds; the row has no reading by that compiler"]
+    if "verdict" in row and door is None:
+        return [f"{said}. The door is locked at its budget of {row['budget']} bytes, and this run read no "
+                f"library without it, so what the door adds is not known"], []
+    over = (f"; the door adds {door} bytes, {door - row['budget']} over its budget of {row['budget']}"
+            if "verdict" in row else "")
+    return [f"{said}{over}. The row was read by {was}, and no reading of it is by this run's compiler, so what "
+            f"of a change is the library's is not known: build commit {then.get(COMMIT, 'not stated')} with this "
+            f"compiler and grade beside its reading"], []
 
 
 def relock_finding(case_id: str, said: str, moved: str, row: dict) -> str:
@@ -405,10 +507,10 @@ def format_row(case_id: str, row: dict) -> str:
 
 def reading_findings(case_id: str, reading: object, door: bool = False) -> list[str]:
     """What makes `reading` no reading; `door` admits the door's bytes beside its keys."""
-    allowed = set(READING_KEYS) | {BUILD_DIGEST} | ({DOOR_BYTES} if door else set())
-    if not isinstance(reading, dict) or not set(READING_KEYS) <= set(reading) <= allowed:
+    beside = [BUILD_DIGEST, COMMIT, WZ_COMPILER] + ([DOOR_BYTES] if door else [])
+    if not isinstance(reading, dict) or not set(READING_KEYS) <= set(reading) <= {*READING_KEYS, *beside}:
         return [f"{case_id}: its reading must state exactly {', '.join(READING_KEYS)}, and may state "
-                f"{BUILD_DIGEST}" + (f" and {DOOR_BYTES}" if door else "")]
+                f"{', '.join(beside)}"]
     out: list[str] = []
     for key in ("wz_text", "pico_text"):
         if type(reading[key]) is not int or reading[key] <= 0:
@@ -422,6 +524,44 @@ def reading_findings(case_id: str, reading: object, door: bool = False) -> list[
                                         and BUILD_DIGEST_FORM.fullmatch(reading[BUILD_DIGEST])):
         out.append(f"{case_id}: its reading's {BUILD_DIGEST} is not a build's digest "
                    f"(sha256: and 64 hex digits)")
+    if COMMIT in reading and not (isinstance(reading[COMMIT], str) and COMMIT_FORM.fullmatch(reading[COMMIT])):
+        out.append(f"{case_id}: its reading's {COMMIT} is not a commit of wz (40 hex digits)")
+    if not out and WZ_COMPILER in reading and reading[WZ_COMPILER] != reading_compiler(reading):
+        out.append(f"{case_id}: its reading compares two compilers, wz's library by {reading[WZ_COMPILER]!r} "
+                   f"and zenoh-pico by {reading_compiler(reading)!r}")
+    return out
+
+
+def others_findings(case_id: str, row: dict) -> list[str]:
+    """What keeps a row's `OTHERS` from being its readings of other compilers: no list, or an empty
+    one, beside a reading; a reading malformed, naming no commit or no compiler of wz's side, of a
+    compiler the row has already, or of another build than the row's; or, beside a lock at WIN, a
+    reading that is no WIN."""
+    if OTHERS not in row:
+        return []
+    then, others = row.get("reading"), row[OTHERS]
+    if not isinstance(then, dict) or not isinstance(others, list) or not others:
+        return [f"{case_id}: its `{OTHERS}` is the list of its readings by other compilers than its reading's; "
+                f"a row with none, or with no reading, states no `{OTHERS}`"]
+    door = row_target(row) == TARGET_BUDGET
+    out = reading_findings(case_id, then, door)
+    for one in others:
+        out += reading_findings(case_id, one, door)
+    if out:
+        return out
+    read = {reading_compiler(then)}
+    for one in others:
+        by = reading_compiler(one)
+        if COMMIT not in one or WZ_COMPILER not in one:
+            out.append(f"{case_id}: its reading by {by} names no {COMMIT} or no {WZ_COMPILER}")
+        if by in read:
+            out.append(f"{case_id}: it has two readings by {by}")
+        read.add(by)
+        if one.get(BUILD_DIGEST) != then.get(BUILD_DIGEST):
+            out.append(f"{case_id}: its reading by {by} is of another build than its reading")
+        if ("verdict" in row and row_target(row) == TARGET_WIN
+                and verdict_size(one["wz_text"], one["pico_text"]) != "WIN"):
+            out.append(f"{case_id}: the row is locked at WIN beside a reading by {by} that is no WIN")
     return out
 
 
@@ -538,6 +678,7 @@ def row_findings(case_id: str, row: object, target: str = TARGET_WIN) -> list[st
     out = [f"{case_id}: its row has the unknown key {key!r}" for key in sorted(set(row) - ROW_KEYS)]
     out += landing_findings(case_id, row)
     out += owes_findings(case_id, row)
+    out += others_findings(case_id, row)
     if "target" in row and row["target"] not in NO_WIN_TARGETS:
         return out + [f"{case_id}: its row states the target {row['target']!r}: a row held to WIN "
                       f"states none, and another states one of {', '.join(NO_WIN_TARGETS)}"]
@@ -791,7 +932,7 @@ def ceiling_view(table: dict | None) -> tuple[dict, list[str]]:
 def table_shape() -> str:
     """The shape of a table of this schema: its own keys, the keys of a row, of a reading, of a
     landing and of an owed item, and the targets and verdicts a row states."""
-    shape = {"table": sorted(TABLE_KEYS), "row": sorted(ROW_KEYS), "reading": list(READING_KEYS), "reading_beside": [DOOR_BYTES, BUILD_DIGEST],
+    shape = {"table": sorted(TABLE_KEYS), "row": sorted(ROW_KEYS), "reading": list(READING_KEYS), "reading_beside": [DOOR_BYTES, BUILD_DIGEST, COMMIT, WZ_COMPILER],
              "landing": list(LANDING_KEYS), "owed": list(OWED_KEYS), "targets": [TARGET_WIN, *NO_WIN_TARGETS],
              "locked": sorted(LOCKED.values())}
     return json_digest(shape)
@@ -820,7 +961,7 @@ def json_digest(value: object) -> str:
 
 # The shape each version names, recorded when the version was set: a shape that moved under a
 # version that did not is red in the selftest, so a reader never meets two shapes under one name.
-TABLE_SHAPES = {2: "dbc5ad8edb892878"}
+TABLE_SHAPES = {3: "64e8e0dc7ce3e500"}
 VIEW_SHAPES = {VIEW_SCHEMA: "a21a66a5b5f188e2"}
 
 
@@ -890,6 +1031,82 @@ def selftest() -> int:
     ratchet = ceiling_row(rd(2_520_000, then), debt)
     expect("a ratchet is not refused for its compiler: its tolerance is the spread between hosts",
            grade_ceiling("t", ratchet, rd(2_530_000, now)) == ([], []))
+
+    # A lane that builds both sides in one run: a reading is compared within its own compiler.
+    base, tip = "c" * 40, "d" * 40
+
+    def by(wz: int, compiler: str, commit: str = tip, door_bytes: int | None = None, pico: int = 1_000_000) -> dict:
+        return ceiling_reading(wz, pico, "6a881c21dad1", f"{compiler}; cmake version 4.5.1", "2026-12-24",
+                               door_bytes, commit=commit, wz_compiler=compiler)
+
+    held = ceiling_row(by(2_520_000, then, base), debt)
+    expect("a reading of the row's own compiler is graded as any reading is",
+           grade_by_compiler("t", held, by(2_530_000, then)) == ([], [])
+           and len(grade_by_compiler("t", held, by(2_600_000, then))[0]) == 1)
+    alone, _ = grade_by_compiler("t", held, by(2_530_000, now))
+    expect("a ratchet read by a compiler it has no reading of is a finding that names the commit to build",
+           len(alone) == 1 and base in alone[0] and then in alone[0] and now in alone[0])
+    # The new compiler makes the library a tenth larger; the tip adds nothing, then 3 percent.
+    moved_record = by(2_772_000, now, base)
+    same, same_notes = grade_by_compiler("t", held, by(2_772_000, now), recorded=moved_record)
+    grew, _ = grade_by_compiler("t", held, by(2_856_000, now), recorded=moved_record)
+    expect("the commit to build is the row's where a ratchet has no reading by the compiler, and none where it "
+           "has one, where the case is unfilled or where the library is of another build",
+           commit_to_build("t", held, by(2_530_000, now)) == base
+           and commit_to_build("t", held, by(2_530_000, then)) is None
+           and commit_to_build("t", {**held, OTHERS: [moved_record]}, by(2_530_000, now)) is None
+           and commit_to_build("t", {"ratio_at_most": None}, by(2_530_000, now)) is None
+           and commit_to_build("t", held, {**by(2_530_000, now), BUILD_DIGEST: "sha256:" + "a" * 64}) is None)
+    expect("beside its recorded commit built by the new compiler, the compiler's part passes and is printed "
+           "with the reading to add, and the library's own growth fails",
+           same == [] and len(same_notes) == 1 and json.dumps(moved_record) in same_notes[0]
+           and len(grew) == 1 and "over its ratchet 2.772 " in grew[0])
+    shrunk_record = by(2_268_000, now, base)
+    hidden, _ = grade_by_compiler("t", held, by(2_400_000, now), recorded=shrunk_record)
+    expect("a growth a smaller compiler would hide under the row's old bound fails",
+           len(hidden) == 1 and "over its ratchet 2.268 " in hidden[0])
+    expect("a recorded reading of another commit, or by another compiler, is no answer",
+           all(len(grade_by_compiler("t", held, by(2_772_000, now), recorded=one)[0]) == 1
+               for one in (by(2_772_000, now, tip), by(2_772_000, then, base))))
+    both = {**held, OTHERS: [moved_record]}
+    expect("once the row holds that reading it is graded beside it with no build of the commit",
+           row_findings("t", both) == [] and grade_by_compiler("t", both, by(2_780_000, now)) == ([], [])
+           and len(grade_by_compiler("t", both, by(2_856_000, now))[0]) == 1
+           and grade_by_compiler("t", both, by(2_530_000, then)) == ([], []))
+    locked = ceiling_row(by(990_000, then, base), debt)
+    expect("a case locked at WIN is judged on the run's two sides by any compiler: a WIN passes, a LOSS fails "
+           "even beside a recorded commit that loses too",
+           grade_by_compiler("t", locked, by(995_000, now))[0] == []
+           and len(grade_by_compiler("t", locked, by(1_010_000, now))[0]) == 1
+           and len(grade_by_compiler("t", locked, by(1_010_000, now), recorded=by(1_020_000, now, base))[0]) == 1)
+    door_row = ceiling_row(by(2_000_000, then, base, 19_000), None, TARGET_BUDGET, 20_000)
+    expect("a door locked at its budget and within it by a new compiler passes, and one over it alone is a "
+           "finding that names the commit to build",
+           grade_by_compiler("t", door_row, by(2_000_000, now, door_bytes=19_900))[0] == []
+           and base in grade_by_compiler("t", door_row, by(2_000_000, now, door_bytes=20_100))[0][0]
+           and "is not known" in grade_by_compiler("t", door_row, by(2_000_000, now))[0][0])
+    expect("a lock the run's two sides answer needs no commit built, and a door over its budget does",
+           commit_to_build("t", locked, by(1_010_000, now)) is None
+           and commit_to_build("t", door_row, by(2_000_000, now, door_bytes=19_900)) is None
+           and commit_to_build("t", door_row, by(2_000_000, now)) is None
+           and commit_to_build("t", door_row, by(2_000_000, now, door_bytes=20_100)) == base)
+    by_compiler, by_compiler_notes = grade_by_compiler(
+        "t", door_row, by(2_010_000, now, door_bytes=20_100), recorded=by(2_009_000, now, base, 20_050))
+    by_code, _ = grade_by_compiler("t", door_row, by(2_010_000, now, door_bytes=20_100),
+                                   recorded=by(2_009_000, now, base, 19_950))
+    expect("a door over its budget whose recorded commit is over it too is reported and does not fail, and one "
+           "whose recorded commit is within it fails",
+           by_compiler == [] and any("100 over its budget" in note for note in by_compiler_notes)
+           and len(by_code) == 1 and "100 over its budget of 20000" in by_code[0])
+    expect("readings of other compilers that are none, name no commit, repeat a compiler, compare two "
+           "compilers, are of another build, or lose beside a lock at WIN are refused",
+           all(row_findings("t", {**row, OTHERS: others}) != [] for row, others in (
+               (held, []), (held, [{k: v for k, v in moved_record.items() if k != COMMIT}]),
+               (held, [by(2_520_000, then)]), (held, [moved_record, moved_record]),
+               (held, [{**moved_record, WZ_COMPILER: then}]), (held, [{**moved_record, COMMIT: "c1"}]),
+               (held, [{**moved_record, BUILD_DIGEST: "sha256:" + "a" * 64}]),
+               (locked, [by(1_010_000, now, base)])))
+           and row_findings("t", {"ratio_at_most": None, "debt": debt, OTHERS: [moved_record]}) != [])
 
     # The build a reading is of: an all-doors DLL's row, locked for the landing whose build it
     # measures, refuses growth of that build and grades no other build's size.

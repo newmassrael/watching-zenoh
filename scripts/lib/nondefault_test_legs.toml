@@ -3519,6 +3519,19 @@
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 scout-autoconnect" = ""
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 threads" = ""
 
+# The clock and the start window of an open that scouts (`tests::scouting_clock`): the window held
+# on the session's clock, a session nobody reads yet stepped by its open until its link is up, and
+# what comes before the first turn of the driver it is handed to heard by it.
+"wz-capi-coop:tests::scouting_clock:::2594de11" = "wz-capi-coop|hook|tests::scouting_clock::|"
+"wz-capi-coop:tests::scouting_clock:::2594de11 driven-reader" = ""
+"wz-capi-coop:tests::scouting_clock:::2594de11 listen" = ""
+"wz-capi-coop:tests::scouting_clock:::2594de11 open-plan" = ""
+"wz-capi-coop:tests::scouting_clock:::2594de11 push" = ""
+"wz-capi-coop:tests::scouting_clock:::2594de11 query" = ""
+"wz-capi-coop:tests::scouting_clock:::2594de11 queryable" = ""
+"wz-capi-coop:tests::scouting_clock:::2594de11 read-team" = ""
+"wz-capi-coop:tests::scouting_clock:::2594de11 scout-autoconnect" = ""
+
 # The sends of a session whose faces share its send lock (`wz_send_lock`), in the form of the
 # answers' leg above (`tests::queryable::`): no other leg builds the listener's faces with
 # threads and without each face's own send place.
@@ -10896,3 +10909,10 @@
 # the tokio engine refuses an open handed one by the door's name.
 "zenoh:api::time_base::tests:::0a17fd74" = "zenoh|hook|api::time_base::tests::|"
 "zenoh:api::time_base::tests:::0a17fd74 time-base" = ""
+
+# The simulated world as a crate above this one has it, through `zenoh::test_support` alone: the
+# feature names what the world needs, so no other door is named beside it.
+"zenoh:from_outside:::298af32d" = "zenoh|hook|from_outside::|"
+"zenoh:from_outside:::298af32d -default" = ""
+"zenoh:from_outside:::298af32d test-support" = ""
+"zenoh:from_outside:::298af32d transport_tcp" = ""

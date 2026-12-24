@@ -8349,7 +8349,7 @@ fn a_sessions_reply_bounds_are_the_ones_its_creator_stated() {
     let mut handed = 0usize;
     // The pass borrows the count for as long as it stands, so it stands in this block alone.
     {
-        let mut replies = ReplyPass::new(session.reply_bounds, |_parts: ReplyParts<'_>| {
+        let mut replies = ReplyPass::new(session.reply_bounds, |_parts: &ReplyParts<'_>| {
             handed += 1;
         });
         let mut responder = wz_session_core::query::QueryResponder::new(
@@ -19295,19 +19295,23 @@ fn a_session_counts_its_payloads_under_the_stats_filters_they_meet() {
     );
 }
 
-/// A build without `transport-stats` counts nothing, so a session of it refuses
-/// a stats filter that names a key rather than dropping it, and takes the empty
-/// list, which asks for nothing.
-#[cfg(not(feature = "transport-stats"))]
+/// A build whose session core has no `transport-stats` counts nothing, so a session of it refuses
+/// a stats filter that names a key rather than dropping it; one that counts takes it. Each takes
+/// the empty list, which asks for nothing. Asked of the session core and not of this crate's own
+/// feature, which another member of the build may turn on there alone.
 #[test]
-fn a_build_without_transport_stats_refuses_a_stats_filter() {
-    use wz_session_core::stats_registry::{StatsKeyFilters, StatsKeyFiltersError};
+fn a_stats_filter_is_refused_by_a_build_that_counts_nothing() {
+    use wz_session_core::stats_registry::{StatsKeyFilters, StatsKeyFiltersError, SESSIONS_COUNT};
     let (session, _driver) = build_session();
     assert_eq!(
         session
             .actions()
             .set_stats_key_filters(StatsKeyFilters::new(vec![String::from("a/**")]).unwrap()),
-        Err(StatsKeyFiltersError::NotInBuild)
+        if SESSIONS_COUNT {
+            Ok(())
+        } else {
+            Err(StatsKeyFiltersError::NotInBuild)
+        }
     );
     assert_eq!(
         session

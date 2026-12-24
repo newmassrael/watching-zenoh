@@ -988,6 +988,34 @@ struct Link {
 }
 
 impl Link {
+    /// [`HeldTable::aim_group`] of this link, a group's, which keeps no destination yet.
+    // Out of line: the read group is a value of its own, and the open of every kind of link would
+    // hold room for it beside the locator the program is handed.
+    #[inline(never)]
+    fn aim(&mut self, locator: &str) {
+        let Ok(read) = crate::group_locator::parse_group_locator(
+            locator,
+            crate::locator_grammar::PairRule::OF_THE_BUILD,
+        ) else {
+            return;
+        };
+        let Some(udp) = read.udp() else {
+            return;
+        };
+        let port = udp.group().port();
+        for address in core::iter::once(udp.group().ip()).chain(udp.joins().iter().copied()) {
+            // A scope is no part of the text a destination is handed in. Written by the core's
+            // address writer, so the image carries no `core::net` text form for it.
+            self.aimed_at.push_str("udp/");
+            self.aimed_at
+                .push_socket_addr(core::net::SocketAddr::new(address, port));
+            self.aimed_at.push(' ');
+        }
+        if let Some(iface) = udp.iface() {
+            self.iface.push_str(iface);
+        }
+    }
+
     /// A link with no handle yet over the storage `rx`, written at `at` field by field: no frame
     /// holds a copy of the whole link, which its locator makes hundreds of bytes.
     ///
@@ -2340,29 +2368,8 @@ impl HeldTable<'_> {
         };
         link.aimed_at.clear();
         link.iface.clear();
-        if link.kind != AppLinkKind::Group {
-            return;
-        }
-        let Ok(read) = crate::group_locator::parse_group_locator(
-            locator,
-            crate::locator_grammar::PairRule::OF_THE_BUILD,
-        ) else {
-            return;
-        };
-        let Some(udp) = read.udp() else {
-            return;
-        };
-        let port = udp.group().port();
-        for address in core::iter::once(udp.group().ip()).chain(udp.joins().iter().copied()) {
-            // A scope is no part of the text a destination is handed in. Written by the core's
-            // address writer, so the image carries no `core::net` text form for it.
-            link.aimed_at.push_str("udp/");
-            link.aimed_at
-                .push_socket_addr(core::net::SocketAddr::new(address, port));
-            link.aimed_at.push(' ');
-        }
-        if let Some(iface) = udp.iface() {
-            link.iface.push_str(iface);
+        if link.kind == AppLinkKind::Group {
+            link.aim(locator);
         }
     }
 

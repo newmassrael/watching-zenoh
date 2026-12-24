@@ -64,7 +64,7 @@ pub(crate) mod queryable;
 // The simulated world the tests of the cooperative engine open their sessions in, over the
 // program's transport, on the program's time and turned by their drivers.
 #[cfg(all(
-    test,
+    any(test, feature = "test-support"),
     feature = "app-transport",
     feature = "program-driver",
     feature = "time-base",

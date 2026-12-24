@@ -39,6 +39,8 @@ use core::sync::atomic::Ordering;
 use wz_codecs::whatami::WhatAmI;
 
 #[cfg(feature = "session-unicast")]
+use crate::bounded::ZeroOption;
+#[cfg(feature = "session-unicast")]
 use crate::face_table::Strided;
 #[cfg(feature = "session-unicast")]
 use crate::link_life::{FaceLife, LinkRole, LinkTimes, UnicastLink};
@@ -457,9 +459,10 @@ impl<W, M> LinkStage<W, M> {
 /// ([`Self::locked_at`]), and the rest is shared, with no hold of the session, by the reads and the
 /// sends of the face's link.
 ///
-/// Laid out as declared (`repr(C)`): the parts written as the row is made, then the rooms a link
-/// placed in the row is written in. A row no link was placed in, as the dial role's of a session
-/// that only listens, so writes its front alone: in the compiler's order the rooms lay between the
+/// Laid out as declared (`repr(C)`): the parts written as the row is made, then the rooms written
+/// once something comes to lie in them, a dial under way (the end of `locked`) and the link placed
+/// in the row. A row no link was placed in, as the dial role's of a session that only listens, so
+/// writes its front alone ([`Self::MADE_BYTES`]): in the compiler's order the rooms lay between the
 /// parts, and the row of a session with no link was written at both of its ends, a page each.
 /// First of the parts, those each message reads.
 #[cfg(feature = "session-unicast")]
@@ -477,13 +480,14 @@ pub struct PeerRow<K: PeerParts> {
     pub common: K::Common,
     /// What the row holds of the group a group's row stands for: its members' rows.
     pub group: K::Group,
-    /// The part the session's lock guards: reached only through the table of faces, whose hold
-    /// is the proof that the lock is held, and so never read through a shared borrow of the row.
-    locked: UnsafeCell<MaybeUninit<PeerLocked<K>>>,
     /// The row's read slot: what a read holds while it steps the link's receive. Dropped by the
     /// row, first of its parts, once the engine let go of what goes before it
     /// ([`PeerParts::drop_row`]).
     pub slot: ManuallyDrop<K::Slot>,
+    /// The part the session's lock guards: reached only through the table of faces, whose hold
+    /// is the proof that the lock is held, and so never read through a shared borrow of the row.
+    /// Last of the parts a making writes, as it ends in a room of its own.
+    locked: UnsafeCell<MaybeUninit<PeerLocked<K>>>,
     /// Where the session of the link placed in the row lies.
     pub session: K::Session,
     /// Where the link placed in the row lies.
@@ -558,8 +562,10 @@ impl<K: PeerParts> PeerRow<K> {
     }
 
     /// The bytes of a row from its first to the end of the parts its making writes: past them lie
-    /// only the rooms of a link placed in it.
-    pub const MADE_BYTES: usize = core::mem::offset_of!(Self, session);
+    /// only the rooms of a dial of its link and of the link placed in it.
+    // An `UnsafeCell` and a `MaybeUninit` are each laid out as the value they hold, so the locked
+    // part's fields lie at its own offsets.
+    pub const MADE_BYTES: usize = core::mem::offset_of!(Self, locked) + PeerLocked::<K>::MADE_BYTES;
 
     /// The engine's words of the row at `at`, named before the row is known to be made; nothing
     /// is read.
@@ -588,24 +594,23 @@ impl<K: PeerParts> Drop for PeerRow<K> {
 /// The part of one peer's row the session's lock guards ([`PeerRow::locked_at`]): held while a
 /// face holds the row's place in the table of faces, written as it takes the place and dropped as
 /// it lets go of it.
+///
+/// Laid out as declared (`repr(C)`), wider alignments first, and the room of a dial last: a dial is
+/// kept while it is under way alone, and the row's making writes nothing of its place.
 #[cfg(feature = "session-unicast")]
+#[repr(C)]
 pub struct PeerLocked<K: PeerParts> {
-    /// The face's number, for as long as the session holds the face.
-    pub id: u64,
     /// Where the face's link stands: the one state of it the session keeps, moved with the
     /// census of the session's faces (`FaceLife::input`).
     pub life: K::Life,
+    /// The face's number, for as long as the session holds the face.
+    pub id: u64,
     /// The session's half of the face: what its peer wrote and is owed.
     pub row: K::Row,
     /// What the face's watchers are still to be told of it.
     pub told: K::Told,
     /// What the face's life left of its link, written by the look at the life.
     pub up: K::Up,
-    /// Whether the row holds a face: a place taken for a face still being made, one whose face
-    /// was dropped while the session keeps its row, and a group's hold none.
-    pub held: bool,
-    /// The dial under way of the face, while it dials: let go of before the link it made.
-    pub dial: Option<K::Dial>,
     /// The link the face holds.
     pub link: LinkStage<K::Placed, K::Made>,
     /// Where the telling of the session's declarations to the link's peer stands.
@@ -621,10 +626,28 @@ pub struct PeerLocked<K: PeerParts> {
     /// that dials.
     #[cfg(feature = "listen-set")]
     pub taken_on: Option<u8>,
+    /// Whether the row holds a face: a place taken for a face still being made, one whose face
+    /// was dropped while the session keeps its row, and a group's hold none.
+    pub held: bool,
+    /// The dial under way of the face, while it dials: let go of before the link it made.
+    pub dial: ZeroOption<K::Dial>,
+}
+
+// The dial goes ahead of the link it made, whatever the order the parts lie in.
+#[cfg(feature = "session-unicast")]
+impl<K: PeerParts> Drop for PeerLocked<K> {
+    fn drop(&mut self) {
+        self.dial.clear();
+    }
 }
 
 #[cfg(feature = "session-unicast")]
 impl<K: PeerParts> PeerLocked<K> {
+    /// The bytes of the part from its first to the last its making writes: past them lies the
+    /// place of a dial alone.
+    pub const MADE_BYTES: usize =
+        core::mem::offset_of!(Self, dial) + ZeroOption::<K::Dial>::FLAG_BYTES;
+
     /// The session's half of the row at `at`: what a maker of the set writes before the face's
     /// number and life are, and a region's walk reaches before the face is made.
     pub fn row_at(at: *mut Self) -> *mut K::Row {
@@ -709,7 +732,7 @@ impl<K: PeerParts> PeerLocked<K> {
             addr_of_mut!((*at).told).write(K::Told::default());
             addr_of_mut!((*at).up).write(K::Up::default());
             addr_of_mut!((*at).held).write(held);
-            addr_of_mut!((*at).dial).write(None);
+            ZeroOption::write_none(addr_of_mut!((*at).dial));
             addr_of_mut!((*at).link).write(LinkStage::Idle);
             addr_of_mut!((*at).replay).write(K::Replay::default());
             addr_of_mut!((*at).facts).write(K::Facts::default());

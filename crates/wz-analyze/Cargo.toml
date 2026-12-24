@@ -116,3 +116,10 @@ wz-tls-record = { path = "../wz-tls-record", features = ["fixtures"] }
 [dev-dependencies.wz-session-core]
 path = "../wz-session-core"
 features = ["declare-final", "declare-subscriber"]
+
+# The tests whose subject is the host itself, a program run as a process of its own, as one
+# executable named after the crate: a run of several packages prints a test by its executable's name
+# alone (`scripts/lib/test_sets.py`).
+[[test]]
+name = "wz_analyze_system"
+path = "tests/system/main.rs"

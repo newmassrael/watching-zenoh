@@ -74,53 +74,35 @@ impl Default for Signal {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::pin::pin;
+
+    use wz_host_test_support::turns::{polled, Woken};
 
     use super::*;
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn signal_test() {
+    /// Every wait begun before the trigger is woken by it and ends, one begun after it waits for
+    /// nothing, and a second trigger changes nothing. Turned red by a trigger that wakes one wait
+    /// alone and leaves the next to that one's end, by a wait that does not see an earlier trigger,
+    /// or by a second trigger that adds the permits again, which the semaphore refuses with a panic.
+    #[test]
+    fn a_trigger_ends_every_wait_before_and_after_it() {
         let signal = Signal::new();
-
-        // spawn publisher
-        let r#pub = tokio::task::spawn({
-            let signal = signal.clone();
-
-            async move {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                signal.trigger();
-                signal.trigger(); // second trigger should not break
-            }
-        });
-
-        // spawn subscriber that waits immediately
-        let fast_sub = tokio::task::spawn({
-            let signal = signal.clone();
-
-            async move {
-                signal.wait().await;
-            }
-        });
-
-        // spawn subscriber that waits after the publisher triggers the signal
-        let slow_sub = tokio::task::spawn({
-            let signal = signal.clone();
-
-            async move {
-                tokio::time::sleep(Duration::from_millis(400)).await;
-                signal.wait().await;
-            }
-        });
-
-        // check that the slow subscriber does not half
-        let result = tokio::time::timeout(
-            Duration::from_millis(50000),
-            futures::future::join3(r#pub, fast_sub, slow_sub),
-        )
-        .await;
-        assert!(result.is_ok());
-
-        // verify if signal is in triggered state
+        let trigger = signal.clone();
+        let woken: [Arc<Woken>; 2] = Default::default();
+        let mut waits = [Box::pin(signal.wait()), Box::pin(signal.wait())];
+        for (wait, woken) in waits.iter_mut().zip(&woken) {
+            assert!(polled(wait.as_mut(), woken).is_pending());
+        }
+        assert!(!signal.is_triggered());
+        trigger.trigger();
         assert!(signal.is_triggered());
+        assert_eq!(woken.each_ref().map(|woken| woken.times()), [1, 1]);
+        for (wait, woken) in waits.iter_mut().zip(&woken) {
+            assert!(polled(wait.as_mut(), woken).is_ready());
+        }
+        for _ in 0..2 {
+            assert!(polled(pin!(signal.wait()), &Arc::default()).is_ready());
+            trigger.trigger();
+        }
     }
 }

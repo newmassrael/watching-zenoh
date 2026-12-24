@@ -369,11 +369,23 @@ fn measure(case: &str, subscribers: usize, n: usize) -> Option<Cycle> {
 /// them: `(case, subscribers, hold allocations, hold bytes, release allocations, release bytes)`.
 /// A cycle and not one Put, because the first Put a destination holds in a cycle costs what the
 /// later ones do not (it asks the link to tell it of room). Measured on a build host with
-/// `routing-router-hat` alone.
-const BUDGET: [(&str, usize, usize, usize, usize, usize); 2] = [
-    ("block_k1", 1, 255, 11_296, 64, 2_048),
-    ("block_k16", 16, 255, 17_344, 64, 8_192),
-];
+/// `routing-router-hat` alone, and with `pubsub-ts-stack` beside it.
+///
+/// A build with the timestamp stack records the router's hop in it, and each destination's Put is
+/// then its own bytes: a held Put is built and kept once for each destination, not once for all of
+/// them, which is the cost of the record and not of the hold.
+const BUDGET: [(&str, usize, usize, usize, usize, usize); 2] = if cfg!(feature = "pubsub-ts-stack")
+{
+    [
+        ("block_k1", 1, 767, 65_120, 64, 2_048),
+        ("block_k16", 16, 5_567, 505_088, 64, 8_192),
+    ]
+} else {
+    [
+        ("block_k1", 1, 255, 11_296, 64, 2_048),
+        ("block_k16", 16, 255, 17_344, 64, 8_192),
+    ]
+};
 
 /// Puts per cycle. The figures are exact, not means.
 const PUTS: usize = 64;

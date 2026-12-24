@@ -2773,6 +2773,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> RepeatSink
     for DirectSink<'_, L, C, Abi>
 {
+    // Out of line: the hand's room is gone before the walk of any other record is entered.
+    #[inline(never)]
     fn take_repeats(
         &mut self,
         rest: &[u8],
@@ -7754,9 +7756,9 @@ fn a_faces_place_lies_in_its_row_and_the_block_is_the_row() {
 }
 
 /// A row is made in its front (`PeerRow::MADE_BYTES`), which is under a page: its making writes
-/// nothing of the rooms its link will lie in, which end the row, so a row no link is placed in
-/// takes the page its front lies on and none for its end. Turned red by a part a row's making
-/// writes declared after those rooms, or by a making that writes a room.
+/// nothing of the rooms a dial of its link and its link will lie in, which end the row, so a row
+/// no link is placed in takes the page its front lies on and none for its end. Turned red by a part
+/// a row's making writes declared after those rooms, or by a making that writes a room.
 #[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
 #[test]
 fn a_rows_making_writes_its_front_alone() {
@@ -7781,6 +7783,7 @@ fn a_rows_making_writes_its_front_alone() {
             #[cfg(feature = "reassembly-router")]
             None,
         );
+        wz_session_core::peer_row::PeerLocked::write_parts(Row::locked_at(at), false);
         core::slice::from_raw_parts(
             at.cast::<u8>().add(Row::MADE_BYTES),
             bytes - Row::MADE_BYTES,
@@ -7796,9 +7799,8 @@ fn a_rows_making_writes_its_front_alone() {
         offset_of!(Row, body) >= Row::MADE_BYTES,
         "both rooms end the row"
     );
-    const {
-        assert!(Row::MADE_BYTES <= 4096, "a row's front is under a page");
-    }
+    let front = Row::MADE_BYTES;
+    assert!(front <= 4096, "a row's front is {front} B");
 }
 
 /// The bytes of one row of the table of faces, by field, for the row to be made smaller where it
@@ -7869,6 +7871,44 @@ fn print_the_fields_of_a_face_row() {
         std::println!("{name:<24} at {at:>6} {:>7} B", end - at);
     }
     assert!(fields.iter().all(|(_, at)| *at <= total));
+    type Locked = wz_session_core::peer_row::PeerLocked<
+        FaceRec<
+            wz_runtime_posix::host::Clock,
+            crate::tests::HostLinks,
+            wz_capi_port::PortCallbacks,
+        >,
+    >;
+    let mut parts = std::vec![
+        ("id", offset_of!(Locked, id)),
+        ("life", offset_of!(Locked, life)),
+        ("row", offset_of!(Locked, row)),
+        ("told", offset_of!(Locked, told)),
+        ("up", offset_of!(Locked, up)),
+        ("held", offset_of!(Locked, held)),
+        ("dial", offset_of!(Locked, dial)),
+        ("link", offset_of!(Locked, link)),
+        ("replay", offset_of!(Locked, replay)),
+        ("facts", offset_of!(Locked, facts)),
+        ("ingress", offset_of!(Locked, ingress)),
+        ("lost", offset_of!(Locked, lost)),
+    ];
+    parts.sort_by_key(|(_, at)| *at);
+    let total = size_of::<Locked>();
+    std::println!("the locked part: {total} B");
+    for (index, (name, at)) in parts.iter().enumerate() {
+        let end = parts.get(index + 1).map_or(total, |(_, next)| *next);
+        std::println!("{name:<24} at {at:>6} {:>7} B", end - at);
+    }
+    std::println!(
+        "the read half's column: {} B",
+        size_of::<
+            Column<
+                crate::tests::HostLinks,
+                wz_runtime_posix::host::Clock,
+                wz_capi_port::PortCallbacks,
+            >,
+        >()
+    );
 }
 
 /// A walk of the rows reads a face's marks off its read half.
@@ -8107,7 +8147,7 @@ enum RowStepped {
 /// What a read's steps of its links came to, the most any step came to, which the read returns
 /// (`Session::read_took`): empty where the engine's threads read, as no program's read asks it.
 #[derive(Clone, Copy)]
-pub(super) struct Took(#[cfg(not(feature = "threads"))] super::ReadTook);
+pub(crate) struct Took(#[cfg(not(feature = "threads"))] super::ReadTook);
 
 impl Took {
     /// A read that took nothing.
@@ -9450,7 +9490,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and as it was where the read found the seat taken. A build whose session takes the dial role's
     /// face alone keeps no due beside the lock (`SessionDue`): it reads the clock under its holds
     /// and leaves `at` as it was.
-    pub(super) fn read_direct(&self, most_us: u64, at: &mut StepRead) -> Result<Took, StepRefused> {
+    pub(crate) fn read_direct(&self, most_us: u64, at: &mut StepRead) -> Result<Took, StepRefused> {
         let read = self.read_seated(most_us, at);
         #[cfg(feature = "threads")]
         self.hand_over_close();
@@ -9656,7 +9696,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// step rows with nobody in the seat.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
-    pub(super) fn stands_quiet(&self, at: &mut StepRead) -> bool {
+    pub(crate) fn stands_quiet(&self, at: &mut StepRead) -> bool {
         use wz_runtime_coop::session_drive::LinkWaits;
         if !tells_what_is_held(self.rooms.waits()) {
             return false;
@@ -19172,27 +19212,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn sits_in_the_seat(&self) -> usize {
         self.seat.sits_made()
-    }
-
-    /// A step bounded at nothing whose seat is taken only after `between` ran, its door having looked
-    /// before: what another thread's step does beside it.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "push",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads",
-        not(feature = "quic")
-    ))]
-    pub(crate) fn steps_after(&self, between: impl FnOnce()) {
-        let mut at = StepRead::default();
-        let quiet = self.stands_quiet(&mut at);
-        between();
-        if !quiet {
-            let _ = self.read_direct(0, &mut at);
-        }
     }
 
     /// Wake the session's reads as a change of its own would (`Session::reader_wake`): the read
