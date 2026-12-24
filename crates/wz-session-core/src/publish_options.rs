@@ -1098,6 +1098,9 @@ pub struct WriteOwn<'a> {
     pub levels: crate::qos::OwnLevels,
     /// What follows its key beside its payload, `None` for a put of its payload alone.
     pub body: Option<&'a WriteBody<'a>>,
+    /// What it asks of the faces it goes to, `None` for one that goes to every face its entity's
+    /// writes go to and asks of none what became of it.
+    pub asks: Option<&'a WriteAsks<'a>>,
 }
 
 impl WriteOwn<'_> {
@@ -1105,16 +1108,107 @@ impl WriteOwn<'_> {
     pub const NONE: Self = Self {
         levels: crate::qos::OwnLevels::NONE,
         body: None,
+        asks: None,
     };
 
     /// A put of its payload alone that rides by `levels`.
     pub const fn riding(levels: crate::qos::OwnLevels) -> Self {
-        Self { levels, body: None }
+        Self {
+            levels,
+            ..Self::NONE
+        }
     }
 
-    /// Whether the write is a put of its payload alone that rides by its entity's levels.
+    /// Whether the write is a put of its payload alone that rides by its entity's levels and asks
+    /// nothing of the faces it goes to.
     pub fn is_none(&self) -> bool {
-        self.body.is_none() && self.levels.get().is_none()
+        self.body.is_none() && self.levels.get().is_none() && self.asks.is_none()
+    }
+}
+
+/// What one write of a declared entity asks of the faces it goes to: which of them it names by
+/// their nodes, and what became of it on each. Lent by [`WriteOwn::asks`], so a write that asks
+/// nothing hands down one empty word for all of it.
+#[derive(Debug, Clone, Copy)]
+pub struct WriteAsks<'a> {
+    #[cfg(feature = "link-report")]
+    link_report: Option<crate::link_report::ReportRef<'a>>,
+    #[cfg(feature = "publish-targets")]
+    nodes: Option<TargetNodes<'a>>,
+    _lent: core::marker::PhantomData<&'a ()>,
+}
+
+impl<'a> WriteAsks<'a> {
+    /// Nothing asked.
+    pub const NONE: Self = Self {
+        #[cfg(feature = "link-report")]
+        link_report: None,
+        #[cfg(feature = "publish-targets")]
+        nodes: None,
+        _lent: core::marker::PhantomData,
+    };
+
+    /// These asks and `report` told what became of the write on each link, as
+    /// [`PublishOptions::link_report`] is.
+    #[cfg(feature = "link-report")]
+    #[must_use]
+    pub const fn with_link_report(
+        mut self,
+        report: Option<crate::link_report::ReportRef<'a>>,
+    ) -> Self {
+        self.link_report = report;
+        self
+    }
+
+    /// These asks of a write sent to `nodes`, as [`PublishOptions::target_nodes`] is. A write of an
+    /// entity addressed to one node names none: its door refuses it.
+    #[cfg(feature = "publish-targets")]
+    #[must_use]
+    pub const fn with_nodes(mut self, nodes: Option<TargetNodes<'a>>) -> Self {
+        self.nodes = nodes;
+        self
+    }
+
+    /// The report the write is told in, `None` for one that asks none.
+    #[cfg(feature = "link-report")]
+    pub const fn link_report(&self) -> Option<crate::link_report::ReportRef<'a>> {
+        self.link_report
+    }
+
+    /// The nodes the write names, `None` for one that goes wherever its entity's writes go.
+    #[cfg(feature = "publish-targets")]
+    pub const fn nodes(&self) -> Option<TargetNodes<'a>> {
+        self.nodes
+    }
+
+    /// Whether the write asks what became of it on each link: never in a build without
+    /// `link-report`.
+    pub const fn states_link_report(&self) -> bool {
+        #[cfg(feature = "link-report")]
+        {
+            self.link_report.is_some()
+        }
+        #[cfg(not(feature = "link-report"))]
+        {
+            false
+        }
+    }
+
+    /// Whether the write names the nodes it goes to, and whether they are a set sent to all of its
+    /// nodes or to none: `None` for one that names none, as in every build without
+    /// `publish-targets`.
+    pub const fn names_nodes(&self) -> Option<bool> {
+        #[cfg(feature = "publish-targets")]
+        {
+            match self.nodes {
+                Some(nodes) => Some(nodes.all_or_none()),
+                None => None,
+            }
+        }
+        #[cfg(not(feature = "publish-targets"))]
+        {
+            None
+        }
     }
 }
 
@@ -2252,6 +2346,73 @@ mod plain_put_tests {
         assert!(!kept.states_link_report(), "a kept copy holds none");
         let (owned, _) = stated.into_owned_parts();
         assert!(!owned.states_link_report(), "an owned copy holds none");
+    }
+
+    /// A write of a declared entity is its payload alone only where it brings no levels, no body and
+    /// asks nothing: asks lent are read as asks, whatever they say, and an empty one says nothing.
+    /// Turned red by a `WriteOwn::is_none` that passes over one of its parts, or by `WriteAsks::NONE`
+    /// answering a part.
+    #[test]
+    fn a_write_that_asks_of_its_faces_is_not_its_payload_alone() {
+        let levels = crate::qos::OwnLevels::of(Some(QosLevels {
+            congestion_control: crate::qos::CongestionControl::Block,
+            priority: Priority::from_wire(2),
+            is_express: false,
+            reliability: Reliability::Reliable,
+            destination: Locality::Any,
+        }));
+        assert!(WriteOwn::NONE.is_none());
+        assert!(!WriteOwn::riding(levels).is_none(), "levels");
+        let own = WriteOwn {
+            asks: Some(&WriteAsks::NONE),
+            ..WriteOwn::NONE
+        };
+        assert!(!own.is_none(), "asks");
+        assert!(WriteOwn::riding(levels).asks.is_none());
+        assert!(!WriteAsks::NONE.states_link_report());
+        assert_eq!(WriteAsks::NONE.names_nodes(), None);
+    }
+
+    /// What a write asks is read back as it was laid on: a set of nodes is told from a list, an
+    /// empty list is a list, and each part is laid beside the other. Turned red by a `names_nodes`
+    /// that answers a list as a set, or by one part laid over the other.
+    #[cfg(feature = "publish-targets")]
+    #[test]
+    fn what_a_write_asks_reads_back_as_it_was_laid_on() {
+        let two = [[1; crate::peer_target::MAX_PEER_ID_BYTES], [2; _]];
+        let set = TargetNodes::new(&two).expect("a set of nodes");
+        let asks = WriteAsks::NONE.with_nodes(Some(set));
+        assert_eq!((asks.names_nodes(), asks.nodes()), (Some(true), Some(set)));
+        assert_eq!(asks.with_nodes(None).names_nodes(), None);
+        #[cfg(feature = "publish-reached-targets")]
+        for ids in [&two[..], &[][..]] {
+            let list = TargetNodes::reached(ids).expect("a list of nodes");
+            let asks = WriteAsks::NONE.with_nodes(Some(list));
+            assert_eq!(
+                (asks.names_nodes(), asks.nodes()),
+                (Some(false), Some(list))
+            );
+        }
+        #[cfg(feature = "link-report")]
+        {
+            struct Unread;
+            impl crate::link_report::LinkReport for Unread {
+                fn note(
+                    &self,
+                    _: Option<crate::link_restriction::LinkSlot>,
+                    _: Option<&crate::session_zid::SessionZid>,
+                    _: crate::link_report::LinkOutcome,
+                ) -> Option<usize> {
+                    None
+                }
+                fn settle(&self, _: usize, _: crate::link_report::LinkOutcome) {}
+            }
+            let report = crate::link_report::ReportRef::of(&Unread);
+            let both = asks.with_link_report(Some(report));
+            assert!(both.states_link_report() && both.link_report().is_some());
+            assert_eq!(both.nodes(), Some(set), "beside the nodes");
+            assert!(!asks.states_link_report());
+        }
     }
 
     /// A build without sets of nodes holds none: no publish is addressed to one. Turned red by an

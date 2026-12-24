@@ -7081,6 +7081,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(any(wz_face_places, wz_send_lock))]
             addr_of_mut!((*at).words.up_from_take).write(AtomicU64::new(0));
+            #[cfg(wz_kept_reports)]
+            addr_of_mut!((*at).words.link_slot).write(super::link_sets::SlotWord::new());
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).words.generation).write(AtomicU64::new(0));
             #[cfg(wz_owes_answers)]
@@ -7307,6 +7309,41 @@ impl LeftWord {
     }
 }
 
+/// What a write sent as a take kept its entity's puts asks of the faces it goes to
+/// (`Session::narrow_kept`), in the frame of the one call that sends it.
+#[cfg(wz_kept_asks)]
+pub(super) struct KeptAsks<'a> {
+    #[cfg(wz_kept_lists)]
+    nodes: Option<wz_session_core::peer_target::TargetNodes<'a>>,
+    #[cfg(wz_kept_reports)]
+    report: Option<super::link_report::ReportedLegs<'a>>,
+    _lent: PhantomData<&'a ()>,
+}
+
+#[cfg(wz_kept_asks)]
+impl<'a> KeptAsks<'a> {
+    /// What `asks` states.
+    #[inline(always)]
+    pub(super) fn of(asks: &wz_session_core::publish_options::WriteAsks<'a>) -> Self {
+        Self {
+            #[cfg(wz_kept_lists)]
+            nodes: asks.nodes(),
+            #[cfg(wz_kept_reports)]
+            report: asks
+                .link_report()
+                .map(super::link_report::ReportedLegs::new),
+            _lent: PhantomData,
+        }
+    }
+
+    /// The report the write's legs settle their faces in.
+    #[cfg(wz_kept_reports)]
+    #[inline(always)]
+    pub(super) fn report(&self) -> Option<&super::link_report::ReportedLegs<'a>> {
+        self.report.as_ref()
+    }
+}
+
 /// The engine a face row's words are of, named by no value: what `DirectWords` owes its types to
 /// in a form where none of its words names them.
 type WordsOf<L, C, Abi> = fn() -> (L, C, Abi);
@@ -7419,6 +7456,11 @@ pub(super) struct DirectWords<
     /// place's hold orders a link's placing, and the word written before it, ahead of the reading.
     #[cfg(any(wz_face_places, wz_send_lock))]
     up_from_take: AtomicU64,
+    /// The slot of the row's link, which a put sent as a take kept it tells its report
+    /// (`Session::narrow_kept`): told by the holder of the row's read slot as the link comes up,
+    /// before a take can keep a put for it.
+    #[cfg(wz_kept_reports)]
+    link_slot: super::link_sets::SlotWord,
     /// The face's legs of the operations' plans, and the tickets that order the face's writers
     /// (`plan::FaceLegs`): a column of the face table, so a plan keeps no list of its faces.
     #[cfg(wz_plans)]
@@ -8016,6 +8058,8 @@ fn print_the_fields_of_a_face_row() {
     fields.push(("last_reading", offset_of!(Row, words.last_reading)));
     #[cfg(any(wz_face_places, wz_send_lock))]
     fields.push(("up_from_take", offset_of!(Row, words.up_from_take)));
+    #[cfg(wz_kept_reports)]
+    fields.push(("link_slot", offset_of!(Row, words.link_slot)));
     #[cfg(wz_plans)]
     fields.push(("legs (plans)", offset_of!(Row, words.legs)));
     fields.push(("due_word", offset_of!(Row, words.due_word)));
@@ -8681,6 +8725,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     apart,
                 )
             });
+            // Named by now, under the lock a take keeps a put for the link under.
+            #[cfg(wz_kept_reports)]
+            if let Some(place) = state.faces.face(at) {
+                self.face
+                    .words
+                    .link_slot
+                    .tell(super::link_sets::face_link(&place.row));
+            }
             // The lease task of the link's path owes it a turn before its first tick ends.
             #[cfg(feature = "link-tasks")]
             self.engine.ring_path_leases(at);
@@ -17861,6 +17913,68 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.engine.faces_up.keep(up);
         }
         reached
+    }
+
+    /// Narrow `reached`, the faces a take kept a put for, to those the nodes `asked` names are at,
+    /// and note each face left in its report, as the take that decides a put notes the faces it
+    /// reached (`FaceWires::note_leg`), read off the words each face tells with nothing of the
+    /// session held. Whether the put goes to those faces: not where none is left, where a face tells
+    /// no node, nor where the set stands for faces it names by no place, which the take answers, and
+    /// then nothing is noted.
+    ///
+    /// A link the place was given after the set was read is told apart by the send, with the
+    /// place held (`Self::up_when_read`), whichever node was read here.
+    // Out of line: a write that asks nothing of its faces never enters it.
+    #[cfg(wz_kept_asks)]
+    #[inline(never)]
+    pub(super) fn narrow_kept(&self, asked: &KeptAsks<'_>, reached: &mut DroppedOn) -> bool {
+        if reached.is_every() {
+            return false;
+        }
+        let mut from = 0;
+        while let Some(at) = reached.next_from(from) {
+            from = at.saturating_add(1);
+            // A face that tells no node lost its link: its place is free by now, or it goes on over
+            // the links that joined it, whose node the session's own record of the face says.
+            let Some(facts) = (self.direct.get(at).map(|face| face.site.facts()))
+                .filter(|facts| facts.has_node())
+            else {
+                return false;
+            };
+            #[cfg(wz_kept_lists)]
+            if let Some(nodes) = asked.nodes {
+                if !nodes.nodes().iter().any(|node| facts.reaches(node)) {
+                    reached.set(at, false);
+                }
+            }
+            #[cfg(not(wz_kept_lists))]
+            let _ = facts;
+        }
+        if reached.is_empty() {
+            return false;
+        }
+        #[cfg(wz_kept_reports)]
+        if let Some(report) = asked.report() {
+            let mut from = 0;
+            while let Some(at) = reached.next_from(from) {
+                from = at.saturating_add(1);
+                let Some(face) = self.direct.get(at) else {
+                    continue;
+                };
+                let node = face.site.facts().node();
+                let link = face.words.link_slot.link();
+                // Read after the node: a link the place was given since is told with its node, and
+                // the number was written before the link was placed.
+                let since = face.words.up_from_take.load(Ordering::Relaxed);
+                let outcome = if node.is_some() && since <= reached.as_of() {
+                    super::link_report::LinkOutcome::Dropped
+                } else {
+                    super::link_report::LinkOutcome::NoRoute
+                };
+                report.note_face(at, link, node.as_ref(), outcome);
+            }
+        }
+        true
     }
 
     /// Step the batch window of each face's link (`batch_link`) under a hold of that face's send

@@ -2500,11 +2500,13 @@ impl WriteFilter {
                     if let Some(facts) = self.facts(engine).filter(|facts| {
                         !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more()
                     }) {
+                        let asks = stated.and_then(WriteStatements::asks);
                         let own = WriteOwn {
                             levels: stated.map_or(OwnLevels::NONE, |stated| {
                                 stated.own_levels(facts.levels())
                             }),
                             body,
+                            asks: asks.as_ref(),
                         };
                         let put = engine.publish_filtered(
                             self.id(),
@@ -5362,7 +5364,7 @@ pub(crate) unsafe fn write_family(
             let asked = write.kind == SampleKind::Put && write.options.is_null();
             if !asked
                 && retry == DoorRetry::NONE
-                && stated.is_none_or(WriteStatements::states_levels_alone)
+                && stated.is_none_or(WriteStatements::goes_by_plan)
             {
                 if let Some(answer) = kept_write(publisher, payload, write.kind, &parts, stated) {
                     return answer;
@@ -5493,10 +5495,11 @@ unsafe fn bare_put(
 /// A write of the publisher at `publisher` that brings `payload` and `body` alone, riding by the
 /// levels `stated` lays over the publisher's where it states any, sent from the plan a take of its
 /// filter kept (`SessionApi::publish_kept`). `stated`, where a door states anything, states its
-/// levels alone ([`WriteStatements::states_levels_alone`]) and is told what became of the write.
-/// `None` where no plan stands, nothing sent, and for a publisher
-/// whose session is gone or protects its samples, which the general path answers. A plan stands
-/// only for a put no door judgement would turn from the plain way: a session closed or not
+/// levels and what it asks of the faces alone ([`WriteStatements::goes_by_plan`]) and is told what
+/// became of the write. `None` where no plan stands, nothing sent, as for a publisher addressed to
+/// one node, for a write that names nodes on a session that lets none be addressed, and for a
+/// publisher whose session is gone or protects its samples, which the general path answers. A plan
+/// stands only for a put no door judgement would turn from the plain way: a session closed or not
 /// started keeps none (the take keeps one only of an open, started session, and the engine reads
 /// none once its close began), and a publisher's word comes to say more than its row's facts
 /// only by a change that withdraws the row's plain way first (`WriteFilter::change_held`,
@@ -5518,9 +5521,18 @@ unsafe fn publisher_kept(
         return None;
     }
     let facts = handle.publisher.facts(&handle.engine)?;
+    // A write that names nodes is refused by the family where its session lets none be addressed.
+    #[cfg(feature = "publication-targets")]
+    if stated.is_some_and(WriteStatements::names_nodes)
+        && !PublisherBits(facts.word().load(Ordering::Relaxed)).admits_targets()
+    {
+        return None;
+    }
+    let asks = stated.and_then(WriteStatements::asks);
     let own = WriteOwn {
         levels: stated.map_or(OwnLevels::NONE, |stated| stated.own_levels(facts.levels())),
         body,
+        asks: asks.as_ref(),
     };
     let sent = handle
         .engine
@@ -5662,7 +5674,7 @@ unsafe fn send_on_publisher<'a>(
     if retry.is_some() && !handle.publisher.admits_retry(&handle.engine) {
         return crate::result::ZEXT_ERR_POLICY_OFF;
     }
-    let mut opts = (retry.is_some() || stated.is_some_and(|stated| !stated.states_levels_alone()))
+    let mut opts = (retry.is_some() || stated.is_some_and(|stated| !stated.goes_by_plan()))
         .then(|| parts.options(kind, levels));
     // Options made carry the body themselves.
     let body =
@@ -6018,7 +6030,7 @@ pub(crate) unsafe fn publisher_put(
 ) -> ZResult {
     // SAFETY: the caller's: null or a live struct.
     let carries = unsafe { options.as_ref() }.is_some_and(z_publisher_put_options_t::carry);
-    if !carries && stated.is_none_or(WriteStatements::states_levels_alone) {
+    if !carries && stated.is_none_or(WriteStatements::goes_by_plan) {
         if let Some(answer) = bare_put(publisher, payload, None, stated) {
             return answer;
         }

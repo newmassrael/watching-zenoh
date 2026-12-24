@@ -5622,7 +5622,7 @@ fn noted_for(
 /// write in its call finds the end and closes that link's sends, the leg answered as taken; the
 /// third, whose leg finds those sends already closed and is refused at the link's gate. Turned red
 /// by a leg settled as sent although its link ended within the call that sent it
-/// (`LinkLeg::settle_on` reading the link's sends only for a send it took nothing of), by one
+/// (`ReportedLegs::settle_on` reading the link's sends only for a send it took nothing of), by one
 /// refused at the gate settled as another outcome, or by a put whose answer changes once a link ended. The
 /// CONTROL past the puts is the second client hearing all three. Run under each seed of `SEEDS`,
 /// every session handed to the world.
@@ -5693,7 +5693,7 @@ fn a_put_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alon
 /// reported cut off by its link's end on that face, as it will not leave by that link, and sent
 /// on the other, told no reason. Turned red by a leg settled as sent
 /// because its link took it into the place, although the link ended within the call
-/// (`LinkLeg::settle_on`). The CONTROL past the puts is the second client hearing both once the
+/// (`ReportedLegs::settle_on`). The CONTROL past the puts is the second client hearing both once the
 /// window stops. Run under each seed of `SEEDS`, every session handed to the world.
 #[cfg(all(feature = "push", wz_write_reports))]
 #[test]

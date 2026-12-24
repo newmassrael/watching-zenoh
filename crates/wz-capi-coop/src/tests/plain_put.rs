@@ -959,6 +959,7 @@ fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
                             wz_session_core::publish_options::WriteOwn {
                                 levels: wz_session_core::qos::OwnLevels::of(states),
                                 body,
+                                asks: None,
                             }
                         )
                     ),
@@ -2126,7 +2127,7 @@ fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
 /// puts: the first with the link whole (the CONTROL: sent, no reason); the second once the link's
 /// writer is lost (`Sim::lose_writes_to`), whose leg's own write in its call is dropped and
 /// closes the face's gate; the third, whose leg finds the link's sends closed. Turned red by a leg
-/// settled as sent although its link ended within the call that sent it (`LinkLeg::settle_on`
+/// settled as sent although its link ended within the call that sent it (`ReportedLegs::settle_on`
 /// reading the link's sends only for a send it took nothing of), by a leg that settles a send its
 /// link took nothing of with its sends closed as any other, or by a put whose link ended within
 /// it answered other than the session's policy says (`leg_failure` on a writer gone).
