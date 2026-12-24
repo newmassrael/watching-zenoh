@@ -3007,7 +3007,10 @@ struct HeadPut<'a> {
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 impl HeadPut<'_> {
-    fn write_wire(&self, out: &mut crate::tx_buf::Layout<'_>) -> Result<(), CodecError> {
+    fn write_wire(
+        &self,
+        out: &mut crate::tx_buf::Layout<'_>,
+    ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         self.head.write(out, &self.value)
     }
 }
@@ -3022,7 +3025,10 @@ struct HeadWrite<'a> {
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 impl HeadWrite<'_> {
-    fn write_wire(&self, out: &mut crate::tx_buf::Layout<'_>) -> Result<(), CodecError> {
+    fn write_wire(
+        &self,
+        out: &mut crate::tx_buf::Layout<'_>,
+    ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         let HeadPut { head, value } = self.put;
         head.write_body(out, self.body.kind, value, &self.body.metadata(None))
     }
