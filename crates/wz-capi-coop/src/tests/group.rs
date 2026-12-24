@@ -1635,7 +1635,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
 /// its own (`Session::keep_group_put`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
 #[test]
-fn a_group_put_of_its_own_levels_is_sent_as_its_publishers_was_kept() {
+fn a_bare_put_on_a_group_session_of_its_own_levels_is_sent_as_kept() {
     use wz_capi_port::{FilteredPut, FilteredWrite};
     use wz_session_core::publish_options::QosLevels;
     use wz_session_core::qos::{CongestionControl, Priority};
