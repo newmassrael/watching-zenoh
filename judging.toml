@@ -1,0 +1,7 @@
+value = "377c806f10f55b8b213595727132ed5ad38f0f27"
+at = 1798109931
+
+[[prefixes]]
+items = [3758, 3759, 3761, 3763, 3764, 3765, 3767, 3768, 3769, 3770, 3771, 3772, 3773, 3774, 3775, 3776, 3777, 3778, 3779, 3780, 3781, 3782, 3783, 3784, 3785, 3786]
+verdict = "fail"
+said = "form:wz-session-core.4903dbb2, form:wz-fuzz-session-slot.b0509db6: first error: error: methods `next_token` and `consume_next` are never used --> json5_lex.rs:329:19"
