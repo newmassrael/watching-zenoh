@@ -714,7 +714,7 @@ the first row an estimate:
 | `AO-block-rows` (pages 629-631 and 864) | -8 | the open's lane |
 | `AO-link-page` (pages 642 and 643) | -4 | the open's lane |
 | `AO-rx-stack`, 3 pages to 2 | -4 | AO |
-| the written fields of the face's row gathered (`AO-face-front`) | -4 | the open's lane, built on its branch |
+| the written fields of the face's row gathered (`AO-face-front`) | 0, read: -4 was the estimate | the open's lane, built on its branch |
 | the state's written bytes and the engine's in one run (`AO-image-hot`, section 8.15) | -4 to -8 | AO |
 | left after them | 36 | |
 | zenoh-pico | 36 | |

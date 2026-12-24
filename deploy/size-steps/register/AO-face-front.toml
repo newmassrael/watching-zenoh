@@ -1,15 +1,19 @@
 title = "the fields a face's placing writes, gathered at the front of its row"
 design = "docs/size/steps/listener-face-at-open.md"
 section = "8.13"
-status = "not-started"
+status = "branch"
+branch = "row-front-1225"
+change = "I88b4171a5d95789dd667ac5972b8e422e9866f9d"
 families = ["open-close"]
 cases = ["*"]
 owner = "alloc-open-1223"
-# The owner built it on its branch (5b590bc2049, a face's row laid by when it is written), which
-# is not on main; its pages are not read in the twin's form yet.
-# The dial face's row writes pages 631 to 633 of a session's block (release, the twin's features
-# and limits), its written fields apart. Gathered at the row's front they share one page more with
-# the rows before them. Estimated, not measured: 1 page, 4 KiB a session.
-estimate = [-128, 128]
+# Built: the parts of a face's row a dial or a link leaves in it follow the ones its making writes,
+# and the making writes none of them: 2,506 of 7,576 bytes, and 4,048 with every feature, where a
+# test of the build holds it under a page. A joined dialler and its listener hold the pages they
+# held (section 6.8 of docs/size/steps/tables-at-open.md): the page the estimate named is the links'
+# one table's to take, whose row 0 ends the run. Which side a row of the arena lies on is read off
+# one answer (`ArenaPart::run`), the first of section 8.18's rules. The four images grow by it,
+# nostd 48, pdef 96, api 200 and ship 136 and no byte of RAM, which the finished replacement repays.
+estimate = [48, 200]
 deletes = ["the written fields of a face's row apart from each other"]
 after = ["AO-block-rows"]
