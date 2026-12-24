@@ -6596,7 +6596,9 @@ fn row_of<K>(id: impl Into<u64>) -> Option<Handle<K>> {
 
 /// A write filter's row, lent under one hold of its session to a change of what its entity sends
 /// with ([`Session::change_write_filter`]). Every read and write of it is made under that hold, so
-/// none of them takes the session again.
+/// none of them takes the session again. A build that keeps nothing with the row changes no live
+/// entity's settings (`LIVE_SETTINGS`), and has none.
+#[cfg(any(test, feature = "filter-room"))]
 pub struct HeldWriteFilter<
     'a,
     L: CoopLinks + 'static,
@@ -6608,6 +6610,7 @@ pub struct HeldWriteFilter<
     handle: WriteFilterHandle,
 }
 
+#[cfg(any(test, feature = "filter-room"))]
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     HeldWriteFilter<'a, L, C, Abi>
 {
@@ -23662,6 +23665,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the destination it changed the entity's to, which the row is reached to under the same hold
     /// as [`Self::reach_write_filter`] reaches it, its listeners told once the hold is let go of.
     /// `None`, `change` not called, for a filter the session does not hold and a closed session.
+    #[cfg(any(test, feature = "filter-room"))]
     pub fn change_write_filter<R>(
         &self,
         filter: FilterId,
