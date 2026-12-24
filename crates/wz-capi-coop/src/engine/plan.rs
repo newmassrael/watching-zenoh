@@ -25,7 +25,7 @@
 use crate::atomic::{AtomicU64, AtomicUsize, Ordering};
 use core::cell::{Cell, UnsafeCell};
 use core::mem::MaybeUninit;
-use core::ptr::{addr_of_mut, NonNull};
+use core::ptr::{addr_of, addr_of_mut, NonNull};
 
 use wz_platform::os::{self, Condvar, Mutex};
 use wz_session_core::caps;
@@ -416,7 +416,9 @@ impl PlanRoom {
     /// without being dropped. The room is not moved from `at` until it is dropped there.
     pub(super) unsafe fn init_at(at: NonNull<Self>, slots: usize) {
         let at = at.as_ptr();
-        let slots = slots.clamp(1, caps::PLAN_SLOTS);
+        // SAFETY: a place within `at`, which is valid for writes of a `Self`; nothing is read.
+        let plans = unsafe { addr_of!((*at).plans) } as *const [UnsafeCell<MaybeUninit<Plan>>];
+        let slots = slots.clamp(1, plans.len());
         let free = (0..slots).fold(0u64, |free, slot| free | (1 << slot));
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once but the plans, which are left unwritten,

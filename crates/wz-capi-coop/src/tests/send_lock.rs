@@ -164,6 +164,36 @@ fn the_send_lock_waited_for_under_a_faces_place_fails_the_order_check() {
     engine.holding_the_send_lock(|| {});
 }
 
+/// A read stands in the send lock's line for the session's own `PICO_SOCKET_TIMEOUT_MS`, not the
+/// build's. The CONTROL is a session that states none, which holds the build's. Turned red by a
+/// wait read off the build.
+#[cfg(all(feature = "std", wz_in_place))]
+#[test]
+fn a_reads_turn_at_the_send_lock_is_bounded_by_the_sessions_own_value() {
+    use wz_session_core::limits::SessionLimits;
+    const NS_PER_MS: u64 = 1_000_000;
+    let sim = super::sim::Sim::new(1);
+    let _router = sim.stand_in(CatchAll::None);
+    let bounded = |limits: SessionLimits| {
+        let engine = sim.open(sim.config().under(limits));
+        let wait_ns = engine.send_lock_wait_ns();
+        SessionDrive::close(&*engine);
+        wait_ns
+    };
+    let build = SessionLimits::BUILD.pico_socket_timeout_ms();
+    assert_eq!(
+        bounded(SessionLimits::BUILD),
+        build as u64 * NS_PER_MS,
+        "CONTROL: a session that states none"
+    );
+    let mut stated = SessionLimits::BUILD;
+    if stated.select_pico_socket_timeout_ms(build + 1).is_err() {
+        // A build whose limits are fixed holds its one value.
+        return;
+    }
+    assert_eq!(bounded(stated), (build as u64 + 1) * NS_PER_MS);
+}
+
 /// How long a scenario of the send-lock form may run before the test calls it stalled: a guard
 /// against a send lock taken again on its own thread or never let go, never a verdict of speed.
 #[cfg(all(

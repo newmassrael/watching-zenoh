@@ -14,11 +14,10 @@
 
 use wz_capi_port::group::GroupJoin;
 use wz_runtime_coop::faces::{EndpointTextRefused, EndpointTexts};
-use wz_session_core::caps::MAX_LOCATOR_LEN;
 use wz_session_core::endpoint::{read_endpoint, EndpointView};
 use wz_session_core::limit_binding::UnlentRows;
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::locator_directory::LocatorText;
+use wz_session_core::locator_directory::{LocatorText, LOCATOR_TEXT_BYTES};
 use wz_session_core::placed::{ValuePlace, ValueWritten};
 
 use crate::arena::{ArenaLimit, ArenaRefused};
@@ -106,13 +105,12 @@ impl<'a> RowText<'a> {
         self.text
     }
 
-    /// Whether the row's text is `most` bytes at most, and so one a row holds.
-    pub fn fits(&self, most: usize) -> bool {
+    /// Whether the text is one a row ([`LocatorText`]) holds.
+    pub fn fits(&self) -> bool {
         if self.made() {
-            let mut row = LocatorText::new();
-            make_text(self.text, &mut row) && row.len() <= most
+            make_text(self.text, &mut LocatorText::new())
         } else {
-            self.text.len() <= most
+            self.text.len() <= LOCATOR_TEXT_BYTES
         }
     }
 
@@ -272,7 +270,7 @@ impl OpenEndpoints<'_> {
         for endpoint in self.listen {
             // A text past a row's room has no row: the open refuses it when it admits the texts.
             if !endpoint.made() {
-                if endpoint.fits(MAX_LOCATOR_LEN) {
+                if endpoint.fits() {
                     read(endpoint.text);
                 }
                 continue;
@@ -306,7 +304,7 @@ fn text_refusal(
     // it is made.
     let mut row = LocatorText::new();
     let made = endpoint.made();
-    let kept = if !made && endpoint.fits(MAX_LOCATOR_LEN) {
+    let kept = if !made && endpoint.fits() {
         endpoint.text
     } else if made && endpoint.write(&mut row) {
         row.as_str()
