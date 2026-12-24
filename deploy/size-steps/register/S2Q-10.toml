@@ -1,0 +1,26 @@
+title = "a datagram that ends in a Query is taken once"
+design = "docs/size/steps/session2-stack.md"
+section = "9.6"
+status = "branch"
+branch = "s2-b-end-1225"
+change = "I322b2b8cb9c77e223fe8b2cf221c8e1ef1d50917"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Pays back what S2Q-9 costs in instructions, not in bytes: read at S2Q-9, a message received took 15 more
+# and a query answered 325 more. Three commits before this change take the first back (the question
+# whether a Query was left asked only where one was read, and a walk's bookkeeping served from one body);
+# this one ends the second take of a datagram whose last record is the Query. Neither is read yet.
+# Read of the four commits together, at 48d1283af78 against 49e120b1561's product code, both over main
+# 54cb2349c83: nostd +176, pdef +256, api +256, static RAM 0 in each; the ship apart from S2Q-9 is not read.
+# By the symbols: the stream's receive +145 and +148, with the turn's take inlined in it; in pdef and api
+# the group's step +76 and walk_lending_requests +23. With S2Q-9 the four read -912, -1008, -1008, -884.
+measured = ["nostd=+176", "pdef=+256", "api=+256"]
+estimate = [170, 260]
+deletes = [
+    "the second lend of a datagram that ended in a Query, where the link's own buffer holds it",
+]
+adds = [
+    "SessionDatagramLink::leaves_lent and DatagramReader::ends, by which a link need not keep it",
+]
+after = ["S2Q-9"]
