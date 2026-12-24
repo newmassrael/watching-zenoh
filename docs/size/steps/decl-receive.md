@@ -556,9 +556,10 @@ things go in the same step:
 - `declare` and `declare_token` hold 32 more each: the hold is kept where it was taken.
 - **The three images** (M): pdef -560 B and api -416 of text, so the 112 and 80 of DRX-7 are paid back; static
   RAM 0 in each.
-- **The image of static rows alone is 16 B of text more, and no instruction is.** Its two bodies are 2 B more and
-  2 B less. In `lend_view` the compiler took `r12` for a base in place of `r15`, which is a byte longer to write in
-  each of two instructions, and the next body starts on the next 16.
+- **The image of static rows alone is 16 B of text more**, all of it where the next body starts. `lend_view` has the
+  same 686 instructions and is 2 B more: the compiler took `r12` for a base in place of `r15`, a byte longer to write in
+  each of two. `dispatch_declare_record` is 2 B less and has 301 instructions for 299: the room's address is made at its
+  start for every record, and kept over two of its calls, where the places it stood in the frame were made as needed.
 
 **Can `hand_token` and `hand_peer_token` be one?** Not to a gain. They share what every body ends with and nothing
 else, and `hand_peer_token` has a second caller, the let-go of a lost link's tokens. One body would save about 20 B
