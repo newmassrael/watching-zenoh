@@ -9565,18 +9565,15 @@ layer_c1ad_cargo_test_lowlatency() {
 #      test (is_qos_negotiates_by_and_and_is_lowlatency_exclusive) under BOTH
 #      features so the reciprocal-guard symmetry has executed CI coverage, not just
 #      a cargo-check compile;
-#   5. R311y216(a): runs qos_e2e over the default feature set (transport-qos +
-#      transport-unicast + transport-link-tcp, NO --no-default-features so the
-#      default codec-init-body / codec-push / session-unicast-open|accept the
-#      round-trip needs are present — mirroring the lowlatency_e2e lane), proving
-#      the `*_with_qos` entrypoints flip `is_qos` on a real handshake and a
-#      prioritized Put rides / clamps ext_qos by negotiation;
-#   6. R311y217: RUNS the multilink priority-select segregation tests (two joined
+#   5. R311y217: RUNS the multilink priority-select segregation tests (two joined
 #      recording-driver links, SAME reliability + DISTINCT priority bands) proving
 #      `select_link(reliability, priority)` pins each conduit to one link on the
 #      immediate AND batch-reopen-flush paths (the flushed frame routes by its OWN
 #      conduit, not the trigger) + the narrowest-band tie-break;
-#   7. proves the wz facade + wz-runtime-tokio feature forwards resolve.
+#   6. proves the wz facade + wz-runtime-tokio feature forwards resolve.
+# That a link runs the QoS transport only when both ends offer it, and that a put's
+# Frame names its priority there alone, are the cooperative engine's tests
+# (`tests::transport_mode`).
 layer_c1bb_cargo_test_qos() {
     _c1bb_cargo() {
         (cd crates && cargo "$@")
@@ -9596,8 +9593,6 @@ layer_c1bb_cargo_test_qos() {
         _c1bb_cargo check -p wz-session-core --features transport-qos,transport-lowlatency --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-qos -- \
         _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos --quiet -- -D warnings
-    wz_test_args wz-runtime-tokio qos_e2e
-    _runci_leg qos-e2e -- _runci_guarded_test "C1bb qos_e2e" cargo test -p wz-runtime-tokio --features transport-qos,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     # R3366 -- the stream writer packs what is queued into one write. This is the
     # session's side of that claim: a burst over three priorities arrives whole, once and
     # in order, which a join that cut or doubled a frame would fail. The file also holds
