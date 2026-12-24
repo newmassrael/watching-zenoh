@@ -37,9 +37,10 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         // SAFETY: the caller's contract; each field is written once, the lock where it stays.
         unsafe {
             addr_of_mut!((*at).waits).write(AtomicBool::new(false));
-            os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).nodes)), |nodes| {
-                nodes.write(AnswerWaits::new())
-            });
+            os::mutex_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).nodes)),
+                AnswerWaits::init,
+            );
         }
     }
 

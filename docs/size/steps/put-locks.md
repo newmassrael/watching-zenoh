@@ -290,3 +290,105 @@ under its sequence word. N and R are another lane's, in `head.write` and `write_
 only, and without M, N and R stay at about 245; so each tip carries its stores, locked operations and cycles counted on
 pc5. Then both throughput cells are run, 30 runs each, won when the whole interval is above 1; at 8 B that is
 expected at 548 cycles or less (estimated).
+
+### 8.1 The send as one body
+
+Read on main `bd712704361` and on `3dd82bc46a8` (N and R on it), a message; ours by callgrind over a real TCP
+socket, the compared stack's stores and locked operations by pc5's counters:
+
+| 8 B | instructions | stores | locked operations |
+|---|---|---|---|
+| main, sent on end | 1,495 | 326.4 | 9.1 |
+| `3dd82bc46a8`, sent on end | 1,350 | 282.5 | 9.1 |
+| the compared stack, sent on end | 1,335 ± 3 | 198.2 ± 1.3 | 6.1 |
+| main, a put of the application's thread | 2,226 | 482 | 17 |
+| `3dd82bc46a8`, the same | 2,080 | 438 | 17 |
+| the compared stack, the same | 2,078 | 316 | 14 |
+| main, a put inside a callback | 2,120 | 467 | 18 |
+| `3dd82bc46a8`, the same | 1,974 | 423 | 18 |
+| the compared stack, the same | 2,055 | 318 | 14 |
+
+The body is done when a message sent on end is under all three at once: 1,335 instructions, 198 stores, 6.1 locked
+operations. A put on the other two paths passes the same body and is read with it. A newer main sends on end at
+1,491.5 / 325.3 / 9.1, the base a step's tip is read against.
+
+What a message writes, by body, and what is a frame's own there: the registers it saves, its return address and the
+arguments its caller lays in memory for it. The compared stack's send is three bodies of 86, 27 and 26, 139 in all;
+ours of the same work is seven of 218.
+
+| body | stores | the frame's own |
+|---|---|---|
+| `legs_unheld` | 67 | |
+| `dispatch_network_message_in` | 41 | 7, and 17 of the records it lays for `push` |
+| `TxRoute::push` | 30 | 10 |
+| `publish_kept` | 28 | |
+| `send_kept` | 21 | 6 |
+| `push_within` | 17 | 13 |
+| `write_message` | 14 | |
+
+One body of `send_kept`, the dispatch, `push` and `push_within`, laid in the leg's own, writes none of the last
+column: 53. What each part takes from 282.5, counted in the code and not measured:
+
+| part | stores | left |
+|---|---|---|
+| the one body | 53 | 229.5 |
+| the payload's count, of bytes the put only borrows (`slice_from` 10, its drop 8, `store_bytes` 3, the count 2) | 23 | 206.5 |
+| taking the place in the leg's frame: the frames of `hold_send` 4, `leg_place_of` 3, `leg_outcome` 1 of its 16 | 8 | 198.5 |
+
+That is even with the compared stack and not under it, so neither the body nor the payload is a win alone, and the
+three together are not one that a count shows. A merged body also spills what four frames held in registers, which
+only a build tells. Three things are not in the sum. LC-7 took 5.0 stores and 2.0 locked operations a message on pc5.
+7c-8 with M takes 2 locked operations and some of the same records, so its stores are not added here. And the 13 of
+`z_publisher_put` are not read by line. The locked operations are the one target the sum passes: 9.1 less 4 is 5.1.
+So the body starts from a measured tip that holds LC-7, LC-8, N and R, and its sum is written again from that.
+
+What the body is held to:
+
+- The judgement stays one in the source (`session_actions/judged.rs`), and the callers beside a kept put, a taken
+  put, a callback's, a group's and a router's, keep the one body built today. Only a kept put's leg lays it in place.
+- Its price is that second copy. The shared bodies are 2,537 B in `pdef` and in `api` (`push_within` 1,191, the
+  dispatch 907, `push` 237, `send_kept` 202) and 2,498 B in `nostd` (742 and 1,756, `push_within` laid in `push`),
+  which holds no kept put and is to pay nothing. The copy is smaller by what a kept put never asks, a group's stage and the second ask, taken out by type and not by a flag;
+  how much smaller is not known before it is built.
+- No table is added. A put's leg calls through none on its way: the calls by pointer there are the message's writer in
+  `write_message` and two jump tables of `leg_outcome`. `SendTo`'s tables are the declarations' and answers', which
+  a put does not pass, so a `match` in their place costs a put no instruction and gives back their 192 B apart.
+- One session's stack stays at 6,440 B or under, read by the stack gate: a body laid in the leg's frame adds its
+  spills to a frame that is under every send.
+
+## 9. The time of a stamped put
+
+Read at `9abbb284680`, in a build with `advanced` or `clock-source`, whose sessions' nodes hold a clock. A program
+that stamps its put asks `z_timestamp_new` first; zenoh-pico holds the session's mutex round one comparison and one
+store there (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_timestamp_new(`).
+
+| | read-modify-writes before | after |
+|---|---:|---:|
+| the lock of the session's last time given, taken and let go | 2 | 0 |
+| the node clock's word, stamping and then learning the time given | 2 | 1 |
+| the registry's lock, taken and let go at each read of a registered clock | 4 | 2 |
+| in all, counted (d9, a build of threads, a clock registered) | 8 | 3 |
+
+The promise is zenoh-pico's: a session's time is past the last one it gave, else that one plus one, and it is
+refused once the greatest time was given. A second one is the node clock's: a time it gives is past every time it
+absorbed from another node. The second read of the source kept neither of them. It judged how far ahead of the
+clock the session's own time was, a bound that is for another node's times.
+
+**One word keeps both.** The last time given of a session whose node holds a clock is that clock's last stamp. A
+stamp of the clock is given as it was made; a wall clock's reading is given by the clock (`HlcCore::give`). A node
+that holds no clock leaves the word to the session (`LastTimestamp`), advanced by one compare-and-swap.
+
+**A history clock is another line of time**, a recording's or a simulation's, far behind the node's or far ahead. A
+session that is given one keeps its own word from then on, under the lock its setting is guarded by, and starts it
+from the node clock's last stamp only where that clock gave the session a time.
+
+| what holds the order | test |
+|---|---|
+| a program's and a publisher's stamps, across a change of clock | `a_programs_and_a_publishers_stamps_are_one_order_across_a_change_of_clock` |
+| a stamp is past what the node absorbed | `a_stamp_is_past_a_time_the_node_learned` |
+| two threads stamping one session, in every schedule searched | `programs_and_publishers_on_threads_are_given_distinct_increasing_times` |
+| a history clock set beside a stamping program, likewise | `a_history_clock_set_beside_a_stamping_program_keeps_one_order` |
+
+**Left: the registry's lock**, taken and let go once for each read of a registered clock. Unregistering a clock
+promises that no read of it runs afterwards, on whichever thread, so a reader has to be seen by the one who
+unregisters. A program that registers no clock does not take it.

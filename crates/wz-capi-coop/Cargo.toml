@@ -908,8 +908,9 @@ dial-address-reader = [
 # leaves the span out of the text it hands over, as its link never reads one.
 endpoint-metadata = ["wz-runtime-coop/endpoint-metadata"]
 # `listen-host-names`: an endpoint to listen on may name its host, bound on the first of the
-# addresses the host's resolver answers that takes the port, as zenoh's listener binds one. The
-# runtime's feature of the same name. Without it a listener's endpoint names an address.
+# addresses the host's resolver answers that takes the port, as zenoh's listener and zenoh-pico's
+# bind one. The runtime's feature of the same name. Without it, and over a network without a
+# resolver, a listener's endpoint names an address.
 listen-host-names = ["listen", "wz-runtime-coop/listen-host-names"]
 # `handshake-regions`: the region extensions of the unicast establishment, the session core's
 # feature of the same name: the peer's region name and bound read, a malformed one refusing the
@@ -1186,6 +1187,14 @@ app-transport = [
     "reader-never-waits",
     "wz-runtime-coop/app-link",
     "wz-session-core/app-link",
+]
+# `app-transport-lend`: the program's stack receives a stream's bytes into the places its session
+# reads them in (the runtime's `app-link-lend`), lent and given back at the session core's transport
+# object, which the pico ABI's capability of the same name is a door to.
+app-transport-lend = [
+    "app-transport",
+    "wz-runtime-coop/app-link-lend",
+    "wz-session-core/app-link-lend",
 ]
 # The multicast groups a session joins (`CoopConfig::groups`), each a face of the session: the
 # session shell's group session (`wz-session-mcu`'s `group_drive`, the one an MCU
@@ -1958,12 +1967,15 @@ stamp-received = ["node-clock", "wz-node-time/codec-push"]
 model = ["std", "wz-host-sync/model", "wz-runtime-coop/model"]
 
 [dev-dependencies]
+# The far end's handshake that opens the session `tests/fuzz_coop_read.rs` feeds.
+wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
 # The spans a session opens under `tracing-spans`, read by a test's own subscriber.
 tracing = "0.1.41"
 # A peer's declarations, built apart from the session's writer: what a test hands the engine as
 # a face's peer declared it, and what a test's stand-in peer sends.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }
-# The seeds the simulated world of the tests runs under (`tests::sim`).
+# The seeds the simulated world of the tests runs under (`tests::sim`), and the clock and the
+# allocation count of a session a test feeds (`tests/fuzz_coop_read.rs`).
 wz-host-test-support = { path = "../wz-host-test-support" }
 # The serial wire of `tests/host_serial.rs`: two pty pairs whose masters the test pumps.
 libc = "0.2"
@@ -2049,6 +2061,7 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+app-transport-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
 listen-set = "use: A program bounds the handshakes of one address its session listens on apart from those of its other addresses."
 replay-cache = "use: A subscriber that arrives late is given what a publisher last sent, and what the publisher sends while it answers comes behind that answer."
 

@@ -5132,7 +5132,7 @@ mod tests {
         /// The stack of the stream `script` was asked to open, its first place lent.
         fn of(script: &Script, transport: &TransportHold) -> Self {
             let link = port_of(script, AppLinkKind::StreamDial);
-            let place = transport.with(|table| table.lend_place(link)).ok();
+            let place = transport.lend_place(link).ok();
             Self {
                 transport: transport.clone(),
                 link,
@@ -5148,19 +5148,15 @@ mod tests {
             let n = bytes.len().min(place.len);
             // SAFETY: the place is lent to this stack for `place.len` bytes.
             unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), place.at.as_ptr(), n) };
-            let (next, due) = self
-                .transport
-                .with(|table| table.commit_place(self.link, place.loan, n));
-            self.transport.perform(due);
-            self.place = next.expect("taken");
+            let next = self.transport.commit_place(self.link, place.loan, n);
+            self.place = next.expect("out").expect("taken");
             n
         }
 
         /// Ask for a place again, as the program does once it is told `drained`.
         fn drained(&mut self) {
             if self.place.is_none() {
-                let lent = self.transport.with(|table| table.lend_place(self.link));
-                self.place = lent.ok();
+                self.place = self.transport.lend_place(self.link).ok();
             }
         }
     }
@@ -6252,6 +6248,9 @@ mod tests {
                 let waits = AppWaits::new(transport.clone());
                 let socket =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
+                // The open's answer marks the link until a read finds it empty.
+                let unread = socket.try_recv(&mut [0u8; 8]);
+                assert!(matches!(unread, Ok(None)), "nothing came yet");
                 let system = Parked(ParkedWake::new(false));
                 let both = JoinedWaits::joined(system, waits.clone());
                 let program = LinkWait::input(socket.input_wait().expect("a wait for the owner"));
@@ -6426,8 +6425,10 @@ mod tests {
         /// wait in the link's loop: the thread that steps the session never sleeps there with the
         /// session held, and a hundred turns of the loop take no tick each. That holds of a dialled
         /// stream and datagram link, of a stream a listener accepted and of a begun dial once the
-        /// program reports it up. The CONTROL is the same links of links not opened so: no wait for the
-        /// owner, and each turn of a stream's loop waits its tick for input.
+        /// program reports it up. Each is read once first, as a step reads a link before it turns it:
+        /// its open marked it, and a link marked is passed over by either wait. The CONTROL is the
+        /// same links of links not opened so: no wait for the owner, and each turn of a stream's loop
+        /// waits its tick for input.
         #[test]
         fn links_waited_by_their_owner_give_a_wait_and_do_not_wait_in_their_loop() {
             check(|| {
@@ -6464,20 +6465,22 @@ mod tests {
                             .expect("the program answered up at once")
                             .expect("the link is up"),
                     );
+                    for link in &opened {
+                        assert!(!link.pump().recv_with(&mut |_| {}), "nothing came yet");
+                    }
                     opened
                 }
 
                 let (_script, own_transport) = transport();
                 let own_loop = AppLinks::new(session(&own_transport, 64)).woken();
-                for (at, link) in opened(&own_transport, &own_loop).iter().enumerate() {
+                let own = opened(&own_transport, &own_loop);
+                for (at, link) in own.iter().enumerate() {
                     assert!(
                         link.pump().input_wait().is_none(),
                         "CONTROL: link {at} gives its owner no wait"
                     );
                 }
-                let stream = own_loop
-                    .open_initiator(Locator::tcp(PEER))
-                    .expect("a stream");
+                let stream = &own[0];
                 let ticks = spent_ms(|| {
                     for _ in 0..20 {
                         stream.pump().service();

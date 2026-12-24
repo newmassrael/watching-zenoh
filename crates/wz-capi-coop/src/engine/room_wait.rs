@@ -405,7 +405,7 @@ impl GroupsSent {
     /// What one group's row's send of the put reads as in the put's report of its sends.
     #[cfg(wz_write_reports)]
     pub(super) fn link_outcome(&self) -> super::link_report::LinkOutcome {
-        super::link_report::of_leg(self.took, &self.outcome)
+        super::link_report::of_leg(self.took, self.outcome.err())
     }
 
     /// A further group's row's send `row`: its failure, where it failed, replaces the one before.
