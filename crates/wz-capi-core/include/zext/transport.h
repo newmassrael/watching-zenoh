@@ -238,6 +238,11 @@ typedef uint8_t zext_link_address_family_t;
  * and wakes the session's tasks after letting go of it. open, send and close
  * must not block for long: a send that cannot take the bytes now answers
  * WOULD_BLOCK.
+ * A single-threaded library keeps these rules: the program's calls into the
+ * transport may come from a thread beside the one that steps the session, and
+ * so may the commit of a receive place, the last one too. That one gives back,
+ * on the thread that calls it, what the place kept: the transport, and the
+ * memory of a session dropped before it (WHAT A LOAN KEEPS, below).
  */
 
 /* The handle the session names a link of the program's transport by
@@ -474,7 +479,9 @@ zext_internal_transport_check(const zext_owned_transport_t *this_);
  * and whether its session still stands; on a link that is up the program
  * lends again when it wants to. A commit of bytes that came for a link that
  * has ended says so (ZEXT_ERR_LINK_CLOSED, ZEXT_ERR_LINK_UNKNOWN), and the
- * bytes are not taken.
+ * bytes are not taken. A program that tells a link's end itself commits the
+ * link's place then, or when its receive ends: no close of that link need
+ * come to do it in (HANDLES).
  *
  * WHAT A LOAN KEEPS. A place holds a reference of the transport, which each
  * commit passes on to the next place and the one that hands back none lets go

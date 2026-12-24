@@ -447,6 +447,9 @@ unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {
         let _ = pipe.through(ctx.side.other(), |transport| {
             zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
         });
+        // No close of a link whose end the program told need come, so its place goes back here.
+        #[cfg(feature = "app-transport-lend")]
+        pipe.lent.closed(ctx.side.other(), peer);
     }
 }
 
@@ -2297,8 +2300,8 @@ mod lent {
             self.lending.load(Ordering::SeqCst)
         }
 
-        /// The program closes `link` of `side`: its place is given back from inside the close,
-        /// but where the stack's receive ends later.
+        /// `link` of `side` ended, by the session's close or by the program's word: its place is
+        /// given back there, but where the stack's receive ends later.
         pub(super) fn closed(&self, side: Side, link: u64) {
             let place = {
                 let mut posted = self.posted.lock().unwrap();
