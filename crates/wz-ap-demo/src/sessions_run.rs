@@ -42,8 +42,10 @@ use wz::runtime_core::TimeSource;
 use wz::runtime_tokio::observer::ApplicationLayerObserver;
 use wz::runtime_tokio::runtime_impl::TokioTime;
 use wz::runtime_tokio::session::TokioSession;
+use wz::runtime_tokio::session_fsm_unicast::SessionFsmUnicastMachine;
 use wz::runtime_tokio::session_glue::{
-    drive_session_until_terminal, CloseReason, DriverOutcome, SessionTimeouts, WhatAmI,
+    drive_session_until_terminal, CloseReason, DriverOutcome, SessionActionsBinding,
+    SessionLinkActions, SessionTimeouts, WhatAmI,
 };
 use wz::runtime_tokio::session_open::{
     accept_and_open_session, accept_bound_on, bind_endpoint_with_config, dial_endpoint,
@@ -51,7 +53,7 @@ use wz::runtime_tokio::session_open::{
     DEFAULT_OPEN_TICK_MS,
 };
 use wz::runtime_tokio::zid_hex::{zenoh_hex_to_zid, zid_to_zenoh_hex};
-use wz::runtime_tokio::ShownEndpoint;
+use wz::runtime_tokio::{LinkDriver, ShownEndpoint};
 
 use crate::args::{
     resolve_node_zid, session_init_params_for, session_zid_of, ScoutSocketArgs, TransportTuning,
@@ -64,6 +66,35 @@ use wz::runtime_tokio::session_glue::SessionZid;
 /// How often a session looks for questions whose deadline has passed: the
 /// one-shot run modes' default `--sweep-cadence-ms`.
 const SWEEP_CADENCE_MS: u64 = 100;
+
+/// Where one session of the document says its lines, each under the session's name: the process's
+/// stderr, whatever `RUST_LOG` says. A session is handed it, and hands a clone to each role and
+/// callback of its own that says something.
+#[derive(Clone)]
+pub(crate) struct SessionLines {
+    name: Arc<str>,
+    to: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+impl SessionLines {
+    /// The lines of session `name` on the process's stderr.
+    pub(crate) fn on_stderr(name: &str) -> Self {
+        Self::handed_to(name, |line| eprintln!("{line}"))
+    }
+
+    /// The lines of session `name`, each handed to `to` whole.
+    pub(crate) fn handed_to(name: &str, to: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        SessionLines {
+            name: name.into(),
+            to: Arc::new(to),
+        }
+    }
+
+    /// Say `what`.
+    pub(crate) fn say(&self, what: &str) {
+        (self.to)(&format!("wz-ap-demo session {}: {what}", self.name));
+    }
+}
 
 /// How a session task finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,13 +129,12 @@ where
             let mut tasks = Vec::new();
             for spec in plan.sessions {
                 let zid = session_zid(&spec)?;
-                eprintln!(
-                    "wz-ap-demo session {}: starting {} {} zid {}",
-                    spec.name,
+                SessionLines::on_stderr(&spec.name).say(&format!(
+                    "starting {} {} zid {}",
                     spec.mode.as_str(),
                     spec.link.transport(),
                     zid_to_zenoh_hex(&zid)
-                );
+                ));
                 tasks.push(tokio::task::spawn_local(run(spec, zid, stop_rx.clone())));
             }
             drop(stop_rx);
@@ -176,7 +206,7 @@ struct Asked<'a> {
 /// the session's failure, as a first group join that fails is.
 #[cfg(feature = "scouting-responder")]
 async fn answer_scouts(
-    name: &str,
+    lines: &SessionLines,
     whatami: WhatAmI,
     zid: &[u8],
     scouting: Option<&ScoutSocketArgs>,
@@ -190,10 +220,10 @@ async fn answer_scouts(
     crate::runner::spawn_scouting_responder(socket, &policy, whatami, zid, locators.clone())
         .await
         .map_err(|e| e.to_string())?;
-    eprintln!(
-        "wz-ap-demo session {name}: SCOUT RESPONDER answering as {} advertising {locators:?}",
+    lines.say(&format!(
+        "SCOUT RESPONDER answering as {} advertising {locators:?}",
         whatami_name(whatami)
-    );
+    ));
     Ok(())
 }
 
@@ -201,7 +231,7 @@ async fn answer_scouts(
 /// (`BuildCapabilities::scouting_responder`), so there is nothing to answer.
 #[cfg(not(feature = "scouting-responder"))]
 async fn answer_scouts(
-    _name: &str,
+    _lines: &SessionLines,
     _whatami: WhatAmI,
     _zid: &[u8],
     _scouting: Option<&ScoutSocketArgs>,
@@ -215,21 +245,21 @@ async fn run_session(
     zid: SessionZid,
     stop: watch::Receiver<bool>,
 ) -> SessionEnd {
-    let name = spec.name.clone();
+    let lines = SessionLines::on_stderr(&spec.name);
     let asked = Asked {
         driver: &spec.driver,
         scouting: spec.scouting.as_ref(),
     };
     let end = match &spec.link {
         SessionLink::Connect { endpoints } => {
-            run_connect(&name, whatami(spec.mode), zid, endpoints, &asked, stop).await
+            run_connect(&lines, whatami(spec.mode), zid, endpoints, &asked, stop).await
         }
         SessionLink::Listen {
             endpoint,
             max_sessions,
         } => {
             run_listen(
-                &name,
+                &lines,
                 whatami(spec.mode),
                 zid,
                 endpoint,
@@ -245,7 +275,7 @@ async fn run_session(
             lease_ms,
         } => {
             run_group(
-                &name,
+                &lines,
                 zid,
                 endpoint,
                 *join_interval_ms,
@@ -257,7 +287,7 @@ async fn run_session(
         }
     };
     if end == SessionEnd::Closed {
-        eprintln!("wz-ap-demo session {name}: closed");
+        lines.say("closed");
     }
     end
 }
@@ -265,19 +295,19 @@ async fn run_session(
 /// The session bundle of one unicast open. Built per attempt: it carries a
 /// freshly drawn cookie key, which is not a value to reuse across links.
 fn unicast_params(
-    name: &str,
+    lines: &SessionLines,
     whatami: WhatAmI,
     zid: SessionZid,
 ) -> Result<wz::runtime_tokio::session_glue::SessionInitParams, SessionEnd> {
     session_init_params_for(whatami, zid, &TransportTuning::default()).map_err(|e| {
-        eprintln!("wz-ap-demo session {name}: failed: {e}");
+        lines.say(&format!("failed: {e}"));
         SessionEnd::Failed
     })
 }
 
 /// A dialling session: try each endpoint in order, hold the first that opens.
 async fn run_connect(
-    name: &str,
+    lines: &SessionLines,
     whatami: WhatAmI,
     zid: SessionZid,
     endpoints: &[String],
@@ -286,7 +316,7 @@ async fn run_connect(
 ) -> SessionEnd {
     let mut why = Vec::new();
     for endpoint in endpoints {
-        let params = match unicast_params(name, whatami, zid) {
+        let params = match unicast_params(lines, whatami, zid) {
             Ok(p) => p,
             Err(end) => return end,
         };
@@ -308,28 +338,29 @@ async fn run_connect(
         };
         match opened {
             Ok(opened) => {
-                eprintln!(
-                    "wz-ap-demo session {name}: READY {} unicast connected to {} peer {}",
+                lines.say(&format!(
+                    "READY {} unicast connected to {} peer {}",
                     whatami_name(whatami),
                     ShownEndpoint(endpoint),
                     opened
                         .peer_zid()
                         .map(|z| zid_to_zenoh_hex(&z))
                         .unwrap_or_else(|| "unknown".to_string())
-                );
+                ));
                 // A client answers Scouts as upstream's does: a Hello that names it
                 // a client with no locator, started once its session is open.
-                if let Err(e) = answer_scouts(name, whatami, &zid, asked.scouting, Vec::new()).await
+                if let Err(e) =
+                    answer_scouts(lines, whatami, &zid, asked.scouting, Vec::new()).await
                 {
-                    eprintln!("wz-ap-demo session {name}: failed: {e}");
+                    lines.say(&format!("failed: {e}"));
                     opened.actions.send_close_with_reason(CloseReason::Generic);
                     opened.drain_to_close().await;
                     return SessionEnd::Failed;
                 }
-                return match serve_unicast(name, opened, asked.driver, stop).await {
+                return match serve_unicast(lines, opened, asked.driver, stop).await {
                     None => SessionEnd::Closed,
                     Some(outcome) => {
-                        eprintln!("wz-ap-demo session {name}: ended ({outcome:?})");
+                        lines.say(&format!("ended ({outcome:?})"));
                         SessionEnd::Ended
                     }
                 };
@@ -337,10 +368,7 @@ async fn run_connect(
             Err(e) => why.push(format!("{}: {e}", ShownEndpoint(endpoint))),
         }
     }
-    eprintln!(
-        "wz-ap-demo session {name}: failed: no endpoint opened ({})",
-        why.join("; ")
-    );
+    lines.say(&format!("failed: no endpoint opened ({})", why.join("; ")));
     SessionEnd::Failed
 }
 
@@ -379,20 +407,43 @@ async fn ended_or_stopped<D: std::future::Future>(
 /// roles start once the session is up and end, with the session's clones dropped
 /// first, when it ends (see [`crate::sessions_driver::start`]).
 async fn serve_unicast(
-    name: &str,
+    lines: &SessionLines,
     mut opened: OpenedSession,
     driver: &[DriverEntry],
     mut stop: watch::Receiver<bool>,
 ) -> Option<DriverOutcome> {
+    let clock = opened.clock;
+    let outcome = serve_link(
+        lines,
+        (&opened.actions, &mut opened.engine),
+        &mut opened.inbound,
+        clock,
+        driver,
+        &mut stop,
+    )
+    .await;
+    opened.drain_to_close().await;
+    outcome
+}
+
+/// [`serve_unicast`] over any link: the session `actions` and `engine` are of, read from
+/// `inbound`. What the session still holds to send is its owner's to drain.
+pub(crate) async fn serve_link<D: LinkDriver>(
+    lines: &SessionLines,
+    (actions, engine): (
+        &Arc<SessionLinkActions>,
+        &mut SessionFsmUnicastMachine<SessionActionsBinding>,
+    ),
+    inbound: &mut D,
+    clock: TokioTime,
+    driver: &[DriverEntry],
+    stop: &mut watch::Receiver<bool>,
+) -> Option<DriverOutcome> {
     let observer = Arc::new(wz::runtime_tokio::sync::PlainMutex::new(
         ApplicationLayerObserver::new(),
     ));
-    let session = TokioSession::new(
-        opened.actions.clone(),
-        observer.clone(),
-        Arc::new(opened.clock),
-    );
-    let mut roles = crate::sessions_driver::start(name, &session, driver);
+    let session = TokioSession::new(actions.clone(), observer.clone(), Arc::new(clock));
+    let mut roles = crate::sessions_driver::start(lines, &session, driver);
     // A question asked with a timeout (`get`, `query`, `liveliness_get`) is
     // answered with its final when the deadline passes, but only if something
     // sweeps the pending table: the drive loop does not. The one-shot run modes
@@ -400,12 +451,7 @@ async fn serve_unicast(
     // this process needs the same, or a question to a silent peer never ends.
     // It holds a clone of the session, so it ends with the roles.
     roles.push({
-        let (session, observer, actions, clock) = (
-            session.clone(),
-            observer,
-            opened.actions.clone(),
-            opened.clock,
-        );
+        let (session, actions) = (session.clone(), actions.clone());
         tokio::task::spawn_local(async move {
             loop {
                 clock.sleep(SWEEP_CADENCE_MS).await;
@@ -430,15 +476,15 @@ async fn serve_unicast(
     let timeouts = SessionTimeouts::spec_defaults();
     let outcome = {
         let drive = drive_session_until_terminal(
-            &mut opened.inbound,
-            &opened.actions,
-            &mut opened.engine,
+            inbound,
+            actions,
+            engine,
             None,
-            &opened.clock,
+            &clock,
             &timeouts,
             |event| session.dispatch_iteration_event(event),
         );
-        ended_or_stopped(drive, &mut stop).await
+        ended_or_stopped(drive, stop).await
     };
     // The roles hold clones of the session, so they end before it is dropped.
     for role in &roles {
@@ -449,16 +495,15 @@ async fn serve_unicast(
     }
     drop(session);
     if outcome.is_none() {
-        opened.actions.send_close_with_reason(CloseReason::Generic);
+        actions.send_close_with_reason(CloseReason::Generic);
     }
-    opened.drain_to_close().await;
     outcome
 }
 
 /// A listening session: bind one endpoint and hold up to `max_sessions`
 /// accepted sessions at once.
 async fn run_listen(
-    name: &str,
+    lines: &SessionLines,
     whatami: WhatAmI,
     zid: SessionZid,
     endpoint: &str,
@@ -471,20 +516,20 @@ async fn run_listen(
     let mut listener = match bind_endpoint_with_config(endpoint, &accept).await {
         Ok(l) => l,
         Err(e) => {
-            eprintln!(
-                "wz-ap-demo session {name}: failed: cannot listen on {}: {e}",
+            lines.say(&format!(
+                "failed: cannot listen on {}: {e}",
                 ShownEndpoint(endpoint)
-            );
+            ));
             return SessionEnd::Failed;
         }
     };
     let bound = listener
         .local_addr_display()
         .unwrap_or_else(|_| endpoint.to_string());
-    eprintln!(
-        "wz-ap-demo session {name}: READY {} unicast listening on {bound}",
+    lines.say(&format!(
+        "READY {} unicast listening on {bound}",
         whatami_name(whatami)
-    );
+    ));
     // The Hello carries the address this session bound, as its own neighbours are
     // told it (`advertised_locator`); a bind-all address names nothing a scouter
     // could dial, so it advertises none.
@@ -500,8 +545,8 @@ async fn run_listen(
             .into_iter()
             .collect(),
     };
-    if let Err(e) = answer_scouts(name, whatami, &zid, asked.scouting, locators).await {
-        eprintln!("wz-ap-demo session {name}: failed: {e}");
+    if let Err(e) = answer_scouts(lines, whatami, &zid, asked.scouting, locators).await {
+        lines.say(&format!("failed: {e}"));
         return SessionEnd::Failed;
     }
     let slots = Arc::new(Semaphore::new(max_sessions));
@@ -519,11 +564,11 @@ async fn run_listen(
         };
         match link {
             Ok(link) => {
-                let Ok(params) = unicast_params(name, whatami, zid) else {
+                let Ok(params) = unicast_params(lines, whatami, zid) else {
                     failed = true;
                     break;
                 };
-                let name = name.to_string();
+                let lines = lines.clone();
                 let stop = stop.clone();
                 let driver = asked.driver.to_vec();
                 accepted.push(tokio::task::spawn_local(async move {
@@ -538,9 +583,7 @@ async fn run_listen(
                     {
                         Ok(opened) => opened,
                         Err(e) => {
-                            eprintln!(
-                                "wz-ap-demo session {name}: an accepted link did not open: {e:?}"
-                            );
+                            lines.say(&format!("an accepted link did not open: {e:?}"));
                             drop(slot);
                             return;
                         }
@@ -549,18 +592,16 @@ async fn run_listen(
                         .peer_zid()
                         .map(|z| zid_to_zenoh_hex(&z))
                         .unwrap_or_else(|| "unknown".to_string());
-                    eprintln!("wz-ap-demo session {name}: accepted {peer}");
-                    match serve_unicast(&name, opened, &driver, stop).await {
-                        None => eprintln!("wz-ap-demo session {name}: accepted {peer} closed"),
-                        Some(outcome) => eprintln!(
-                            "wz-ap-demo session {name}: accepted {peer} ended ({outcome:?})"
-                        ),
+                    lines.say(&format!("accepted {peer}"));
+                    match serve_unicast(&lines, opened, &driver, stop).await {
+                        None => lines.say(&format!("accepted {peer} closed")),
+                        Some(outcome) => lines.say(&format!("accepted {peer} ended ({outcome:?})")),
                     }
                     drop(slot);
                 }));
             }
             Err(e) => {
-                eprintln!("wz-ap-demo session {name}: failed: accept on {bound}: {e}");
+                lines.say(&format!("failed: accept on {bound}: {e}"));
                 failed = true;
                 break;
             }
@@ -598,7 +639,7 @@ struct GroupPolicy<'a> {
 /// never came up is a deploy error. Every later join is a re-join.
 #[cfg(feature = "transport-multicast")]
 async fn run_group(
-    name: &str,
+    lines: &SessionLines,
     zid: SessionZid,
     endpoint: &str,
     join_interval_ms: u64,
@@ -614,17 +655,17 @@ async fn run_group(
     let read = match parse_group_locator(endpoint, PairRule::OF_THE_BUILD) {
         Ok(GroupLocator::Udp(read)) => read,
         Ok(_) => {
-            eprintln!(
-                "wz-ap-demo session {name}: failed: {} is not a udp group endpoint",
+            lines.say(&format!(
+                "failed: {} is not a udp group endpoint",
                 ShownEndpoint(endpoint)
-            );
+            ));
             return SessionEnd::Failed;
         }
         Err(e) => {
-            eprintln!(
-                "wz-ap-demo session {name}: failed: {} is not a group endpoint: {e}",
+            lines.say(&format!(
+                "failed: {} is not a group endpoint: {e}",
                 ShownEndpoint(endpoint)
-            );
+            ));
             return SessionEnd::Failed;
         }
     };
@@ -647,7 +688,7 @@ async fn run_group(
         if let Err(refused) =
             snapshot.select_govern_multicast(wz::runtime_tokio::policy::GovernMulticast::On)
         {
-            eprintln!("wz-ap-demo session {name}: failed: govern-multicast on: {refused:?}");
+            lines.say(&format!("failed: govern-multicast on: {refused:?}"));
             return SessionEnd::Failed;
         }
     }
@@ -665,7 +706,7 @@ async fn run_group(
             iface: options.as_socket_config().iface,
         }),
         &mut stop,
-        |line| eprintln!("wz-ap-demo session {name}: {line}"),
+        |line| lines.say(line),
     )
     .await
 }
@@ -902,7 +943,7 @@ where
 /// starts, so this arm is reached only if those two disagree.
 #[cfg(not(feature = "transport-multicast"))]
 async fn run_group(
-    name: &str,
+    lines: &SessionLines,
     _zid: SessionZid,
     _endpoint: &str,
     _join_interval_ms: u64,
@@ -910,7 +951,7 @@ async fn run_group(
     _access: Option<&crate::sessions_access::AccessSpec>,
     _stop: watch::Receiver<bool>,
 ) -> SessionEnd {
-    eprintln!("wz-ap-demo session {name}: failed: this build has no multicast transport");
+    lines.say("failed: this build has no multicast transport");
     SessionEnd::Failed
 }
 

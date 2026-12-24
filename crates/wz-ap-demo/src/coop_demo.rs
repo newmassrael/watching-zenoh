@@ -2740,113 +2740,89 @@ mod tests {
         assert_eq!(query_attachment(Some(&pairs)), None);
     }
 
-    /// A peer listening on the loopback, and a client dialling it, as the run opens each.
-    fn listener_and_dialler() -> (Session, Session) {
-        let listener = zenoh::open(
-            config_of(
-                Endpoints::Listen("tcp/127.0.0.1:0"),
-                RoleAsks::default(),
-                None,
-                ConnectPhase::default(),
-                &[0x31],
-                &TransportTuning::default(),
-                None,
-            )
-            .expect("configures"),
-        )
-        .wait()
-        .expect("the listener opens");
-        let locator = listener
-            .info()
-            .locators()
-            .wait()
-            .iter()
-            .map(ToString::to_string)
-            .find(|locator| locator.starts_with("tcp/127.0.0.1:"))
-            .expect("the port the host chose");
-        let connect = [locator];
-        let dialler = zenoh::open(
-            config_of(
-                Endpoints::Connect(&connect),
-                RoleAsks::default(),
-                None,
-                ConnectPhase::default(),
-                &[0x32],
-                &TransportTuning::default(),
-                None,
-            )
-            .expect("configures"),
-        )
-        .wait()
-        .expect("the dialler opens");
-        (listener, dialler)
-    }
+    /// What two sessions of a run do once they reached each other, asked in a simulated world: no
+    /// socket and no clock of the host's. A build of the full preset runs the tokio engine, and
+    /// has no world.
+    #[cfg(not(feature = "preset-ap-full"))]
+    mod met {
+        use super::*;
+        use wz_runtime_tokio_test_support::seeds::each_seed;
+        use zenoh::test_support::{Node, World};
 
-    /// Wait until `ready` answers, or the reach timeout runs out.
-    fn within_reach<T>(mut ready: impl FnMut() -> Option<T>) -> Option<T> {
-        let deadline = Instant::now() + REACH_TIMEOUT;
-        loop {
-            if let Some(answer) = ready() {
-                return Some(answer);
-            }
-            if Instant::now() > deadline {
-                return None;
-            }
-            std::thread::sleep(WATCH_PERIOD);
+        /// A listening peer of the run and a client that dialled it, each opened from the
+        /// configuration the run makes, once they reached each other.
+        fn listener_and_dialler(world: &Arc<World>) -> [Node; 2] {
+            let locator = World::locator(0);
+            let connect = [locator.clone()];
+            let opened = [
+                (Endpoints::Listen(&locator), 0x31),
+                (Endpoints::Connect(&connect), 0x32),
+            ]
+            .map(|(endpoints, zid)| {
+                let config = config_of(
+                    endpoints,
+                    RoleAsks::default(),
+                    None,
+                    ConnectPhase::default(),
+                    &[zid],
+                    &TransportTuning::default(),
+                    None,
+                )
+                .expect("configures");
+                world.open(config).expect("opens")
+            });
+            world.turns_to_rest();
+            opened
         }
-    }
 
-    /// A token the dialler declares reaches the listener's liveliness subscriber as a Put, which
-    /// arms the late subscriber with the token's key. Turned red by a token or a subscriber
-    /// declared on another key, or a subscriber whose Put does not reach its trigger.
-    #[test]
-    fn a_declared_token_reaches_a_liveliness_subscriber_and_arms_the_late_one() {
-        let (listener, dialler) = listener_and_dialler();
-        let (trigger, mut triggered) = tokio::sync::oneshot::channel();
-        let subscriber = declare_liveliness_subscriber(
-            &listener,
-            "demo/token/**",
-            false,
-            "0".to_owned(),
-            Some(LateTrigger::new("demo/late/**".to_owned(), trigger)),
-        )
-        .expect("declares");
-        let token = declare_token(&dialler, "demo/token/a").expect("declares");
-        assert_eq!(
-            within_reach(|| triggered.try_recv().ok()).as_deref(),
-            Some("demo/token/a")
-        );
-        drop((token, subscriber));
-        dialler.close().wait().expect("closes");
-        listener.close().wait().expect("closes");
-    }
-
-    /// The publisher the matching flags watch reads a subscriber of the other session as
-    /// matching, and the queriers they watch are declared with their listeners. Turned red by the
-    /// publisher declared on another key, or a listener the session refuses.
-    #[test]
-    fn the_watched_publisher_and_queriers_are_declared_and_read() {
-        let (listener, dialler) = listener_and_dialler();
-        let subscriber = declare_subscriber(&listener, "demo/matching/**").expect("declares");
-        let (watched, listening) =
-            declare_matching_publisher(&dialler, "demo/matching/a", true).expect("declares");
-        assert!(listening.is_some());
-        assert_eq!(
-            within_reach(|| watched
-                .matching_status()
-                .wait()
-                .ok()
-                .filter(|status| status.matching())
-                .map(|_| ())),
-            Some(())
-        );
-        for watched in [&PLAIN_QUERIER, &ALL_COMPLETE_QUERIER] {
-            let (_querier, listening) =
-                declare_matching_querier(&dialler, "demo/matching/a", watched).expect("declares");
-            assert!(listening.is_some(), "{}", watched.status);
+        /// A token the dialler declares reaches the listener's liveliness subscriber as a Put,
+        /// which arms the late subscriber with the token's key. Turned red by a token or a
+        /// subscriber declared on another key, or a subscriber whose Put does not reach its
+        /// trigger.
+        #[test]
+        fn a_declared_token_reaches_a_liveliness_subscriber_and_arms_the_late_one() {
+            each_seed(|seed| {
+                let world = World::seeded(seed);
+                let [listener, dialler] = listener_and_dialler(&world);
+                let (trigger, mut triggered) = tokio::sync::oneshot::channel();
+                let _subscriber = declare_liveliness_subscriber(
+                    &listener,
+                    "demo/token/**",
+                    false,
+                    "0".to_owned(),
+                    Some(LateTrigger::new("demo/late/**".to_owned(), trigger)),
+                )
+                .expect("declares");
+                let _token = declare_token(&dialler, "demo/token/a").expect("declares");
+                world.turns_to_rest();
+                assert_eq!(triggered.try_recv().as_deref(), Ok("demo/token/a"));
+            });
         }
-        drop((listening, watched, subscriber));
-        dialler.close().wait().expect("closes");
-        listener.close().wait().expect("closes");
+
+        /// The publisher the matching flags watch reads a subscriber of the other session as
+        /// matching, and the queriers they watch are declared with their listeners. Turned red
+        /// by the publisher declared on another key, or a listener the session refuses.
+        #[test]
+        fn the_watched_publisher_and_queriers_are_declared_and_read() {
+            each_seed(|seed| {
+                let world = World::seeded(seed);
+                let [listener, dialler] = listener_and_dialler(&world);
+                let _subscriber =
+                    declare_subscriber(&listener, "demo/matching/**").expect("declares");
+                let (watched, listening) =
+                    declare_matching_publisher(&dialler, "demo/matching/a", true)
+                        .expect("declares");
+                assert!(listening.is_some());
+                world.turns_to_rest();
+                let status = watched.matching_status().wait().expect("reads");
+                assert!(status.matching());
+                for watched in [&PLAIN_QUERIER, &ALL_COMPLETE_QUERIER] {
+                    let (_querier, listening) =
+                        declare_matching_querier(&dialler, "demo/matching/a", watched)
+                            .expect("declares");
+                    assert!(listening.is_some(), "{}", watched.status);
+                }
+            });
+        }
     }
 }

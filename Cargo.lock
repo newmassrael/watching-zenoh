@@ -4632,6 +4632,7 @@ dependencies = [
  "wz-runtime-tokio-test-support",
  "wz-storage-volumes",
  "wz-workload",
+ "zenoh",
 ]
 
 [[package]]
