@@ -504,8 +504,9 @@ impl ArenaPart {
     /// Whether the part lies in the arena's body, past its head: what an open does not write, a
     /// table's links and entries, the spans a row of them reaches past its entries' end, the rows
     /// of the peers' pools and of the session's gossip and the program's queues, which lie at the
-    /// arena's end. The body starts with what the open does write of it, the ABI's places and then
-    /// the first face's row, so those lie where the head ends. Every other part lies in the head,
+    /// arena's end. The body starts with what the open does write of it, the ABI's places of the
+    /// session's own, the faces' claims, the links' admission rows and then the first face's row, so
+    /// those lie where the head ends. Every other part lies in the head,
     /// which the open writes: the records, the small rows and the peers' directory.
     pub(crate) const fn in_body(self) -> bool {
         match self {

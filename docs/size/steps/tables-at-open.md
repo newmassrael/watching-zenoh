@@ -668,9 +668,10 @@ of the stack yields one, as its deepest path fills both, and no other page of a 
 
 The budget is held where the block is laid out, by an assertion the build evaluates, and by no table:
 each step brings the assertion of its part with it, as before the step its part is over. The open's
-rows are `AO-link-page`'s: 2,960 B, the claims and the admission's rows among them, 320 of them the
-runtime's, which the build's own limits size, so the assertion is on the 2,640 beside it
-(`OPEN_ROWS_MOST`). That is 60 B over the share above, taken from the 88.
+rows are `AO-link-page`'s: 2,976 B, the claims and the admission's rows among them, 320 of them the
+runtime's, which the build's own limits size, so the assertion is on the 2,656 beside it
+(`OPEN_ROWS_MOST`), the bytes the build itself stated. That is 76 B over the share above, taken from
+the 88: 12 are to spare.
 
 What the face's row is to be laid behind stands in the way until this step too: 38,096 B of the
 program's objects (the advanced publishers', subscribers' and caches' places, written by their first
@@ -687,7 +688,34 @@ state's heads (`AO-image-hot`), and the engine's rows a first declaration writes
 `AO-engine-tail` has taken them off the run, lie on that page and not on one of their own. Then a
 subscriber takes one page, 28 KiB of the 32, and the fourth is the margin.
 
-Every figure of this section but the 18 pages and their bytes is an estimate. Nothing here allocates
+**The pages by who writes them first.** The measurement session read the 17 pages an added session
+takes at 17b10ac82a9 by the call that first writes each. The last column is an estimate but for the
+row of `AO-link-page`, which is read below:
+
+| first written by | pages | what lies there | step | pages left |
+|---|---:|---|---|---:|
+| `place_session` | 4 | the engine | `AO-engine-tail` | |
+| `take_block`, `place_head`, `session_links`, `engine_of`, `cells_record` | 5, one each | the state, the engine and the open's rows | `AO-image-hot`, `AO-engine-tail` | |
+| `PeerRow::init_at` | 2 | the face's row | `AO-face-head` | the three rows together 3 |
+| `take_place`, twice, and `open_dial_role` | 3, one each | the receive buffer, the transmit slot, the admission's row | `AO-link-page` | 1 |
+| `pthread_create`, and two of no chain | 3 | the read task's stack; that the two are its frames is inferred, not read | `AO-rx-stack` | 2 |
+| all | 17 | | | 6 |
+
+So of the nine that one call each writes, `AO-link-page` gathers three into one, five join the run and
+one is the stack's. `AO-process-page` gathers none of them: its pages are the first session's alone
+(6.9). The block has 14 of the 17, where this repository's test reads 15; the one more lies in the
+run or the face's row, and which it is stays open.
+
+**Read at e357eb8da29, `AO-link-page` built.** A second session, bare, holds 13 pages of its block
+where it held 15 at e1337a9d137, and 16 with its stack where it held 18: 64 KiB. With a subscriber it
+holds 15 where it held 17. The claims and the admission's rows have no page of their own, and the
+face's row starts on the page the open's rows end on. A third page was estimated to go and did not:
+the face's row ends 1,670 B into a page, where the two fronts do not fit by the widest handshake
+message, so the buffers start the next. The messages of this session, 47 B of the two, would have
+fit; the place is judged by the widest one and not by them. Once `AO-face-head` has moved the row's
+end the place is judged again.
+
+Every figure of this section not said to be read is an estimate. Nothing here allocates
 past the open: each place is in the open's one block. The order is `AO-link-page`, `AO-engine-tail`,
 `AO-image-hot`, `AO-face-head`, with `AO-rx-stack` apart from them, and the pages are read after each.
 
@@ -702,14 +730,17 @@ session at the 24 KiB of 6.8 the first would stand at 76.
 |---|---:|---:|---|
 | the object pools' region: its head, the first free block's page and one byte at its end | 12 | 600 | the three on one page: 8 KiB |
 | the place of an engine's row, a mapping of its own | 4 | not read | on the pools' page, or in the session's block: 4 KiB |
-| the heap, a `malloc` arena, the library's own data and the rest | 36 | not taken apart | read by place first |
-| all | 52 | | 12 KiB, so 40 |
+| the C library's and the loader's own data, before `main` or at a thread's first start | 36 | | none: no code of this repository |
+| the heap's first page under a wake of the links' waits, and one under the C library's output | 8 | | the first is read before it is judged; the second is the program's |
+| all | 60 | | 12 KiB, so 48 |
 
-24 and 40 are 64, the target with nothing to spare, and 68 with a subscriber of one page. The first
-two rows are read from the test's process, the third is what is left of the measured 52. The two that
-are named are one step, `AO-process-page`: the pools' region starts with one page that holds its head,
-the head of its payload's free list, the mark at its end and the first engine's row. What the 36 hold
-is read by place at 17b10ac82a9 before the step is built, as a page of margin has to come from them.
+The measurement session's reading by place at 17b10ac82a9 has 32 pages for the first session, 128 KiB,
+and 17 for one more, so 15 pages are the process's: 60 KiB, where the totals above leave 52. The two
+readings are 8 KiB apart and the cause is not known. By the larger, 24 and 48 are 72, 8 KiB over the
+target; by the smaller, 24 and 40 are 64, with nothing to spare. The two that are named are one step, `AO-process-page`: the pools' region starts with one page that holds its head,
+the head of its payload's free list, the mark at its end and the first engine's row. The nine pages of
+the C library and the loader are taken in any process that starts a thread, so a page of margin comes
+from the wake's allocation or from a session's own pages, and from nowhere else in this table.
 
 ## 7. The steps
 

@@ -1,7 +1,9 @@
 title = "a link's transmit slot and its receive buffer written on one page of the block"
 design = "docs/size/steps/listener-face-at-open.md"
 section = "8.11"
-status = "not-started"
+status = "branch"
+branch = "alloc-link-page-1224"
+change = "I2eff26ab10100c4b6af25fde7acff539767f575f"
 families = ["open-close"]
 cases = ["*"]
 owner = "alloc-open-1223"
@@ -21,6 +23,9 @@ owner = "alloc-open-1223"
 # The faces' claims and the links' admission rows, 56 B past the reassembly's 600,000, are a page of
 # their own at every open; they join the rows the open writes with this step (section 6.8 of
 # docs/size/steps/tables-at-open.md, which states the pages a session may hold).
+# Built: a second session's block holds 13 pages where it held 15, and 15 with a subscriber where it
+# held 17. The two buffers' fronts lie on one page, which is a page of their own until AO-face-head
+# moves the end of the face's row.
 estimate = [-128, 128]
 deletes = ["the link's receive buffers and transmit slots laid as two rows apart in the block", "a page written for each of the two at a link's open"]
 after = ["AO-block-rows"]
