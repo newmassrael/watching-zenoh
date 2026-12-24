@@ -4819,6 +4819,41 @@
         "The slot profile's dial still waits, within the time Bind::hold_dials_to gives it.",
         "On Windows a dial names no answer to the wait, so a step looks at it each 1 ms."
       ]
+    },
+    "Round 7011": {
+      "decision_summary": "Three tests of the tokio runtime's congestion waits failed on every host: they expected a message that may not be dropped to wait wait_before_close, 5 s, inside its send. The engine bounds that wait by what the link's lease leaves past two of its keep-alive intervals, since the KeepAlive stands behind the wait: 3.334 s of a 10 s lease. The tests were left behind by that rule. They now expect the lease's bound as a number, and a constant assertion holds that number under wait_before_close, so a send that waited the longer time is told.",
+      "changes_bullets": [
+        "session_glue::link_congestion_tests: the blocking wait is BLOCKING_WAIT_US, 3,334,000 us, and a chain's fragments share it"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-runtime-tokio link_congestion_tests on ce6ba28c408: 21 passed. clippy of the crate, default form, --all-targets: 0.",
+        "14 static gates and four wz-verify gates 0.",
+        "Not run: the hosted Windows runner and lane C1bnl, where the three were red; the other feature forms of the crate."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-14-platform"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7012": {
+      "decision_summary": "The test that a job row holds its column's place could not fail for the fact it names. Its job undeclared the subscriber from inside its own run, and a let-go made inside a call is put off until the call returns, so the place stood whether or not the job's row held it. The subscriber's row is now undeclared outside any call while the job stands, and the place is read before the job runs. Beside it, a test module of the app transport did not compile where the build has no time base: an import carried a gate its uses do not.",
+      "changes_bullets": [
+        "wz-capi-coop tests::column: a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place undeclares the row before the run and asserts the place still stands; its job only stops itself.",
+        "wz-capi-coop tests::app_step imports Ordering without the time-base gate."
+      ],
+      "verification_bullets": [
+        "a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place passes, and fails at its new assertion when the job's row is given no column; the other 21 tests of that run stay green.",
+        "The six tests of tests::app_step pass in a form with app-transport and without time-base, which did not compile before.",
+        "Clippy of wz-capi-coop with every target and warnings denied passes in the default form, in that form, and in the form the twins run in."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
