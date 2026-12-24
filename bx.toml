@@ -1606,7 +1606,10 @@ when = ["docs/abi/pending/*.toml"]
 # inputs are what the build reads of the tree: the workspace, the toolchain pin, the cargo
 # configuration and the script with the artifact root it sources. A cargo build that links the
 # host's C library is not byte-reproducible across copies, so one traced run is kept; the crates
-# it fetches are pinned by Cargo.lock's checksums (`--locked`).
+# it fetches are pinned by Cargo.lock's checksums (`--locked`). The memory is the build's own: with
+# none declared bx takes the repository's largest runs for a guide and holds the build in line for
+# their room, 16 GB, while each door that asked for it waits. Its peaks were 2.9 to 3.3 GB over 23
+# builds given 1 to 29 cores.
 [actions.wz-verify]
 run = "bash scripts/wz-verify.sh --product products/wz-verify"
 inputs = [
@@ -1621,6 +1624,7 @@ products = ["products/wz-verify"]
 cache = true
 reproducible = false
 network = "pinned"
+memory = { floor_mb = 4096, want_mb = 4096 }
 
 # THE LEDGER ROUND A COMMIT CARRIES (`scripts/file-round.sh`): a descriptor under
 # `docs/rounds/pending/` is the round's prose and impact ids without its number; the action takes the
