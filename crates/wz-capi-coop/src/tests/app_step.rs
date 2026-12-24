@@ -625,6 +625,52 @@ fn a_link_whose_read_stopped_is_not_due_at_once_for_what_its_queue_holds() {
     });
 }
 
+/// A query over a link that reads into a buffer of the pool the session's links share is one unit
+/// of the link's receive: the buffer it lies in stays the link's until the query is handed, and it
+/// is not lent again. The buffer then goes back: the other link of a pool of one reads its put. The
+/// CONTROL is that put, a unit of its own. Turned red by a link that does not leave a datagram read
+/// to its end (`StreamFlow::leave_lent`), which lends each query twice, and by a walk that does not
+/// let go of it (`FaceRx::let_go`), whose other link reads nothing again.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_query_over_a_link_of_a_shared_pool_is_read_once() {
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    use wz_session_core::reply_sink::ReplyRef;
+
+    let limits = super::entity_tables::lowered(|limits| limits.select_rx_pool_buffers(1));
+    let world = World::new(2, limits, SessionPolicy::defaults(), true);
+    let heard = world.subscribed();
+    super::queryable::declare(&world.subject.engine, KEY, |engine, query, row| {
+        let _ = super::queryable::reply_own(engine, query, row, b"q");
+    });
+    world.settles("the queryable to cross", |_| true);
+    let units = || -> u32 {
+        (0..world.peers.len())
+            .filter_map(|row| world.subject.engine.face_rx_paths(row))
+            .map(|paths| paths.in_place)
+            .sum()
+    };
+    let replies: Arc<Mutex<usize>> = Arc::default();
+    for asked in 1..=3 {
+        let before = units();
+        let count = Arc::clone(&replies);
+        let opts = super::get::remote_get();
+        let issued = world.peers[0].engine.issue_get(
+            &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(opts.ask())),
+            None,
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| *count.lock().unwrap() += 1),
+        );
+        assert_eq!(issued, Ok(1), "query {asked} is asked of the session");
+        world.settles("the query's reply", |_| *replies.lock().unwrap() == asked);
+        assert_eq!(units() - before, 1, "query {asked}");
+        world.peers[1].put(b"put");
+        world.settles("the other link's put", |_| {
+            heard.lock().unwrap().len() == asked
+        });
+        assert_eq!(units() - before, 2, "CONTROL: the put after query {asked}");
+    }
+}
+
 /// A face whose read waits for the one buffer fragmented messages are rejoined in, which another
 /// face's message holds, has input in its queue and is not due at once for it, step after step,
 /// whichever face's row the steps read first; once the message that holds the buffer is whole, the
