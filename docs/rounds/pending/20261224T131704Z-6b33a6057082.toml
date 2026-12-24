@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A document of settings is read with its text walked once. The lexer holds the text left to read, so no step carries a place beside the text and checks it again; a member of an object is read by one body, for the tree, the skip and the rows alike; a string that has no escape is taken in one scan. A policy is found by its id as a limit is, by an order the build makes and halves, and the search of the rows in turn is gone.
+'''
+changes = '''
+- Lexer holds the text left and its end, and since, take and past read by it; no place is carried beside the text
+- Lexer::next_member reads a member's name and its colon for every reader; json5_rows::next_member and the steps written out in the tree's builder and the skip are deleted
+- a string with no escape is one scan to its closing quote
+- id_order.rs holds the order of a table's ids and its halving, for the limits and the policies; a table that bears one id twice does not compile
+- PolicyTable carries its rows and their order, and PolicyEntry::place_in is deleted
+- S10 of the logic census has a row for the order, and the design of merge conflicts records that dividing the engine's two largest files frees none of 27 stopped merges
+'''
+verification = '''
+- correction of RL-23: its reading of a document was reckoned at about 5,400 instructions and is counted at 5,726; 9,511 before the replacement, 8,189, 6,528 and 5,726 after its steps
+- instructions of this step: not counted; reckoned from the code, the search of a policy goes from 445 to about 60, and the walk of the text is not reckoned
+- left over the 3,500 reckoned as the floor before this step: 2,226
+- images against main: nostd, pdef and api as they were, RAM as it was, at f16e3f82cab; no code of the branch changed after it but by the merge of main
+- wz-session-core with all features on the merged tip: 172 and 26 tests of the filter policy_ passed; clippy exit 0
+- wz-capi-pico in the form of config-document, config-e2e, entity-link-table, gossip, key-wire-forms and session-groups on the merged tip: 97 tests of the filter config_ passed
+- before the merge, json5 66 at 70da1108e02, and at 1b218bee072 id_order 5, shared_key_ids 61, wz-capi-pico host form config_ 139, wz-admin admin_connect 12 passed; clippy exit 0 for wz-session-core with no default features, wz-fuzz-session-slot, wz-capi-pico host form and default, wz-capi-coop default
+- merges replayed: 1,074 of three days, 27 stopped in the two files, 27 still with a function a file
+- not run: the ship image, the whole test suites, the count of this step
+'''
+carry = '''
+- the instructions of this step are counted by the measuring lane at this tip, and what is left over 3,500 is read from that count
+- read_members and ValueNames::place_of are the bodies left in the document's reading
+'''
