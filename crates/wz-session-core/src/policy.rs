@@ -1601,7 +1601,8 @@ mod tests {
                     UnwritableReply::Refuse
                 );
             }
-            // No original states a value of its own: zenoh-pico's omission is a defect of its body.
+            // No original states a value of its own: cell `Z_QUERY_TARGET_ALL 0 scene` and cell
+            // `Z_QUERY_TARGET_ALL_COMPLETE 0 scene`.
             assert_eq!(
                 SessionPolicy::of_original(pico).request_target(),
                 RequestTarget::DEFAULT

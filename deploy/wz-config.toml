@@ -12681,6 +12681,9 @@ A build without the zenoh-session-rules capability has only carry.
 # deploy/capi-pico-differential/cells.toml.
 zenoh-pico = "carry"
 
+[policy.basis]
+omit = "upstream: zenoh-pico writes the default target into every Request, so none carries the one its asker stated (`vendor/zenoh-pico/src/protocol/definitions/network.c` @ `msg->_body._request._ext_target = Z_QUERY_TARGET_BEST_MATCHING;`)."
+
 [[policy]]
 id = "consolidation-numbering"
 kind = "choice"
