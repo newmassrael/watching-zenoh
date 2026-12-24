@@ -534,7 +534,7 @@ pub struct SocketOps {
     #[cfg(feature = "placed-reads")]
     holds_input: bool,
     #[cfg(feature = "placed-reads")]
-    hold_input: unsafe fn(&SocketPlace) -> Result<Option<HeldInput>, SocketFault>,
+    hold_input: HoldInput,
     #[cfg(feature = "placed-reads")]
     let_go_input: unsafe fn(&SocketPlace, usize),
     connected: unsafe fn(&mut SocketPlace) -> Result<bool, SocketFault>,
@@ -599,6 +599,10 @@ pub struct SocketOps {
 /// A stream socket's read by its right to read, in the call or posted (`StreamSocket::try_read_by`).
 type ReadStream =
     unsafe fn(&SocketPlace, ReadRight<'_>, &mut [u8]) -> Result<Option<usize>, SocketFault>;
+
+/// A stream socket's hold of its oldest input by its right to read (`StreamSocket::hold_input`).
+#[cfg(feature = "placed-reads")]
+type HoldInput = unsafe fn(&SocketPlace, ReadRight<'_>) -> Result<Option<HeldInput>, SocketFault>;
 
 /// A datagram socket's read by its right to read, in the call, waited for or posted
 /// (`DatagramSocket::try_recv_by`).
@@ -1513,15 +1517,16 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     }
 
     /// The oldest input that lies in one piece, held where it lies (`StreamSocket::hold_input`).
-    pub fn hold_input(&self) -> Result<Option<HeldInput>, SocketFault> {
+    pub fn hold_input(&self, right: ReadRight<'_>) -> Result<Option<HeldInput>, SocketFault> {
         #[cfg(feature = "placed-reads")]
         {
             // SAFETY: as in `Self::wait_readable`.
-            self.with_table(|table| unsafe { (table.hold_input)(self.place()) })
+            self.with_table(|table| unsafe { (table.hold_input)(self.place(), right) })
         }
         // No socket of the build holds any (`Self::holds_its_input`).
         #[cfg(not(feature = "placed-reads"))]
         {
+            let _ = right;
             Ok(None)
         }
     }
@@ -2029,10 +2034,11 @@ unsafe fn stream_read_posted<S: StreamSocket>(
 #[cfg(feature = "placed-reads")]
 unsafe fn stream_hold_input<S: StreamSocket>(
     place: &SocketPlace,
+    right: ReadRight<'_>,
 ) -> Result<Option<HeldInput>, SocketFault> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }
-        .hold_input()
+        .hold_input(right)
         .map_err(stream_fault::<S>)
 }
 
@@ -2043,7 +2049,7 @@ unsafe fn stream_let_go_input<S: StreamSocket>(place: &SocketPlace, read: usize)
 }
 
 #[cfg(feature = "placed-reads")]
-unsafe fn no_input(_: &SocketPlace) -> Result<Option<HeldInput>, SocketFault> {
+unsafe fn no_input(_: &SocketPlace, _: ReadRight<'_>) -> Result<Option<HeldInput>, SocketFault> {
     Ok(None)
 }
 

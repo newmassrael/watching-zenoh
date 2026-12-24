@@ -468,15 +468,17 @@ pub trait StreamSocket: Sized {
 
     /// Whether the stream holds its input in places of its own, where the link reads it
     /// ([`Self::hold_input`]) rather than in its buffer: that takes only a batch that lies whole in
-    /// no place, read there by [`Self::try_read`]. The provided answer is no.
+    /// no place, read there by [`Self::try_read_by`]. The provided answer is no.
     #[cfg(feature = "placed-reads")]
     const HOLDS_INPUT: bool = false;
 
     /// The oldest input that lies in one piece, for the link to read where it lies until it lets
-    /// go of it ([`Self::let_go_input`]); an empty run and `None` as [`Self::try_read`] answers
-    /// `0` and `None`. Asked only of a stream that holds its input ([`Self::HOLDS_INPUT`]).
+    /// go of it ([`Self::let_go_input`]), by the stream's one right to be read; an empty run and
+    /// `None` as [`Self::try_read_by`] answers `0` and `None`. Asked only of a stream that holds
+    /// its input ([`Self::HOLDS_INPUT`]).
     #[cfg(feature = "placed-reads")]
-    fn hold_input(&self) -> Result<Option<HeldInput>, Self::Error> {
+    fn hold_input(&self, right: ReadRight<'_>) -> Result<Option<HeldInput>, Self::Error> {
+        let _ = right;
         Ok(None)
     }
 
@@ -3993,7 +3995,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     };
                     let asked = room.saturating_sub(held);
                     let read = if PLACED_READS && in_place {
-                        self.stream_socket().hold_input().map(|input| {
+                        self.stream_socket().hold_input(right.lend()).map(|input| {
                             input.map(|input| {
                                 // SAFETY: let go of here alone, before the next hold and as the
                                 // receive ends, and `bytes` is not reached past either: the next
@@ -8230,7 +8232,8 @@ mod tests {
         read: Cell<usize>,
         /// The link holds the oldest piece.
         held: Cell<bool>,
-        /// The bytes read into the link's buffer.
+        /// The bytes a read copied out: into the link's buffer, or past it as a close reads its peer
+        /// out.
         copied: Cell<usize>,
     }
 
@@ -8273,7 +8276,11 @@ mod tests {
 
         fn wait_readable(&self, _timeout_ms: c_int) {}
 
-        fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+        fn try_read_by(
+            &self,
+            _right: ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<usize>, Broken> {
             assert!(!self.held.get(), "read past what the link holds");
             let read = self.read.get();
             let n = match self.pieces.borrow().front() {
@@ -8289,7 +8296,7 @@ mod tests {
             Ok(Some(n))
         }
 
-        fn hold_input(&self) -> Result<Option<HeldInput>, Broken> {
+        fn hold_input(&self, _right: ReadRight<'_>) -> Result<Option<HeldInput>, Broken> {
             assert!(!self.held.get(), "held twice");
             let mut pieces = self.pieces.borrow_mut();
             let Some(piece) = pieces.front_mut() else {
@@ -8350,6 +8357,41 @@ mod tests {
         assert_eq!(stream.copied.get(), cut.len(), "read where it lies");
         assert_eq!(pool.in_use(), 0);
         assert_eq!(link.lost(), None);
+    }
+
+    /// A link closed inside the receive that holds its stream's place leaves the stream unread there,
+    /// and once that receive let go of the place, the turns of its reader read what the places still
+    /// hold by the read that fills the link's buffer, to the peer's end. The CONTROL is the batch
+    /// handed over where it lay. Turned red by a turn that reads the stream past the place held
+    /// (`StreamFlow::read_out_turn`), or by a close that lets go of such a stream with its places
+    /// unread.
+    #[cfg(feature = "placed-reads")]
+    #[test]
+    fn a_closed_link_reads_its_peer_out_of_the_places() {
+        use crate::session_drive::CloseTurn;
+        let link = placing(buffer());
+        link.stream()
+            .expect("a link of a stream")
+            .keep_waits(&wz_session_core::link::TxPipeline::DEFAULT);
+        let stream = link.held::<Placing>();
+        let second = batch(b"second");
+        stream.put(&[batch(b"first"), second.clone()].concat());
+        stream.put(&[7; 30]);
+        let mut closing = CloseTurn::Ended;
+        link.recv_with(&mut |unit| {
+            assert_eq!(unit, b"first");
+            assert!(stream.held.get(), "CONTROL: read where it lies");
+            closing = link.close_turn(5);
+            assert_eq!(link.read_out_turn(5, false), CloseTurn::Held);
+        });
+        assert!(matches!(closing, CloseTurn::Reads { .. }), "{closing:?}");
+        assert_eq!(stream.copied.get(), 0, "nothing read beside the receive");
+        assert_eq!(link.read_out_turn(6, false), closing, "no end yet");
+        assert_eq!(stream.copied.get(), second.len() + 30);
+        // An empty piece is the peer's end.
+        stream.put(&[]);
+        assert_eq!(link.read_out_turn(7, false), CloseTurn::Ended);
+        assert_eq!(link.lost(), Some(LostCause::ClosedHere));
     }
 
     /// A handshake message longer than the link's buffer is read through from the places it lies

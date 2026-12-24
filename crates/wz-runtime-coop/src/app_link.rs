@@ -1577,7 +1577,7 @@ impl StreamSocket for AppStreamSocket {
     const HOLDS_INPUT: bool = true;
 
     #[cfg(feature = "app-link-lend")]
-    fn hold_input(&self) -> Result<Option<HeldInput>, AppLinkError> {
+    fn hold_input(&self, _right: ReadRight<'_>) -> Result<Option<HeldInput>, AppLinkError> {
         let handle = self.held.handle;
         let (hold, end) = self.held.transport.with(|table| {
             let hold = table.hold_stream(handle, None);
@@ -1590,7 +1590,7 @@ impl StreamSocket for AppStreamSocket {
         let run = match (hold, end) {
             (StreamHold::Bytes { at, len }, _) => NonNull::slice_from_raw_parts(at, len),
             (StreamHold::Empty, _) => return Ok(None),
-            // As `Self::try_read` answers the ends.
+            // As `Self::try_read_by` answers the ends.
             (StreamHold::End, None) => NonNull::slice_from_raw_parts(NonNull::dangling(), 0),
             (StreamHold::End, Some(cause)) => return Err(AppLinkError::Ended(cause)),
         };
