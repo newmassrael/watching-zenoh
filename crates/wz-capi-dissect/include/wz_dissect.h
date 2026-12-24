@@ -10113,8 +10113,8 @@ typedef struct wz_dissect_value_question {
  * Three values are read to their end and not copied, because nothing states
  * where or how long that is: a JSON string, a CDR `wstring`, and the text of a
  * protobuf field no schema names. A message that arrived in fragments is read
- * where the fragments lie by a `text` rule, and put together once to be read by
- * another; a payload whose declared encoding is a text, a JSON or a CBOR one is
+ * where the fragments lie by a `text` rule and by a `protobuf` one whose schema
+ * is declared, and put together once to be read by another; a payload whose declared encoding is a text, a JSON or a CBOR one is
  * checked against it whole.
  *
  * WHAT THE HANDLE KEEPS IS THE LIMIT'S TOO. Of each payload the selector picks it

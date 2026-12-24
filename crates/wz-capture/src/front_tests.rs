@@ -22,8 +22,13 @@ use crate::Dissection;
 /// A head no row runs past: every row is read whole.
 const WHOLE: usize = usize::MAX;
 
-/// Declarations that read any payload, as text and by its wire.
-const READINGS: [&str; 2] = ["**=text", "**=protobuf"];
+/// Declarations that read any payload: as text, by its wire, and by a schema
+/// whose fields nest and hold bytes and text, which goes through it in pieces.
+const READINGS: [&str; 3] = [
+    "**=text",
+    "**=protobuf",
+    "#@any.proto=\"syntax = \\\"proto3\\\"; package syn; message Any { Any any = 1; bytes data = 2; string text = 3; uint32 number = 4; }\"\n**=protobuf@syn.Any",
+];
 
 fn row_facts(d: &Dissection, file: &[u8], text: Option<&str>, limit: u64) -> String {
     let mut map = FormatMap::new();

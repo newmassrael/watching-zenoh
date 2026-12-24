@@ -128,6 +128,16 @@ impl PayloadPieces for crate::messages::LastPayload<'_> {
     }
 }
 
+impl crate::proto_decode::WireRun for PayloadRun<'_> {
+    fn from(&self, at: usize) -> Option<Cow<'_, [u8]>> {
+        PayloadRun::from(self, at)
+    }
+
+    fn at(&self, at: usize, len: usize) -> Option<Cow<'_, [u8]>> {
+        PayloadRun::at(self, at, len)
+    }
+}
+
 /// The row a payload stands at the end of: where the rest of one that was read by
 /// its front ([`crate::front`]) is read from.
 #[cfg(feature = "dissect")]

@@ -92,11 +92,35 @@ struct Case {
     payload: fn(usize) -> Vec<u8>,
 }
 
-const CASES: [Case; 1] = [Case {
-    declarations: c"large/**=text",
-    path: c"$",
-    payload: |length| vec![b'a'; length],
-}];
+const CASES: [Case; 2] = [
+    Case {
+        declarations: c"large/**=text",
+        path: c"$",
+        payload: |length| vec![b'a'; length],
+    },
+    // Two numbers around a message that holds the large value.
+    Case {
+        declarations: c"#@image.proto=\"syntax = \\\"proto3\\\"; package syn; message Pixels { uint32 step = 1; bytes data = 2; } message Image { uint32 id = 1; Pixels pixels = 2; uint32 after = 3; }\"\nlarge/**=protobuf@syn.Image",
+        path: c"2.2",
+        payload: |length| {
+            let pixels = [vec![0x08, 0x03], field_of(2, &vec![7; length])].concat();
+            [vec![0x08, 0x01], field_of(2, &pixels), vec![0x18, 0x09]].concat()
+        },
+    },
+];
+
+/// A length-delimited protobuf field: its number, below 16, and its bytes.
+fn field_of(number: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![number << 3 | 2];
+    let mut len = body.len();
+    while len > 0x7f {
+        out.push(len as u8 | 0x80);
+        len >>= 7;
+    }
+    out.push(len as u8);
+    out.extend_from_slice(body);
+    out
+}
 
 /// A handle that was pushed every packet of a capture.
 struct Tap(*mut LiveDissection);
