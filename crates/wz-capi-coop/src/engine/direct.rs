@@ -14403,7 +14403,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if grouped {
             self.takes.group_looks.fetch_add(1, Ordering::Relaxed);
         }
-        #[cfg(all(test, feature = "std", wz_face_places))]
+        #[cfg(all(test, feature = "std", any(wz_face_places, wz_dial_alone)))]
         if face.words.owes.word().link_over() {
             self.takes.before_ended_look();
         }
