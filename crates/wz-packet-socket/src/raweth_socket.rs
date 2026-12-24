@@ -23,9 +23,8 @@
 //! returns `EPERM`. Splitting the four operations onto [`RawEthIo`] moves the
 //! privileged part to twenty lines and leaves everything above it drivable
 //! over any datagram carrier.
-//! [`tests::two_links_exchange_real_frames_over_a_datagram_carrier`] drives two
-//! links against each other over a `UnixDatagram` pair and exercises the real
-//! framing, the real whitelist and the real send/receive path.
+//! The unit tests drive two links against each other over a wire in memory and
+//! exercise the real framing, the real whitelist and the real send/receive path.
 //!
 //! This is not a test-only indirection: an embedder with a DPDK / XDP / TSN
 //! path, or an MCU with a MAC peripheral, has the same shape and no
@@ -36,8 +35,8 @@
 //! The privileged half — `socket(AF_PACKET, SOCK_RAW)`, `SIOCGIFINDEX`, the
 //! `sockaddr_ll` bind — is exercised by [`AfPacketSocket::open`], and this
 //! machine cannot run it: without `CAP_NET_RAW` the kernel refuses at the
-//! first syscall. [`tests::the_socket_agrees_with_the_kernel_about_privilege`]
-//! therefore asks the kernel the same question directly and requires wz's
+//! first syscall. `the_socket_agrees_with_the_kernel_about_privilege`
+//! (`tests/system/files/raweth_socket.rs`) therefore asks the kernel the same question directly and requires wz's
 //! answer to MATCH — a refusal where the kernel refuses, a socket where it
 //! does not. That is a real assertion on an unprivileged host (it catches an
 //! `open` that failed for the wrong reason, or succeeded when it should not),
@@ -278,27 +277,49 @@ impl<T: RawEthIo> RawEthLink<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixDatagram;
-    use wz_session_core::raweth_link::{DEFAULT_ETHTYPE, DEFAULT_INTERFACE};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+    use wz_session_core::raweth_link::DEFAULT_ETHTYPE;
 
-    /// A `UnixDatagram` standing in for the NIC. Datagram semantics match
-    /// `AF_PACKET`'s: one send is one receive, no stream reassembly.
-    struct DatagramIo(UnixDatagram);
+    /// The frames on their way to one end of a wire, whole.
+    type Queue = Rc<RefCell<VecDeque<Vec<u8>>>>;
 
-    impl RawEthIo for DatagramIo {
+    /// One end of a wire in memory, standing in for the NIC. One send is one receive, as
+    /// `AF_PACKET`'s are: no stream reassembly, and a frame longer than the buffer is cut to it.
+    struct Wire {
+        out: Queue,
+        inbound: Queue,
+    }
+
+    impl RawEthIo for Wire {
         fn send_frame(&self, frame: &[u8]) -> io::Result<usize> {
-            self.0.send(frame)
+            self.out.borrow_mut().push_back(frame.to_vec());
+            Ok(frame.len())
         }
         fn recv_frame(&self, buf: &mut [u8]) -> io::Result<usize> {
-            self.0.recv(buf)
+            let frame = self.inbound.borrow_mut().pop_front();
+            let frame = frame.ok_or(io::ErrorKind::WouldBlock)?;
+            let len = frame.len().min(buf.len());
+            buf[..len].copy_from_slice(&frame[..len]);
+            Ok(len)
         }
     }
 
     const A: [u8; MAC_LEN] = [0xaa; MAC_LEN];
     const B: [u8; MAC_LEN] = [0xbb; MAC_LEN];
 
-    fn pair() -> (UnixDatagram, UnixDatagram) {
-        UnixDatagram::pair().expect("socketpair")
+    fn pair() -> (Wire, Wire) {
+        let (one, other) = (Queue::default(), Queue::default());
+        let left = Wire {
+            out: one.clone(),
+            inbound: other.clone(),
+        };
+        let right = Wire {
+            out: other,
+            inbound: one,
+        };
+        (left, right)
     }
 
     #[test]
@@ -307,12 +328,12 @@ mod tests {
         // Left sends B -> A; right sends A -> B. The MACs are what the
         // whitelist below discriminates on, so they must differ.
         let l = RawEthLink::new(
-            DatagramIo(left),
+            left,
             RawEthHeader::new(A, B, DEFAULT_ETHTYPE, 0),
             MacWhitelist::new(),
         );
         let r = RawEthLink::new(
-            DatagramIo(right),
+            right,
             RawEthHeader::new(B, A, DEFAULT_ETHTYPE, 0),
             MacWhitelist::new(),
         );
@@ -343,13 +364,13 @@ mod tests {
     fn the_whitelist_filters_by_source_and_reports_the_rejection() {
         let (left, right) = pair();
         let l = RawEthLink::new(
-            DatagramIo(left),
+            left,
             RawEthHeader::new(A, B, DEFAULT_ETHTYPE, 0),
             MacWhitelist::new(),
         );
         // The receiver admits only A, and the sender's MAC is B.
         let r = RawEthLink::new(
-            DatagramIo(right),
+            right,
             RawEthHeader::new(B, A, DEFAULT_ETHTYPE, 0),
             MacWhitelist::new().allow(A).expect("room for one MAC"),
         );
@@ -361,12 +382,12 @@ mod tests {
         // broken receive path.
         let (l2, r2) = pair();
         let sender = RawEthLink::new(
-            DatagramIo(l2),
+            l2,
             RawEthHeader::new(B, A, DEFAULT_ETHTYPE, 0),
             MacWhitelist::new(),
         );
         let receiver = RawEthLink::new(
-            DatagramIo(r2),
+            r2,
             RawEthHeader::new(A, B, DEFAULT_ETHTYPE, 0),
             MacWhitelist::new().allow(A).expect("room for one MAC"),
         );
@@ -381,14 +402,14 @@ mod tests {
     fn a_vlan_tagged_link_round_trips_and_the_untagged_reader_sees_the_wider_header() {
         let (left, right) = pair();
         let l = RawEthLink::new(
-            DatagramIo(left),
+            left,
             RawEthHeader::new(A, B, DEFAULT_ETHTYPE, 0).with_vlan(0x0064),
             MacWhitelist::new(),
         );
         // The receiver is configured WITHOUT a VLAN; the width is read off the
         // frame, not off local config, so it must still decode.
         let r = RawEthLink::new(
-            DatagramIo(right),
+            right,
             RawEthHeader::new(B, A, DEFAULT_ETHTYPE, 0),
             MacWhitelist::new(),
         );
@@ -406,9 +427,9 @@ mod tests {
     fn a_short_frame_is_reported_as_malformed_rather_than_read_past() {
         let (left, right) = pair();
         // Write raw bytes that are not a frame at all.
-        left.send(&[0u8; 4]).expect("send garbage");
+        left.send_frame(&[0u8; 4]).expect("send garbage");
         let r = RawEthLink::new(
-            DatagramIo(right),
+            right,
             RawEthHeader::new(B, A, DEFAULT_ETHTYPE, 0),
             MacWhitelist::new(),
         );
@@ -416,43 +437,6 @@ mod tests {
             r.recv().expect("recv"),
             RawEthReceive::Malformed(RawEthError::Truncated { got: 4, need: 16 })
         ));
-    }
-
-    #[test]
-    fn the_socket_agrees_with_the_kernel_about_privilege() {
-        // Ask the kernel the same question wz's `open` asks, by hand and with
-        // nothing else in the way. Whatever it answers, wz must answer too:
-        // this is the assertion that has content on an UNPRIVILEGED host, and
-        // it becomes the full open path on a privileged one.
-        //
-        // SAFETY: three ints in, a fd or -1 out; the fd is closed below.
-        let probe = unsafe {
-            libc::socket(
-                libc::AF_PACKET,
-                libc::SOCK_RAW,
-                (libc::ETH_P_ALL as u16).to_be() as libc::c_int,
-            )
-        };
-        let kernel_allows = probe >= 0;
-        if kernel_allows {
-            // SAFETY: `probe` is an open descriptor this scope owns.
-            unsafe { libc::close(probe) };
-        }
-
-        match (kernel_allows, AfPacketSocket::open(DEFAULT_INTERFACE)) {
-            (true, Ok(_)) => {}
-            (false, Err(e)) => assert_eq!(
-                e.kind(),
-                io::ErrorKind::PermissionDenied,
-                "the kernel refused AF_PACKET, but wz reported {e:?} rather than a permission error"
-            ),
-            (true, Err(e)) => panic!(
-                "the kernel grants AF_PACKET but wz's open failed on {DEFAULT_INTERFACE}: {e}"
-            ),
-            (false, Ok(_)) => {
-                panic!("wz opened an AF_PACKET socket the kernel refuses to a bare `socket()` call")
-            }
-        }
     }
 
     #[test]

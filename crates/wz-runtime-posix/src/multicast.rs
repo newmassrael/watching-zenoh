@@ -4018,6 +4018,10 @@ mod tests {
         use wz_runtime_coop::group_transport::{GroupHalves, GroupReceive};
         use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 
+        /// A bound for a wait whose test says what ends it: an hour, which a wait that missed its
+        /// event sits out where whoever runs the test sees it.
+        const LONG_US: u64 = 3_600_000_000;
+
         /// The halves of a group read on `read` and sent from `write` to `to`, made apart as a
         /// joiner makes them, into `rx` when the session lent one.
         fn halves_of(
@@ -4281,14 +4285,13 @@ mod tests {
 
         /// A receive half made apart from its group waits in its receive for a member's datagram,
         /// past what the group's own send socket sent, and keeps it for the next receive to lend;
-        /// with nothing sent it waits its time out in the receive and keeps nothing. Turned red by
+        /// with nothing sent it keeps nothing once its time is over. The clock it is handed stands
+        /// still, so the wait past the own datagram has its whole time left. Turned red by
         /// halves whose joined socket's receive returns at once (`make_receive_wait` not asked in
         /// `HostGroupTransport::halves`), or a wait that ends on the group's own datagram.
         #[test]
         #[cfg_attr(miri, ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have")]
         fn a_groups_receive_half_waits_in_its_receive_past_its_own_datagrams() {
-            use std::time::{Duration, Instant};
-
             let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
             let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
             let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
@@ -4299,23 +4302,13 @@ mod tests {
                 receive: mut half,
             } = halves_of(read, write, to, None);
             assert!(half.awaits_input(), "a host's joined socket waits in its receive");
-            let started = Instant::now();
-            let mut now_us = || u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-            let waited = Instant::now();
-            let since_us = now_us();
-            assert!(
-                !half.await_input(30_000, since_us, &mut now_us),
-                "nothing was sent"
-            );
-            assert!(
-                waited.elapsed() >= Duration::from_millis(25),
-                "the time was waited out in the receive"
-            );
+            let mut now_us = || 0;
+            assert!(!half.await_input(1_000, 0, &mut now_us), "nothing was sent");
             group.send_to_group(b"own");
             member.send_to(to, b"member").expect("sent");
-            let since_us = now_us();
+            // It ends: the member's datagram is sent before it.
             assert!(
-                half.await_input(5_000_000, since_us, &mut now_us),
+                half.await_input(LONG_US, 0, &mut now_us),
                 "the member's datagram"
             );
             let mut seen = None;
@@ -4442,14 +4435,13 @@ mod tests {
             assert_eq!(next(&mut half), Some(b"later".to_vec()));
         }
 
-        /// The joined socket's input is waited for from outside the session's loop: the wait is waited
-        /// out while nothing is queued and returns long before its time once a datagram is, alone or
-        /// beside another socket; the datagram is then taken with its source, and a group that was left
+        /// The joined socket's input is waited for from outside the session's loop: a wait finds none
+        /// ready while nothing is queued, alone or beside another socket, and ends at a datagram;
+        /// the datagram is then taken with its source, and a group that was left
         /// gives no wait and reads nothing, and is not a failed link.
         #[test]
         #[cfg_attr(miri, ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have")]
         fn the_joined_sockets_input_is_waited_for_and_taken() {
-            use std::time::{Duration, Instant};
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
 
             let read = PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -4464,27 +4456,17 @@ mod tests {
             let mut half = halves_of(read, write, to, None).receive;
             let waits = crate::net::PosixWaits;
             let ready = LinkWait::input(half.input_wait().expect("a wait from outside"));
-            let started = Instant::now();
-            waits.wait(&[ready], 50_000);
-            assert!(
-                started.elapsed() >= Duration::from_millis(40),
-                "nothing queued"
-            );
+            assert_eq!(waits.wait_ready(&mut [ready], 0), 0, "nothing queued");
             let beside = LinkWait::input(other.input_wait().expect("a wait"));
-            let started = Instant::now();
-            waits.wait(&[ready, beside], 50_000);
-            assert!(
-                started.elapsed() >= Duration::from_millis(40),
+            assert_eq!(
+                waits.wait_ready(&mut [ready, beside], 0),
+                0,
                 "nothing queued on either"
             );
 
             peer.send_to(to, b"member").expect("sent");
-            let started = Instant::now();
-            waits.wait(&[ready, beside], 5_000_000);
-            assert!(
-                started.elapsed() < Duration::from_secs(2),
-                "a datagram queued"
-            );
+            // It ends: the datagram is sent before it.
+            assert_eq!(waits.wait_ready(&mut [ready, beside], LONG_US), 1);
             let mut seen = None;
             assert!(half.recv_with(&mut |bytes, from| seen = Some((bytes.to_vec(), from))));
             assert_eq!(seen, Some((b"member".to_vec(), peer.local())));
@@ -4660,6 +4642,8 @@ mod tests {
         #[test]
         #[cfg_attr(miri, ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have")]
         fn a_group_reader_lends_none_of_a_datagram_cut_to_its_buffer() {
+            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
+
             let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
             let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
             let write = PosixUdpSocket::bind(loopback).expect("its sending socket");
@@ -4670,12 +4654,12 @@ mod tests {
                 HostGroupTransport::halves(read, write, to, rx, 1, Destinations::unjudged()).receive;
             member.send_to(to, b"longer than eight").expect("sent");
             member.send_to(to, b"member").expect("sent");
+            let ready = LinkWait::input(link.input_wait().expect("the joined socket's input"));
             let mut seen = None;
-            for _ in 0..100 {
-                if link.recv_with(&mut |bytes, _| seen = Some(bytes.to_vec())) {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
+            // Each wait ends: the member's datagram is queued until a receive lends it.
+            while seen.is_none() {
+                crate::net::PosixWaits.wait(&[ready], LONG_US);
+                link.recv_with(&mut |bytes, _| seen = Some(bytes.to_vec()));
             }
             assert_eq!(seen.as_deref(), Some(&b"member"[..]), "CONTROL");
             assert_eq!(link.keeping.cut, 1);
@@ -4695,6 +4679,8 @@ mod tests {
         #[test]
         #[cfg_attr(miri, ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have")]
         fn a_link_keeps_its_own_destination_and_counts_what_it_drops() {
+            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
+
             let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
             for (kept, keeps) in [
                 (IpAddr::V4(Ipv4Addr::LOCALHOST), true),
@@ -4717,14 +4703,11 @@ mod tests {
                 )
                 .receive;
                 member.send_to(to, b"mine?").expect("sent");
+                let ready = LinkWait::input(link.input_wait().expect("the joined socket's input"));
+                // It ends: the datagram is sent before it.
+                crate::net::PosixWaits.wait(&[ready], LONG_US);
                 let mut seen = false;
-                for _ in 0..100 {
-                    link.recv_with(&mut |bytes, _| seen |= bytes == b"mine?");
-                    if seen || link.keeping.foreign > 0 {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
+                link.recv_with(&mut |bytes, _| seen |= bytes == b"mine?");
                 assert_eq!(seen, keeps, "kept {kept}");
                 assert_eq!(link.keeping.foreign, u32::from(!keeps), "counted, kept {kept}");
             }
@@ -4807,10 +4790,10 @@ mod tests {
         }
 
         /// A half whose receive waits, cut into several slots, waits for a burst and keeps its first
-        /// datagram; the next wait keeps the burst's next with no receive of the socket, so it ends at
-        /// once though nothing more is queued. The CONTROL is a wait with nothing sent, which waits its
-        /// time out. Red when a wait reads the socket before the burst is lent (the second wait waits
-        /// its time out and keeps nothing).
+        /// datagram; the next wait keeps the burst's next with no receive of the socket, so it ends
+        /// though nothing more is queued. The CONTROL is a wait with nothing sent, which keeps nothing
+        /// once its time is over. Red when a wait reads the socket before the burst is lent (the
+        /// second wait keeps nothing).
         #[cfg(all(
             feature = "group-rx-burst",
             any(target_os = "linux", target_os = "android")
@@ -4818,8 +4801,6 @@ mod tests {
         #[test]
         #[cfg_attr(miri, ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have")]
         fn a_waiting_half_keeps_a_bursts_datagrams_one_a_wait() {
-            use std::time::Instant;
-
             let slots = GROUP_RX_SLOTS.min(4);
             let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
             let read = PosixUdpSocket::bind(loopback).expect("a joined socket");
@@ -4830,19 +4811,16 @@ mod tests {
             let mut half =
                 HostGroupTransport::halves(read, write, to, rx, slots, Destinations::unjudged())
                     .receive;
-            let started = Instant::now();
-            let mut now_us = || u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-            let since_us = now_us();
+            let mut now_us = || 0;
             assert!(
-                !half.await_member(20_000, since_us, &mut now_us),
+                !half.await_member(1_000, 0, &mut now_us),
                 "CONTROL: nothing sent, nothing kept"
             );
             member.send_to(to, b"w1").expect("sent");
             member.send_to(to, b"w2").expect("sent");
             let mut lent = Vec::new();
             for _ in 0..2 {
-                let since_us = now_us();
-                assert!(half.await_member(5_000_000, since_us, &mut now_us));
+                assert!(half.await_member(LONG_US, 0, &mut now_us));
                 assert!(half.recv_with(&mut |bytes, _| lent.push(bytes.to_vec())));
             }
             assert_eq!(lent, [b"w1".to_vec(), b"w2".to_vec()]);

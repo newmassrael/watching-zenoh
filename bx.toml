@@ -727,11 +727,11 @@ network = "allow"
 keep = false
 
 # THE NAMED TESTS OF ONE CRATE, ON WINDOWS: `WZ_WIN_TEST="crate=NAME tests=NAME,NAME" bx --command
-# windows-crate-test`, whose every key scripts/lib/windows_crate_test.py holds to what the tree has; it
-# is no command line. It declares no `memory`, which would promise that the build sizes itself to what it
-# is given: cargo does not, and what a run needs is its crate's, so bx reads it from the runs. Windows
-# kills nothing at a run's limit, it refuses the memory, and a compiler refused it may say only that it
-# found a "metadata stub" of `core`.
+# windows-crate-test`, the library's or those of one `[[test]]` (`target=NAME`), whose every key
+# scripts/lib/windows_crate_test.py holds to what the tree has; it is no command line. It declares no
+# `memory`, which would promise that the build sizes itself to what it is given: cargo does not, and what
+# a run needs is its crate's, so bx reads it from the runs. Windows kills nothing at a run's limit, it
+# refuses the memory, and a compiler refused it may say only that it found a "metadata stub" of `core`.
 [commands.windows-crate-test]
 platform = "windows"
 run = "python -I scripts/lib/windows_crate_test.py --run"
