@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Eleven files of handshake tests that ran on the tokio engine's runtime run over the session core alone now, on a clock and a link the tests hold, so removing the tokio engine takes none of them and none waits on a wall clock.
+'''
+changes = '''
+- eleven files move from wz-runtime-tokio's tests to wz-session-core tests/it/files/handshake, over one shared world of a held clock and link
+- a leg of its own builds and runs them in the form they need
+- the system-layer row the move empties is removed
+- no product code is changed
+'''
+verification = '''
+- wz-session-core files::handshake: 153 passed
+- nine mutations of the session core in three runs, 29 tests red, each moved file with at least one of its own
+- clippy of wz-session-core, default, the leg's form and all features, and of wz-runtime-tokio, default and all features, exit 0
+- 18 static gates exit 0; fact_owner_gate --entities exit 1 on its list of duplicate names
+'''
+carry = '''
+- four files of the fifteen stay with the tokio engine: init_multilink_reject and open_shm_reject need stand-ins of their own, session_ingress_acl_e2e and transport_compose_e2e go with the engine
+'''
