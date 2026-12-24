@@ -1644,8 +1644,9 @@
 "off_axis zenoh-protocol test" = ""
 
 # R3586 -- the fifth family member with a feature of its own.
-"off_axis zenoh-shm" = "a crate of the zenoh compatibility family: `test` is an arm of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (it makes the internal modules public, so the tests of the crate and the differential tests that drive both crates alike can reach them). Held to `FAMILY_GRADED` below rather than to this sentence"
+"off_axis zenoh-shm" = "a crate of the zenoh compatibility family: `test` is an arm of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (it makes the internal modules public, so the tests of the crate and the differential tests that drive both crates alike can reach them). Held to `FAMILY_GRADED` below rather than to this sentence; `test-support` is wz's own (`WZ_EXTENSION`), the watchdog a test of a crate above stands still"
 "off_axis zenoh-shm test" = ""
+"off_axis zenoh-shm test-support" = ""
 
 # R3625 -- the sixth family member with a feature of its own.
 "off_axis zenoh-util" = "a crate of the zenoh compatibility family: `test` is an arm of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (it adds the logging setup the valgrind lane uses). Held to `FAMILY_GRADED` below rather than to this sentence"

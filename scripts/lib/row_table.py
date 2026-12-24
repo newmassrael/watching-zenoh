@@ -1218,7 +1218,7 @@ def selftest() -> int:
             got = sorted({len(run) for run in re.findall(r"^(<+|>+) ", x.read_text(encoding="utf-8"), re.M)})
             expect(f"a refused merge leaves markers of the {size} characters asked for",
                    status == 1 and got == [size], (status, got))
-    lines = "docs/deterministic-tests/system-layer.tsv"
+    lines = "docs/deterministic-tests/python-system-layer.tsv"
 
     def tsv(*rows: str, head: str = "# h") -> str:
         return "\n".join([head, "path\twhy", *rows]) + "\n"

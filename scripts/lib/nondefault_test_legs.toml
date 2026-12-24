@@ -10579,6 +10579,12 @@
 "zenoh-protocol:core::endpoint::empty_:a4c83025" = "zenoh-protocol|hook|core::endpoint::empty_|"
 "zenoh-protocol:core::endpoint::empty_:a4c83025 internal" = ""
 
+# The watchdog a test of a crate above stands still (`zenoh_shm::watchdog::stand_still`,
+# `test-support`), a door upstream's crate does not have (`WZ_EXTENSION` in
+# `feature_public_surface_census.py`): the crate's own tests in the build that has it.
+"zenoh-shm:*:0b7f5cf9" = "zenoh-shm|hook||"
+"zenoh-shm:*:0b7f5cf9 test-support" = ""
+
 # ── the top crate `zenoh`, which carries upstream's feature names (docs/zenoh-api-on-the-engine.md) ──
 #
 # `unstable` gates the cancellation token, the priority conversions and the selector accessors
@@ -10619,17 +10625,6 @@
 "zenoh:*:bd4b4d4f storage-placement" = ""
 "zenoh:*:bd4b4d4f targeted-query" = ""
 "zenoh:*:bd4b4d4f unstable" = ""
-
-# The sessions of the cooperative engine whose subject is the host itself (`tests/system/`): the
-# receive runtime's threads, the ports, buffers and NICs of its sockets, a multicast group and a
-# driver on the program's thread, in the build a program takes, which turns no policy feature on.
-"zenoh:--test=zenoh_system:9c18b97a" = "zenoh|hook|--test=zenoh_system|"
-"zenoh:--test=zenoh_system:9c18b97a -default" = ""
-"zenoh:--test=zenoh_system:9c18b97a engine-coop" = ""
-"zenoh:--test=zenoh_system:9c18b97a program-driver" = ""
-"zenoh:--test=zenoh_system:9c18b97a transport_tcp" = ""
-"zenoh:--test=zenoh_system:9c18b97a transport_udp" = ""
-"zenoh:--test=zenoh_system:9c18b97a unstable" = ""
 
 # The configuration's tests on the cooperative engine, in the build of the session's tests on it
 # (`api::session::tests:::393d45d5`): the four the engine compiles (`wz_engine`) resolve the
@@ -10941,6 +10936,18 @@
 # the tokio engine refuses an open handed one by the door's name.
 "zenoh:api::time_base::tests:::0a17fd74" = "zenoh|hook|api::time_base::tests::|"
 "zenoh:api::time_base::tests:::0a17fd74 time-base" = ""
+
+# The sessions of the cooperative engine whose subject is the host itself (`tests/system/`): the
+# receive runtime's threads, the ports, buffers and NICs of its sockets, a multicast group and a
+# driver on the program's thread, in the build a program takes, which turns no policy feature on.
+# The filter is the module every file of the target is in, and no other target has one of the name.
+"zenoh:files:::9c18b97a" = "zenoh|hook|files::|"
+"zenoh:files:::9c18b97a -default" = ""
+"zenoh:files:::9c18b97a engine-coop" = ""
+"zenoh:files:::9c18b97a program-driver" = ""
+"zenoh:files:::9c18b97a transport_tcp" = ""
+"zenoh:files:::9c18b97a transport_udp" = ""
+"zenoh:files:::9c18b97a unstable" = ""
 
 # The simulated world as a crate above this one has it, through `zenoh::test_support` alone: the
 # feature names what the world needs, so no other door is named beside it.
