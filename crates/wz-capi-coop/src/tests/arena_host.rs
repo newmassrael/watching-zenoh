@@ -872,12 +872,13 @@ mod resident {
 
         const WORD: usize = core::mem::size_of::<u64>();
         let words = words_of(memory);
-        let pages: Vec<usize> = resident_pages(memory)
-            .iter()
-            .enumerate()
-            .filter_map(|(index, held)| held.then_some(index))
-            .collect();
-        std::println!("open-pages: {role} {} pages {pages:?}", pages.len());
+        let resident = resident_pages(memory).iter().filter(|held| **held).count();
+        let pages = written_pages(memory);
+        std::println!(
+            "open-pages: {role} {} pages written {pages:?}, {} read alone",
+            pages.len(),
+            resident.saturating_sub(pages.len()),
+        );
         let image = parts_of_the_image();
         // A field whose own fields are listed is left to them.
         let whole = |level: &str| image.iter().any(|part| part.level == level);
@@ -931,6 +932,26 @@ mod resident {
             );
         }
         std::println!("open-words: {role} all {all} words, {} B", all * WORD);
+    }
+
+    /// The pages of the last block `memory` gave that the process wrote, by index: present and its own
+    /// (bits 63 and 56 of a page's entry of `/proc/self/pagemap`), where a page only read is the
+    /// system's shared page of zeros, which `resident_pages` counts too.
+    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    fn written_pages(memory: &Recorded) -> Vec<usize> {
+        use std::os::unix::fs::FileExt;
+
+        let (first, page) = (memory.block[0].load(Ordering::SeqCst), pages::page_bytes());
+        let map = std::fs::File::open("/proc/self/pagemap").expect("the process's page map");
+        let mut entry = [0_u8; 8];
+        (0..memory.block[1].load(Ordering::SeqCst).div_ceil(page))
+            .filter(|index| {
+                map.read_exact_at(&mut entry, ((first / page + index) * 8) as u64)
+                    .expect("the page's entry");
+                let word = u64::from_ne_bytes(entry);
+                word >> 63 == 1 && (word >> 56) & 1 == 1
+            })
+            .collect()
     }
 
     /// The words of the last block `memory` gave, a page never written read as zeros. They are the
