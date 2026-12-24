@@ -215,7 +215,7 @@ impl Written {
         }
     }
 
-    fn keep(&mut self, parts: ReplyParts<'_>) {
+    fn keep(&mut self, parts: &ReplyParts<'_>) {
         // A Put's payload is a run, which may lie in more than one slice: it is kept slice by slice.
         let (payload, err) = match parts.kind {
             PartsKind::Reply {
@@ -271,7 +271,7 @@ fn an_admin_reply_of_exactly_the_bound_is_delivered_with_zero_allocations() {
     let messages = [get(1, "@/a1b2/peer")];
     let aliases = no_aliases();
     let (refusals, allocations) = allocations_during(|| {
-        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: &ReplyParts<'_>| {
             written.keep(parts)
         });
         QueryPeer::default().dispatch_messages(
@@ -323,7 +323,7 @@ fn one_byte_more_is_refused_counted_and_answered_with_a_typed_error_at_zero_allo
             &mut registry,
             &messages,
             &aliases,
-            &mut ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+            &mut ReplyPass::new(ReplyBounds::BUILD, |parts: &ReplyParts<'_>| {
                 written.keep(parts)
             }),
             &mut finals,
@@ -383,7 +383,7 @@ fn a_refusal_leaves_the_session_and_the_others_served() {
         &mut registry,
         &[get(1, "@/a1b2/peer")],
         &aliases,
-        &mut ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+        &mut ReplyPass::new(ReplyBounds::BUILD, |parts: &ReplyParts<'_>| {
             refused.keep(parts)
         }),
         &mut a_finals,
@@ -397,7 +397,7 @@ fn a_refusal_leaves_the_session_and_the_others_served() {
             &mut registry,
             &messages,
             &aliases,
-            &mut ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+            &mut ReplyPass::new(ReplyBounds::BUILD, |parts: &ReplyParts<'_>| {
                 a_written.keep(parts)
             }),
             &mut a_finals,
@@ -406,7 +406,7 @@ fn a_refusal_leaves_the_session_and_the_others_served() {
             &mut registry,
             &messages,
             &aliases,
-            &mut ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+            &mut ReplyPass::new(ReplyBounds::BUILD, |parts: &ReplyParts<'_>| {
                 b_written.keep(parts)
             }),
             &mut b_finals,

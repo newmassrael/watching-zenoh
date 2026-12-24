@@ -57,9 +57,10 @@ use std::time::Duration;
 
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
-    zp_start_read_task, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_open_options_default,
+    z_open_options_t, z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan_mut,
+    z_session_move, zp_config_insert, zp_start_read_task, Z_CONFIG_CONNECT_KEY,
+    Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use wz_host_test_support::free_port;
@@ -471,8 +472,7 @@ unsafe fn open_read(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> Opened {
     }
     std::thread::sleep(SETTLE);
     let [_, pools] = mapped_between(&bare, &configured, thread_stack);
-    // The open starts the read task itself where its options say so, as they do by default.
-    let [stack, _] = mapped_between(&configured, &reading, thread_stack);
+    let [stack, _] = mapped_between(&opened, &reading, thread_stack);
     let beside = Beside { pools, stack };
     beside.report("open");
     print_pools();
@@ -648,12 +648,17 @@ unsafe fn config(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> z_owned_conf
     cfg
 }
 
-/// Open a session of `cfg`.
+/// Open a session of `cfg` whose read task [`read_task`] starts, so what is mapped while this runs
+/// is the open's own: a thread maps its stack, and a sanitizer maps more beside it, which may be
+/// larger than the session's block.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 unsafe fn open(mut cfg: z_owned_config_t) -> z_owned_session_t {
     let mut session: z_owned_session_t = unsafe { std::mem::zeroed() };
+    let mut options: z_open_options_t = unsafe { std::mem::zeroed() };
+    unsafe { z_open_options_default(&mut options) };
+    options.auto_start_read_task = false;
     assert_eq!(
-        unsafe { z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) },
+        unsafe { z_open(&mut session, z_config_move(&mut cfg), &options) },
         Z_OK
     );
     session

@@ -268,6 +268,61 @@ fn a_router_answers_its_admin_space_in_the_expected_bytes() {
     );
 }
 
+/// A client that asks a router its configuration is answered with none of the credentials the
+/// router was given, over the link the answer crosses, whatever else the answer holds: that is what
+/// the members missing of `admin_bytes.expected` mean, which states no credential to miss.
+/// CONTROL: the configuration the router was opened with states the password in its own text, and
+/// the answer states the user beside it. Turned red by a `config` leg that reports the
+/// configuration as it was read.
+#[cfg(all(
+    feature = "engine-coop",
+    not(feature = "engine-tokio"),
+    feature = "app-transport",
+    feature = "program-driver",
+    feature = "time-base"
+))]
+#[test]
+fn a_client_that_asks_a_routers_configuration_is_told_no_credential_of_it() {
+    use crate::api::sim_world::World;
+
+    const PASSWORD: &str = "0badc0de";
+    let world = World::new();
+    let router_at = World::locator(0);
+    let mut config = router_config(&router_at);
+    config
+        .insert_json5(
+            "transport/auth/usrpwd",
+            &format!(r#"{{ user: "router-user", password: "{PASSWORD}" }}"#),
+        )
+        .expect("the configuration takes the credentials");
+    assert!(
+        config.to_string().contains(PASSWORD),
+        "CONTROL: the configuration's own text states the password"
+    );
+    let _router = world.open(config).expect("the router opens");
+    let client = world
+        .open(client_config(&router_at))
+        .expect("the client opens");
+    world.turns_to_rest();
+    let replies = client
+        .get(format!("@/{ROUTER}/router/config"))
+        .wait()
+        .expect("the client asks");
+    world.turns_to_rest();
+    let mut lines = Vec::new();
+    while let Ok(Some(reply)) = replies.try_recv() {
+        lines.extend(line_of(&reply));
+    }
+    let [answer] = &lines[..] else {
+        panic!("one document answers: {lines:?} ({})", world.reading());
+    };
+    assert!(
+        answer.contains(r#""user":"router-user""#),
+        "CONTROL: the answer is of the section that holds the password: {answer}"
+    );
+    assert!(!answer.contains(PASSWORD), "{answer}");
+}
+
 /// The reference this build reads leaves no value a feature decides unstated, and states the
 /// shared memory the build negotiates. Turned red by a placeholder `expected` does not fill, or
 /// one it fills against the build's features.

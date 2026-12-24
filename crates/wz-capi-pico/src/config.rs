@@ -387,7 +387,8 @@ mod entries {
         #[cfg(any(
             feature = "transport-link-tls",
             feature = "transport-link-quic",
-            feature = "tls-mbedtls"
+            feature = "tls-mbedtls",
+            feature = "unstable-api"
         ))]
         pub(crate) fn holds_any(&self, keys: core::ops::RangeInclusive<u8>) -> bool {
             self.held_rows().iter().any(|row| keys.contains(&row.key))
@@ -1046,6 +1047,21 @@ mod entries {
                 text.iter().all(|&byte| byte == UNTOUCHED),
                 "text copied whole"
             );
+        }
+
+        /// A run of keys is held where a value of any of its keys is, the first and the last among
+        /// them, and by no key beside it. Turned red by a range that leaves out one of its ends or
+        /// takes the key before or past it.
+        #[cfg(feature = "unstable-api")]
+        #[test]
+        fn a_run_of_keys_is_held_where_any_of_it_is() {
+            for (key, held) in [(4, false), (5, true), (6, true), (7, true), (8, false)] {
+                let mut entries = ConfigEntries::default();
+                assert!(!entries.holds_any(5..=7));
+                assert_eq!(entries.insert(0, "far"), Z_OK);
+                assert_eq!(entries.insert(key, "value"), Z_OK);
+                assert_eq!(entries.holds_any(5..=7), held, "{key}");
+            }
         }
 
         /// A replaced key's row is taken out of where it stood and held last, the rows after it

@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 06484e62d05cf6c352bd1443c8f4e8321a20edbc6dc7af8525e363f2c9e6656b
+// source-hash: 418c20186027ccf90f00bd32fa3de9918e4961475dab97335f69ed4d369e2930
 // source: clock_quality.scxml
 
 
@@ -1429,6 +1429,8 @@ compile_error!("feature `session-slot` requires `session-fixed-storage`, which t
 compile_error!("feature `session-slot` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-slot", not(feature = "tx-lend-only")))]
 compile_error!("feature `session-slot` requires `tx-lend-only`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-unicast", not(feature = "codec-keep-alive")))]
+compile_error!("feature `session-unicast` requires `codec-keep-alive`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-unicast", not(feature = "link-dial-walk")))]
 compile_error!("feature `session-unicast` requires `link-dial-walk`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-unicast-accept", not(feature = "rx-control")))]
@@ -1477,6 +1479,8 @@ compile_error!("feature `transport-compression` requires `alloc`, which this bui
 compile_error!("feature `transport-fragmentation` requires `codec-fragment`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "transport-fragmentation", not(feature = "reassembly")))]
 compile_error!("feature `transport-fragmentation` requires `reassembly`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-keepalive", not(feature = "codec-keep-alive")))]
+compile_error!("feature `transport-keepalive` requires `codec-keep-alive`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "transport-link-serial", not(feature = "alloc")))]
 compile_error!("feature `transport-link-serial` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "transport-lowlatency", not(feature = "alloc")))]

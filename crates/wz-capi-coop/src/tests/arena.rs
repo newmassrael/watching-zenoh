@@ -5004,6 +5004,9 @@ fn an_open_s_plan_lays_out_a_listed_plan_s_sums() {
     let config = client_config();
     let listed = config.plan(&config.limits).expect("lays an arena out");
     let mut open = crate::arena::OpenPlan::blank();
+    // Every plan an open lends tables by lays the table records first, a listed one among them.
+    #[cfg(not(wz_on_use))]
+    open.lay_table_records();
     open.count(&config, &config.group_views(), &config.limits)
         .expect("lays an arena out");
     assert!(
@@ -5055,6 +5058,8 @@ fn an_open_s_blank_plan_made_in_place_is_the_blank_plan() {
 fn a_reporting_open_s_plan_keeps_the_rows_its_bytes_are_the_sum_of() {
     let config = client_config();
     let mut open = crate::arena::OpenPlan::blank();
+    #[cfg(not(wz_on_use))]
+    open.lay_table_records();
     open.count(&config, &config.group_views(), &config.limits)
         .expect("lays an arena out");
     assert!(open.rows().count() > 0, "the open's plan keeps its rows");

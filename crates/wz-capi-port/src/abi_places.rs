@@ -110,6 +110,9 @@ impl PlaceRow {
         rows: &KindRows,
     ) -> LentByteCells<F> {
         let (bytes, count) = (self.bytes(rows), self.count(rows));
+        if count == 0 {
+            return LentByteCells::none();
+        }
         let run = if self.per.with_the_open() {
             &mut at.opened
         } else {
