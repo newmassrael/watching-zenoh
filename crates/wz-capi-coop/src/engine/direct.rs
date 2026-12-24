@@ -1690,7 +1690,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if self.engine.node_clock.view().is_stamping() {
             return false;
         }
-        self.held.is_none()
+        #[cfg(feature = "threads")]
+        let free = self.held.is_none();
+        #[cfg(not(feature = "threads"))]
+        let free = true;
+        free
     }
 
     /// Whether this step's Pushes may be handed with nothing of the session held: a link's, and

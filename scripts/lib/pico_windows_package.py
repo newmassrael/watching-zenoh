@@ -778,8 +778,8 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # every capability and the session's document or policies turn each behaviour on;
 # docs/design/behaviour-capabilities-as-policies.md section 4.4). `accept-cookie` is the one whose
 # policy has another name, `handshake-cookie`, at `fixed` in the package as zenoh-pico's acceptor;
-# `concurrent-reads`, `push-runs` and `thread-names` are of the multi-threaded arm alone, which each
-# capability implies; `push-runs` and `rx-key-plans` have no policy, as a subscriber is handed the
+# `concurrent-reads` and `thread-names` are of the multi-threaded arm alone, which each capability
+# implies; `push-runs` and `rx-key-plans` have no policy, as a subscriber is handed the
 # same samples in the same order with each and without it, nor has `face-send-places`, which changes
 # when a send waits for another and not what it sends, nor `prepared-group-puts`, whose puts go to
 # the same groups as a take sends them.

@@ -463,7 +463,7 @@ pub(in crate::engine) fn lend_session<
     let records = plan.transport().links_from(&laid);
     // The links' receive cells, which the engine shares, and their transmit slots, read before the
     // links are lent the records.
-    #[cfg(wz_links_lent)]
+    #[cfg(all(feature = "push", wz_links_lent))]
     let rx_shares = records.tables.rx();
     #[cfg(all(feature = "lookup-walk", wz_links_lent))]
     let slots = records.tables.tx();
@@ -493,8 +493,8 @@ pub(in crate::engine) fn lend_session<
         ));
         #[cfg(feature = "grow-with-peers")]
         addr_of_mut!((*core).engine.face_chains).write(growing);
-        #[cfg(wz_links_lent)]
-        addr_of_mut!((*core).engine.rx_shares).write(rx_shares);
+        #[cfg(all(feature = "push", wz_links_lent))]
+        addr_of_mut!((*engine_at).rx_shares).write(RxShares(rx_shares));
         // The texts of the endpoints, each read and written once into the row the plan laid out for
         // it: the session names an endpoint by its row from here. Admitted above, so none is
         // refused.
