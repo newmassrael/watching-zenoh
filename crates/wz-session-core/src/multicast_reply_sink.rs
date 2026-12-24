@@ -291,7 +291,9 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
     // (`SessionLinkActions::send_reply_or_err`): by the Err in its place, or by nothing; an Err
     // that cannot be written either has nothing in its place.
     #[cfg(feature = "codec-response")]
-    fn send_reply_parts(&self, mut parts: crate::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
+        // The group's place writes from whole parts, so the form of an Err is set on a copy.
+        let mut parts = *parts;
         // One call to the backing for both, so its writer is compiled in here once.
         let mut own = true;
         loop {
@@ -302,7 +304,7 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
             if core::mem::take(&mut own) {
                 self.queue.count_unwritable_reply();
             }
-            let Some(err) = parts.err_in_place(self.err_form.unwritable) else {
+            let Some(err) = parts.err_in_place(self.err_form) else {
                 return;
             };
             parts = err;
@@ -931,14 +933,14 @@ mod tests {
                     unwritable,
                 },
             );
-            sink.send_reply_parts(reply("demo/taken"));
+            sink.send_reply_parts(&reply("demo/taken"));
             assert_eq!(
                 refusing.handed.borrow().len(),
                 1,
                 "CONTROL: one reply taken"
             );
             assert_eq!(refusing.unwritable.get(), 0, "CONTROL: and not counted");
-            sink.send_reply_parts(reply("demo/refused"));
+            sink.send_reply_parts(&reply("demo/refused"));
             assert_eq!(handed(&refusing, "demo/refused", false), 1, "the reply");
             assert_eq!(
                 handed(&refusing, "demo/refused", true),
@@ -947,7 +949,7 @@ mod tests {
             );
             assert_eq!(refusing.unwritable.get(), 1, "counted once");
             refusing.refuses_errs.set(true);
-            sink.send_reply_parts(reply("demo/refused"));
+            sink.send_reply_parts(&reply("demo/refused"));
             assert_eq!(
                 refusing.handed.borrow().len(),
                 3 + 2 * errs,
@@ -958,7 +960,7 @@ mod tests {
                 2,
                 "the reply counted once, its Err not"
             );
-            sink.send_reply_parts(ReplyParts::new(
+            sink.send_reply_parts(&ReplyParts::new(
                 7,
                 "demo/refused",
                 None,
@@ -994,7 +996,7 @@ mod tests {
                 ..ErrForm::default()
             };
             let sink = MulticastReplySink::new(&keys, crate::policy::DeclareQosExt::Stamped, form);
-            sink.send_reply_parts(ReplyParts::new(
+            sink.send_reply_parts(&ReplyParts::new(
                 7,
                 "demo/q",
                 None,

@@ -16,7 +16,7 @@
 # judge reads both DLLs and grades the ratio. A finding, an unfilled row or a ratio over its ratchet
 # fails the step. The caller checks the repository out with its submodules and has run
 # `pico-windows-package` first, whose toolchain this step's rustc is. The reading is left in
-# `$RUNNER_TEMP/pico-size-<arch>/reading`, where the caller's `--size-features` step reads it.
+# `$RUNNER_TEMP/pico-size-<arch>/reading`.
 name: pico all-doors DLL size ceiling on Windows
 description: Hold a Windows package's all-doors DLL to its width's row of the ceiling against zenoh-pico built as the same build
 inputs:

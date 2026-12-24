@@ -165,12 +165,41 @@ check_arm() {
         --arm "$label"
 }
 
+# The C consumer of a wz-own capability the `nounstable` arm carries (`transfer-endpoint`), run
+# against the library check_arm just built in that arm. No package installs the arm, so its headers
+# are the installed ones as the arm has them (scripts/lib/zenoh_c_arm_headers.py), from the size
+# table the calibration above holds the generator to.
+consume_nounstable() {
+    local scratch lib="$WZ_ARTIFACTS/target/debug" ok=0
+    if [[ -z "$CALIBRATION_ARM" ]]; then
+        say "FAIL — no installed zenoh-c headers at $INCLUDE to compile the C consumer against"
+        return 1
+    fi
+    scratch="$(mktemp -d)" || return 1
+    python3 "$ROOT/scripts/lib/zenoh_c_arm_headers.py" --from "$INCLUDE" \
+        --table "$OUT/nounstable.stderr" --arm nounstable --out "$scratch/include" \
+        && "${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
+            -I "$ROOT/crates/wz-capi-c/include" -I "$scratch/include" \
+            "$ROOT/crates/wz-capi-c/tests/c_transfer_binding_consumer.c" \
+            -L "$lib" -lwz_capi_c -o "$scratch/consumer" \
+        && LD_LIBRARY_PATH="$lib" "$scratch/consumer" >"$scratch/said" \
+        && grep -qxF "c_transfer_binding_consumer: ok" "$scratch/said" \
+        && ok=1
+    rm -rf "$scratch"
+    if [[ "$ok" -eq 0 ]]; then
+        say "FAIL — the transfer binding's C consumer, in the no-unstable arm"
+        return 1
+    fi
+    say "the transfer binding's C consumer passed in the no-unstable arm"
+}
+
 # Each arm with the layout report (`layout-doors`), the doors this comparison reads, which a
 # build that names nothing leaves out as zenoh-c has none.
 check_arm unstable      "default (unstable, no shm)"        \
     --features layout-doors                                 || rc=1
 check_arm nounstable    "no-unstable"                       \
-    --features layout-doors,zenoh-c-no-unstable-api         || rc=1
+    --features layout-doors,transfer-endpoint,zenoh-c-no-unstable-api || rc=1
+consume_nounstable                                          || rc=1
 check_arm unstable-shm  "unstable + shared-memory"          \
     --features layout-doors,zenoh-c-shared-memory           || rc=1
 check_arm nounstable-shm "no-unstable + shared-memory"      \

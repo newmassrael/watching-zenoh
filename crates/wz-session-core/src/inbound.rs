@@ -2480,6 +2480,13 @@ const fn reads_as_control(id: u8) -> bool {
         || (cfg!(feature = "codec-join") && id == wire_const::T_MID_JOIN)
 }
 
+// A session of a build that did not read a KeepAlive would end its link at the first its peer sent.
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
+const _: () = assert!(
+    reads_as_control(wire_const::T_MID_KEEP_ALIVE),
+    "`session-unicast` brings `codec-keep-alive`"
+);
+
 /// What an arm of the transport message's dispatch answers [`read_control`]: the refusal a reader
 /// adds to its codec's (a cookie past the bound, a reserved encoding). What the arm read is written
 /// where the read's caller holds it and not returned: the dispatch, the judging of the chain and
@@ -2583,10 +2590,7 @@ impl<'a>
         }
     }
 
-    // Out of line so that `codec-keep-alive` owns a symbol in a build whose receive is in place:
-    // the message has no body, and inlined its read leaves no name that exists with the feature and
-    // not without it. `CODEC_ELISION_WITNESS[codec-keep-alive]` in
-    // `scripts/measure-codec-footprint.sh` names it.
+    // Out of line: the images' recorded sizes are of a read with this boundary.
     wz_codecs::when_codec_keep_alive! {
         #[inline(never)]
         fn visit_codec_zenoh_transport_keep_alive(
@@ -2990,9 +2994,8 @@ fn extent_of<'a>(
 /// only through `parse_unit_into`: one with no allocator, whose receive
 /// decodes each message into its slot, or the observer's read. Behind this
 /// boundary it is one symbol that exists with `codec-keep-alive` and not
-/// without it. A build whose receive is in place links the KeepAlive method of
-/// [`read_control`]'s visitor instead, which is the witness the footprint gate
-/// names, since its measurement binary (`wz-ap-demo`) is such a build.
+/// without it. A build with a unicast session always has the codec and links the
+/// KeepAlive method of [`read_control`]'s visitor instead.
 #[cfg(feature = "codec-keep-alive")]
 #[inline(never)]
 fn decode_keep_alive(

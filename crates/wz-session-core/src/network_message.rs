@@ -4070,18 +4070,19 @@ where
     )
 }
 
-/// [`response_stats_class`] for a reply a sender writes from its parts, with no owned `Response` to
-/// read: a reply by its payload and the attachment the build writes, a Del by its attachment
+/// [`response_stats_class`] for a reply a sender writes from its parts, what it is and the key it
+/// is made under, with no owned `Response` to read: a reply by its payload and the attachment the build writes, a Del by its attachment
 /// alone, an Err by its payload, each in the space of the literal key the reply is stamped with. A
 /// buffer of shared memory is written as its bytes, and is counted so.
 #[cfg(all(feature = "transport-stats", feature = "codec-response"))]
 pub fn reply_parts_stats_class(
-    parts: &crate::reply_stage::ReplyParts<'_>,
+    keyexpr: &str,
+    kind: &crate::reply_stage::PartsKind<'_>,
 ) -> crate::stats::NetworkStatsClass {
     use crate::reply_stage::{PartsBody, PartsKind};
     use crate::stats::{MessageLabel, NetworkStatsClass, StatMessage, StatSpace};
-    let space = StatSpace::of_keyexpr(parts.keyexpr);
-    match &parts.kind {
+    let space = StatSpace::of_keyexpr(keyexpr);
+    match kind {
         PartsKind::Reply {
             body, attachment, ..
         } => {

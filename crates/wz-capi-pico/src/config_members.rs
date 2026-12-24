@@ -1138,7 +1138,10 @@ fn find(members: Members, name: Json5Str<'_>) -> Result<(usize, Placed), Refused
         .members(members)
         .iter()
         .enumerate()
-        .find(|(_, member)| name.as_bytes() == TABLE.name(member.name))
+        .find(|(_, member)| {
+            // The length first, so only a name as long as the document's is read.
+            usize::from(member.name.len) == name.len() && name.as_bytes() == TABLE.name(member.name)
+        })
         .map(|(at, member)| (at, *member))
         .ok_or(Refused)
 }

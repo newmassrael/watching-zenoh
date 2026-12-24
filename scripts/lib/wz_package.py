@@ -474,6 +474,11 @@ def artifact_entry(decl: dict, platform: dict, row: dict, relpath: str, blob: by
     if held:
         raise Refusal(f"{row['id']}'s file was built instrumented (it holds {', '.join(held)}), and a package carries what "
                       "runs, with no counters or checks of a test build")
+    for_tests = sorted(package for package, on in (resolved or {}).items()
+                       if wz_config.TEST_SUPPORT_FEATURE in on)
+    if for_tests:
+        raise Refusal(f"{row['id']}'s build has `{wz_config.TEST_SUPPORT_FEATURE}` on in {', '.join(for_tests)}, "
+                      "which tests alone turn on")
     stamp = measured["abi_stamp"]
     if stamp["family"] != row["family"]:
         raise Refusal(f"{row['id']}'s stamp says family {stamp['family']!r}, not {row['family']!r}")
@@ -2925,6 +2930,9 @@ def _selftest_cases() -> int:
                 lambda notes_of=notes_of, imports=imports: artifact_entry(
                     decl, platform, pico, "lib/libwz_capi_pico.so",
                     _synthetic(pico, needs, imports=imports, notes_of=notes_of), pico_features))
+    refuses("a build with a test world in it", "zenoh, which tests alone turn on",
+            lambda: artifact_entry(decl, platform, demo, "bin/wz-ap-demo", _synthetic(demo, needs, roles=["publish"]),
+                                   demo_features, {**demo_resolved, "zenoh": ["engine-coop", "test-support"]}))
     refuses("a stamp of another family", "family",
             lambda: artifact_entry(decl, platform, pico, "lib/libwz_capi_pico.so",
                                    _synthetic(pico, needs, family="capi-c"), pico_features))

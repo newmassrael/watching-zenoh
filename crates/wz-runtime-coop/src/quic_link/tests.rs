@@ -58,6 +58,8 @@ struct TestConnection {
     ended: Rc<Cell<bool>>,
     /// When the connection's next timer falls due.
     due: Rc<Cell<Option<u64>>>,
+    /// How many times the connection was told its session is established.
+    established: Rc<Cell<usize>>,
 }
 
 impl StreamSocket for TestConnection {
@@ -104,6 +106,10 @@ impl StreamSocket for TestConnection {
         }
         self.sent_apart.borrow_mut().push(frame.to_vec());
         Ok(true)
+    }
+
+    fn session_established(&self) {
+        self.established.set(self.established.get() + 1);
     }
 
     fn ms_since_apart(&self) -> Option<u64> {
@@ -163,6 +169,7 @@ struct Host {
     apart_fails: Rc<Cell<bool>>,
     ended: Rc<Cell<bool>>,
     due: Rc<Cell<Option<u64>>>,
+    established: Rc<Cell<usize>>,
     /// When the host's listeners' endpoints next come due, which they report.
     listener_due: Rc<Cell<Option<u64>>>,
     refuse: Cell<bool>,
@@ -255,6 +262,7 @@ impl QuicOpen for TestOpen {
                 apart_fails: Rc::default(),
                 ended: Rc::default(),
                 due: Rc::default(),
+                established: Rc::default(),
             });
         }
         Ok(TestConnection {
@@ -272,6 +280,7 @@ impl QuicOpen for TestOpen {
             apart_fails: Rc::clone(&self.0.apart_fails),
             ended: Rc::clone(&self.0.ended),
             due: Rc::clone(&self.0.due),
+            established: Rc::clone(&self.0.established),
         })
     }
 
@@ -445,6 +454,34 @@ fn each_frame_is_written_at_the_priority_it_was_sent_at() {
         .map(|(lane, frame)| (*lane, *frame.last().expect("a frame")))
         .collect();
     assert_eq!(lanes, [(Priority::Control, b'c'), (Priority::Data, b'd')]);
+}
+
+/// A message handed over as bytes, as the session hands its handshake over, goes where its priority
+/// goes: `Control` on the control stream, the one an upstream peer reads until the session is
+/// established. Turned red by a link that answers `send_prioritized` as the trait's own form does,
+/// which sends every message at the default priority (`LinkBody`).
+#[test]
+fn a_message_handed_over_as_bytes_is_written_at_its_priority() {
+    let open = TestOpen::default();
+    let dialled = dialled_with(&open, QuicStreamChoice::Disabled);
+    for (lane, message) in [
+        (Priority::Control, b"open"),
+        (Priority::Background, b"last"),
+    ] {
+        assert_eq!(
+            dialled
+                .sink()
+                .send_prioritized(message, Reliability::Reliable, lane),
+            LinkSendOutcome::Sent
+        );
+    }
+    assert_eq!(
+        open.0.written.borrow().as_slice(),
+        [
+            (Priority::Control, b"\x04\x00open".to_vec()),
+            (Priority::Background, b"\x04\x00last".to_vec())
+        ]
+    );
 }
 
 /// A dial whose handshake the peer refused is refused, and no link is made. Turned red by a dial
@@ -686,6 +723,29 @@ fn a_best_effort_frame_leaves_apart_on_a_connection_that_carries_it() {
         send_frame(&dialled, Priority::Data, Reliability::Reliable, b"on"),
         LinkSendOutcome::Sent
     );
+}
+
+/// The connection is told that its session is established when the link takes the established
+/// session's queue, and not before: it reads the handshake's stream alone until then. Turned red by
+/// a link that shapes its queue and tells its connection nothing (`StreamFlow::shape_tx_queue`).
+#[test]
+fn a_connection_is_told_that_its_session_is_established() {
+    use wz_session_core::link::{TxPipeline, TxQueueShape};
+    let open = TestOpen::default();
+    let dialled = dialled_with(&open, QuicStreamChoice::Enabled);
+    assert_eq!(
+        send_frame(&dialled, Priority::Control, Reliability::Reliable, b"open"),
+        LinkSendOutcome::Sent
+    );
+    assert_eq!(open.0.established.get(), 0);
+    dialled.sink().shape_tx_queue(TxQueueShape {
+        sizes: [TxQueueShape::DEFAULT_SIZE; Priority::NUM],
+        qos: true,
+        batch_bytes: 32,
+        queue_unit_bytes: 32,
+        pipeline: TxPipeline::DEFAULT,
+    });
+    assert_eq!(open.0.established.get(), 1);
 }
 
 /// A connection without the companion carries both classes on its streams, each behind its

@@ -249,10 +249,14 @@ measure() {
 # build; each codec gets its own minus-$codec build (now with the
 # transitive puller set excluded per R311n); finally a minus-all-
 # codecs and a handshake-only build surface the cumulative elision.
+#
+# Not codec-keep-alive: the session core's `session-unicast` brings it, since a
+# session that cannot read its peer's KeepAlive ends its link at the first, and
+# every lane's probe opens a session. No exclusion of the catalog elides it.
 CODEC_FEATURES=()
 while IFS= read -r f; do
     [[ -z "$f" ]] && continue
-    [[ "$f" == codec-* ]] && CODEC_FEATURES+=("$f")
+    [[ "$f" == codec-* && "$f" != codec-keep-alive ]] && CODEC_FEATURES+=("$f")
 done <<< "$PRESET_FEATURES"
 
 # R311y388 — optional shard filter for parallel Layer F.
@@ -497,43 +501,6 @@ done
 declare -A CODEC_DELTA_FLOOR=(
     [codec-frame]=355000       # measured 444320
     [codec-fragment]=-256      # measured 0: no session_glue surface, wz-codecs level only
-    # R311y580 — RE-PINNED 128 -> 64 (measured 208 -> 96), and this is the
-    # deliberate re-pin the block above prescribes, not a silenced gate. NOT a
-    # re-pull: with the feature off, `parse_inbound`'s KeepAlive arm (-96) and
-    # `InboundFrame`'s drop glue for the variant (-77) both still disappear.
-    # Per-symbol diff of the two UNSTRIPPED builds (`-C strip=none`, crate
-    # disambiguators normalised out) is exactly three rows:
-    #     +96  wz_session_core::inbound::parse_inbound
-    #     +77  core::ptr::drop_glue::<wz_session_core::inbound::InboundFrame>
-    #     -39  wz_runtime_tokio::session_glue::poll_and_dispatch_one::{closure#0}
-    # The third row is the cause: R311y578 grew `parse_inbound` itself (the
-    # `extfragment::project_markers` projection on the Fragment arm, +94 B on
-    # the MCU axis too), which moved the inline boundary so the CALLER now
-    # absorbs work the arm used to own. That is the "a refactor consolidated
-    # the paths it used to own" case named above, measured rather than assumed.
-    # A bodyless message's arm being 96 B is still real elision.
-    # R311y878 — RE-PINNED 64 -> -1024, the THIRD deliberate re-pin the block
-    # above prescribes and the second whose cause is the MEASUREMENT rather
-    # than the code. It arrives with a witness in the same commit, which is
-    # what that block requires and what makes it a re-pin instead of a
-    # silencing: `CODEC_ELISION_WITNESS[codec-keep-alive]` below.
-    #
-    # Four builds of the same tree, one host, one toolchain, differing only in
-    # how `parse_inbound_consuming` is shaped around an UNRELATED arm:
-    #
-    #   | transport-OAM arm                       | minus codec-keep-alive |
-    #   |-----------------------------------------|------------------------|
-    #   | absent (`T_MID_OAM if false`)           |                +240 B  |
-    #   | present, inline in the match            |                -192 B  |
-    #   | present, behind `#[inline(never)]`      |                 -96 B  |
-    #   | present + keep-alive's own arm extracted|                 +64 B  |
-    #
-    # A 432 B spread on a lane whose pin was 64 B, driven by a message this
-    # codec has nothing to do with. What the number tracks at that magnitude is
-    # the CALLER's inline boundary, not the codec — the same finding the
-    # [codec-close] re-pin above records, reached here by a different road.
-    # Old: 64 (R311y580, was 208 -> 128; measured 96 then).
-    [codec-keep-alive]=-1024
     [codec-init-body]=17200    # measured 21592
     [codec-open-body]=17900    # measured 22448
     # R311y822 — RE-PINNED 500 -> -1024, and the catalog-truthfulness claim for
@@ -627,21 +594,6 @@ declare -A CODEC_ELISION_WITNESS=(
     # A session writes every Close it sends through `write_close` on the stack; the
     # heap `encode_close` is a caller's form the probe no longer links.
     [codec-close]="wz_session_core::handshake_encode::write_close"
-    # R311y878 — the second witness, and it had to be MADE rather than found.
-    # A name-set diff of `.baseline.syms` against `.minus-codec-keep-alive.syms`
-    # returned ZERO symbols present in one and absent from the other: a
-    # bodyless message's arm inlines away completely, so this codec had no name
-    # to pin and its byte lane was measuring the caller's inline boundary
-    # instead (208 -> 128 -> 96 -> 64, one re-pin per round that grew
-    # `parse_inbound_consuming`). `decode_keep_alive` is that arm behind an
-    # `#[inline(never)]` boundary, so the claim the catalog makes is now
-    # checkable by name here rather than only by a delta that cannot resolve it.
-    # The witness is the read the measurement binary links: its receive is in
-    # place, so a KeepAlive is read by `inbound::read_control`
-    # (`drive::control_unit`) and the owned decode that calls
-    # `decode_keep_alive` is not linked at all. That read's visitor method of
-    # the KeepAlive arm is behind the same boundary.
-    [codec-keep-alive]="::visit_codec_zenoh_transport_keep_alive"
     # The Final's lent length, behind its own #[inline(never)] frame and the codec's cfg
     # (lent_control.rs): present with codec-response-final, absent without it.
     [codec-response-final]="wz_session_core::lent_control::response_final_len"

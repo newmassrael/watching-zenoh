@@ -10,7 +10,7 @@
 //! subscriber's) is its owner's to end and join (`wz_capi_port::SessionApi::cancel_gets_of`), as zenoh-pico's
 //! close leaves it, and is not counted here.
 
-use std::sync::{Condvar, Mutex, PoisonError};
+use wz_host_sync::{Condvar, Mutex};
 
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
 use std::sync::{Arc, Weak};
@@ -42,13 +42,13 @@ impl LiveGets {
         if owner.is_some() {
             return callback;
         }
-        *self.held.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        *self.held.lock() += 1;
         let get = Arc::new(Get(Mutex::new(Some(Arc::new(Counted {
             callback,
             _live: Live(Arc::clone(self)),
         })))));
         {
-            let mut gets = self.gets.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut gets = self.gets.lock();
             gets.retain(|get| get.strong_count() != 0);
             gets.push(Arc::downgrade(&get));
         }
@@ -61,25 +61,22 @@ impl LiveGets {
     /// lets nothing go a second time.
     #[cfg(any(feature = "query", feature = "liveliness-get"))]
     pub(crate) fn end_all(&self) {
-        let gets = core::mem::take(&mut *self.gets.lock().unwrap_or_else(PoisonError::into_inner));
+        let gets = core::mem::take(&mut *self.gets.lock());
         for get in gets {
             let Some(get) = get.upgrade() else {
                 continue;
             };
             // Taken under the get's lock and let go of after it: the end runs the program's drop.
-            let taken = get.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let taken = get.0.lock().take();
             drop(taken);
         }
     }
 
     /// Return once no get counted here holds its callback.
     pub(crate) fn join(&self) {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.held.lock();
         while *held != 0 {
-            held = self
-                .none_held
-                .wait(held)
-                .unwrap_or_else(PoisonError::into_inner);
+            held = self.none_held.wait(held);
         }
     }
 }
@@ -93,11 +90,7 @@ struct Get(Mutex<Option<Arc<Counted>>>);
 impl Get {
     /// Hand `reply` to the get's callback, outside the get's lock; nothing once it was ended.
     fn call(&self, reply: &ReplyRef<'_>) {
-        let held = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let held = self.0.lock().clone();
         if let Some(held) = held {
             held.callback.call(reply);
         }
@@ -111,7 +104,7 @@ struct Live(Arc<LiveGets>);
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
 impl Drop for Live {
     fn drop(&mut self) {
-        let mut held = self.0.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.0.held.lock();
         *held -= 1;
         if *held == 0 {
             self.0.none_held.notify_all();
@@ -131,8 +124,10 @@ struct Counted {
 #[cfg(all(test, feature = "query"))]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::Ordering;
     use std::sync::Arc;
+    use wz_host_sync::atomic::AtomicBool;
+    use wz_host_sync::model::{check, scope, switch_point};
 
     /// A join returns at once with nothing counted, and after the last counted callback was let
     /// go of, its drop over by then; an owner's get is not counted. Turned red by a count let go
@@ -142,46 +137,46 @@ mod tests {
         struct Ends(Arc<AtomicBool>);
         impl Drop for Ends {
             fn drop(&mut self) {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                // Another thread may run between the callback's last call and its drop's end.
+                switch_point();
                 self.0.store(true, Ordering::SeqCst);
             }
         }
         unsafe fn no_reply(_owner: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
         unsafe fn no_end(_owner: *mut core::ffi::c_void, _tag: u64) {}
 
-        let live = Arc::new(LiveGets::default());
-        live.join();
-        let over = Arc::new(AtomicBool::new(false));
-        let ends = Ends(Arc::clone(&over));
-        let counted = live.counted(
-            None,
-            ReplyCallback::shared(move |_| {
-                let _ = &ends;
-            }),
-        );
-        let owner = 7u8;
-        // SAFETY: neither function reads the owner.
-        let owned = live.counted(Some(wz_capi_port::GetsOwner::of_place(&owner)), unsafe {
-            ReplyCallback::of_owner(
-                no_reply,
-                core::ptr::from_ref(&owner).cast_mut().cast(),
-                1,
-                no_end,
-            )
+        check(|| {
+            let live = Arc::new(LiveGets::default());
+            live.join();
+            let over = Arc::new(AtomicBool::new(false));
+            let ends = Ends(Arc::clone(&over));
+            let counted = live.counted(
+                None,
+                ReplyCallback::shared(move |_| {
+                    let _ = &ends;
+                }),
+            );
+            let owner = 7u8;
+            // SAFETY: neither function reads the owner.
+            let owned = live.counted(Some(wz_capi_port::GetsOwner::of_place(&owner)), unsafe {
+                ReplyCallback::of_owner(
+                    no_reply,
+                    core::ptr::from_ref(&owner).cast_mut().cast(),
+                    1,
+                    no_end,
+                )
+            });
+            assert_eq!(*live.held.lock(), 1, "the owner's get is not counted");
+            scope(|threads| {
+                threads.spawn(move || drop(counted));
+                live.join();
+                assert!(
+                    over.load(Ordering::SeqCst),
+                    "the callback's drop was over before the join returned"
+                );
+            });
+            drop(owned);
         });
-        assert_eq!(
-            *live.held.lock().unwrap(),
-            1,
-            "the owner's get is not counted"
-        );
-        let letting_go = std::thread::spawn(move || drop(counted));
-        live.join();
-        assert!(
-            over.load(Ordering::SeqCst),
-            "the callback's drop was over before the join returned"
-        );
-        letting_go.join().expect("the drop returns");
-        drop(owned);
     }
 
     /// The close's end of the session's own gets lets each callback go at once, though a leg
