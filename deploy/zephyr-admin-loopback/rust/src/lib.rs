@@ -588,6 +588,10 @@ where
         self.ask_due();
     }
 
+    fn takes_asks(&self) -> bool {
+        self.inner.takes_asks()
+    }
+
     /// Answers the record beside it and asks nothing: the request would be written on top of the
     /// record. A query that is due is left to the next event.
     fn on_record(&mut self, record: wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {

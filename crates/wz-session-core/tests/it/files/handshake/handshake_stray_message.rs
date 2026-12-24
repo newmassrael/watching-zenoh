@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-#![cfg(all(
-    feature = "transport-unicast",
-    feature = "codec-init-body",
-    feature = "codec-open-body"
-))]
 
 //! `handshake-stray-message`: what an establishment step does with an Init or an Open it does not
 //! await, driven through the real dispatch (`poll_and_dispatch_one`) with each value selected on
@@ -18,28 +13,21 @@
 
 use std::sync::Arc;
 
-use wz_runtime_tokio::policy::HandshakeStrayMessage;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
-};
-use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
-    DriverLoopOutcome, SessionActionsBinding, SessionInitParams, SessionLinkActions,
-};
-use wz_runtime_tokio::{LinkEvent, RxFrame};
-#[cfg(feature = "session-unicast-accept")]
-use wz_runtime_tokio_test_support::{
+use super::world::{
     close_the_peer_reads, fixture_params_of_each_establishment_failure,
+    fixture_session_init_params, new_session_actions, new_session_engine, poll_and_dispatch_one,
+    LifecycleRecordingDriver, QueueDriver, SessionLinkActions, SetClock, TestEngine,
 };
-use wz_runtime_tokio_test_support::{
-    fixture_session_init_params, LifecycleRecordingDriver, NoopOutboundDriver, QueueDriver,
+use wz_session_core::driver_loop::DriverLoopOutcome;
+use wz_session_core::link::{BoxedLinkDriver, LinkEvent, RxFrame};
+use wz_session_core::policy::HandshakeStrayMessage;
+use wz_session_core::session_fsm_unicast::{
+    SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
 };
+use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_wire_fixtures::{
     craft_initack_wire, craft_initack_wire_with_caps, craft_openack_wire,
 };
-
-type TestEngine = SessionFsmUnicastMachine<SessionActionsBinding>;
 
 /// Every value of the policy, for a test whose message no value replays.
 const ALL_VALUES: [HandshakeStrayMessage; 3] = [
@@ -52,28 +40,29 @@ const ALL_VALUES: [HandshakeStrayMessage; 3] = [
 fn session_under(value: HandshakeStrayMessage) -> Option<(Arc<SessionLinkActions>, TestEngine)> {
     let mut params = fixture_session_init_params();
     params.policy.select_handshake_stray_message(value).ok()?;
-    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
+    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+        Arc::new(LifecycleRecordingDriver::default());
     let actions =
-        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     Some((actions, engine))
 }
 
-async fn deliver(
+fn deliver(
     actions: &Arc<SessionLinkActions>,
     engine: &mut TestEngine,
     wire: Vec<u8>,
 ) -> DriverLoopOutcome {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
-    poll_and_dispatch_one(&mut driver, actions, engine).await
+    poll_and_dispatch_one(&mut driver, actions, engine)
 }
 
 /// An initiator that sent its OpenSyn and is given the InitAck again (a peer whose first answer
 /// it already took): `fail` ends the attempt INVALID, `ignore` keeps waiting and the OpenAck that
 /// follows still completes the establishment.
-#[tokio::test]
-async fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_policy() {
+#[test]
+fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_policy() {
     for value in [HandshakeStrayMessage::Fail, HandshakeStrayMessage::Ignore] {
         let Some((actions, mut engine)) = session_under(value) else {
             continue;
@@ -81,10 +70,10 @@ async fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_polic
         engine.process_event(E::OutboundStart);
         engine.process_event(E::LinkOpened);
         assert_eq!(engine.get_current_state(), S::SentInitSyn);
-        let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8])).await;
+        let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8]));
         assert_eq!(engine.get_current_state(), S::GotInitAck, "{value:?}");
 
-        let outcome = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8])).await;
+        let outcome = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8]));
         match value {
             HandshakeStrayMessage::Fail => {
                 assert!(
@@ -107,7 +96,7 @@ async fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_polic
                     S::GotInitAck,
                     "ignore: still waiting"
                 );
-                let _ = deliver(&actions, &mut engine, craft_openack_wire(0)).await;
+                let _ = deliver(&actions, &mut engine, craft_openack_wire(0));
                 assert_eq!(
                     engine.get_current_state(),
                     S::Established,
@@ -126,8 +115,8 @@ async fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_polic
 /// as they were, though the repeat names another node, another role and a narrower batch. The
 /// policy drops such a message "before anything is taken from it". Turned red by a receipt that
 /// records an Init's facts before the machine's step has admitted it.
-#[tokio::test]
-async fn a_repeated_init_ack_dropped_under_ignore_takes_nothing_from_the_session() {
+#[test]
+fn a_repeated_init_ack_dropped_under_ignore_takes_nothing_from_the_session() {
     for value in [
         HandshakeStrayMessage::Ignore,
         HandshakeStrayMessage::IgnoreAndReplay,
@@ -137,7 +126,7 @@ async fn a_repeated_init_ack_dropped_under_ignore_takes_nothing_from_the_session
         };
         engine.process_event(E::OutboundStart);
         engine.process_event(E::LinkOpened);
-        let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8])).await;
+        let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8]));
         assert_eq!(engine.get_current_state(), S::GotInitAck, "{value:?}");
         let recorded = (
             actions.peer_session_zid(),
@@ -148,7 +137,7 @@ async fn a_repeated_init_ack_dropped_under_ignore_takes_nothing_from_the_session
         let mut repeat = craft_initack_wire_with_caps(&[0x22; 8], 0x00, 512);
         repeat[2] = 0x30;
         repeat[3..7].copy_from_slice(&[0x77; 4]);
-        let outcome = deliver(&actions, &mut engine, repeat).await;
+        let outcome = deliver(&actions, &mut engine, repeat);
         assert!(
             matches!(
                 outcome,
@@ -182,15 +171,15 @@ async fn a_repeated_init_ack_dropped_under_ignore_takes_nothing_from_the_session
 /// which is what an owner that brings a link up asks. Turned red by a reading of the
 /// establishment's time stamp as the state, which stays set through `Closing`, or by a completed
 /// handshake read off the machine's state.
-#[tokio::test]
-async fn a_session_in_closing_is_not_established() {
+#[test]
+fn a_session_in_closing_is_not_established() {
     let Some((actions, mut engine)) = session_under(HandshakeStrayMessage::Fail) else {
         return;
     };
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
-    let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8])).await;
-    let _ = deliver(&actions, &mut engine, craft_openack_wire(0)).await;
+    let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8]));
+    let _ = deliver(&actions, &mut engine, craft_openack_wire(0));
     assert_eq!(engine.get_current_state(), S::Established);
     assert!(
         actions.is_established(),
@@ -209,15 +198,15 @@ async fn a_session_in_closing_is_not_established() {
 }
 
 /// An OpenAck that reaches an initiator still waiting for its InitAck is out of its step too.
-#[tokio::test]
-async fn an_open_ack_before_the_init_ack_fails_or_is_dropped_by_the_policy() {
+#[test]
+fn an_open_ack_before_the_init_ack_fails_or_is_dropped_by_the_policy() {
     for value in ALL_VALUES {
         let Some((actions, mut engine)) = session_under(value) else {
             continue;
         };
         engine.process_event(E::OutboundStart);
         engine.process_event(E::LinkOpened);
-        let outcome = deliver(&actions, &mut engine, craft_openack_wire(0)).await;
+        let outcome = deliver(&actions, &mut engine, craft_openack_wire(0));
         let (expected, state) = match value {
             HandshakeStrayMessage::Fail => (DriverLoopOutcome::HandshakeStrayRejected, S::Closing),
             // An OpenAck repeats no step the initiator answered, so the replay drops it too.
@@ -237,8 +226,8 @@ async fn an_open_ack_before_the_init_ack_fails_or_is_dropped_by_the_policy() {
 /// A late InitAck that reaches an ESTABLISHED session: under `ignore` it is dropped and is no
 /// sign of the peer's life, so the lease stamp it would have set stays unset; under `fail` the
 /// session keeps upstream's rule, where every message the peer sends counts for the lease.
-#[tokio::test]
-async fn a_late_init_ack_keeps_out_of_the_lease_only_under_ignore() {
+#[test]
+fn a_late_init_ack_keeps_out_of_the_lease_only_under_ignore() {
     for value in ALL_VALUES {
         let Some((actions, mut engine)) = session_under(value) else {
             continue;
@@ -250,7 +239,7 @@ async fn a_late_init_ack_keeps_out_of_the_lease_only_under_ignore() {
         assert_eq!(engine.get_current_state(), S::Established);
         actions.link.fact_last_inbound_at(|slot| *slot = None);
 
-        let outcome = deliver(&actions, &mut engine, craft_initack_wire(&[0x22; 8])).await;
+        let outcome = deliver(&actions, &mut engine, craft_initack_wire(&[0x22; 8]));
         let stamped = actions.link.fact_last_inbound_at(|slot| *slot).is_some();
         assert_eq!(engine.get_current_state(), S::Established, "{value:?}");
         match value {
@@ -281,9 +270,8 @@ async fn a_late_init_ack_keeps_out_of_the_lease_only_under_ignore() {
 
 /// The acceptor's side: an InitAck where an InitSyn is awaited, and the InitSyn again where the
 /// OpenSyn is awaited (a peer that resent its first message because the InitAck was late).
-#[cfg(feature = "session-unicast-accept")]
-#[tokio::test]
-async fn an_acceptor_judges_a_message_out_of_its_step_by_the_policy() {
+#[test]
+fn an_acceptor_judges_a_message_out_of_its_step_by_the_policy() {
     use wz_session_wire_fixtures::craft_initsyn_wire;
     for value in [HandshakeStrayMessage::Fail, HandshakeStrayMessage::Ignore] {
         let Some((actions, mut engine)) = session_under(value) else {
@@ -291,7 +279,7 @@ async fn an_acceptor_judges_a_message_out_of_its_step_by_the_policy() {
         };
         engine.process_event(E::InboundStart);
         assert_eq!(engine.get_current_state(), S::AwaitingInitSyn);
-        let outcome = deliver(&actions, &mut engine, craft_initack_wire(&[0x33; 8])).await;
+        let outcome = deliver(&actions, &mut engine, craft_initack_wire(&[0x33; 8]));
         match value {
             HandshakeStrayMessage::Fail => {
                 assert!(
@@ -312,13 +300,13 @@ async fn an_acceptor_judges_a_message_out_of_its_step_by_the_policy() {
                 unreachable!("the replay of this repeat has its own test")
             }
         }
-        let _ = deliver(&actions, &mut engine, craft_initsyn_wire()).await;
+        let _ = deliver(&actions, &mut engine, craft_initsyn_wire());
         assert_eq!(
             engine.get_current_state(),
             S::SentInitAck,
             "the awaited InitSyn"
         );
-        let outcome = deliver(&actions, &mut engine, craft_initsyn_wire()).await;
+        let outcome = deliver(&actions, &mut engine, craft_initsyn_wire());
         assert!(
             matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
             "ignore: the repeated InitSyn is dropped: {outcome:?}"
@@ -355,7 +343,7 @@ fn recording_session_of(
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
     let actions =
-        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     Some((driver, actions, engine))
@@ -364,8 +352,8 @@ fn recording_session_of(
 /// `ignore-and-replay`, initiator: the InitAck repeated after the OpenSyn went out is answered
 /// with the very OpenSyn bytes sent first, the step keeps waiting, the OpenAck still completes
 /// the establishment, and the establishment lets go of the held answer.
-#[tokio::test]
-async fn a_repeated_init_ack_is_answered_with_the_open_syn_sent_first() {
+#[test]
+fn a_repeated_init_ack_is_answered_with_the_open_syn_sent_first() {
     let Some((driver, actions, mut engine)) =
         recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)
     else {
@@ -373,13 +361,13 @@ async fn a_repeated_init_ack_is_answered_with_the_open_syn_sent_first() {
     };
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
-    let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x44; 8])).await;
+    let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x44; 8]));
     assert_eq!(engine.get_current_state(), S::GotInitAck);
     let sent = driver.snapshot().sends;
     let open_syn = sent.last().expect("the OpenSyn went out").0.clone();
     assert!(actions.held_answer_len() > 0, "the OpenSyn is held");
 
-    let outcome = deliver(&actions, &mut engine, craft_initack_wire(&[0x44; 8])).await;
+    let outcome = deliver(&actions, &mut engine, craft_initack_wire(&[0x44; 8]));
     assert!(
         matches!(outcome, DriverLoopOutcome::HandshakeStrayReplayed),
         "{outcome:?}"
@@ -393,7 +381,7 @@ async fn a_repeated_init_ack_is_answered_with_the_open_syn_sent_first() {
     );
     assert_eq!(engine.get_current_state(), S::GotInitAck, "still waiting");
 
-    let _ = deliver(&actions, &mut engine, craft_openack_wire(0)).await;
+    let _ = deliver(&actions, &mut engine, craft_openack_wire(0));
     assert_eq!(engine.get_current_state(), S::Established);
     assert_eq!(actions.held_answer_len(), 0, "the establishment is over");
 }
@@ -421,8 +409,8 @@ fn init_ack_with_cookie(cookie: &[u8]) -> Vec<u8> {
 /// `ignore-and-replay`, initiator, on the heap profile, which keeps a peer's cookie at any
 /// length: an OpenSyn echoing a cookie longer than `HANDSHAKE_COOKIE_BYTES` is held whole and
 /// replayed as it went out, as one with a short cookie is.
-#[tokio::test]
-async fn an_open_syn_echoing_a_long_cookie_is_held_whole_and_replayed() {
+#[test]
+fn an_open_syn_echoing_a_long_cookie_is_held_whole_and_replayed() {
     use wz_session_core::session_actions::HELD_ANSWER_MAX;
     let Some((driver, actions, mut engine)) =
         recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)
@@ -432,7 +420,7 @@ async fn an_open_syn_echoing_a_long_cookie_is_held_whole_and_replayed() {
     let cookie = vec![0x66; HELD_ANSWER_MAX + 1];
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
-    let _ = deliver(&actions, &mut engine, init_ack_with_cookie(&cookie)).await;
+    let _ = deliver(&actions, &mut engine, init_ack_with_cookie(&cookie));
     assert_eq!(engine.get_current_state(), S::GotInitAck);
     let sent = driver.snapshot().sends;
     let open_syn = sent.last().expect("the OpenSyn went out").0.clone();
@@ -442,7 +430,7 @@ async fn an_open_syn_echoing_a_long_cookie_is_held_whole_and_replayed() {
     );
     assert_eq!(actions.held_answer_len(), open_syn.len(), "held whole");
 
-    let outcome = deliver(&actions, &mut engine, init_ack_with_cookie(&cookie)).await;
+    let outcome = deliver(&actions, &mut engine, init_ack_with_cookie(&cookie));
     assert!(
         matches!(outcome, DriverLoopOutcome::HandshakeStrayReplayed),
         "{outcome:?}"
@@ -459,9 +447,8 @@ async fn an_open_syn_echoing_a_long_cookie_is_held_whole_and_replayed() {
 /// `ignore-and-replay`, acceptor: an InitSyn repeated after the InitAck went out is answered
 /// with the very InitAck bytes sent first (the cookie in it is the one already issued), and the
 /// acceptor still awaits the OpenSyn.
-#[cfg(feature = "session-unicast-accept")]
-#[tokio::test]
-async fn a_repeated_init_syn_is_answered_with_the_init_ack_sent_first() {
+#[test]
+fn a_repeated_init_syn_is_answered_with_the_init_ack_sent_first() {
     use wz_session_wire_fixtures::craft_initsyn_wire;
     let Some((driver, actions, mut engine)) =
         recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)
@@ -469,12 +456,12 @@ async fn a_repeated_init_syn_is_answered_with_the_init_ack_sent_first() {
         return;
     };
     engine.process_event(E::InboundStart);
-    let _ = deliver(&actions, &mut engine, craft_initsyn_wire()).await;
+    let _ = deliver(&actions, &mut engine, craft_initsyn_wire());
     assert_eq!(engine.get_current_state(), S::SentInitAck);
     let sent = driver.snapshot().sends;
     let init_ack = sent.last().expect("the InitAck went out").0.clone();
 
-    let outcome = deliver(&actions, &mut engine, craft_initsyn_wire()).await;
+    let outcome = deliver(&actions, &mut engine, craft_initsyn_wire());
     assert!(
         matches!(outcome, DriverLoopOutcome::HandshakeStrayReplayed),
         "{outcome:?}"
@@ -492,7 +479,7 @@ async fn a_repeated_init_syn_is_answered_with_the_init_ack_sent_first() {
 /// What `ignore-and-replay` does with `repeat` given to a session that took `first` in its step
 /// (an initiator its InitAck, an acceptor its InitSyn): the outcome, how many messages it sent in
 /// answer, and the state the machine is left in. `None` when the build leaves the value out.
-async fn replay_of(
+fn replay_of(
     acceptor: bool,
     first: Vec<u8>,
     repeat: Vec<u8>,
@@ -505,7 +492,7 @@ async fn replay_of(
         engine.process_event(E::OutboundStart);
         engine.process_event(E::LinkOpened);
     }
-    let _ = deliver(&actions, &mut engine, first).await;
+    let _ = deliver(&actions, &mut engine, first);
     let awaiting = if acceptor {
         S::SentInitAck
     } else {
@@ -517,7 +504,7 @@ async fn replay_of(
         "the step took the first"
     );
     let before = driver.snapshot().sends.len();
-    let outcome = deliver(&actions, &mut engine, repeat).await;
+    let outcome = deliver(&actions, &mut engine, repeat);
     let answered = driver.snapshot().sends.len() - before;
     Some((outcome, answered, engine.get_current_state()))
 }
@@ -527,12 +514,12 @@ async fn replay_of(
 /// level or its cookie is dropped as `ignore` drops it, nothing is sent, and the step keeps
 /// waiting. CONTROL: the same InitAck again is answered. Turned red by a replay that answers any
 /// InitAck the step does not await (`drive::step_verdict`).
-#[tokio::test]
-async fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered() {
+#[test]
+fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered() {
     use wz_session_wire_fixtures::craft_initack_wire_with_patch;
     let cookie = [0x44; 8];
     let first = || craft_initack_wire(&cookie);
-    let Some(control) = replay_of(false, first(), first()).await else {
+    let Some(control) = replay_of(false, first(), first()) else {
         return;
     };
     assert!(
@@ -562,7 +549,6 @@ async fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered()
     ];
     for (what, repeat) in repeats {
         let (outcome, answered, state) = replay_of(false, first(), repeat)
-            .await
             .expect("the build holds the value, as the CONTROL showed");
         assert!(
             matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
@@ -579,11 +565,11 @@ async fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered()
 /// is answered. Turned red by a replay that answers any InitSyn
 /// (`drive::step_verdict`).
 #[cfg(feature = "session-unicast-accept")]
-#[tokio::test]
-async fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered() {
+#[test]
+fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered() {
     use wz_session_wire_fixtures::{craft_initsyn_wire, craft_initsyn_wire_with_patch};
     let first = || craft_initsyn_wire_with_patch(1);
-    let Some(control) = replay_of(true, first(), first()).await else {
+    let Some(control) = replay_of(true, first(), first()) else {
         return;
     };
     assert!(
@@ -610,7 +596,6 @@ async fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered()
     ];
     for (what, repeat) in repeats {
         let (outcome, answered, state) = replay_of(true, first(), repeat)
-            .await
             .expect("the build holds the value, as the CONTROL showed");
         assert!(
             matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
@@ -626,8 +611,8 @@ async fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered()
 }
 
 /// Under `ignore` nothing is held, so the same repeat sends nothing.
-#[tokio::test]
-async fn under_ignore_no_answer_is_held_or_sent_again() {
+#[test]
+fn under_ignore_no_answer_is_held_or_sent_again() {
     let Some((driver, actions, mut engine)) =
         recording_session_under(HandshakeStrayMessage::Ignore)
     else {
@@ -635,15 +620,14 @@ async fn under_ignore_no_answer_is_held_or_sent_again() {
     };
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
-    let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x55; 8])).await;
+    let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x55; 8]));
     assert_eq!(actions.held_answer_len(), 0);
     let before = driver.snapshot().sends.len();
-    let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x55; 8])).await;
+    let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x55; 8]));
     assert_eq!(driver.snapshot().sends.len(), before);
 }
 
 /// The cookie an acceptor's InitAck carried, read off the bytes it sent.
-#[cfg(feature = "session-unicast-accept")]
 fn init_ack_cookie(init_ack: &[u8]) -> Vec<u8> {
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
     match parse_inbound(init_ack).expect("wz parses its own InitAck") {
@@ -664,11 +648,10 @@ fn init_ack_cookie(init_ack: &[u8]) -> Vec<u8> {
 /// `establishment-failure = fin`; `ignore` and `ignore-and-replay` send nothing, the step keeps
 /// waiting, and the OpenSyn echoing the minted cookie still opens the session. Red while the
 /// acceptor drops every refused cookie silently whatever the policy.
-#[cfg(feature = "session-unicast-accept")]
-#[tokio::test]
-async fn an_open_syn_with_a_refused_cookie_is_judged_by_the_policy() {
+#[test]
+fn an_open_syn_with_a_refused_cookie_is_judged_by_the_policy() {
     use wz_codecs::wire_const::{T_MID_CLOSE, T_MID_OPEN};
-    use wz_runtime_tokio::session_glue::CloseReason;
+    use wz_session_core::close_reason::CloseReason;
     use wz_session_wire_fixtures::{craft_initsyn_wire, craft_opensyn_wire};
     let mid = |bytes: &Vec<u8>| bytes.first().map(|header| header & 0x1f);
     for refused in [&[0xFFu8; 16][..], &[][..]] {
@@ -681,7 +664,7 @@ async fn an_open_syn_with_a_refused_cookie_is_judged_by_the_policy() {
                 continue;
             };
             engine.process_event(E::InboundStart);
-            let _ = deliver(&actions, &mut engine, craft_initsyn_wire()).await;
+            let _ = deliver(&actions, &mut engine, craft_initsyn_wire());
             assert_eq!(engine.get_current_state(), S::SentInitAck, "{value:?}");
             let sent = driver.snapshot().sends;
             let minted = init_ack_cookie(&sent.last().expect("the InitAck went out").0);
@@ -691,7 +674,7 @@ async fn an_open_syn_with_a_refused_cookie_is_judged_by_the_policy() {
                 "the refused cookie is not the minted one"
             );
 
-            let outcome = deliver(&actions, &mut engine, craft_opensyn_wire(refused)).await;
+            let outcome = deliver(&actions, &mut engine, craft_opensyn_wire(refused));
             let answered: Vec<Vec<u8>> = driver.snapshot().sends[sent.len()..]
                 .iter()
                 .map(|(bytes, _)| bytes.clone())
@@ -741,7 +724,7 @@ async fn an_open_syn_with_a_refused_cookie_is_judged_by_the_policy() {
                 answered.is_empty(),
                 "{value:?} {refused:?}: nothing answers it: {answered:?}"
             );
-            let _ = deliver(&actions, &mut engine, craft_opensyn_wire(&minted)).await;
+            let _ = deliver(&actions, &mut engine, craft_opensyn_wire(&minted));
             assert_eq!(
                 engine.get_current_state(),
                 S::Established,

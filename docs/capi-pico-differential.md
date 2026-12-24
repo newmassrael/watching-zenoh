@@ -216,7 +216,7 @@ harness checks its own fixtures first, constructors and readers before verbs.
 | zenoh-pico's behaviour in the class | Verdict |
 |---|---|
 | defined (it checks the input, or the input is valid) | the two records are equal, a return code to its exact value |
-| undefined: a NULL it dereferences, an enum it indexes past, junk it reads | the **stronger guarantee** (owner 2026-12-18), the same for every function: wz answers `_Z_ERR_NULL` for a NULL a parameter requires (`crates/wz-capi-pico/src/result.rs:127-129`) and `Z_EINVAL` (-75) for any other input it cannot use (`result.rs:172-175`, rule E2 of `docs/design/zext-conventions.md:331`); an owned out parameter holds the gravestone, so the program's drop is safe; a plain out parameter is untouched; a function returning a pointer returns NULL, a `bool` false, a size 0; nothing crashes, nothing leaks |
+| undefined: a NULL it dereferences, an enum it indexes past, junk it reads | the **stronger guarantee** (owner 2026-12-18), the same for every function: wz answers `_Z_ERR_NULL` for a NULL a parameter requires (`crates/wz-capi-pico/src/result.rs:127-129`) and `Z_EINVAL` (-75) for any other input it cannot use (`result.rs:172-175`, rule E2 of `docs/design/zext-conventions.md:331`); an owned out parameter holds the gravestone, so the program's drop is safe; a view is left empty, for the header names it an uninitialized place (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `view: An uninitialized memory location where a contiguous view on data will be constructed.`), so what it held before the call says nothing; a plain out parameter is untouched; a function returning a pointer returns NULL, a `bool` false, a size 0; nothing crashes, nothing leaks |
 | defective, named by a row (4.5) | wz equals the row's expected record |
 
 Which classes are undefined in zenoh-pico is a property of the class and the function's body, so
@@ -504,7 +504,7 @@ the first class of its family the runner can make (`TYPICAL`), and the record sa
 A cell runs in a child the program forks, under an alarm, and its record is one line a field: the
 return code or value, a returned pointer placed against the arguments (`null`, `argN`,
 `inside-argN`, `other`), a returned loan as `null` or `non-null` and its readers, an owned target's check and readers, a
-moved source's check, whether an out value or view was left untouched, and the signal or exit of a
+moved source's check, whether an out value or view was left untouched, whether a view is empty after a refusal, and the signal or exit of a
 child that did not end by itself. A cell whose row exempts it is not run.
 
 The makers are the families' and grow by family: text, bytes, unsigned and signed values, ids and
@@ -522,7 +522,7 @@ own header constants, an owned target left the gravestone), `pico-defect` holds 
 and a cell with no row is told with both records and judges nothing: that told output is what a
 function's rows are written from, after which its line leaves `not-compared.toml`. A reference
 that did not run whole, and a cell one arm recorded and the other did not, are failures of the run.
-`stronger` also holds a plain out parameter or view untouched, as 4.3 states.
+`stronger` also holds a plain out parameter untouched and a refused view empty, as 4.3 states.
 
 The test runs by name in the `wz_integration_tests_it` target of `wz-integration-tests`
 (`--test wz_integration_tests_it cells_of_the_named_functions -- --ignored`). Its first run, 88
@@ -535,6 +535,15 @@ pin answers 0 for any text but NULL), and a copy past the largest payload block 
 plan, which zenoh-pico's heap does not bound, is an exemption, as an allocation's size is not a
 contract (section 10). The five reply-error functions stay listed: their live states need a
 session (step 6).
+
+The options structs and the configs came next: the 31 defaults doors and twelve doors of a config.
+An options struct is read as its bytes with the padding cleared, which a store of each member and a
+copy of a whole struct leave differently and no program reads; its class of members out of range is
+a struct of ones. A config is read through `zp_config_get` at every key, and a value a call may write
+is read after it. Their cells found one defect of wz: a null config, which zenoh-pico's is the
+config of no property, was refused by a clone and by an insert. What stays out of the list and in
+the old leg is `z_close_options_default`, which no header declares;
+`pico_option_defaults_twice_and_diff.rs` goes when the atom that cites it does not.
 
 ## 10. What each part would have caught, and what it still would not
 

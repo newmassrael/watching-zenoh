@@ -45,7 +45,7 @@ transport. Bodies in the order the step runs them, each with what it does there:
 
 | body | what it does in the step | zenoh-pico's pair | verdict |
 |---|---|---|---|
-| `Session::step_reported`, `step_at`, `read_within`, `read_direct`, `read_seated` | a step inside a callback refused, the seat taken | `zp_read`, `_zp_read` | stays: the refusal by name (`one-read.md` 3.10) |
+| `Session::step_reported`, `step_at`, `read_for_program`, `read_direct`, `read_seated` | a step inside a callback refused, the seat taken | `zp_read`, `_zp_read` | stays: the refusal by name (`one-read.md` 3.10) |
 | `Session::pump` (rows form) | the loop of a wait and a turn, the seat let go | `_zp_unicast_read` | stays |
 | `Session::seat_wait`: the clock | one reading of the clock for the pass | none in the read; the lease task reads it | stays: one reading a step |
 | `Session::seat_wait`: `face_entries` | each face's due word read anew where stale, its due, its entry, whether it owes a turn | the peer read's wait iterator | stays (section 3.3) |
@@ -186,15 +186,9 @@ was held to, each pinned by a test before the code:
   (`face_read::walk::tests::a_unit_that_establishes_its_link_is_served_at_the_walks_reading`): a
   deadline the session stamped a millisecond past it stands in the link's due for the next walk.
 
-**D2: the pump's due written where it moves.** On an established link whose due lies in its row's
-word, the pump's due holds only the chains' deadline and what the link owes, and with
-`reassembly-router` and `wz_owes_answers` off it is the end of time after every step. The step
-then writes the pump's due only where the step moved it: a link not yet in its word, a chain staged
-or swept, a debt owed or paid. It deletes the per-step sum and the store on the path a Push takes.
-Before the step: whether the store's own bytes in `walk` are more than the tests that skip them.
+**D2: not done.** The pump's due is worked out again in `Session::walk`, which `one-read`
+(`docs/design/one-read.md` 6) deletes whole: changing that body would be thrown away, and would
+only make conflicts with the branch that deletes it.
 
-Bytes: none of P1 to P10 is read in bytes here. The completion table needs the explain of the three
-cases (api / client / peer) on the bodies of P5 and P9, with the pattern
-`time_now|run_rx|LinkSession.*due_ms|Session.*::walk\b|arm_pump|tell_facts`. D1 and D2 stand
-as candidates until that reading says each one's deletion outweighs what it adds; neither is a step
-before then.
+Bytes: D1's are read on its tip by the size verdict and written in its register row,
+`deploy/size-steps/register/receive-step-3.toml`.

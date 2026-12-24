@@ -14,8 +14,8 @@ the work; cost is not the measure, the lasting structure is.
 |---|---|---|---|---|
 | 1 | dirty tree refused, `git fetch origin main` | git | seconds | no |
 | 2 | `land_preflight.py --check` | `bx --land-queue --json`; git's merges of the item onto main's tip and the open items ahead, in scratch objects; gate 0m's judgment of the item's own merges, each of which a clone makes again once | seconds; 41.6 s for an item of 10 merges, 5 of them with generated files to derive, at its first reading (32 CPUs, load 9 to 20, 2026-12-13); reads git objects, builds nothing | the integrator makes the merge itself and its pre-push hook judges gate 0m: the preflight predicts what the integrator decides |
-| 3 | `round_descriptor.py write` | reads the four prose files, writes the TOML, reads it back | under a second | the derive `file-round` reads it (`emit`) |
-| 4 | `file-round.sh --check` | `round_descriptor.py emit`; `append-round.sh --check-only`: `mnemosyne-cli query --list-sections` (0.29 s, 77 MB resident, measured on this tree), the home-path scan of the prose, and three gates of tools/wz-verify through `scripts/wz-verify.sh`: `upstream_citation_anchor_gate --prose`, `tree_citation_gate --prose`, `round_prose_shape --bullets` | the first gate builds tools/wz-verify in release into the worktree's own target directory, cold in a new worktree; on 2026-12-10 that rustc was killed for memory and the landing refused. The upstream gate reads the pinned upstream checkout where the machine has one | yes, all of it: the derive `file-round` runs `append-round.sh` on the candidate with the same impact resolution and the same gates before it appends |
+| 3 | `round_descriptor.py write` | reads the four prose files, writes the TOML, reads it back | under a second | the derive `file-round` reads it (`append --first`) |
+| 4 | `file-round.sh --check` | `round_descriptor.py append --check`, which runs `append-round.sh --check-only` once: `mnemosyne-cli query --list-sections` (0.29 s, 77 MB resident, measured on this tree), the home-path scan of the prose, and three gates of tools/wz-verify through `scripts/wz-verify.sh`: `upstream_citation_anchor_gate --prose`, `tree_citation_gate --prose`, `round_prose_shape --bullets` | the first gate builds tools/wz-verify in release into the worktree's own target directory, cold in a new worktree; on 2026-12-10 that rustc was killed for memory and the landing refused. The upstream gate reads the pinned upstream checkout where the machine has one | yes, all of it: the derive `file-round` runs `append-round.sh` on the candidate with the same impact resolution and the same gates before it appends |
 | 5 | `git commit` of the descriptor | pre-commit: schema pin, identity, the home-path delta of the staged blob, removed-module callers, `runci_plan.py --check --tree ':'` (passes untouched with no plan input staged), and `validate_once.py`; commit-msg | the new file changes the checkout, so `validate_once` misses its key and runs `mnemosyne-cli validate-workspace` (19-69 s, its docstring) | the pre-push hook's SSOT gate validates the candidate |
 | 6 | `bx --land` | submits and waits | nothing runs here | - |
 | 7 | `git fetch`, reset or rebase onto origin/main | git | seconds | - |
@@ -59,6 +59,24 @@ seconds.
 The integrator's verdict, on the tree the round is filed on, still decides: a section or a cited
 line that main removed since is returned there (`derive-failed`, the derive's own words).
 
+The filing asks once for the whole landing. A candidate of n items carries n descriptors, and until
+2026-12-24 each was judged and appended by its own run of `append-round.sh`: the store's sections,
+the upstream checkout, this tree's files and the gate binary were read n times. The chain the filing
+stands in took 16.8 s with one round, 30.7 s with 4, 74.6 s with 10 and 122.7 to 141.9 s with 20
+(the integrator's logs of that day). Now `round_descriptor.py append` gives every descriptor to one
+run of `append-round.sh`, which asks each question once of all the prose and then appends each
+round; what is left of a round's own cost is one append. The run says what each part took
+(`append-round: took: ...`).
+
+One refused descriptor files none, and does not hide the next: every question is asked, and the run
+ends with one line for each refusal, `<descriptor>:<line> (<key> line <n>): <why>`. They stand last
+because the queue shows an item's author the last lines of the action that failed (bx RFC 0024,
+4.5g). Which item goes back is bx's to find: today by judging shorter prefixes of the queue, and with bx RFC
+0134, 4.3 by running this one action over fewer of the items that change what it reads. Both need the
+answer for a descriptor not to depend on the others beside it, and it does not: the questions are
+asked of each prose file by itself. The path that begins each line is one item's, the one that added
+the descriptor, so an integrator that read it would need no second run.
+
 ## 4. Tool binaries are made once for their sources
 
 `scripts/wz-verify.sh` built tools/wz-verify into each checkout's target directory, so every new
@@ -93,6 +111,20 @@ action itself (`BX_ACTION`), else `local` (a hosted runner, a fleet run, the act
 that does not run here (another C library) is refused by name, never run. The declaration needs
 `critical = ["actions.*.products"]` (RFC 0105, 4.15), so its commit lands only once every machine
 of the fleet and the integrator run a bx that reads it.
+
+A derive that runs a gate names the product among its inputs (`[actions.file-round]`), and bx makes it once
+for the candidate, beside the other derives, and lays it in the run's copy (bx RFC 0105, 32). Before, a filing
+on a machine whose store lacked it compiled it, alone and on the way of every item of the batch. The integrator's
+hook, whose gates 1g and 1i run the same binary, is then given what the derive had made.
+
+The check of a round before it is submitted (step 4) waits for no build either: where the item's own binary
+is not kept, main's answers (`WZ_VERIFY_AS_OF`), here or at the site. It is a prediction, as the step is: the
+filing judges the round with the candidate's own. A refusal by main's rules is not taken for the item's; its own
+binary is then made and asked.
+
+A call that waits for a binary holds the lock of its key alone. What makes it runs in a process group that ends
+with the call and never has the lock: a call that was killed left subshells that held it until their build ended,
+and every other call of the key waited (2026-12-24).
 
 The preflight (section 8) asks the store for the binary of gate 1g and never makes it here: on
 2026-12-11, at load 73, that build held two submissions for forty minutes. A missing binary is said
@@ -227,6 +259,14 @@ the item removes. Gate 1g reads the whole checkout, so it runs only for an item 
 judges by. Gates 1b and 1d are not asked: what they refuse (a pending ABI record, a header waiting
 for its round) is what the integrator files on the candidate. A gate that could not judge is said
 and refuses nothing, since the integrator asks it again.
+
+Gate `arms`, the selftests of the gate modules and shell scripts an item changes, is no gate of the hook, so
+nothing asks it again before the landing. An item it did not judge is therefore refused, with why
+(`TipGate.must`), it is waited for to its end, and what it ran is said with its seconds. It reads the
+whole checkout, so it asks that the folder be the commit's; where it is not, the item is refused only for an
+arm the commits alone select (`changed_gate_selftests.py --range R --selected`). `land.sh` names the files it wrote itself
+(`--wrote`), which are its next commit's. Until 2026-12-24 it did not, and a submission with a round never ran
+an arm: 317 of 357 said so in a line beside a pass.
 
 **Gate 0m judges by the landing's scripts** (`landing_checkout`). The integrator makes each merge of the
 item again on the candidate, so by main's merge drivers. Run in the item's checkout it used the drivers

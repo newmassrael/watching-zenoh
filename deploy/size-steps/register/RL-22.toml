@@ -1,0 +1,14 @@
+title = "a document's value names read once, and no write where it states no key"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.3"
+status = "branch"
+branch = "open-doc-3-1224"
+change = "Ic759956ffa02100dacf1a6e73bcd3af3b610ad01"
+families = ["text", "rest"]
+cases = ["*"]
+owner = "relocation"
+# The search of a policy's value and the write of the document's keys. Of the 9,511 instructions
+# of a document in the open call of session 2: 344 and 472. Measured: not yet.
+deletes = [
+    "ValueNames::position, the search that looked for an id's end before it compared the id",
+]

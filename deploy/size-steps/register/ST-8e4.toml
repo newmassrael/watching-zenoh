@@ -17,6 +17,9 @@ owner = "stack-paths-1221"
 # ST-8e3 under it, against main 23e56125455: pdef -560, api -512, ship -572; nostd -434 of which
 # ST-8e3 is 144. place_link_session's frame is 480 to 176 B in nostd, 720 to 592 in pdef, 720 to 576
 # in api, the two steps together.
+# An endpoint that carries no config returns before its words are read: without that line each call costs
+# about 500 instructions, three times in the open of the one-thread form's second session. No test holds the
+# line, as the statement read is the same without it; the measured instructions of that open do.
 estimate = [-140, 0]
 measured = ["nostd=-290"]
 deletes = [

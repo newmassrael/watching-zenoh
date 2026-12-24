@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-#![cfg(all(feature = "transport-unicast", feature = "codec-init-body"))]
 
 //! R311y838 — the PATCH level a wz ACCEPTOR puts on the InitAck WIRE.
 //!
@@ -68,19 +67,16 @@
 
 use std::sync::Arc;
 
+use super::world::{
+    fixture_session_init_params, new_session_actions, new_session_engine, poll_and_dispatch_one,
+    LifecycleRecordingDriver, QueueDriver, SetClock,
+};
 use wz_codecs::wire_const;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_fsm_unicast::SessionFsmUnicastEvent as E;
-use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
-};
-use wz_runtime_tokio::{LinkEvent, RxFrame};
-use wz_runtime_tokio_test_support::{
-    fixture_session_init_params, LifecycleRecordingDriver, QueueDriver,
-};
 use wz_session_core::accept_cookie::decode_accept_cookie;
 use wz_session_core::extpatch::{patch_of_entry, peer_patch};
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
+use wz_session_core::link::{BoxedLinkDriver, LinkEvent, RxFrame};
+use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent as E;
 use wz_session_wire_fixtures::{craft_initsyn_wire, craft_initsyn_wire_with_patch};
 
 /// Drive an acceptor through ONE InitSyn and return `(the patch entry it wrote
@@ -93,17 +89,17 @@ use wz_session_wire_fixtures::{craft_initsyn_wire, craft_initsyn_wire_with_patch
 /// (`commons/zenoh-codec/src/transport/init.rs` @
 /// `if *ext_patch != ext::PatchType::NONE {`), and an entry carrying 0 would
 /// read as the same level while being other bytes.
-async fn acceptor_answers(init_syn_wire: Vec<u8>) -> (Option<u8>, u8) {
+fn acceptor_answers(init_syn_wire: Vec<u8>) -> (Option<u8>, u8) {
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
-    let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
+    let actions = new_session_actions(outbound, fixture_session_init_params(), SetClock::new())
         .expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     engine.process_event(E::InboundStart);
 
     let mut queue = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(init_syn_wire))]);
-    poll_and_dispatch_one(&mut queue, &actions, &mut engine).await;
+    poll_and_dispatch_one(&mut queue, &actions, &mut engine);
 
     let sent = driver.snapshot().sends;
     let init_ack = sent
@@ -159,8 +155,8 @@ async fn acceptor_answers(init_syn_wire: Vec<u8>) -> (Option<u8>, u8) {
 /// A downgraded InitAck (one that carries no patch entry because the peer announced none)
 /// still sets Z exactly when another extension follows, whatever else the acceptor answers
 /// with; the control answers CURRENT, carries the entry and so sets Z.
-#[tokio::test]
-async fn a_downgraded_init_ack_sets_z_only_when_an_extension_follows() {
+#[test]
+fn a_downgraded_init_ack_sets_z_only_when_an_extension_follows() {
     for (init_syn, downgraded) in [
         (craft_initsyn_wire(), true),
         (craft_initsyn_wire_with_patch(0), true),
@@ -168,14 +164,13 @@ async fn a_downgraded_init_ack_sets_z_only_when_an_extension_follows() {
     ] {
         let driver = Arc::new(LifecycleRecordingDriver::default());
         let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
-        let actions =
-            new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
-                .expect("the heap has room");
+        let actions = new_session_actions(outbound, fixture_session_init_params(), SetClock::new())
+            .expect("the heap has room");
         let mut engine = new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
         engine.process_event(E::InboundStart);
         let mut queue = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(init_syn))]);
-        poll_and_dispatch_one(&mut queue, &actions, &mut engine).await;
+        poll_and_dispatch_one(&mut queue, &actions, &mut engine);
         let init_ack = driver
             .snapshot()
             .sends
@@ -213,9 +208,9 @@ async fn a_downgraded_init_ack_sets_z_only_when_an_extension_follows() {
 /// what pico's cap leaves in `iam`. Before R311y838 wz answered 1 here while
 /// its own `negotiated_patch()` already said 0 — the two halves of the same
 /// negotiation disagreeing, one of them on the wire.
-#[tokio::test]
-async fn a_peer_announcing_patch_zero_is_answered_zero() {
-    let (on_wire, negotiated) = acceptor_answers(craft_initsyn_wire_with_patch(0)).await;
+#[test]
+fn a_peer_announcing_patch_zero_is_answered_zero() {
+    let (on_wire, negotiated) = acceptor_answers(craft_initsyn_wire_with_patch(0));
     assert_eq!(
         negotiated, 0,
         "precondition: the min() already took the peer's level"
@@ -236,9 +231,9 @@ async fn a_peer_announcing_patch_zero_is_answered_zero() {
 /// This arm is not a duplicate of the one above: `peer_patch` distinguishes
 /// "no `0x7` entry" from "a `0x7` entry carrying 0" at the READ, and only this
 /// arm proves the acceptor's answer collapses them the way upstream does.
-#[tokio::test]
-async fn a_peer_that_sends_no_patch_ext_at_all_is_answered_zero() {
-    let (on_wire, negotiated) = acceptor_answers(craft_initsyn_wire()).await;
+#[test]
+fn a_peer_that_sends_no_patch_ext_at_all_is_answered_zero() {
+    let (on_wire, negotiated) = acceptor_answers(craft_initsyn_wire());
     assert_eq!(negotiated, 0, "an absent ext reads as NO_PATCH");
     assert_eq!(
         on_wire, None,
@@ -250,9 +245,9 @@ async fn a_peer_that_sends_no_patch_ext_at_all_is_answered_zero() {
 /// THE CONTROL that keeps the two above from being satisfied by an acceptor
 /// that answers 0 unconditionally: a peer announcing CURRENT still gets
 /// CURRENT, and the markers are still armed on a wz<->wz link.
-#[tokio::test]
-async fn a_peer_announcing_current_is_still_answered_current() {
-    let (on_wire, negotiated) = acceptor_answers(craft_initsyn_wire_with_patch(1)).await;
+#[test]
+fn a_peer_announcing_current_is_still_answered_current() {
+    let (on_wire, negotiated) = acceptor_answers(craft_initsyn_wire_with_patch(1));
     assert_eq!(negotiated, 1, "min(1, 1) = 1");
     assert_eq!(
         on_wire,
@@ -269,9 +264,9 @@ async fn a_peer_announcing_current_is_still_answered_current() {
 /// Without this arm, "derive the InitAck level from the peer" would pass while
 /// meaning "answer whatever the peer said", which would put a level wz cannot
 /// speak on the wire.
-#[tokio::test]
-async fn a_peer_announcing_a_future_level_is_answered_wz_own_current() {
-    let (on_wire, negotiated) = acceptor_answers(craft_initsyn_wire_with_patch(9)).await;
+#[test]
+fn a_peer_announcing_a_future_level_is_answered_wz_own_current() {
+    let (on_wire, negotiated) = acceptor_answers(craft_initsyn_wire_with_patch(9));
     assert_eq!(negotiated, 1, "min(1, 9) = 1 — capped, not refused");
     assert_eq!(
         on_wire,

@@ -28,25 +28,30 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_runtime_tokio::policy::HandshakeStrayMessage;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
+use super::world::{
+    fixture_session_init_params, new_session_actions, new_session_engine,
+    new_session_engine_drawing, poll_and_dispatch_one, Counting, LifecycleRecordingDriver,
+    QueueDriver, SessionLinkActions, SetClock, TestEngine,
 };
-use wz_runtime_tokio::session_glue::{
-    decode_accept_cookie, encode_accept_cookie, new_session_actions, new_session_engine,
-    poll_and_dispatch_one, AcceptCookieState, AuthAcceptState, BoxedLinkDriver,
-    CompressionAcceptState, LinkSendOutcome, LowlatencyAcceptState, MultilinkAcceptState,
-    NegotiatedExtensions, PatchAcceptState, PeerInitCaps, QosAcceptState, RegionAcceptState,
-    SessionActionsBinding, SessionInitParams, SessionLinkActions, ShmAcceptState,
+use wz_session_core::accept_cookie::{
+    decode_accept_cookie, encode_accept_cookie, AcceptCookieState, MultilinkAcceptState,
 };
+use wz_session_core::accept_state::{
+    AuthAcceptState, CompressionAcceptState, LowlatencyAcceptState, NegotiatedExtensions,
+    PatchAcceptState, QosAcceptState, RegionAcceptState, ShmAcceptState,
+};
+use wz_session_core::driver_loop::DriverLoopOutcome;
+use wz_session_core::link::{BoxedLinkDriver, LinkEvent, LinkSendOutcome, RxFrame};
+use wz_session_core::peer_init_caps::PeerInitCaps;
+use wz_session_core::policy::HandshakeStrayMessage;
+use wz_session_core::reliability::Reliability;
+use wz_session_core::session_fsm_unicast::{
+    SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
+};
+use wz_session_core::session_init_params::SessionInitParams;
 // R311fr — DriverLoopOutcome is referenced only by the
 // transport-keepalive-gated r78 handshake test; gate the import to match
 // so a transport-keepalive-off subset does not see an unused import.
-#[cfg(feature = "transport-keepalive")]
-use wz_runtime_tokio::session_glue::DriverLoopOutcome;
-use wz_runtime_tokio::{LinkEvent, Reliability, RxFrame};
-use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver, QueueDriver};
 use wz_session_core::policy_binding::PolicyValue;
 // R311it — craft_initsyn/opensyn_wire + FIXTURE_PEER_ZID come from the
 // shared no_std SSOT (was copy-pasted here and in the sibling session_fsm_*
@@ -68,7 +73,7 @@ use wz_session_wire_fixtures::{
 /// have to choose between for no reason.
 fn fresh_setup_recording() -> (
     Arc<SessionLinkActions>,
-    SessionFsmUnicastMachine<SessionActionsBinding>,
+    TestEngine,
     Arc<RecordingOutboundDriver>,
 ) {
     fresh_setup_recording_with(fixture_session_init_params())
@@ -80,13 +85,13 @@ fn fresh_setup_recording_with(
     params: SessionInitParams,
 ) -> (
     Arc<SessionLinkActions>,
-    SessionFsmUnicastMachine<SessionActionsBinding>,
+    TestEngine,
     Arc<RecordingOutboundDriver>,
 ) {
     let recording = Arc::new(RecordingOutboundDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = recording.clone();
     let actions =
-        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     (actions, engine, recording)
@@ -125,9 +130,8 @@ fn params_keeping_a_refused_accept_pending() -> SessionInitParams {
 // R311fr — Established.onentry starts the keepalive worker only under
 // `transport-keepalive`; the SSOT consumer-plane subsets omit it, so this
 // handshake-termination test asserts that behaviour only where it exists.
-#[cfg(feature = "transport-keepalive")]
-#[tokio::test]
-async fn r78_accepting_path_handshake_terminates_at_established() {
+#[test]
+fn r78_accepting_path_handshake_terminates_at_established() {
     let (actions, mut engine, recording) = fresh_setup_recording();
     assert_eq!(engine.get_current_state(), S::Init);
 
@@ -140,7 +144,7 @@ async fn r78_accepting_path_handshake_terminates_at_established() {
     // ── Rx InitSyn via poll_and_dispatch_one ───────────────────────
     {
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_initsyn_wire()))]);
-        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
         assert!(
             matches!(outcome, DriverLoopOutcome::AdvancedFsm),
             "InitSyn Rx must AdvanceFsm; got {outcome:?}"
@@ -172,7 +176,7 @@ async fn r78_accepting_path_handshake_terminates_at_established() {
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
             &expected_cookie,
         )))]);
-        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
         assert!(
             matches!(outcome, DriverLoopOutcome::AdvancedFsm),
             "OpenSyn Rx must AdvanceFsm; got {outcome:?}"
@@ -218,16 +222,16 @@ async fn r78_accepting_path_handshake_terminates_at_established() {
 
 // ───────────── R89 cookie verification negative paths ──────────────
 
-#[tokio::test]
-async fn r89_invalid_cookie_blocks_transition_to_sentopen_ack() {
+#[test]
+fn r89_invalid_cookie_blocks_transition_to_sentopen_ack() {
     // Setup mirrors r78 happy path up through SentInitAck, then
     // stages an OpenSyn whose cookie is byte-mismatched against the
     // R86-minted HMAC. The cookie_valid() guard must reject the
     // transition: the FSM must not reach Established (whether the
     // attempt then ends is `handshake-stray-message`'s).
-    let recording_driver = Arc::new(NoopOutboundDriver::default());
+    let recording_driver = Arc::new(LifecycleRecordingDriver::default());
     let driver_arc: Arc<dyn BoxedLinkDriver + Send + Sync> = recording_driver;
-    let actions = new_session_actions(driver_arc, fixture_session_init_params(), TokioTime::new())
+    let actions = new_session_actions(driver_arc, fixture_session_init_params(), SetClock::new())
         .expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
@@ -236,7 +240,7 @@ async fn r89_invalid_cookie_blocks_transition_to_sentopen_ack() {
     assert_eq!(engine.get_current_state(), S::AwaitingInitSyn);
 
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_initsyn_wire()))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::SentInitAck);
 
     // Forged cookie: 16 bytes of 0xFF — guaranteed to mismatch any
@@ -245,7 +249,7 @@ async fn r89_invalid_cookie_blocks_transition_to_sentopen_ack() {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
         &forged,
     )))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
 
     assert_ne!(
         engine.get_current_state(),
@@ -264,18 +268,18 @@ async fn r89_invalid_cookie_blocks_transition_to_sentopen_ack() {
     );
 }
 
-#[tokio::test]
-async fn r89_missing_cookie_blocks_transition_to_sentopen_ack() {
-    let recording_driver = Arc::new(NoopOutboundDriver::default());
+#[test]
+fn r89_missing_cookie_blocks_transition_to_sentopen_ack() {
+    let recording_driver = Arc::new(LifecycleRecordingDriver::default());
     let driver_arc: Arc<dyn BoxedLinkDriver + Send + Sync> = recording_driver;
-    let actions = new_session_actions(driver_arc, fixture_session_init_params(), TokioTime::new())
+    let actions = new_session_actions(driver_arc, fixture_session_init_params(), SetClock::new())
         .expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
 
     engine.process_event(E::InboundStart);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_initsyn_wire()))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::SentInitAck);
 
     // Zero-length cookie carrier: cookie_len VLE = 0, no cookie
@@ -283,7 +287,7 @@ async fn r89_missing_cookie_blocks_transition_to_sentopen_ack() {
     // present-if gating; the R89 guard sees an empty Vec which
     // never matches a non-empty HMAC output.
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(&[])))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
 
     assert_ne!(
         engine.get_current_state(),
@@ -299,7 +303,7 @@ async fn r89_missing_cookie_blocks_transition_to_sentopen_ack() {
 
 /// Recording outbound driver that captures every send_blocking call
 /// so R86's HMAC-bound cookie can be inspected post-dispatch. The
-/// inert NoopOutboundDriver above discards bytes — fine for the R78
+/// inert LifecycleRecordingDriver above discards bytes — fine for the R78
 /// FSM-shape walk, but R86 needs the InitAck wire bytes.
 #[derive(Default)]
 struct RecordingOutboundDriver {
@@ -344,7 +348,8 @@ fn minted_cookie(sent: &[Vec<u8>]) -> Vec<u8> {
 /// path emits nothing (open-debt item 801), and a helper that panics cannot
 /// let a test PIN that.
 fn minted_cookie_opt(sent: &[Vec<u8>]) -> Option<Vec<u8>> {
-    use wz_runtime_tokio::session_glue::{parse_inbound, InboundFrame};
+    use wz_session_core::inbound::parse_inbound;
+    use wz_session_core::inbound::InboundFrame;
     let mut seen: Vec<String> = Vec::new();
     for wire in sent {
         match parse_inbound(wire) {
@@ -372,9 +377,10 @@ fn minted_cookie_opt(sent: &[Vec<u8>]) -> Option<Vec<u8>> {
     None
 }
 
-#[tokio::test]
-async fn r86_send_init_ack_with_cookie_binds_to_the_peers_zid() {
-    use wz_runtime_tokio::session_glue::{parse_inbound, InboundFrame};
+#[test]
+fn r86_send_init_ack_with_cookie_binds_to_the_peers_zid() {
+    use wz_session_core::inbound::parse_inbound;
+    use wz_session_core::inbound::InboundFrame;
 
     // Setup with a RecordingOutboundDriver so the InitAck wire bytes
     // are captured for cookie inspection.
@@ -382,7 +388,7 @@ async fn r86_send_init_ack_with_cookie_binds_to_the_peers_zid() {
     let driver_arc: Arc<dyn BoxedLinkDriver + Send + Sync> = recording_driver.clone();
     let params = fixture_session_init_params();
     let actions =
-        new_session_actions(driver_arc, params, TokioTime::new()).expect("the heap has room");
+        new_session_actions(driver_arc, params, SetClock::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
 
@@ -397,7 +403,7 @@ async fn r86_send_init_ack_with_cookie_binds_to_the_peers_zid() {
     // cookie against the captured peer_zid.
     let mut queue_driver =
         QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_initsyn_wire()))]);
-    let _ = poll_and_dispatch_one(&mut queue_driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut queue_driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::SentInitAck);
     // R2782 — "the InitSyn dispatch captured the zid before the mint" is
     // asserted on the COOKIE below (`carried.peer_zid`), not on the slot: the
@@ -501,8 +507,8 @@ async fn r86_send_init_ack_with_cookie_binds_to_the_peers_zid() {
 /// Both halves of the pair are asserted: the stale cookie is refused AND the
 /// second acceptor's OWN cookie is admitted, so a refusal cannot come from the
 /// second bundle simply being broken.
-#[tokio::test]
-async fn a_cookie_from_an_earlier_handshake_is_refused_by_the_next() {
+#[test]
+fn a_cookie_from_an_earlier_handshake_is_refused_by_the_next() {
     /// Drive a fresh acceptor bundle to `SentInitAck` with the shared crafted
     /// InitSyn; its InitAck draws its own cookie nonce.
     /// R2769 — the driver RECORDS, so the caller takes the cookie the
@@ -510,28 +516,19 @@ async fn a_cookie_from_an_earlier_handshake_is_refused_by_the_next() {
     /// emitted. That is the whole point of a replay test: the attacker's
     /// capability is "I saw the wire", and a reconstruction models the mint
     /// rather than the wire.
-    async fn acceptor_at_sent_init_ack(
+    fn acceptor_at_sent_init_ack(
         params: SessionInitParams,
-    ) -> (
-        Arc<SessionLinkActions>,
-        SessionFsmUnicastMachine<SessionActionsBinding>,
-        Vec<u8>,
-    ) {
-        use wz_runtime_tokio::runtime_impl::TokioRuntime;
-
+        entropy: Counting,
+    ) -> (Arc<SessionLinkActions>, TestEngine, Vec<u8>) {
         let recording = Arc::new(RecordingOutboundDriver::default());
         let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = recording.clone();
-        let actions = SessionLinkActions::<TokioRuntime, TokioTime>::new_generic(
-            outbound,
-            params,
-            TokioTime::new(),
-        )
-        .expect("the heap has room");
-        let mut engine = new_session_engine(&actions);
+        let actions = SessionLinkActions::new_generic(outbound, params, SetClock::new())
+            .expect("the heap has room");
+        let mut engine = new_session_engine_drawing(&actions, entropy);
         engine.initialize().unwrap_or_else(|never| match never {});
         engine.process_event(E::InboundStart);
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_initsyn_wire()))]);
-        let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
         assert_eq!(engine.get_current_state(), S::SentInitAck);
         let sent = recording.sent.lock().unwrap().clone();
         let cookie = minted_cookie(&sent);
@@ -544,14 +541,15 @@ async fn a_cookie_from_an_earlier_handshake_is_refused_by_the_next() {
     }
     let params = params_keeping_a_refused_accept_pending();
     // Handshake 1 — the observer captures this cookie off the wire.
-    let (_first_actions, _first_engine, captured) = acceptor_at_sent_init_ack(params.clone()).await;
+    let (_first_actions, _first_engine, captured) =
+        acceptor_at_sent_init_ack(params.clone(), Counting(0));
 
     // Handshake 2 — a NEW connection from the same peer, same deploy key.
-    let (actions, mut engine, own) = acceptor_at_sent_init_ack(params).await;
+    let (actions, mut engine, own) = acceptor_at_sent_init_ack(params, Counting(100));
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
         &captured,
     )))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
 
     assert_eq!(
         engine.get_current_state(),
@@ -578,7 +576,7 @@ async fn a_cookie_from_an_earlier_handshake_is_refused_by_the_next() {
          above is untestable"
     );
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(&own)))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(
         engine.get_current_state(),
         S::Established,
@@ -602,8 +600,8 @@ async fn a_cookie_from_an_earlier_handshake_is_refused_by_the_next() {
 /// Nothing is installed here. The nonce is whatever the AP construction seam
 /// arranges, which is the point — this test is about the seam, not about the
 /// MAC.
-#[tokio::test]
-async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
+#[test]
+fn one_bundle_mints_a_different_cookie_for_each_handshake() {
     /// Drive `actions` from `Init` to `SentInitAck` with the shared crafted
     /// InitSyn, and hand back the cookie that handshake minted.
     ///
@@ -613,15 +611,15 @@ async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
     /// anywhere else in the file: the subject is whether the acceptor DRAWS
     /// per handshake, and a reconstruction from the slot would agree with the
     /// slot no matter what the wire carried.
-    async fn handshake_to_sent_init_ack(
+    fn handshake_to_sent_init_ack(
         actions: &Arc<SessionLinkActions>,
-        engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>,
+        engine: &mut TestEngine,
         recording: &Arc<RecordingOutboundDriver>,
     ) -> (usize, Option<Vec<u8>>) {
         let before = recording.sent.lock().unwrap().len();
         engine.process_event(E::InboundStart);
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_initsyn_wire()))]);
-        let _ = poll_and_dispatch_one(&mut driver, actions, engine).await;
+        let _ = poll_and_dispatch_one(&mut driver, actions, engine);
         assert_eq!(engine.get_current_state(), S::SentInitAck);
         // Only the frames THIS handshake sent: the bundle is reused across
         // two handshakes here, so reading the whole log would hand the
@@ -637,7 +635,7 @@ async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
     }
     let params = params_keeping_a_refused_accept_pending();
     let (actions, mut engine, recording) = fresh_setup_recording_with(params);
-    let (first_frames, first) = handshake_to_sent_init_ack(&actions, &mut engine, &recording).await;
+    let (first_frames, first) = handshake_to_sent_init_ack(&actions, &mut engine, &recording);
     assert!(first_frames > 0, "the first handshake must reach the wire");
     let first = first.expect("the first handshake's InitAck carries a cookie");
     let first_nonce = actions.cookie_nonce().expect("a nonce was drawn");
@@ -661,7 +659,7 @@ async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
     // assertion passed on that. `Engine::new` is what starts at
     // `P::initial_state()`.
     actions.reset_for_reopen(actions.kernel_peer());
-    let mut engine = new_session_engine(&actions);
+    let mut engine = new_session_engine_drawing(&actions, Counting(100));
     engine.initialize().unwrap_or_else(|never| match never {});
     assert_eq!(
         engine.get_current_state(),
@@ -669,8 +667,7 @@ async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
         "a fresh engine must start at Init -- if it does not, the second \
          handshake below is the same non-event the old fixture measured"
     );
-    let (second_frames, second) =
-        handshake_to_sent_init_ack(&actions, &mut engine, &recording).await;
+    let (second_frames, second) = handshake_to_sent_init_ack(&actions, &mut engine, &recording);
     assert!(
         second_frames > 0,
         "the second handshake must reach the wire; 0 frames is the vacuity \
@@ -703,7 +700,7 @@ async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
         &first,
     )))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(
         engine.get_current_state(),
         S::SentInitAck,
@@ -717,7 +714,7 @@ async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
         &second,
     )))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(
         engine.get_current_state(),
         S::Established,
@@ -731,14 +728,12 @@ async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
 ///
 /// ## Why this is asked of `patch` and of nothing else
 ///
-/// The cookie carries five accept states, and four of them are UNOBSERVABLE
-/// in this build: `transport-qos`, `-lowlatency`, `-compression` and `-shm`
-/// are absent from `wz-runtime-tokio`'s default feature set, so those slots
-/// do not exist and both the cookie and the acceptor read `false`. A witness
-/// over them would be the "population of zero reports green" trap — the
-/// rebuild could be deleted and nothing would move. `negotiated_patch` is an
-/// ungated field carrying `Option<u8>`, so it is the one member a default
-/// build can see, and it is the member a flag bit could never have held.
+/// The cookie carries five accept states, and four of them say nothing of the
+/// rebuild here: neither end of this handshake offers QoS, lowlatency,
+/// compression or shared memory, so the cookie and the acceptor both read
+/// `false` and the rebuild could be deleted with nothing moved.
+/// `negotiated_patch` is an ungated field carrying `Option<u8>`, which every
+/// handshake settles, and it is the member a flag bit could never have held.
 ///
 /// ## What makes the assertion impossible to satisfy by accident
 ///
@@ -748,14 +743,14 @@ async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
 /// from the merge in any circumstance; the cookie is the only other source.
 /// That is what separates "the rebuild ran" from "the value was already
 /// right", which is the way a rebuild witness usually goes vacuous.
-#[tokio::test]
-async fn the_open_syn_rebuilds_the_negotiated_state_from_the_cookie() {
+#[test]
+fn the_open_syn_rebuilds_the_negotiated_state_from_the_cookie() {
     let (actions, mut engine, recording) = fresh_setup_recording();
     engine.process_event(E::InboundStart);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(
         craft_initsyn_wire_with_patch(2),
     ))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::SentInitAck);
 
     // The cookie is read off the wire, so what is asserted is what a peer
@@ -798,7 +793,7 @@ async fn the_open_syn_rebuilds_the_negotiated_state_from_the_cookie() {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
         &cookie,
     )))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::Established);
     assert_eq!(
         actions.negotiated_patch(),
@@ -827,16 +822,15 @@ async fn the_open_syn_rebuilds_the_negotiated_state_from_the_cookie() {
 /// the outcome DIFFER there — this node offers QoS and the peer does not — so
 /// the slot reads the offer after InitAck and the outcome after OpenSyn, and
 /// only a release followed by a rebuild produces that pair.
-#[tokio::test]
-async fn the_acceptor_holds_no_negotiated_state_between_init_ack_and_open_syn() {
+#[test]
+fn the_acceptor_holds_no_negotiated_state_between_init_ack_and_open_syn() {
     let (actions, mut engine, recording) = fresh_setup_recording();
-    #[cfg(feature = "transport-qos")]
     assert!(actions.set_qos_offer(true), "qos offer applies");
     engine.process_event(E::InboundStart);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(
         craft_initsyn_wire_with_patch(2),
     ))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::SentInitAck);
 
     let cookie = minted_cookie(&recording.sent.lock().unwrap().clone());
@@ -857,7 +851,6 @@ async fn the_acceptor_holds_no_negotiated_state_between_init_ack_and_open_syn() 
         "after the InitAck the acceptor must hold no agreed level -- the \
          cookie carries it"
     );
-    #[cfg(feature = "transport-qos")]
     {
         assert!(
             !carried.negotiated.qos.negotiated(),
@@ -873,14 +866,13 @@ async fn the_acceptor_holds_no_negotiated_state_between_init_ack_and_open_syn() 
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
         &cookie,
     )))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::Established);
     assert_eq!(
         (actions.patch_was_negotiated(), actions.negotiated_patch()),
         (true, agreed),
         "the admitted OpenSyn puts back the level the cookie carried"
     );
-    #[cfg(feature = "transport-qos")]
     assert!(
         !actions.is_qos(),
         "the admitted OpenSyn puts back the OUTCOME, not the offer"
@@ -895,8 +887,8 @@ async fn the_acceptor_holds_no_negotiated_state_between_init_ack_and_open_syn() 
 /// region identity set, so the entry on the wire is wz's own encoder's. The
 /// carried name is decoded out of the cookie in the InitAck the acceptor
 /// actually sent.
-#[tokio::test]
-async fn the_peer_region_rides_the_cookie_between_init_ack_and_open_syn() {
+#[test]
+fn the_peer_region_rides_the_cookie_between_init_ack_and_open_syn() {
     use wz_session_core::extregion::RegionName;
 
     let region = RegionName::new("eu-west").expect("a valid region name");
@@ -918,7 +910,7 @@ async fn the_peer_region_rides_the_cookie_between_init_ack_and_open_syn() {
     let (actions, mut engine, recording) = fresh_setup_recording();
     engine.process_event(E::InboundStart);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(init_syn))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::SentInitAck);
 
     let cookie = minted_cookie(&recording.sent.lock().unwrap().clone());
@@ -943,7 +935,7 @@ async fn the_peer_region_rides_the_cookie_between_init_ack_and_open_syn() {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
         &cookie,
     )))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::Established);
     assert_eq!(
         actions.peer_region(),
@@ -962,10 +954,12 @@ async fn the_peer_region_rides_the_cookie_between_init_ack_and_open_syn() {
 /// reads that ring, and one run before the restore would read the acceptor's
 /// own advertisement instead and leave a different baseline -- which is what
 /// the last assertion tells apart.
-#[tokio::test]
-async fn the_cookie_head_rides_between_init_ack_and_open_syn() {
-    use wz_runtime_tokio::session_glue::{parse_inbound, InboundFrame, WhatAmI};
+#[test]
+fn the_cookie_head_rides_between_init_ack_and_open_syn() {
+    use wz_session_core::inbound::parse_inbound;
+    use wz_session_core::inbound::InboundFrame;
     use wz_session_core::sn::{mask_from_res, RxConduits};
+    use wz_session_core::WhatAmI;
 
     // A real wz initiator's InitSyn, with an identity, a role and caps that
     // are all unlike the acceptor's.
@@ -977,7 +971,7 @@ async fn the_cookie_head_rides_between_init_ack_and_open_syn() {
     initiator_params.seq_num_res = wz_session_core::policy::SnResolution::Bits8;
     initiator_params.req_id_res = 1;
     initiator_params.batch_size = 2048;
-    let initiator = new_session_actions(initiator_out, initiator_params, TokioTime::new())
+    let initiator = new_session_actions(initiator_out, initiator_params, SetClock::new())
         .expect("the heap has room");
     let mut initiator_engine = new_session_engine(&initiator);
     initiator_engine
@@ -1007,12 +1001,12 @@ async fn the_cookie_head_rides_between_init_ack_and_open_syn() {
     let mut params = fixture_session_init_params();
     params.seq_num_res = wz_session_core::policy::SnResolution::Bits32;
     let actions =
-        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     engine.process_event(E::InboundStart);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(init_syn))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::SentInitAck);
 
     let cookie = minted_cookie(&recording.sent.lock().unwrap().clone());
@@ -1045,7 +1039,7 @@ async fn the_cookie_head_rides_between_init_ack_and_open_syn() {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
         &cookie,
     )))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::Established);
 
     let zid = announced.zid.as_slice().to_vec();
@@ -1093,28 +1087,28 @@ async fn the_cookie_head_rides_between_init_ack_and_open_syn() {
 ///
 /// The replay carries a DIFFERENT lease from the admitted one, so "the lease
 /// did not move" is a claim about the replay and not about two equal values.
-#[tokio::test]
-async fn a_replayed_open_syn_after_established_is_not_admitted() {
+#[test]
+fn a_replayed_open_syn_after_established_is_not_admitted() {
     use wz_codecs::wire_const::T_MID_OPEN;
-    use wz_runtime_tokio::session_glue::DriverLoopOutcome;
+    use wz_session_core::driver_loop::DriverLoopOutcome;
     use wz_session_wire_fixtures::craft_frame_wire;
 
     let (actions, mut engine, recording) = fresh_setup_recording();
     engine.process_event(E::InboundStart);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_initsyn_wire()))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     let cookie = minted_cookie(&recording.sent.lock().unwrap().clone());
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
         &cookie,
     )))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::Established);
 
     for sn in [0u64, 1] {
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_frame_wire(
             sn, true,
         )))]);
-        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
         assert!(
             matches!(outcome, DriverLoopOutcome::FramePayload { .. }),
             "frame {sn} is delivered; got {outcome:?}"
@@ -1128,7 +1122,7 @@ async fn a_replayed_open_syn_after_established_is_not_admitted() {
     let mut replay = vec![T_MID_OPEN, 0x05, 0x00, cookie.len() as u8];
     replay.extend_from_slice(&cookie);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(replay))]);
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::SideEffectOnly),
         "the replay is dropped at admission; got {outcome:?}"
@@ -1139,7 +1133,7 @@ async fn a_replayed_open_syn_after_established_is_not_admitted() {
     // slot placed first would red a control before the consequence is seen.
     let mut driver =
         QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_frame_wire(1, true)))]);
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::RxSnRejected { .. }),
         "the already-delivered frame 1 is a duplicate and stays one; got {outcome:?}"
@@ -1172,9 +1166,8 @@ async fn a_replayed_open_syn_after_established_is_not_admitted() {
 /// when its own contains it — so the merged band differs from the offer,
 /// and only a release followed by a rebuild shows the offer in the middle
 /// and the merged band at the end.
-#[cfg(feature = "session-extqos")]
-#[tokio::test]
-async fn the_qos_band_rides_the_cookie_between_init_ack_and_open_syn() {
+#[test]
+fn the_qos_band_rides_the_cookie_between_init_ack_and_open_syn() {
     use wz_session_core::extqos::QosLinkState;
     use wz_session_core::qos::Priority;
     use wz_session_core::session_actions::LinkPriorityRange;
@@ -1214,7 +1207,7 @@ async fn the_qos_band_rides_the_cookie_between_init_ack_and_open_syn() {
     actions.set_qos_link_metadata(wide);
     engine.process_event(E::InboundStart);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(init_syn))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::SentInitAck);
 
     let cookie = minted_cookie(&recording.sent.lock().unwrap().clone());
@@ -1240,7 +1233,7 @@ async fn the_qos_band_rides_the_cookie_between_init_ack_and_open_syn() {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
         &cookie,
     )))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::Established);
     assert_eq!(
         actions.qos_link_metadata(),
@@ -1254,9 +1247,9 @@ async fn the_qos_band_rides_the_cookie_between_init_ack_and_open_syn() {
 /// (`io/zenoh-transport/src/unicast/manager.rs` @ `Attempt to establish transport to itself`).
 /// The CONTROL is the same encoder's InitSyn of another zid, answered. Turned red by an Init
 /// admitted without its zid read against the session's.
-#[tokio::test]
-async fn an_init_syn_of_the_acceptors_own_zid_is_refused() {
-    use wz_runtime_tokio::session_glue::DriverLoopOutcome as Outcome;
+#[test]
+fn an_init_syn_of_the_acceptors_own_zid_is_refused() {
+    use wz_session_core::driver_loop::DriverLoopOutcome as Outcome;
 
     let own: [u8; 4] = [0x01; 4];
     for (zid, itself) in [(own, true), ([0x5A; 4], false)] {
@@ -1279,7 +1272,7 @@ async fn an_init_syn_of_the_acceptors_own_zid_is_refused() {
         let (actions, mut engine, _recording) = fresh_setup_recording_with(of(own));
         engine.process_event(E::InboundStart);
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(init_syn))]);
-        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
         assert_eq!(
             matches!(outcome, Outcome::InitOfOwnZid),
             itself,
@@ -1312,19 +1305,15 @@ async fn an_init_syn_of_the_acceptors_own_zid_is_refused() {
 /// carries `params.cookie` verbatim, which no initiator can turn into a
 /// passing echo because `cookie_valid` denies on the absent nonce regardless
 /// of what came back.
-#[tokio::test]
-async fn without_a_cookie_nonce_the_acceptor_admits_no_open_syn() {
-    use wz_runtime_tokio::runtime_impl::TokioRuntime;
-
-    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
+#[test]
+fn without_a_cookie_nonce_the_acceptor_admits_no_open_syn() {
+    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+        Arc::new(LifecycleRecordingDriver::default());
     // `new_generic`, not `new_session_actions`: the AP seam installs a nonce,
     // and this test is about the state before one is installed.
-    let actions = SessionLinkActions::<TokioRuntime, TokioTime>::new_generic(
-        outbound,
-        fixture_session_init_params(),
-        TokioTime::new(),
-    )
-    .expect("the heap has room");
+    let actions =
+        SessionLinkActions::new_generic(outbound, fixture_session_init_params(), SetClock::new())
+            .expect("the heap has room");
     assert_eq!(
         actions.cookie_nonce(),
         None,
@@ -1334,7 +1323,7 @@ async fn without_a_cookie_nonce_the_acceptor_admits_no_open_syn() {
     engine.initialize().unwrap_or_else(|never| match never {});
     engine.process_event(E::InboundStart);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_initsyn_wire()))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::SentInitAck);
 
     // R2769 — a WELL-FORMED cookie for a handshake that never happened,
@@ -1373,7 +1362,7 @@ async fn without_a_cookie_nonce_the_acceptor_admits_no_open_syn() {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
         &unbound,
     )))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_ne!(
         engine.get_current_state(),
         S::Established,
@@ -1391,15 +1380,15 @@ async fn without_a_cookie_nonce_the_acceptor_admits_no_open_syn() {
 //    single-arm parent-scoped design needs no per-phase child-scoping (unlike
 //    R311fa's init_ack/open_ack timers) precisely because there is only ever
 //    one timer of this event name in flight.
-#[tokio::test]
-async fn r311fb_stale_accept_inactivity_timeout_after_established_is_discarded() {
+#[test]
+fn r311fb_stale_accept_inactivity_timeout_after_established_is_discarded() {
     let (actions, mut engine, recording) = fresh_setup_recording();
     engine.process_event(E::InboundStart);
     assert_eq!(engine.get_current_state(), S::AwaitingInitSyn);
 
     // Walk the crafted handshake to Established (same wires as r78).
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_initsyn_wire()))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::SentInitAck);
 
     // R2769 — off the wire, for the reason the R78 walk gives: this test is
@@ -1409,7 +1398,7 @@ async fn r311fb_stale_accept_inactivity_timeout_after_established_is_discarded()
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
         &cookie,
     )))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::Established);
 
     // Deliver the now-stale accept inactivity timer.
@@ -1472,12 +1461,13 @@ fn r121d_init_ack_params_caps_to_peer_when_peer_lower() {
     // permissive ceilings, capture a peer with stricter caps via
     // the inbound slot, and verify `init_ack_params` flattens the
     // three fields to the peer's stricter values.
-    let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
+    let driver: Arc<dyn BoxedLinkDriver + Send + Sync> =
+        Arc::new(LifecycleRecordingDriver::default());
     let mut params = fixture_session_init_params();
     params.seq_num_res = wz_session_core::policy::SnResolution::Bits64;
     params.req_id_res = 3;
     params.batch_size = 65535;
-    let actions = new_session_actions(driver, params, TokioTime::new()).expect("the heap has room");
+    let actions = new_session_actions(driver, params, SetClock::new()).expect("the heap has room");
 
     // No peer InitSyn parsed yet → init_ack_params returns own
     // params verbatim (the slot is `None`).
@@ -1506,15 +1496,15 @@ fn r121d_init_ack_params_caps_to_peer_when_peer_lower() {
 /// accessors that read the peer's capabilities under their mutex say, and a write of the
 /// capabilities after establishment reaches them only at the next one. The writes include a
 /// reset to `None` (a reconnect) and the same capabilities twice.
-#[cfg(feature = "codec-push")]
 #[test]
 fn the_send_limits_are_the_capabilities_of_each_establishment() {
-    let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
+    let driver: Arc<dyn BoxedLinkDriver + Send + Sync> =
+        Arc::new(LifecycleRecordingDriver::default());
     let mut params = fixture_session_init_params();
     params.seq_num_res = wz_session_core::policy::SnResolution::Bits64;
     params.req_id_res = 3;
     params.batch_size = 65535;
-    let actions = new_session_actions(driver, params, TokioTime::new()).expect("the heap has room");
+    let actions = new_session_actions(driver, params, SetClock::new()).expect("the heap has room");
 
     let caps = |seq_num_res, batch_size| PeerInitCaps {
         seq_num_res,
@@ -1561,12 +1551,13 @@ fn r121d_init_ack_params_keeps_own_when_own_lower() {
     // Symmetric case — when our own announced caps are stricter
     // than the peer's, `min(own, peer) = own`. Verifies the cap
     // never accidentally promotes a value upward.
-    let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
+    let driver: Arc<dyn BoxedLinkDriver + Send + Sync> =
+        Arc::new(LifecycleRecordingDriver::default());
     let mut params = fixture_session_init_params();
     params.seq_num_res = wz_session_core::policy::SnResolution::Bits16;
     params.req_id_res = 1;
     params.batch_size = 512;
-    let actions = new_session_actions(driver, params, TokioTime::new()).expect("the heap has room");
+    let actions = new_session_actions(driver, params, SetClock::new()).expect("the heap has room");
 
     actions.set_peer_init_caps(Some(PeerInitCaps {
         seq_num_res: 3,
