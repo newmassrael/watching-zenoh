@@ -2198,10 +2198,12 @@ local = "never"
 # confined, with the candidate's tree and no history. The default plan, with no units, is refused.
 #
 # `cache = true`: a form's verdict is a function of its command and of the files each unit names as
-# its `inputs` (`leg_forms.inputs`; the toolchain is the tree's `rust-toolchain.toml`); the
-# integrator's hook runs once to judge and once for the landing push, and the second reads the
-# first's verdicts, as a prefix of a batch and a reading after the landing read those of every form
-# whose inputs are the same. A unit whose inputs cannot be said names none and is keyed by the tree.
+# its `inputs` (`leg_forms.inputs`; the toolchain is the tree's `rust-toolchain.toml`). A pass is
+# still not read by a later call: cargo looks for a configuration in the home and in the directories
+# above its copy, so bx keeps the pass by its read record alone (bx RFC 0020, 19), and a set is
+# answered by records only once its owner has decided it here (`[checks.land-forms.records]`, bx RFC
+# 0084, 18.4). Within one judging the units `[land.ahead]` and the hook both ask for do run once. A
+# unit whose inputs cannot be said names none and is keyed by the tree.
 #
 # A form builds into one of a few target directories of its checkout (`shape_runner.py`, "A target
 # directory of a few"), so the units exclude nothing and run side by side as far as a machine's cores
@@ -2314,6 +2316,14 @@ alone          = true
 units   = 1
 minutes = 1
 bisect  = true
+
+# THE FORMS ARE ASKED FROM THE MOMENT THE JUDGING STARTS (bx RFC 0024, 4.5j). Gate 1l is the hook's
+# last and longest, and its first unit waited for every gate before it. The integrator starts this
+# command beside the hook on the same commit; a unit the two ask for runs once, and a form that does
+# not compile ends the judging there. The hook is still the judge. The words are gate 1l's own, held to
+# them by `scripts/lib/push_verdict_gate.py --check`: with another word each would compile its own.
+[land.ahead]
+command = ["python3", "-I", "-B", "scripts/lib/nondefault_legs.py", "forms", "--judge", "--range", "{base}..{tip}"]
 
 # THE MERGES ARE DECLARED HERE ONCE. A [land.merge.<name>] is a merge's one declaration: its paths
 # and its command. bx installs it in the integrator's clone as `merge.bx-land-<name>`, with a line

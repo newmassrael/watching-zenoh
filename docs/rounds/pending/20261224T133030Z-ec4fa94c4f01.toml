@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The compile of a landing's forms is the pre-push hook's last gate and its longest, and its first unit was asked for when every gate before it was done. The queue can start a declared command beside the hook and run once what the two both ask for, so the forms are asked for from the start of the judging. The hook stays the judge.
+'''
+changes = '''
+- bx.toml declares [land.ahead] with gate 1l's own command, the range written as {base}..{tip}.
+- push_verdict_gate.py refuses a [land.ahead] whose words are not those of the hook's compile of the forms, a hook that compiles them by no command or by two, and says so in --check, which Layer C0 runs.
+- The comments of [checks.land-forms] and of gate 1l say what is true of a kept pass: no later call reads one until the set is answered by records, and within one judging a unit runs once.
+'''
+verification = '''
+- push_verdict_gate.py --check and --selftest pass, with nine new cases; five changes of the new lines, each turned alone, are red.
+- The static gates pass.
+- Not run: a judging with the command beside the hook. The release of bx that reads the table is not the one installed here.
+'''
+carry = '''
+- The seconds from the start of a judging to its first form, before and after, are read from the first rounds with the table.
+'''
