@@ -45,9 +45,9 @@ use wz_codecs::request::{RequestView, RequestViewVariant};
 
 #[cfg(feature = "request-query")]
 use super::pinned::PinnedQuery;
+use super::{DispatchOutcome, LocalQueryables, QueryDelivered, QueryPeer};
 #[cfg(feature = "request-query")]
-use super::QueryProjection;
-use super::{DispatchOutcome, LocalQueryables, QueryDelivered, QueryEnvelope, QueryPeer};
+use super::{QueryEnvelope, QueryProjection};
 use crate::driver_loop::InPlaceRecord;
 use crate::driver_loop::OwedToProjection;
 use crate::network_message::RequestRead;
