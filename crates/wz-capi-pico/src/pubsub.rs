@@ -2532,11 +2532,12 @@ impl WriteFilter {
     /// the encoding it was declared with kept; nothing changes where `change` refuses them, and
     /// its code is answered. `change` is handed whether the publisher is addressed to one node.
     /// Settings `change` leaves as they were change nothing. Otherwise the plain form its filter's
-    /// row keeps, worked out from the settings it was declared with, is withdrawn before the word
-    /// is stored, so a bare write made once this returns goes the general way with the new ones,
-    /// and one in flight is sent wholly with those it read.
+    /// row keeps, worked out from the settings before, is withdrawn before the word is stored, and
+    /// stated again from the word once it is ([`Self::follow_plain`]), so a bare write made once
+    /// this returns is planned with the new ones, and one in flight is sent wholly with those it
+    /// read or goes the general way.
     ///
-    /// Every step is made under one hold of its session (`WriteFilter::change`): the record read
+    /// Every step up to that restating is made under one hold of its session (`WriteFilter::change`): the record read
     /// and made, the plain form withdrawn, the word stored, and a changed destination told to the
     /// filter's row, which its matching listeners and its status count by; a write reads its reach
     /// in the word and the engine judges it by that reach
@@ -2552,21 +2553,48 @@ impl WriteFilter {
         engine: &crate::session::EngineHold,
         change: impl Fn(LiveSettings, bool) -> Result<LiveSettings, ZResult>,
     ) -> Result<(), ZResult> {
-        self.change(engine, |held| match self.change_held(held, &change) {
-            Ok(reach) => (Ok(()), reach),
-            Err(code) => (Err(code), None),
-        })
-        .unwrap_or(Err(Z_ERR_GENERIC))
+        let changed = self
+            .change(engine, |held| match self.change_held(held, &change) {
+                Ok(Some(reach)) => (Ok(true), reach),
+                Ok(None) => (Ok(false), None),
+                Err(code) => (Err(code), None),
+            })
+            .unwrap_or(Err(Z_ERR_GENERIC))?;
+        if changed {
+            self.follow_plain(engine);
+        }
+        Ok(())
     }
 
-    /// [`Self::change_settings`] under the hold `held` is lent under: the destination its
-    /// filter's row is to be reached to where the change moved it.
+    /// Have the plain form its filter's row keeps follow what the publisher sends its writes with
+    /// now: stated again from the levels its word holds, and none where a bare write carries more
+    /// than those levels (`PublisherBits::says_more`) or the encoding it was declared with. What
+    /// every change of its settings and of its metadata ends with, under a hold of its own past
+    /// the reach the change told its row, which lets go of the form. The word is read under that
+    /// hold, so of two changes at once the last to end leaves the form of what both stored.
+    #[cfg(feature = "publisher-settings")]
+    fn follow_plain(&self, engine: &crate::session::EngineHold) {
+        // A session closed meanwhile keeps no row, and no form to follow.
+        let _ = self.change(engine, |held| {
+            let bits = PublisherBits(self.word_held(held).load(Ordering::Relaxed));
+            if bits.says_more() || bits.encoding().is_some() {
+                held.withdraw_plain();
+            } else {
+                held.state_plain();
+            }
+            ((), None)
+        });
+    }
+
+    /// [`Self::change_settings`] under the hold `held` is lent under: `None` where `change` left
+    /// the settings as they were, else the destination its filter's row is to be reached to,
+    /// where the change moved it.
     #[cfg(feature = "publisher-settings")]
     fn change_held(
         &self,
         held: &crate::session::HeldFilter<'_>,
         change: &impl Fn(LiveSettings, bool) -> Result<LiveSettings, ZResult>,
-    ) -> Result<Option<wz_session_core::locality::Locality>, ZResult> {
+    ) -> Result<Option<Option<wz_session_core::locality::Locality>>, ZResult> {
         let addressed = held.addressed();
         let word = self.word_held(held);
         let mut seen = self.sends_held(held);
@@ -2612,7 +2640,8 @@ impl WriteFilter {
             };
             if stored {
                 let destination = levels.destination;
-                return Ok((destination != seen.bits.levels().destination).then_some(destination));
+                let moved = destination != seen.bits.levels().destination;
+                return Ok(Some(moved.then_some(destination)));
             }
             seen = self.sends_held(held);
         }
@@ -2685,8 +2714,9 @@ impl WriteFilter {
 
     /// Send every write from the next on with what `change` makes of its metadata; nothing changes
     /// where the change is refused, and its code is answered. Every refusal is met before a byte is
-    /// copied. The plain form its filter's row keeps is withdrawn before the change is seen, as a
-    /// change of its settings withdraws it ([`Self::change_settings`]).
+    /// copied. The plain form its filter's row keeps follows the change once it is made
+    /// ([`Self::follow_plain`]): none while its record says anything, and the one of its levels
+    /// again once it says nothing.
     #[cfg(feature = "publisher-metadata")]
     fn change_metadata(
         &self,
@@ -2700,7 +2730,6 @@ impl WriteFilter {
         // SAFETY: it fits the room, which stands for the publisher's life, and its bytes are the
         // caller's or the record's own.
         unsafe { changing.write(change) };
-        self.keep_plain(engine, None);
         changing.end(|fields| {
             if fields.says() {
                 word.fetch_or(RECORDS, Ordering::Relaxed);
@@ -2708,6 +2737,7 @@ impl WriteFilter {
                 word.fetch_and(!RECORDS, Ordering::Relaxed);
             }
         });
+        self.follow_plain(engine);
         Ok(())
     }
 }

@@ -6633,6 +6633,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.core.engine.republish();
         self.core.publish_verdicts(self.session.published());
     }
+
+    /// Keep the row's plain way again from the levels its facts word holds
+    /// (`SessionTables::state_write_filter_plain`): the next bare write is planned from them. The
+    /// way is let go of where the same change answers a destination, whose reach is told after it
+    /// ([`Session::change_write_filter`]), so a change of the levels states it under a hold of
+    /// its own.
+    pub fn state_plain(&self) {
+        tables(&self.core.app).state_write_filter_plain(self.handle);
+        self.core.engine.republish();
+    }
 }
 
 /// The row the port names a declaration of the session's tables by: its table, the whole

@@ -1328,6 +1328,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.drops(reliable, congestion)
     }
 
+    /// Whether a bare put judged `droppable` before what it is sent from was read rides otherwise
+    /// now: another thread changed its entity's settings in between, so it would wait by the old
+    /// ones and say the new. Its caller answers it not plain, and its door makes it again of the
+    /// settings as they stand. A put that states how it rides never does.
+    #[inline(always)]
+    fn rides_anew(&self, put: &PutOn<'_>, droppable: bool) -> bool {
+        <CoopForm as ThreadForm>::OTHER_THREADS
+            && matches!(put.by, PutBy::Bare(_))
+            && self.drops_put(&put.by) != droppable
+    }
+
     /// Count `put`, which its write filter held back, and answer it so. Nothing else says that a
     /// put was sent nowhere, as its caller is answered `Z_OK` as zenoh-pico's put is
     /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`), so a line is
@@ -1377,13 +1388,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// one its caller gave, or for a put that brings nothing of its own the one its write filter
     /// keeps, read with nothing of the session taken as the session's last hold wrote it
     /// (`Declarations::publish_verdicts`). `None` for a put by options, and for a filter that keeps no
-    /// plain way, whose bare put is not plain here whether or not the session is held.
+    /// plain way, whose bare put is not plain here whether or not the session is held, or keeps
+    /// one whose put waits for room: its entity's settings were changed since the put was dropped.
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     pub(in crate::engine) fn dropped_way(&self, put: &PutOn<'_>) -> Option<PlainPutParams> {
         match put.by {
             PutBy::Options(_) => None,
             PutBy::Plain(params) => Some(params),
-            PutBy::Bare(_) => self.ways.plain_way(row_of(put.filter()?)?),
+            PutBy::Bare(_) => self
+                .ways
+                .plain_way(row_of(put.filter()?)?)
+                .filter(|way| self.drops_put(&PutBy::Plain(*way))),
         }
     }
 
@@ -1870,6 +1885,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return (self.closed_answer(put), Ok(0));
             };
             let (core, goes) = fresh.decide(|state| {
+                if self.rides_anew(put, droppable) {
+                    return PutGoes::Unsent(Answer::NotPlain);
+                }
                 Self::decide_put(
                     state,
                     put,
@@ -2133,6 +2151,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the first was named, and asks the links nothing again.
         let first = asked.first();
         let (core, goes) = fresh.decide(|state| {
+            // A leg after the first is of a put answered already, which no door makes again.
+            if first && self.rides_anew(put, droppable) {
+                return PutGoes::Unsent(Answer::NotPlain);
+            }
             Self::decide_put(
                 state,
                 put,
@@ -2330,16 +2352,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn put_prepared(
         &self,
         put: &PutOn<'_>,
-        droppable: bool,
     ) -> Option<Result<usize, FanoutError>> {
         #[cfg(feature = "group")]
         if self.joins_groups {
             if !self.puts_to_groups_alone() {
                 return None;
             }
-            return self
-                .put_prepared_group(put, droppable)
-                .map(|(_, sent)| sent);
+            return self.put_prepared_group(put).map(|(_, sent)| sent);
         }
         let PutBy::Bare(_) = put.by else {
             return None;
@@ -2366,6 +2385,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Self::row_key`): its owner, the one that lets it go, cannot while the put runs.
         let leg = unsafe { Self::kept_leg(put, prepared) }?;
         let reached = *prepared.reached();
+        // Judged while the put read stands: a change of the entity's levels forgets it under this
+        // lock before it stores them.
+        let droppable = self.drops_put(&put.by);
         drop(puts);
         let sent = self.send_prepared(&leg, &reached, droppable);
         #[cfg(test)]
@@ -2406,7 +2428,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn put_prepared(
         &self,
         put: &PutOn<'_>,
-        droppable: bool,
     ) -> Option<Result<usize, FanoutError>> {
         let PutBy::Bare(_) = put.by else {
             return None;
@@ -2415,6 +2436,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.prepared.marked(filter) {
             return None;
         }
+        let droppable = self.drops_put(&put.by);
         // A session whose put goes to its groups alone sends a bare put its take kept for them as
         // that take sent it, under the send lock (`Self::put_prepared_group`); one that joins a
         // group and reaches faces too keeps none.
@@ -2452,6 +2474,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // call (`Self::write_lane`). One forgotten since the mark was read lets the lock go, and a
         // take sends the put.
         let prepared = unsafe { self.prepared.read(filter) }?;
+        // The levels stand while the put read does, forgotten under this lock before they change.
+        if self.rides_anew(put, droppable) {
+            return None;
+        }
         // SAFETY: the filter stands across its entity's put (`Self::row_key`).
         let leg = unsafe { Self::kept_leg(put, prepared) }?;
         let reached = prepared.reached();
@@ -2482,7 +2508,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn put_prepared_group<'p>(
         &self,
         put: &PutOn<'p>,
-        #[cfg(wz_face_places)] droppable: bool,
         #[cfg(wz_send_lock)] _send: &SendHeld<'_>,
     ) -> Option<(Option<Answer<'p>>, Result<usize, FanoutError>)> {
         // A build that keeps none sends every put by a take, and builds none of what follows.
@@ -2493,6 +2518,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         };
         let filter = row_of(put.filter()?)?;
+        #[cfg(wz_face_places)]
+        let droppable;
         let (mapping_id, params, keyexpr) = {
             #[cfg(wz_face_places)]
             let _puts = self.prepared_lock.lock();
@@ -2506,6 +2533,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let prepared = unsafe { self.prepared.read(filter) }?;
             // SAFETY: as in `Self::put_prepared`: the filter stands across its entity's put.
             let keyexpr = unsafe { prepared.text() };
+            #[cfg(wz_face_places)]
+            {
+                droppable = self.drops_put(&put.by);
+            }
             (prepared.group_mapping()?, *prepared.params(), keyexpr)
         };
         #[cfg(test)]
@@ -2662,6 +2693,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let (core, goes) = fresh.decide(|state| {
+            if self.rides_anew(put, droppable) {
+                return PutGoes::Unsent(Answer::NotPlain);
+            }
             Self::decide_put(
                 state,
                 put,
@@ -2905,6 +2939,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return (None, Ok(0));
         };
         let (core, goes) = fresh.decide(|state| {
+            if self.rides_anew(put, droppable) {
+                return PutGoes::Unsent(Answer::NotPlain);
+            }
             Self::decide_put(
                 state,
                 put,
@@ -5334,7 +5371,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
                 own: None,
             };
-            self.put_prepared(&put, self.drops_put(&put.by))
+            self.put_prepared(&put)
         }
         #[cfg(not(any(wz_face_places, wz_send_lock)))]
         {
