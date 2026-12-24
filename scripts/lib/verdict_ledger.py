@@ -1189,7 +1189,9 @@ def leg_log_reader(root: Path, fetch: Callable[[str], bytes], repo: str,
             try:
                 memo[job_id] = plan_store.read_text(kept)
             except OSError:
-                text = fetch(f"repos/{repo}/actions/jobs/{job_id}/logs").decode("utf-8", "replace")
+                text = commit_verdict.job_log(repo, job_id, fetch)
+                if text is None:
+                    raise commit_verdict.Unreadable(f"job {job_id}: GitHub keeps no log of it")
                 memo[job_id] = "\n".join(line for line in text.splitlines() if "nondefault-tests:" in line)
                 try:
                     plan_store.write_text(kept, memo[job_id])

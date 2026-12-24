@@ -841,12 +841,12 @@ pub struct LinkTx<R: SessionRuntime> {
     framed_data_lost: R::Word,
     /// The limits the link's frames are cut and numbered by ([`TxLimits`]): written where the
     /// link is settled, and read by each send through the link it leaves by ([`TxRoute::own`]).
-    #[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+    #[cfg(wz_data_send)]
     pub(crate) limits: TxLimits,
 }
 
 /// The limits one link's frames are cut and numbered by: the frame budget of each reliability
-/// class, the sequence number ring and the longest chain this side reassembles. A link's own, as
+/// class and the sequence number ring. A link's own, as
 /// its batch and its peer's ring are: settled when the link is established (a group's when it is
 /// made), and read by every send that leaves by the link with no lock, so a session of several
 /// links frames each send by the link it leaves by, and a link that goes takes its limits with it.
@@ -858,16 +858,11 @@ pub struct LinkTx<R: SessionRuntime> {
 /// link's send gate ([`LinkTx::transport_available`]): the link is settled while its gate is
 /// shut, and the gate's opening (a release) is what a send's pass through it (an acquire) reads
 /// them after, so the words themselves are read and written relaxed. A send that passed the gate
-/// before a reopen shut it reads the word of the last life or of the next, whole either way. The
-/// reassembly bound is the host's, set apart from any establishment. A build that sends no data
-/// holds the bound alone.
-#[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+/// before a reopen shut it reads the word of the last life or of the next, whole either way.
+#[cfg(wz_data_send)]
 #[derive(Debug)]
 pub(crate) struct TxLimits {
-    #[cfg(wz_data_send)]
     words: <crate::sn::Sn as LinkWords>::Words,
-    #[cfg(feature = "transport-fragmentation")]
-    reassembly: core::sync::atomic::AtomicUsize,
 }
 
 /// How a link's two budgets and its ring are held, by the build's sequence-number word
@@ -955,41 +950,15 @@ cleared_bits_link_words!(u32);
 #[cfg(wz_data_send)]
 cleared_bits_link_words!(u64);
 
-#[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
-impl TxLimits {
-    /// Limits not settled, no chain refused.
-    fn new() -> Self {
-        Self {
-            #[cfg(wz_data_send)]
-            words: Default::default(),
-            #[cfg(feature = "transport-fragmentation")]
-            reassembly: core::sync::atomic::AtomicUsize::new(usize::MAX),
-        }
-    }
-
-    /// Refuse a chain longer than `bytes` from now on: the longest message this side reassembles.
-    #[cfg(feature = "transport-fragmentation")]
-    pub(crate) fn set_reassembly(&self, bytes: usize) {
-        self.reassembly
-            .store(bytes, core::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// The longest chain a send of the link may cut, `usize::MAX` where none is refused.
-    #[inline(always)]
-    pub(crate) fn reassembly(&self) -> usize {
-        #[cfg(feature = "transport-fragmentation")]
-        {
-            self.reassembly.load(core::sync::atomic::Ordering::Relaxed)
-        }
-        #[cfg(not(feature = "transport-fragmentation"))]
-        {
-            usize::MAX
-        }
-    }
-}
-
 #[cfg(wz_data_send)]
 impl TxLimits {
+    /// Limits not settled.
+    fn new() -> Self {
+        Self {
+            words: Default::default(),
+        }
+    }
+
     /// Settle the link at `best_effort` and `reliable` bytes a frame of each class, its frames
     /// numbered on the ring `mask`. Called while the link's send gate is shut, before it opens.
     pub(crate) fn settle(&self, best_effort: usize, reliable: usize, mask: crate::sn::Sn) {
@@ -1015,8 +984,6 @@ impl TxLimits {
     /// Settle every class as a group's `limits` frame it: a group has no handshake, so its
     /// limits are its own from the start.
     fn settle_group(&self, limits: &GroupTxLimits) {
-        #[cfg(feature = "transport-fragmentation")]
-        self.set_reassembly(limits.max_reassembly_bytes);
         self.settle(limits.frame_budget, limits.frame_budget, limits.sn_mask);
     }
 }
@@ -1095,7 +1062,7 @@ impl<R: SessionRuntime> LinkTx<R> {
             lost_messages: <R::Word as crate::runtime_cell::WordCell>::new(0),
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost: <R::Word as crate::runtime_cell::WordCell>::new(0),
-            #[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+            #[cfg(wz_data_send)]
             limits: TxLimits::new(),
         }
     }
@@ -2876,7 +2843,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let (route, link) = (self, self.own);
             let (budget, ring) = link.limits.frame(class);
             let place = &mut batch.place;
-            place.frame_by(budget, ring, link.limits.reassembly());
+            place.frame_by(budget, ring);
             place.numbers_mut().on_ring(ring);
             #[cfg(not(feature = "tx-lend-only"))]
             place.lend_mut().size_next_frame(worst_case_payload);
@@ -2995,8 +2962,6 @@ pub struct GroupTxLimits {
     pub frame_budget: usize,
     /// The sequence number ring every frame of the group is numbered in.
     pub sn_mask: crate::sn::Sn,
-    /// The longest chain a member of this profile can rejoin; a longer message is refused.
-    pub max_reassembly_bytes: usize,
     /// Whether the group runs a conduit per priority and its frames carry their priority. Read
     /// only where the build has the per-priority conduits (`transport-qos`): without them the
     /// group has one conduit, as zenoh-pico's multicast transport does.
@@ -3010,13 +2975,12 @@ impl GroupTxLimits {
     /// The limits of the group `params` describes over a link whose datagram carries `datagram`
     /// bytes: its frames cut to the group's frame budget on that link
     /// (`MulticastParams::frame_budget`) and numbered on its ring, its conduits and
-    /// compression as it runs them, and no bound on a chain, since a member's reassembly cap is
-    /// its own. The waits of its queue are its sender's (`MulticastParams::tx_queue`).
+    /// compression as it runs them. The waits of its queue are its sender's
+    /// (`MulticastParams::tx_queue`).
     pub fn of_group(params: &crate::multicast_params::MulticastParams, datagram: u16) -> Self {
         Self {
             frame_budget: params.frame_budget(datagram),
             sn_mask: crate::sn::mask_from_res(params.seq_num_res),
-            max_reassembly_bytes: usize::MAX,
             qos: params.is_qos,
             compresses: params.compression,
         }
@@ -3885,7 +3849,6 @@ impl BatchTx {
                 GroupTxLimits {
                     frame_budget: 0,
                     sn_mask: crate::sn::Sn::MAX,
-                    max_reassembly_bytes: usize::MAX,
                     qos: true,
                     compresses: false,
                 },
@@ -5674,39 +5637,18 @@ mod tx_limits_tests {
     }
 
     /// A group's limits are its link's from the start, both classes at the group's budget and
-    /// ring, and its reassembly bound the link's. Turned red by a group link left unsettled, or
-    /// one class settled at another budget.
+    /// ring. Turned red by a group link left unsettled, or one class settled at another budget.
     #[test]
     fn a_group_settles_its_link_at_its_own_limits() {
         let limits = TxLimits::new();
         limits.settle_group(&GroupTxLimits {
             frame_budget: 900,
             sn_mask: mask_from_res(2),
-            max_reassembly_bytes: 4096,
             qos: false,
             compresses: false,
         });
         assert_eq!(limits.frame(Reliable), (900, mask_from_res(2)));
         assert_eq!(limits.frame(BestEffort), (900, mask_from_res(2)));
-        #[cfg(feature = "transport-fragmentation")]
-        assert_eq!(limits.reassembly(), 4096);
-        #[cfg(not(feature = "transport-fragmentation"))]
-        assert_eq!(
-            limits.reassembly(),
-            usize::MAX,
-            "nothing fragments, so nothing is refused"
-        );
-    }
-
-    /// The reassembly bound refuses nothing until the host sets one, and then the one it set.
-    /// Turned red by a bound that starts anywhere but `usize::MAX`, or a set that is not read.
-    #[cfg(feature = "transport-fragmentation")]
-    #[test]
-    fn the_reassembly_bound_is_none_until_the_host_sets_it() {
-        let limits = TxLimits::new();
-        assert_eq!(limits.reassembly(), usize::MAX);
-        limits.set_reassembly(100);
-        assert_eq!(limits.reassembly(), 100);
     }
 }
 
@@ -5718,7 +5660,6 @@ mod group_conduit_tests {
         GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos,
             compresses: false,
         }

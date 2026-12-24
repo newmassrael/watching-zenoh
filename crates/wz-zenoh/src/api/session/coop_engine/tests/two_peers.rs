@@ -1,0 +1,512 @@
+//
+// Copyright (c) 2023 ZettaScale Technology
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
+// which is available at https://www.apache.org/licenses/LICENSE-2.0.
+//
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Contributors:
+//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+//
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+// Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
+// src/api/session.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
+// derivative and a modified one: what is here are this crate's own tests of what two peers of the
+// cooperative engine tell each other of their entities and hand on; upstream has no file of them,
+// and none of them is upstream's.
+
+//! What two sessions of the cooperative engine hand each other: a put and a delete, a publisher's
+//! data and its matching, a message cut into fragments, a namespace and the tokens. The sessions
+//! meet in the simulated world (`crate::api::sim_world`), each test under each seed of the run: a
+//! declaration has reached the other session once the world rests, so each act is made once, and
+//! what a callback was handed is read whole, what it must not be handed with it.
+
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex};
+
+use wz_host_test_support::seeds::each_seed;
+use zenoh_core::Wait;
+
+use super::heard;
+use crate::api::sim_world::{Node, World};
+
+/// Everything `received` was told since it was last asked, in order.
+pub(super) fn told<T>(received: &Receiver<T>) -> Vec<T> {
+    received.try_iter().collect()
+}
+
+/// Two sessions, one that listens and one that dials it, each see the other alone by the id it
+/// opened with, and once one closes the other sees none. Turned red by a peer list read off anything
+/// but the engine's faces, or a close its peer is not told of.
+#[test]
+fn two_sessions_see_each_other_until_one_closes() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [listener, dialler] = world.two_peers(["", ""]);
+        let peers = |session: &Node| session.info().peers_zid().wait().collect::<Vec<_>>();
+        assert_ne!(listener.zid(), dialler.zid());
+        assert_eq!(peers(&dialler), [listener.zid()]);
+        assert_eq!(peers(&listener), [dialler.zid()]);
+        drop(dialler);
+        world.turns_to_rest();
+        assert_eq!(peers(&listener), []);
+    });
+}
+
+/// A put a client sends just before it closes reaches the subscriber of the peer it dialled: the
+/// peer hands on what it read ahead of the client's `Close`, as upstream's receive task does. The
+/// world is not turned between the put and the close, so the peer reads both together. CONTROL: the
+/// client matches the subscriber before it puts, so the put is sent. Turned red by a face that drops
+/// what it read but has not delivered once the `Close` behind it is read, or by a close that does
+/// not send what was put before it.
+#[test]
+fn a_put_a_client_sends_just_before_it_closes_reaches_its_peer() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let at = World::locator(0);
+        let listener = world.opened(
+            &format!(r#"{{ mode: "peer", listen: {{ endpoints: ["{at}"] }} }}"#),
+            "the listening peer opens",
+        );
+        let client = world.opened(
+            &format!(r#"{{ mode: "client", connect: {{ endpoints: ["{at}"] }} }}"#),
+            "the client opens",
+        );
+        let (hears, received) = heard();
+        let _subscriber = listener
+            .declare_subscriber("lab/coop/last")
+            .callback(hears)
+            .wait()
+            .expect("declares");
+        world.turns_to_rest();
+        let publisher = client
+            .declare_publisher("lab/coop/last")
+            .wait()
+            .expect("declares");
+        world.turns_to_rest();
+        let status = publisher.matching_status().wait();
+        assert!(
+            status.expect("a matching status").matching(),
+            "CONTROL: the client matches the peer's subscriber"
+        );
+        publisher.put("last").wait().expect("puts");
+        drop(publisher);
+        drop(client);
+        world.turns_to_rest();
+        assert_eq!(told(&received), ["lab/coop/last Put last"]);
+    });
+}
+
+/// A dialler whose dictionary covers two of three keys names those two by their ids where the
+/// endpoint's link states `shared`, which a listener with no dictionary cannot read, and the third
+/// by its text: the listener hears that one alone. CONTROL: under `literal` every key goes as its
+/// text and the listener hears all three. Turned red by an open that does not hand the engine the
+/// document's key ids, whose links then name every key by its declaration.
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_put_names_a_covered_key_by_its_id_on_a_shared_link_alone() {
+    const KEYS: [&str; 3] = ["lab/rig/alpha", "lab/rig/gamma", "lab/mark"];
+    each_seed(|seed| {
+        for (form, hears) in [("shared", &KEYS[2..]), ("literal", &KEYS[..])] {
+            let world = World::seeded(seed);
+            let at = World::locator(0);
+            let key_ids = format!(
+                r#"zext: {{ "key-ids": {{
+                     dictionary: [ {{ id: 40, key: "lab/rig" }}, {{ id: 41, key: "lab/rig/alpha" }} ],
+                     links: [ {{ locator: "{at}", form: "{form}" }} ] }} }}"#
+            );
+            let [listener, dialler] = world.two_peers(["", &key_ids]);
+            let (callback, received) = heard();
+            let _subscriber = listener
+                .declare_subscriber("lab/**")
+                .callback(callback)
+                .wait()
+                .expect("declares");
+            world.turns_to_rest();
+            for key in KEYS {
+                dialler.put(key, "x").wait().expect("puts");
+            }
+            world.turns_to_rest();
+            let expected: Vec<String> = hears.iter().map(|key| format!("{key} Put x")).collect();
+            assert_eq!(told(&received), expected, "under {form}");
+        }
+    });
+}
+
+/// A put of either session reaches the other's subscriber once, and a delete after it; once the
+/// subscriber is undeclared nothing more reaches its callback, a put its session is sent before the
+/// other hears of the undeclaration among it. CONTROL: a second subscriber of the key, which stays
+/// declared, hears that put. Turned red by a publish that is not handed to the engine, a
+/// subscription the engine does not declare to its peer, or an undeclared subscriber still called.
+#[test]
+fn a_put_and_a_delete_cross_the_link_each_way() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [listener, dialler] = world.two_peers(["", ""]);
+        for (from, to, key) in [
+            (&dialler, &listener, "lab/coop/in"),
+            (&listener, &dialler, "lab/coop/out"),
+        ] {
+            let ((leaves, left), (stays, stayed)) = (heard(), heard());
+            let leaving = to
+                .declare_subscriber(key)
+                .callback(leaves)
+                .wait()
+                .expect("declares");
+            let _staying = to
+                .declare_subscriber(key)
+                .callback(stays)
+                .wait()
+                .expect("declares");
+            world.turns_to_rest();
+            from.put(key, "one").wait().expect("puts");
+            from.delete(key).wait().expect("deletes");
+            world.turns_to_rest();
+            let both = [format!("{key} Put one"), format!("{key} Delete ")];
+            assert_eq!(told(&left), both);
+            assert_eq!(told(&stayed), both);
+            leaving.undeclare().wait().expect("undeclares");
+            from.put(key, "two").wait().expect("puts");
+            world.turns_to_rest();
+            assert_eq!(told(&stayed), [format!("{key} Put two")], "CONTROL");
+            assert_eq!(told(&left), [""; 0], "an undeclared subscriber was called");
+        }
+    });
+}
+
+/// A put past a batch crosses in fragments and is rejoined whole, up to the size upstream rejoins
+/// (`transport/link/rx/max_message_size`) and not only up to the zenoh-pico preset's bound of the
+/// build, and reaches the subscriber as the storage its fragments were rejoined in, handed on as a
+/// reference to it and not a copy. CONTROL: a put that fits a batch, whose receive buffer the
+/// engine names no storage of to this crate, is copied. Turned red by a build of this engine whose
+/// chains are held to that bound (`grow-with-peers` dropped from `engine-coop`), by
+/// `payload_of_sample` copying a payload whose storage the engine names, or by a rejoined message
+/// handed up kept rather than lent (`OwnStaging::lend`, the lend of `face_rejoin`), or walked
+/// without its storage as the frame (`walk_rejoined`).
+#[test]
+fn a_put_past_a_batch_is_rejoined_whole_and_handed_on_as_the_storage_it_lies_in() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [listener, dialler] = world.two_peers(["", ""]);
+        let (teller, received) = channel();
+        let teller = Mutex::new(teller);
+        let _subscriber = listener
+            .declare_subscriber("lab/coop/rejoined")
+            .callback(move |sample| {
+                let payload = sample.payload();
+                let lent = super::super::super::port_glue::lies_in_received_storage(payload);
+                let _ = teller
+                    .lock()
+                    .unwrap()
+                    .send((payload.to_bytes().into_owned(), lent));
+            })
+            .wait()
+            .expect("declares");
+        world.turns_to_rest();
+        for (length, lent) in [(200_000, true), (64, false)] {
+            let payload = counted(length);
+            dialler
+                .put("lab/coop/rejoined", payload.clone())
+                .wait()
+                .expect("puts");
+            world.turns_to_rest();
+            // Not `assert_eq!`, which would write the payloads out.
+            assert!(
+                told(&received) == [(payload, lent)],
+                "a put of {length} bytes arrives once, whole, lent {lent}"
+            );
+        }
+    });
+}
+
+/// `length` bytes whose period is no power of two, so a fragment out of its place shows.
+fn counted(length: usize) -> Vec<u8> {
+    (0..=250).cycle().take(length).collect()
+}
+
+/// A peer that states a batch of 64 bytes, under the room of its handshake's messages, opens a
+/// client that dials it, and a put longer than that batch crosses each way in fragments and is
+/// rejoined whole: the batch bounds what the link carries once open, not its handshake. Turned red
+/// by an acceptor whose handshake reads or writes at the batch it states, or whose fragments of a
+/// message overrun the batch it agreed.
+#[test]
+fn a_peer_of_a_batch_under_its_handshake_opens_a_client_and_rejoins_its_puts() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let at = World::locator(0);
+        let listener = world.opened(
+            &format!(
+                r#"{{ mode: "peer", listen: {{ endpoints: ["{at}"] }},
+                      transport: {{ link: {{ tx: {{ batch_size: 64 }} }} }} }}"#
+            ),
+            "the peer of a small batch opens",
+        );
+        let dialler = world.opened(
+            &format!(r#"{{ mode: "client", connect: {{ endpoints: ["{at}"] }} }}"#),
+            "a client of the peer of a small batch opens",
+        );
+        world.turns_to_rest();
+        let payload = counted(300);
+        for (from, to, key) in [
+            (&dialler, &listener, "lab/coop/small/up"),
+            (&listener, &dialler, "lab/coop/small/down"),
+        ] {
+            let (teller, received) = channel();
+            let teller = Mutex::new(teller);
+            let _subscriber = to
+                .declare_subscriber(key)
+                .callback(move |sample| {
+                    let bytes = sample.payload().to_bytes().into_owned();
+                    let _ = teller.lock().unwrap().send(bytes);
+                })
+                .wait()
+                .expect("declares");
+            world.turns_to_rest();
+            from.put(key, payload.clone()).wait().expect("puts");
+            world.turns_to_rest();
+            assert_eq!(told(&received), [payload.as_slice()], "on {key}");
+        }
+    });
+}
+
+/// A session with a namespace sends what it puts under it and hears what arrives under it with
+/// the namespace taken off, its program's keys bare, as upstream's session does through the
+/// decorator its runtime sets on each face (`zenoh/src/net/runtime/mod.rs` @
+/// `(face.state.id, Arc::new(Namespace::new(ns.clone(), face)))`). Turned red by a build without
+/// the decorator (the open is refused) or one that sends the program's key as it is.
+#[test]
+fn a_namespace_prefixes_what_the_session_sends_and_strips_what_it_hears() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [plain, namespaced] = world.two_peers(["", r#"namespace: "lab""#]);
+        let ((hears_outside, outside), (hears_inside, inside)) = (heard(), heard());
+        let _outside = plain
+            .declare_subscriber("lab/coop/ns")
+            .callback(hears_outside)
+            .wait()
+            .expect("declares");
+        let _inside = namespaced
+            .declare_subscriber("coop/back")
+            .callback(hears_inside)
+            .wait()
+            .expect("declares");
+        world.turns_to_rest();
+        namespaced.put("coop/ns", "in").wait().expect("puts");
+        plain.put("lab/coop/back", "out").wait().expect("puts");
+        world.turns_to_rest();
+        assert_eq!(told(&outside), ["lab/coop/ns Put in"]);
+        assert_eq!(told(&inside), ["coop/back Put out"]);
+    });
+}
+
+/// A publisher's put and delete reach the other session's subscriber, and a put of a publisher
+/// that writes to its own session alone reaches that session's subscriber and not the peer's.
+/// Turned red by a publisher the engine does not declare, or a publisher's put that does not keep
+/// its destination.
+#[test]
+fn a_publishers_data_reaches_the_subscribers_its_destination_names() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [listener, dialler] = world.two_peers(["", ""]);
+        let key = "lab/coop/published";
+        let hearing = |session: &Node| {
+            let (callback, received) = heard();
+            let subscriber = session
+                .declare_subscriber(key)
+                .callback(callback)
+                .wait()
+                .expect("declares");
+            (subscriber, received)
+        };
+        let ((_own, at_own), (_peers, at_peers)) = (hearing(&dialler), hearing(&listener));
+        world.turns_to_rest();
+        let everywhere = dialler.declare_publisher(key).wait().expect("declares");
+        let here = dialler
+            .declare_publisher(key)
+            .allowed_destination(crate::sample::Locality::SessionLocal)
+            .wait()
+            .expect("declares");
+        everywhere.put("one").wait().expect("puts");
+        everywhere.delete().wait().expect("deletes");
+        world.turns_to_rest();
+        let both = [format!("{key} Put one"), format!("{key} Delete ")];
+        assert_eq!(told(&at_peers), both, "CONTROL: the peer hears the key");
+        assert_eq!(told(&at_own), both);
+        here.put("here").wait().expect("puts");
+        world.turns_to_rest();
+        assert_eq!(told(&at_own), [format!("{key} Put here")]);
+        assert_eq!(
+            told(&at_peers),
+            [""; 0],
+            "a session-local publisher's put reached a peer"
+        );
+        everywhere.undeclare().wait().expect("undeclares");
+        here.undeclare().wait().expect("undeclares");
+    });
+}
+
+/// A publisher's matching listener is told when a peer's subscriber on its key comes and when it
+/// goes, once each, and its matching status reads the same; a publisher that writes to its peers
+/// alone does not count its own session's subscriber. Turned red by a matching listener or status
+/// the engine does not carry, a destination not handed to the engine, or a peer's subscriber not
+/// counted.
+#[test]
+fn a_publishers_matching_follows_the_subscribers_its_destination_counts() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [listener, dialler] = world.two_peers(["", ""]);
+        let key = "lab/coop/matched";
+        let publisher = dialler.declare_publisher(key).wait().expect("declares");
+        let matching = |publisher: &crate::pubsub::Publisher<'_>| {
+            publisher
+                .matching_status()
+                .wait()
+                .expect("a matching status")
+                .matching()
+        };
+        let (teller, statuses) = channel();
+        let teller = Mutex::new(teller);
+        let _listening = publisher
+            .matching_listener()
+            .callback(move |status: crate::matching::MatchingStatus| {
+                let _ = teller.lock().unwrap().send(status.matching());
+            })
+            .wait()
+            .expect("a matching listener");
+        world.turns_to_rest();
+        assert!(!matching(&publisher), "nothing subscribes yet");
+        assert_eq!(told(&statuses), [false; 0]);
+        let subscriber = listener
+            .declare_subscriber(key)
+            .callback(|_| {})
+            .wait()
+            .expect("declares");
+        world.turns_to_rest();
+        assert_eq!(told(&statuses), [true]);
+        assert!(matching(&publisher), "a peer's subscriber matches");
+        subscriber.undeclare().wait().expect("undeclares");
+        world.turns_to_rest();
+        assert_eq!(told(&statuses), [false]);
+        assert!(!matching(&publisher), "the peer's subscriber is gone");
+
+        let remote_only = dialler
+            .declare_publisher(key)
+            .allowed_destination(crate::sample::Locality::Remote)
+            .wait()
+            .expect("declares");
+        let _own = dialler
+            .declare_subscriber(key)
+            .callback(|_| {})
+            .wait()
+            .expect("declares");
+        world.turns_to_rest();
+        assert!(matching(&publisher), "the session's own subscriber counts");
+        assert!(
+            !matching(&remote_only),
+            "a publisher to the peers alone counts no subscriber of its own session"
+        );
+    });
+}
+
+/// The keys of the tokens a liveliness get of `key` from `session` is answered with, sorted, its
+/// replies ended by the time the world rests.
+fn tokens_alive(world: &Arc<World>, session: &Node, key: &str) -> Vec<String> {
+    let replies = session
+        .liveliness()
+        .get(key)
+        .wait()
+        .expect("the liveliness get is asked");
+    world.turns_to_rest();
+    let mut keys: Vec<String> = replies
+        .try_iter()
+        .map(|reply| {
+            let token = reply.result().expect("a token");
+            token.key_expr().to_string()
+        })
+        .collect();
+    assert!(
+        replies.is_disconnected(),
+        "the liveliness get of {key} is over"
+    );
+    keys.sort();
+    keys
+}
+
+/// A token one session declares is told to the other session's liveliness subscriber, to one
+/// declared after it with its history, and answers the other's liveliness get; its undeclaration
+/// is told as a delete and leaves the get unanswered. Turned red by an engine that refuses the
+/// token, the subscriber or the get, by a subscriber declared with its history that is not told of
+/// a token already alive, or by a retraction that is not told.
+#[test]
+fn a_token_reaches_the_other_sessions_liveliness_subscribers_and_get() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [listener, dialler] = world.two_peers(["", ""]);
+        let ((hears, early), (hears_late, late)) = (heard(), heard());
+        let _early = listener
+            .liveliness()
+            .declare_subscriber("lab/live/**")
+            .callback(hears)
+            .wait()
+            .expect("a liveliness subscriber is declared");
+        let token = dialler
+            .liveliness()
+            .declare_token("lab/live/a")
+            .wait()
+            .expect("a token is declared");
+        world.turns_to_rest();
+        assert_eq!(told(&early), ["lab/live/a Put "]);
+
+        let _late = listener
+            .liveliness()
+            .declare_subscriber("lab/live/**")
+            .history(true)
+            .callback(hears_late)
+            .wait()
+            .expect("a liveliness subscriber with its history is declared");
+        world.turns_to_rest();
+        assert_eq!(told(&late), ["lab/live/a Put "]);
+        assert_eq!(
+            tokens_alive(&world, &listener, "lab/live/**"),
+            ["lab/live/a"]
+        );
+
+        token.undeclare().wait().expect("the token is undeclared");
+        world.turns_to_rest();
+        assert_eq!(told(&early), ["lab/live/a Delete "]);
+        assert_eq!(told(&late), ["lab/live/a Delete "]);
+        assert_eq!(tokens_alive(&world, &listener, "lab/live/**"), [""; 0]);
+    });
+}
+
+/// A session's own token is told to its own liveliness subscriber and answers its own liveliness
+/// get, as upstream's session tells and answers it. Turned red by a session opened with its tokens
+/// told to its peers alone (`liveliness_to_self`).
+#[test]
+fn a_sessions_own_token_reaches_its_own_liveliness_subscriber_and_get() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let session = world.opened(r#"{ mode: "peer" }"#, "a peer opens alone");
+        let (hears, live) = heard();
+        let _subscriber = session
+            .liveliness()
+            .declare_subscriber("lab/own/**")
+            .callback(hears)
+            .wait()
+            .expect("a liveliness subscriber is declared");
+        let token = session
+            .liveliness()
+            .declare_token("lab/own/a")
+            .wait()
+            .expect("a token is declared");
+        world.turns_to_rest();
+        assert_eq!(told(&live), ["lab/own/a Put "]);
+        assert_eq!(tokens_alive(&world, &session, "lab/own/**"), ["lab/own/a"]);
+        token.undeclare().wait().expect("the token is undeclared");
+        world.turns_to_rest();
+        assert_eq!(told(&live), ["lab/own/a Delete "]);
+    });
+}

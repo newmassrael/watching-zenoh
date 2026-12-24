@@ -212,11 +212,11 @@ fn reply_code(staged: Result<(), wz_session_core::query_sink::ReplyError>) -> ZR
         Err(wz_session_core::query_sink::ReplyError::KeyExprNotMatch) => Z_ERR_KEYEXPR_NOT_MATCH,
         // A reply the thread that reads the links made with no room on the query's link, which it
         // may not wait for, past the replies the session holds for that link: told as pico's put
-        // tells a send its held transmit lock dropped. One whose timestamp names no clock fails
-        // pico's send in its encoding.
+        // tells a send its held transmit lock dropped. One whose own bytes cannot be written
+        // fails pico's send in its encoding.
         Err(
             wz_session_core::query_sink::ReplyError::NoRoom
-            | wz_session_core::query_sink::ReplyError::UnnamedClock,
+            | wz_session_core::query_sink::ReplyError::Unwritable,
         ) => Z_ERR_TRANSPORT_TX_FAILED,
         // No call of the query runs on this thread and no keep of it is held: a loaned query
         // answered from another thread, or after its callback returned.
@@ -493,8 +493,15 @@ impl QueryMarshal {
 
     /// Whether the session this query arrived on has been closed: the held query's answer for an
     /// escaped copy, the call's while the callback runs.
-    fn session_closed(&self) -> bool {
+    pub(crate) fn session_closed(&self) -> bool {
         self.route().is_some_and(|route| route.session_closed())
+    }
+
+    /// The session this query is answered on and its row there: the keep's for an escaped copy, the
+    /// call's while the callback runs, and none for one built outside a dispatch.
+    #[cfg(feature = "replay-cache")]
+    pub(crate) fn answered_on(&self) -> Option<(EngineHandle, QueryRow)> {
+        self.route().map(|route| (route.session, route.row))
     }
 
     /// What a copy kept past the dispatch copies of this query: the bytes it reads that no row of
@@ -1753,7 +1760,7 @@ pub unsafe extern "C" fn z_query_clone(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::abi::z_view_string_t;
     use crate::prelude::*;
@@ -1762,12 +1769,12 @@ mod tests {
     use wz_session_core::query_sink::ReplyOut;
 
     /// A reply the thread that reads the links made with no room on the query's link, or one whose
-    /// timestamp names no clock, answers pico's transmit failure, and one keyed outside the query
+    /// own bytes cannot be written, answers pico's transmit failure, and one keyed outside the query
     /// its key refusal. Turned red by a reply with no room answered `Z_OK`, which tells the program of a reply nobody receives.
     #[test]
     fn a_reply_with_no_room_answers_the_transmit_failure() {
         use wz_session_core::query_sink::ReplyError;
-        for failed in [ReplyError::NoRoom, ReplyError::UnnamedClock] {
+        for failed in [ReplyError::NoRoom, ReplyError::Unwritable] {
             assert_eq!(reply_code(Err(failed)), Z_ERR_TRANSPORT_TX_FAILED);
         }
         assert_eq!(
@@ -1832,6 +1839,20 @@ mod tests {
                 ..QueryRef::new(7, &self.keyexpr, wz_session_core::sample::QosLevel::DEFAULT)
             }
         }
+    }
+
+    /// Hand `call` the loan of a query built outside a dispatch, which no session answers.
+    #[cfg(feature = "replay-cache")]
+    pub(crate) fn with_a_query_no_session_answers(call: impl FnOnce(*const z_loaned_query_t)) {
+        let query = FakeQuery {
+            keyexpr: "demo/none".to_string(),
+            payload: Vec::new(),
+            attachment: Vec::new(),
+        };
+        // SAFETY: the marshal is dropped before `query`.
+        let mut marshal = unsafe { QueryMarshal::new(&query.record()) };
+        marshal.bind();
+        call(crate::abi::Cell::lending(&marshal).as_loaned::<z_loaned_query_t>());
     }
 
     /// The cached views must point at THIS marshal's own fields — the address

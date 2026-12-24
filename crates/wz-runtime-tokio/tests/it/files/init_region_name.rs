@@ -137,7 +137,7 @@ async fn acceptor_answers(
 /// `send_init_ack`
 /// (`io/zenoh-transport/src/unicast/establishment/ext/region_name.rs`
 /// @ `fn send_init_ack`).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_node_with_a_region_announces_it_on_the_init_ack() {
     let (announced, _peer, close) = acceptor_answers(
         fixture_session_init_params(),
@@ -156,7 +156,7 @@ async fn a_node_with_a_region_announces_it_on_the_init_ack() {
 /// THE ABSENCE, which is a separate claim: a node WITHOUT a region emits no
 /// entry at all. Upstream's `Option` is what says so — there is no empty
 /// region name, and `RegionName::validate` refuses one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_node_without_a_region_announces_nothing() {
     let (announced, _peer, close) =
         acceptor_answers(fixture_session_init_params(), None, craft_initsyn_wire()).await;
@@ -167,7 +167,7 @@ async fn a_node_without_a_region_announces_nothing() {
 /// THE READ: the peer's identity is taken off its InitSyn and surfaced.
 ///
 /// zenoh's `AcceptFsm::recv_init_syn` stores it as `other_region_name`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_peers_region_is_read_off_its_init_syn() {
     let (_announced, peer, _close) = acceptor_answers(
         fixture_session_init_params(),
@@ -184,7 +184,7 @@ async fn the_peers_region_is_read_off_its_init_syn() {
 
 /// The two halves are INDEPENDENT: a node announces its OWN identity, it does
 /// not echo the peer's. This is the arm that would catch a reflection.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_answer_is_this_nodes_identity_and_not_the_peers() {
     let (announced, peer, _close) = acceptor_answers(
         fixture_session_init_params(),
@@ -200,7 +200,7 @@ async fn the_answer_is_this_nodes_identity_and_not_the_peers() {
 /// PRESENT and malformed fails the handshake. Upstream's receive arms are
 /// `ext.map(ext_to_name).transpose()?` on both roles, so an empty value
 /// propagates an error out of the FSM rather than reading as "no region".
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_empty_region_value_is_refused_rather_than_read_as_absent() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let (announced, peer, close) =
@@ -225,7 +225,7 @@ async fn an_empty_region_value_is_refused_rather_than_read_as_absent() {
 /// The same refusal for a value over upstream's ceiling. Driven at
 /// `MAX + 1` and paired with the acceptance at `MAX` below, because a
 /// boundary graded from one side cannot tell "at the limit" from "over" it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_over_long_region_value_is_refused() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let over = vec![b'x'; MAX_REGION_NAME_LEN + 1];
@@ -244,7 +244,7 @@ async fn an_over_long_region_value_is_refused() {
 /// The other side of that boundary: exactly `MAX_LEN` is ACCEPTED, because
 /// upstream's rule is `len() > MAX_LEN`. Without this arm the refusal above
 /// would also pass an implementation that refused every region name.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_region_value_at_the_ceiling_is_accepted() {
     let at = vec![b'x'; MAX_REGION_NAME_LEN];
     let (_announced, peer, _close) = acceptor_answers(
@@ -262,7 +262,7 @@ async fn a_region_value_at_the_ceiling_is_accepted() {
 
 /// A non-UTF-8 value is the third arm of upstream's `ext_to_name`, reached
 /// through `String::from_utf8`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_non_utf8_region_value_is_refused() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let (announced, peer, close) =
@@ -280,7 +280,7 @@ async fn a_non_utf8_region_value_is_refused() {
 /// THE NARROWING CONTROL: an InitSyn carrying NO region ext is admitted and
 /// answered as usual. Without it every refusal above would also pass an
 /// acceptor that refused every InitSyn.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_init_syn_with_no_region_ext_is_admitted_normally() {
     let (announced, peer, close) = acceptor_answers(
         fixture_session_init_params(),

@@ -1354,7 +1354,7 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = []
-help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote, request-target, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone."
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, unwritable-reply, initial-push-remote, request-target, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone."
 
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
@@ -3378,15 +3378,18 @@ help = "A droppable message that finds its conduit or its session held by anothe
 [[capability]]
 id = "dial-in-flight"
 kconfig = "WZ_CAP_DIAL_IN_FLIGHT"
-default = "off"
-# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's open connects and
+# Off in a pico build that names nothing, as in the zenoh-pico preset: zenoh-pico's open connects and
 # waits in one call, walking the resolver's addresses there, so a connect the other end is slow to
-# answer holds its caller and none is refused later. A behaviour of the cooperative engine's dial
-# (wz-runtime-coop's feature of the same name), not a door; the tokio engine's dials connect on its
-# own tasks whatever is named.
+# answer holds its caller and none is refused later. On in a zenoh-c build that names nothing: zenoh
+# connects a peer's endpoint on a task of its own (`zenoh/src/net/runtime/orchestrator.rs` @
+# `self.spawn_peer_connector(endpoint.clone()).await`), and zenoh-c's session is zenoh's. A
+# behaviour of the cooperative engine's dial (wz-runtime-coop's feature of the same name), not a
+# door; the tokio engine's dials connect on its own tasks whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
 implies = []
 help = "A dial that does not hold the session: a stream link's connect is begun without waiting and asked at each later step, and a connect refused once under way passes to the next address its host resolved to. Off, a dial connects and waits in the call that begins it, walking the host's addresses there, as zenoh-pico's open does, so a connect the other end does not answer holds the open or the redial for as long."
 
@@ -3455,6 +3458,7 @@ kconfig = "WZ_CAP_LISTEN_SET"
 # `async fn bind_listeners_impl(&self, listeners: &[EndPoint]) -> ZResult<()> {`), and zenoh-c's
 # session is zenoh's. Input-gated: only a config document that states a second listen address
 # reaches it, so it implies the document's door (docs/design/session-listen-set.md).
+basis = "upstream: zenoh binds every endpoint of listen/endpoints (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn bind_listeners_impl(&self, listeners: &[EndPoint]) -> ZResult<()> {`)"
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
@@ -11489,6 +11493,12 @@ capability has only off.
 '''
 
 [policy.original_default]
+# zenoh connects on its async runtime, and a peer's connector runs behind its open on a task of its
+# own (`zenoh/src/net/runtime/orchestrator.rs` @
+# `self.spawn_peer_connector(endpoint.clone()).await`), so a connect the other end does not answer
+# holds no caller; zenoh-c's session is zenoh's.
+zenoh = "on"
+zenoh-c = "on"
 zenoh-pico = "off"
 
 
@@ -12630,6 +12640,40 @@ zenoh-c = "query"
 zenoh = "query"
 
 [[policy]]
+id = "unwritable-reply"
+kind = "choice"
+kconfig = "WZ_POLICY_UNWRITABLE_REPLY"
+choices = ["refuse", "answer-err"]
+default = "refuse"
+capability = "zenoh-session-rules"
+upstream = "Has no reply its codec cannot write: a timestamp's `uhlc::ID` is never zero and its fields hold what the wire carries, and the writer of a message it fragments unwraps its encoding (`io/zenoh-transport/src/common/pipeline.rs` @ `codec.write(&mut writer, msg).unwrap();`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the querier is sent an Err in the reply's place, or nothing.
+wire = "visible"
+since = 2
+help = '''
+What a session does with a reply whose own bytes its codec cannot write: a
+field past its protocol bound, or a timestamp whose id names no clock.
+`refuse`, as zenoh-pico does, sends nothing of it and refuses it to its
+replier, as a send that failed. `answer-err` sends the querier an Err of the
+same envelope in its place, so the query is answered rather than left waiting,
+and answers its replier with success. Either way the reply is counted as one
+the session could not write.
+A build without the zenoh-session-rules capability has only refuse.
+'''
+
+[policy.original_default]
+# zenoh-pico answers a reply its send fails, its encoding among the failures, with a failed send
+# and sends nothing in its place
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`).
+zenoh-pico = "refuse"
+zenoh-c = "answer-err"
+zenoh = "answer-err"
+
+[[policy]]
 id = "request-target"
 kind = "choice"
 kconfig = "WZ_POLICY_REQUEST_TARGET"
@@ -13518,6 +13562,7 @@ initial-push-interest-id = "zero"
 initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
+unwritable-reply = "refuse"
 request-target = "omit"
 consolidation-numbering = "none-at-zero"
 liveliness-interest-qos = "omit"
@@ -13646,6 +13691,7 @@ initial-push-interest-id = "zero"
 initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
+unwritable-reply = "refuse"
 request-target = "omit"
 consolidation-numbering = "none-at-zero"
 liveliness-interest-qos = "omit"

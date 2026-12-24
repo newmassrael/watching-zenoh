@@ -440,6 +440,24 @@ set of links, which their upstream twins ask for stating none; the seventh is th
 matching listener, which its background door asks for. Each body is an inner function that both
 doors enter.
 
+#### 3.6.4 The formatter's builders and the no-op waker (RL-15)
+
+Read on a disassembly of the shared library at `5ebc` and its `.data.rel.ro` at `12b609b2c825`.
+
+- **The builders** (48 B, `PadAdapter`). One body names them, the `Debug` of an optional slice,
+  and two log lines reach it: the Close a session sends and the one it receives, which name the
+  peer by `{:02x?}` of its id's bytes. The lines name it as zenoh prints an id (`diag::PeerId`),
+  through the one writer of hexadecimal digits, so the records of the two ends name a peer alike.
+- **The no-op waker** (32 B). The let-go of a session gave its watch of the time base a waker that
+  does nothing in place of its own. The watch is stopped (`TimeBaseWatch::stop`), which its drop is.
+- **Not taken.** The four wakers left (128 B): a `RawWakerVTable` is a static by its type. Two of
+  them, of one record (`READER_VTABLE`, `INPUT_VTABLE`), can be one with a mark in the pointer; that
+  is a branch at each wake, counted in instructions before it is taken. `NO_CELLS` (24 B) and
+  `DrawsEntropy` (32 B) cost RAM to remove.
+- **zenoh-pico.** A Close it receives is logged by its error code alone
+  (`src/transport/unicast/rx.c:312`).
+- **Deleted.** The `{:02x?}` of both lines, `Waker::noop` in the engine.
+
 ### 3.7 Generated tables (RL-7)
 
 `ChainAdmit` holds a slice of the identities a chain knows and a reference to its rules; the code
@@ -648,6 +666,89 @@ process: the width's threads (two by default) stand from the first open of a poo
 close of the last, idle where no face is given, where they were made at the first face and ended a
 second after the last; each step's register row records the RSS of the listening host's test
 beside the images.
+
+### 3.9 The imports of the C in the library (RL-16)
+
+- **Read** (coordinator's reading at `12b609b2c825`): Mbed TLS and the channel's C call the host's
+  functions through stubs, each with a word of `.got.plt` beside the word of `.got` the Rust side
+  calls the same function through. Compiled with `-fno-plt` the library loses 64 B of the first and
+  gains 1,792 B of code.
+- **Form.** `crates/.cargo/capi-bind-now.toml` binds the shared library at load (`-z now`), and the C
+  follows that argument (`wz_cdylib_build::target_c_no_plt`), as it follows Control Flow Guard's. It
+  is a part of the package form (`RELEASE_FORM`), so the zenoh-pico reference is built with both.
+  x86-64 Linux alone: another linker leaves a call to the library's own function reading the table.
+- **The static library** the same command writes holds the same C, which any linker takes. A build
+  that does not name the file, an MCU image's among them, is as it was.
+
+### 3.10 The instructions the steps added (RL-17)
+
+- **A path's tasks.** With the table of their names gone, `PathTasks::of` calls one closure for each
+  kind of task, and each call walked the session's paths. An open whose paths ask no task calls it
+  no more.
+- **The verdicts of the write filters.** Nearly every turn finds them where they stand. The compare
+  is in line at the callers of `publish_verdicts_at`, and the body that writes them
+  (`write_verdicts_at`) is called where an input moved, so an idle turn pays no frame of it.
+- **A turn that reads no verdict.** With the faces' table a type, the compiler copied
+  `read_matching` into `serve_session`, `declare_row` and `undeclare_row_as`; in
+  `serve_session` its frame is 0x58 where it was 0x28 and two values are spilled on every turn. A
+  turn calls it out of line (`read_matching_in_turn`); the doors keep it inlined, where it saves
+  the call's 45 instructions for 21 to 28 of its own.
+- **The declaring doors owe nothing.** A subscriber's declaration is 12 instructions under
+  12b609b2c825's, which the counts by function here are read against.
+  `subscriber_on` (+38) and `subscriber_order` (+28) are `zext_declare_subscriber` (35) and
+  `order` (33) by another name, and `declare_row` (+21) is `read_matching` (45) inlined.
+- **Not of these steps.** `put` runs 75 more in an open than at 12b609b2c825: the row `lay_keys`
+  lays out since 1402835f16b, twice at about 37. Main at 4b5e47a87400 runs the same.
+- **Left.** An open's copy of its config, 101 instructions, which the input handed by its place
+  (below, replacement ST-8) takes off. The 87 of `PathTasks::of`'s closure are this step's.
+
+#### 3.10.1 What a take asks its sink (RL-18)
+
+Read at 3829e14bbf6 by functions, a message handed to a subscriber costs 114 instructions more
+than at 4b5e47a87400, whatever its length. None is a table's: they came with the two items this
+branch was joined with.
+
+| place | more | from | paid back |
+|---|---:|---|---|
+| `take_input`'s closure | 33 | ea8f31851c8, 501a896e1ca | this step |
+| `reads_stop_for_room`, called twice | 4 | ea8f31851c8 | this step |
+| `take_held` | 5 | 501a896e1ca | no: it answers how many units it took |
+| `seat_wait`, twice a message | 42 | the kept wait (rxs-W3) | the receive's lane, IDLE-1 |
+| `pump`, twice a message | 32 | the kept wait (rxs-W3) | the receive's lane, IDLE-1 |
+
+A take read on from a unit only where it had called nothing of the program, so one that handed a
+message out asked nothing further. Since ea8f31851c8 it reads on from every unit, and asked its
+sink after each whether it does (`EventSink::reads_on`): whether the link owes answers, whether
+its read stops for room, whether the session closed. Most takes find one unit, and for those the
+answer is thrown away, as the link has no more.
+
+So the take tells its link to read on while its bound allows, and asks the sink where a unit
+behind the first is lent. One the sink does not read on to is kept by the link
+(`SessionDatagramLink::keep`), as the link kept it unread before. Nothing runs between the two
+places the question was asked, so its answer is the same.
+
+#### 3.10.2 The doors of an open that take a value
+
+The doors of an open that take or answer a large value by value. The doors are read in the source
+with the input handed by its place (`ValueWritten`, replacement ST-8); the bytes are the lengths
+of the copies in the machine code at 2420b5cb13e, before that form, but where the row says
+otherwise. A copy the compiler makes in registers has no length there, so a door with none may
+still move its value.
+
+| door | value | B | on an open of the pico ABI |
+|---|---|---:|---|
+| `Session::assemble` | `OpenInput`, its config 672 | 672 | no: that open calls `assemble_at`, which takes the input's place |
+| `Session::engine_of` | `EngineParts` | 216 (the table of `open-in-place.md`) | yes |
+| `assemble_at`, `assemble_unpublished` | `OpenKeyIds`, `OpenStorage` | 32 each (the same note) | yes, one frame: `assemble_at` is inlined |
+| `open_listener_on`, answered; `keep_listener`, taken | the stack's listener, into `PortRow` | 327, row 336 | yes, a listening session: five copies in `listen_row`'s body, three run |
+| the program's link row, made and put in its table (`open_row`) | the row | 344 | yes, a link of the program's transport |
+| `LinkStatements::of_node`, answered | `LinkSettings` | 176 | yes: 10 copies, 120 instructions |
+| `lend_session`, answered | `Lent` with `OpenPlaces` and `LentBeside` | not read | yes; no copy of 128 B or more in its caller but the config's |
+
+So past the config, no door takes a value of its size. The largest left are the listener and the
+program's link row, each made on the stack and moved into a row that is already there, and
+`of_node`, which every reading of a link's settings pays. `apply_document` copies the config's
+statements (624 B) and writes them back; that is the config's door, before the open.
 
 ## 4. What does not change
 

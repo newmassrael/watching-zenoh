@@ -19,6 +19,8 @@
 //! send holds, a transmit lock its session's other sends on the link wait behind, and never what
 //! the link's reader steps under.
 
+use core::sync::atomic::fence;
+
 use super::*;
 
 /// Whether the ring may hold a record behind the one written: frames published out of the order
@@ -38,12 +40,23 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // The one wait for room, a write's and a question's: out of line, so each asks by a call.
     #[inline(never)]
     fn wait_room(&self, left_us: &mut u64) -> (bool, u64) {
+        let spent = self.tx.wait_spent();
+        let told = Self::TOLD_BESIDE && !spent;
+        if told {
+            self.tx.note_waits();
+            // A store and a load of two words, as `Self::end_wait`'s are: with a fence on each
+            // side, either the wait read here is none or that call finds this sender waiting.
+            fence(Ordering::SeqCst);
+        }
         let whole_us = self.stream().map_or(0, StreamState::write_wait_us);
-        let wait_us = match self.tx.wait_spent() {
+        let wait_us = match spent {
             true => 0,
             false => whole_us.min(*left_us),
         };
         let (room, took_us) = self.stream_socket().wait_writable(wait_us);
+        if told {
+            self.tx.note_full(true);
+        }
         if !room && wait_us == whole_us {
             self.tx.note_spent();
         }
@@ -51,6 +64,28 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // still spends the wait.
         *left_us = wait_us.saturating_sub(took_us.max(SERVICE_WAIT_US));
         (room, took_us)
+    }
+
+    /// Whether a thread beside a sender's may tell the link its peer is gone while that sender waits:
+    /// only where the link's cells are shared. A test's link is stepped inside the wait instead.
+    const TOLD_BESIDE: bool =
+        <C::Count as wz_session_core::byte_cells::CountCell>::ATOMIC || cfg!(test);
+
+    /// End the wait for room a sender is in, the link's peer gone and its waits told to be none
+    /// ([`StreamState::wait_no_more`]). The read that says so waits behind that sender for the
+    /// session's sends, so the wait would else run to its bound for a peer that reads nothing more.
+    /// Only the end of the stream's sending half ends a wait on the stream, and nothing more could
+    /// be written behind the frame it waits with; a link no sender waits on keeps that half, for
+    /// its Close.
+    pub(super) fn end_wait(&self) {
+        if !Self::TOLD_BESIDE {
+            return;
+        }
+        // The other side of `Self::wait_room`'s.
+        fence(Ordering::SeqCst);
+        if self.tx.waits() {
+            self.stream_socket().shutdown();
+        }
     }
 
     /// Hand the stream `bytes`, of a frame published under `mark` and begun already where `begun`,
