@@ -11,7 +11,7 @@ docs/formal/transport/models.json` (SCE ADR 0146) at the SCE revision watching-z
 
 | File | What it is |
 |---|---|
-| `TransportChart.tla`, `TransportChartFlat.tla` | The chart's model over Appendix D and its flat module as the zenoh presets build it (`lease-expiry-close` off): `sce-codegen model --features face-departures session-multicast session-unicast-accept transport-keepalive rx-control rx-push rx-response --module TransportChart --queue-slots 1 --delayed-slots 2`, and the same with `--flat`. |
+| `TransportChart.tla`, `TransportChartFlat.tla` | The chart's model over Appendix D and its flat module as the zenoh presets build it (`lease-expiry-close` off): `sce-codegen model --features ... --module TransportChart --queue-slots 1 --delayed-slots 2`, and the same with `--flat`. The features are the ones `scripts/formal/regen-transport-models.sh` names and what each requires in `sources/features/wz-session-core.scxml`. |
 | `TransportChartLeaseClose.tla`, `TransportChartLeaseCloseFlat.tla` | The same as the zenoh-pico presets build it: the same features and `lease-expiry-close`, `--module TransportChartLeaseClose`, and the same with `--flat`. |
 | `TransportChartAssumptions.tla`, `TransportChartLeaseCloseAssumptions.tla` | The constants each flat module is run with and what is assumed of them, which the flat module extends: the same command with `--assumptions`. |
 | `TransportChart.cfg` | Holds: `ChildrenExitFirst`, `ParentsEnterFirst`, `NoOverflow` and `Refines`, every outside event arriving whenever the row is settled. |
@@ -27,8 +27,10 @@ docs/formal/transport/models.json` (SCE ADR 0146) at the SCE revision watching-z
 Each is written from the work tree's root with the document's path relative to it, so no path of a
 machine enters a module. The chart's modules of both variants are written together by
 `bx --action formal-transport-models` (`scripts/formal/regen-transport-models.sh`), with the
-sce-codegen of the pinned SCE, in the commit that moves the pin or the document. Layer B2 writes them
-again the same way and fails when one is not what is committed.
+sce-codegen of the pinned SCE. The landing queue runs it on each candidate that moves the document, what
+it imports or the pin, so a commit carries the source alone; what a move changes in `models.json` (the
+events from outside, the counts of states) is written by hand. Layer B2 writes the modules again the
+same way and fails when one is not what is committed.
 
 ## 1. The bounds, and why each is small enough
 

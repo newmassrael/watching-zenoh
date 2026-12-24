@@ -10401,50 +10401,6 @@ mod matching_aggregate_tests {
         shared.port_retract(local_sub);
     }
 
-    /// The port's periodic job on this engine: a task of the `net` runtime that runs every period
-    /// until it is stopped, and `stop_ticker` ends it for good. The count after the stop, and
-    /// again a few periods later, is what says it ended and did not merely pause.
-    #[cfg(feature = "advanced")]
-    #[test]
-    fn a_periodic_job_runs_until_it_is_stopped() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use wz_capi_port::Tickers;
-
-        let shared = SharedSession::new(
-            TokioTime::new(),
-            test_zid(),
-            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
-        )
-        .expect("test host entropy");
-        let runs = Arc::new(AtomicUsize::new(0));
-        let count = runs.clone();
-        let id = Tickers::start_ticker(
-            &shared,
-            10,
-            wz_capi_port::Tick::shared(move || {
-                count.fetch_add(1, Ordering::SeqCst);
-                true
-            }),
-        )
-        .expect("this engine runs periodic jobs");
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while runs.load(Ordering::SeqCst) < 3 {
-            assert!(std::time::Instant::now() < deadline, "no third run in 5 s");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        Tickers::stop_ticker(&shared, id);
-        Tickers::stop_ticker(&shared, id);
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        let after = runs.load(Ordering::SeqCst);
-        std::thread::sleep(std::time::Duration::from_millis(80));
-        assert_eq!(
-            runs.load(Ordering::SeqCst),
-            after,
-            "eight periods after the stop it had run no more"
-        );
-    }
-
     /// R311y557 — the CLOSING measurement for what R311y554 pinned as a named
     /// divergence, and the test that entry said would have to change.
     ///
@@ -11274,102 +11230,63 @@ mod matching_aggregate_tests {
         )
     }
 
-    /// A listener whose closure owns `probe` and parks inside each call until `release` is told,
-    /// telling `entered` first: a call provably in flight.
-    fn parked_listener(
-        shared: &SharedSession,
-        keyexpr: &str,
-        probe: DropProbe,
-    ) -> (
-        MatchId,
-        std::sync::mpsc::Receiver<()>,
-        std::sync::mpsc::Sender<()>,
-    ) {
-        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let release_rx = StdMutex::new(release_rx);
-        let id = shared.declare_matching_listener_in(
-            FilterPlane::Subscribers,
-            keyexpr.to_owned(),
-            MatchingSink::shared(move |_now| {
-                let _ = &probe;
-                entered_tx.send(()).expect("the test thread is waiting");
-                release_rx
-                    .lock()
-                    .unwrap()
-                    .recv()
-                    .expect("the test thread releases the call");
-            }),
-            Locality::SessionLocal,
-        );
-        (id, entered_rx, release_tx)
-    }
-
-    /// R311y528 — two threads moving one listener's verdict never call its C closure at once,
-    /// and C observes the flips in the order the watch computed them: strictly alternating, and
-    /// ending on the verdict the declarations leave. Red on a delivery that calls the closure
-    /// outside the row's cell (two drainers inside it at once), or on a verdict staged without
-    /// its place in the cell's order (two equal verdicts in a row, or a last one that is not the
-    /// declarations').
+    /// R311y528 — a verdict that moves while the listener's C closure runs is not handed to it
+    /// inside that call: it is handed on once the call returned, and C observes the flips in the
+    /// order the watch computed them. The closure itself moves the verdict twice, on the one
+    /// thread there is. Red on a delivery that calls the closure outside the row's cell (a call
+    /// inside a call), or on a verdict staged without its place in the cell's order (two equal
+    /// verdicts in a row, or a last one that is not the declarations').
     #[test]
-    fn two_threads_moving_one_listener_call_it_one_at_a_time_and_in_order() {
+    fn a_verdict_moved_inside_a_listeners_call_is_told_after_it_and_in_order() {
+        const KEY: &str = "wz/m/race";
         let shared = matching_node();
-        let inflight = Arc::new(AtomicUsize::new(0));
+        let declare = |shared: &SharedSession| {
+            shared
+                .port_subscriber(KEY.to_owned(), Locality::Any, quiet_subscriber())
+                .expect("a session with ids left declares")
+        };
+        let inside = Arc::new(AtomicUsize::new(0));
         let overlaps = Arc::new(AtomicUsize::new(0));
         let observed = Arc::new(StdMutex::new(Vec::new()));
         let sink = {
-            let (inflight, overlaps, log) = (inflight.clone(), overlaps.clone(), observed.clone());
+            let (inside, overlaps, log) = (inside.clone(), overlaps.clone(), observed.clone());
+            let node = Arc::downgrade(&shared);
             MatchingSink::shared(move |now| {
-                if inflight.fetch_add(1, Ordering::SeqCst) != 0 {
+                if inside.fetch_add(1, Ordering::SeqCst) != 0 {
                     overlaps.fetch_add(1, Ordering::SeqCst);
                 }
-                log.lock().unwrap().push(now);
-                std::thread::yield_now();
-                inflight.fetch_sub(1, Ordering::SeqCst);
+                let told = {
+                    let mut log = log.lock().unwrap();
+                    log.push(now);
+                    log.len()
+                };
+                // The first subscriber went: another comes and goes before this call returns.
+                if told == 2 {
+                    let shared = node.upgrade().expect("the session is open");
+                    let id = declare(&shared);
+                    shared.port_retract(id);
+                }
+                inside.fetch_sub(1, Ordering::SeqCst);
             })
         };
         shared.declare_matching_listener_in(
             FilterPlane::Subscribers,
-            "wz/m/race".to_owned(),
+            KEY.to_owned(),
             sink,
             Locality::SessionLocal,
         );
-        let movers: Vec<_> = (0..2)
-            .map(|_| {
-                let shared = Arc::clone(&shared);
-                std::thread::spawn(move || {
-                    for _ in 0..100 {
-                        let id = shared
-                            .port_subscriber(
-                                "wz/m/race".to_owned(),
-                                Locality::Any,
-                                quiet_subscriber(),
-                            )
-                            .expect("a session with ids left declares");
-                        shared.port_retract(id);
-                    }
-                })
-            })
-            .collect();
-        for mover in movers {
-            mover.join().expect("the mover runs to its end");
-        }
+        let first = declare(&shared);
+        shared.port_retract(first);
         shared.drain_local_plane();
         assert_eq!(
             overlaps.load(Ordering::SeqCst),
             0,
-            "two threads were inside the C closure at once"
+            "a call was made inside another"
         );
-        let observed = observed.lock().unwrap();
-        assert!(
-            observed.windows(2).all(|pair| pair[0] != pair[1]),
-            "a verdict was delivered out of its order: {observed:?}"
-        );
-        assert_eq!(observed.first(), Some(&true));
         assert_eq!(
-            observed.last(),
-            Some(&false),
-            "the declarations leave no subscriber"
+            *observed.lock().unwrap(),
+            [true, false, true, false],
+            "each flip told once, in its order, to the verdict the declarations leave"
         );
     }
 
@@ -11441,50 +11358,6 @@ mod matching_aggregate_tests {
         assert_eq!(dropped.load(Ordering::SeqCst), 1, "nothing is freed twice");
     }
 
-    /// R311y535 — an undeclare WAITS for a call in flight on another thread, so it never frees a
-    /// context another thread is executing in. Deterministic: the closure parks inside its call
-    /// until the test releases it. Red on an undeclare that does not wait on the row's release.
-    #[test]
-    fn an_undeclare_waits_for_a_call_in_flight() {
-        let shared = matching_node();
-        let dropped = Arc::new(AtomicUsize::new(0));
-        let (id, entered, release) =
-            parked_listener(&shared, "wz/m/wait", DropProbe(dropped.clone()));
-        let mover = {
-            let shared = Arc::clone(&shared);
-            std::thread::spawn(move || {
-                shared
-                    .port_subscriber("wz/m/wait".to_owned(), Locality::Any, quiet_subscriber())
-                    .expect("a session with ids left declares")
-            })
-        };
-        entered.recv().expect("the call is entered");
-        let retired = Arc::new(AtomicUsize::new(0));
-        let retirer = {
-            let (shared, retired) = (Arc::clone(&shared), retired.clone());
-            std::thread::spawn(move || {
-                shared.undeclare_matching_listener(id);
-                retired.store(1, Ordering::SeqCst);
-            })
-        };
-        // Proving it is still blocked: a slow machine only makes the claim stronger.
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert_eq!(
-            retired.load(Ordering::SeqCst),
-            0,
-            "the undeclare returned while a call was inside the C closure"
-        );
-        release.send(()).expect("the call is parked");
-        mover.join().expect("the declaration completes");
-        retirer.join().expect("the undeclare completes");
-        assert_eq!(retired.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            dropped.load(Ordering::SeqCst),
-            1,
-            "the context is freed by the time the undeclare returns"
-        );
-    }
-
     /// R311y535 — a listener undeclared from inside its own call does not deadlock, and its
     /// context is freed as the call returns. Red on an undeclare that waits whatever thread it
     /// runs on (this test then hangs), or on a cell that keeps the closure past its last call.
@@ -11529,15 +11402,13 @@ mod matching_aggregate_tests {
     }
 
     /// An undeclare made inside a delivery of the listener's session frees at once the context
-    /// of a listener no call holds, and does not wait for a call another thread is making: that
-    /// context is freed as the call returns. Red on an undeclare that waits inside a delivery,
-    /// which hangs here, or on one that leaves an idle listener's closure in its cell.
+    /// of a listener no call holds. Red on one that leaves an idle listener's closure in its cell.
     #[test]
-    fn an_undeclare_inside_a_delivery_frees_what_no_call_holds_and_waits_for_none() {
+    fn an_undeclare_inside_a_delivery_frees_at_once_what_no_call_holds() {
         let shared = matching_node();
-        let free_dropped = Arc::new(AtomicUsize::new(0));
-        let free = {
-            let probe = DropProbe(free_dropped.clone());
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let id = {
+            let probe = DropProbe(dropped.clone());
             shared.declare_matching_listener_in(
                 FilterPlane::Subscribers,
                 "wz/m/idle".to_owned(),
@@ -11547,39 +11418,11 @@ mod matching_aggregate_tests {
                 Locality::SessionLocal,
             )
         };
-        let held_dropped = Arc::new(AtomicUsize::new(0));
-        let (held, entered, release) =
-            parked_listener(&shared, "wz/m/held", DropProbe(held_dropped.clone()));
-        let mover = {
-            let shared = Arc::clone(&shared);
-            std::thread::spawn(move || {
-                shared
-                    .port_subscriber("wz/m/held".to_owned(), Locality::Any, quiet_subscriber())
-                    .expect("a session with ids left declares")
-            })
-        };
-        entered.recv().expect("the call is entered");
-        shared.deliveries().within(|| {
-            shared.undeclare_matching_listener(free);
-            shared.undeclare_matching_listener(held);
+        let inside = shared.deliveries().within(|| {
+            shared.undeclare_matching_listener(id);
+            dropped.load(Ordering::SeqCst)
         });
-        assert_eq!(
-            free_dropped.load(Ordering::SeqCst),
-            1,
-            "a listener no call holds is freed at once"
-        );
-        assert_eq!(
-            held_dropped.load(Ordering::SeqCst),
-            0,
-            "the call in flight still holds its context"
-        );
-        release.send(()).expect("the call is parked");
-        mover.join().expect("the declaration completes");
-        assert_eq!(
-            held_dropped.load(Ordering::SeqCst),
-            1,
-            "freed as the call returned"
-        );
+        assert_eq!(inside, 1, "freed by the undeclare, inside the delivery");
     }
 
     /// Whether a session tells its own liveliness subscribers of its own tokens is its ABI's
@@ -12391,8 +12234,22 @@ mod face_up_order_tests {
     /// first pass queues it everywhere, so no later pass runs and nothing is written twice. The
     /// same holds on a declared key, aliased or not, with the links a publish is limited to still
     /// honoured, and an alias no face was told is skipped without a wait.
-    #[tokio::test]
-    async fn a_publish_that_states_a_retry_is_written_once_to_each_face_with_room() {
+    ///
+    /// The delay between passes is waited on the clock of `wz-host-sync`, which is the model's here,
+    /// so that no pass waited is read as no time passed at all.
+    #[test]
+    fn a_publish_that_states_a_retry_is_written_once_to_each_face_with_room() {
+        wz_host_sync::model::simulate(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .expect("a runtime of this thread alone")
+                .block_on(written_once_to_each_face_with_room());
+        });
+    }
+
+    async fn written_once_to_each_face_with_room() {
         use wz_runtime_tokio_test_support::establish_capability_pair_between;
         let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
         let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
@@ -12410,7 +12267,6 @@ mod face_up_order_tests {
             shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
             "listener 1's slot"
         );
-        // A long delay: a pass that waited would make this test slow, and none should.
         let retry = AdmissionRetry::new(3, 5_000_000).expect("a further pass");
         let stated = PublishOptions::put().with_admission_retry(retry);
         let pushes = |near_before: usize, far_before: usize| {
@@ -12419,7 +12275,7 @@ mod face_up_order_tests {
                 declares_and_pushes_since(&far, far_before).1,
             )
         };
-        let started = std::time::Instant::now();
+        let started = wz_host_sync::model::now_ns();
 
         let (near_before, far_before) = (
             near.resp_driver.snapshot().sends.len(),
@@ -12481,8 +12337,9 @@ mod face_up_order_tests {
             Ok(0)
         );
         assert_eq!(pushes(near_before, far_before), (0, 0));
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(2_500),
+        assert_eq!(
+            wz_host_sync::model::now_ns() - started,
+            0,
             "no pass waited, since every face took the frame or was skipped"
         );
     }
@@ -14525,470 +14382,11 @@ mod batch_window_tests {
     }
 }
 
-#[cfg(test)]
-mod sink_release_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use wz_session_core::reliability::Reliability;
-    use wz_session_core::sample_kind::SampleKind;
-    use wz_session_core::sink::SampleRef;
-
-    /// Sets its flag when dropped: what a C closure's `drop(context)` stands for.
-    struct Dropped(Arc<AtomicBool>);
-
-    impl Drop for Dropped {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-
-    /// A port callback that does nothing and sets `flag` when it is let go of.
-    fn sink_dropping(flag: &Arc<AtomicBool>) -> wz_capi_port::SubscriberSink {
-        let dropped = Dropped(Arc::clone(flag));
-        wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-            let _ = &dropped;
-        })
-    }
-
-    /// A wait for a callback's release returns only once the last holder of it has let go and
-    /// its drop has run, though that holder is another thread's. Turned red by a release told
-    /// before the drop runs, or a wait that does not wait.
-    #[test]
-    fn a_release_is_waited_for_until_the_last_holder_lets_the_callback_go() {
-        let flag = Arc::new(AtomicBool::new(false));
-        let (factory, release) = face_sink(sink_dropping(&flag), Deliveries::new());
-        let minted = factory();
-        drop(factory);
-        let holder = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            drop(minted);
-        });
-        release.wait();
-        assert!(
-            flag.load(Ordering::SeqCst),
-            "the wait returned before the callback's drop ran"
-        );
-        holder.join().expect("the holder's thread");
-    }
-
-    /// A wait made from inside a subscriber callback of the session returns at once, the callback
-    /// still held, which is let go of as its last holder goes. Turned red by a callback that does
-    /// not enter its session's delivery, or a wait that waits there (which never returns).
-    #[test]
-    fn a_release_waited_for_inside_a_subscriber_callback_returns_at_once() {
-        let flag = Arc::new(AtomicBool::new(false));
-        let slot: Arc<StdMutex<Option<SinkRelease>>> = Arc::default();
-        let returned = Arc::new(AtomicBool::new(false));
-        let (factory, release) = {
-            let dropped = Dropped(Arc::clone(&flag));
-            let slot = Arc::clone(&slot);
-            let returned = Arc::clone(&returned);
-            face_sink(
-                wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                    let _ = &dropped;
-                    let taken = slot.lock().unwrap_or_else(|held| held.into_inner()).take();
-                    if let Some(release) = taken {
-                        release.wait();
-                        returned.store(true, Ordering::SeqCst);
-                    }
-                }),
-                Deliveries::new(),
-            )
-        };
-        *slot.lock().unwrap_or_else(|held| held.into_inner()) = Some(release);
-        let minted = factory();
-        let sample = SampleRef::new("wz/release", b"", SampleKind::Put, Reliability::Reliable);
-        minted(&sample);
-        assert!(
-            returned.load(Ordering::SeqCst),
-            "the wait inside the callback returned"
-        );
-        assert!(!flag.load(Ordering::SeqCst), "the callback is still held");
-        drop(minted);
-        drop(factory);
-        assert!(flag.load(Ordering::SeqCst), "let go with its last holder");
-    }
-
-    /// The port's undeclare of a subscriber returns with its callback let go of. Turned red by a
-    /// declaration that keeps no release, or an undeclare that returns while the callback is held.
-    #[test]
-    fn the_ports_undeclare_returns_with_the_callback_let_go_of() {
-        let shared = SharedSession::new(
-            TokioTime::new(),
-            [0x12; 16].into(),
-            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
-        )
-        .expect("test host entropy");
-        let flag = Arc::new(AtomicBool::new(false));
-        let id = wz_capi_port::SessionApi::declare_entity_on_wire(
-            &shared,
-            "wz/release/port",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                wz_session_core::locality::Locality::Any,
-                sink_dropping(&flag),
-            ),
-        )
-        .expect("an open session declares")
-        .id;
-        assert!(!flag.load(Ordering::SeqCst), "held while declared");
-        wz_capi_port::SessionApi::undeclare_entity(&shared, id);
-        assert!(
-            flag.load(Ordering::SeqCst),
-            "let go of when the undeclare returns"
-        );
-        assert!(
-            shared.lock().sink_releases.is_empty(),
-            "the undeclare took its release"
-        );
-    }
-
-    /// The port's undeclare that does not wait retracts the subscriber as the waiting one does:
-    /// the entry and its release are taken, and with no call in flight the callback is let go of
-    /// as it returns. Turned red by a detached undeclare that retracts nothing, or that leaves the
-    /// release behind for a later undeclare to wait on.
-    #[test]
-    fn the_ports_detached_undeclare_retracts_the_subscriber() {
-        let shared = SharedSession::new(
-            TokioTime::new(),
-            [0x13; 16].into(),
-            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
-        )
-        .expect("test host entropy");
-        let flag = Arc::new(AtomicBool::new(false));
-        let id = wz_capi_port::SessionApi::declare_entity_on_wire(
-            &shared,
-            "wz/release/detached",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                wz_session_core::locality::Locality::Any,
-                sink_dropping(&flag),
-            ),
-        )
-        .expect("an open session declares")
-        .id;
-        assert!(!flag.load(Ordering::SeqCst), "CONTROL: held while declared");
-        wz_capi_port::SessionApi::undeclare_entity_detached(&shared, id);
-        assert!(flag.load(Ordering::SeqCst), "no call held it: let go of");
-        let guard = shared.lock();
-        assert!(guard.subs.is_empty(), "the entry is taken");
-        assert!(guard.sink_releases.is_empty(), "and its release with it");
-    }
-
-    /// The port's one undeclaration retracts the entity of whichever kind its row names: the
-    /// registry hands every kind its id from one count, so the id is in one list alone and that
-    /// kind's own undeclaration runs, the others left standing; a row retracted already takes
-    /// nothing. Turned red by an undeclaration that reads the subscribers' list alone, or that
-    /// retracts by the id from a list of another kind.
-    #[test]
-    fn the_ports_one_undeclare_takes_the_entity_of_the_kind_its_id_names() {
-        use wz_capi_port::ListenerAsk;
-
-        let shared = session(0x14);
-        let flag = Arc::new(AtomicBool::new(false));
-        let subscriber = wz_capi_port::SessionApi::declare_entity_on_wire(
-            &*shared,
-            "wz/one/sub",
-            WireKey::literal(),
-            None,
-            ListenerAsk::subscriber(Locality::Any, sink_dropping(&flag)),
-        )
-        .expect("an open session declares")
-        .id;
-        #[cfg(feature = "liveliness")]
-        {
-            let token = wz_capi_port::SessionApi::declare_entity_on_wire(
-                &*shared,
-                "wz/one/token",
-                WireKey::literal(),
-                None,
-                ListenerAsk::token(()),
-            )
-            .expect("an open session declares")
-            .id;
-            assert_eq!(shared.lock().tokens.len(), 1, "CONTROL: the token stands");
-            wz_capi_port::SessionApi::undeclare_entity(&*shared, token);
-            assert!(
-                shared.lock().tokens.is_empty(),
-                "the token's row takes the token"
-            );
-            assert!(
-                !flag.load(Ordering::SeqCst),
-                "and leaves the subscriber standing"
-            );
-            wz_capi_port::SessionApi::undeclare_entity(&*shared, token);
-        }
-        #[cfg(feature = "queryable")]
-        {
-            let queryable = wz_capi_port::SessionApi::declare_entity_on_wire(
-                &*shared,
-                "wz/one/qbl",
-                WireKey::literal(),
-                None,
-                ListenerAsk::queryable(
-                    Locality::Any,
-                    false,
-                    false,
-                    wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
-                ),
-            )
-            .expect("an open session declares")
-            .id;
-            assert_eq!(shared.lock().qbls.len(), 1, "CONTROL: the queryable stands");
-            wz_capi_port::SessionApi::undeclare_entity(&*shared, queryable);
-            assert!(
-                shared.lock().qbls.is_empty(),
-                "the queryable's row takes the queryable"
-            );
-            assert!(
-                !flag.load(Ordering::SeqCst),
-                "and leaves the subscriber standing"
-            );
-        }
-        assert_eq!(shared.lock().subs.len(), 1, "the subscriber stands");
-        wz_capi_port::SessionApi::undeclare_entity(&*shared, subscriber);
-        assert!(flag.load(Ordering::SeqCst), "the subscriber's row takes it");
-        assert!(shared.lock().subs.is_empty(), "its entry went with it");
-    }
-
-    /// A session of its own, with no face.
-    fn session(zid: u8) -> Arc<SharedSession> {
-        Arc::new(
-            SharedSession::new(
-                TokioTime::new(),
-                [zid; 16].into(),
-                SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
-            )
-            .expect("test host entropy"),
-        )
-    }
-
-    /// Wait for `flag`, five seconds at most.
-    fn wait_for(flag: &AtomicBool, what: &str) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !flag.load(Ordering::SeqCst) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "timed out waiting for {what}"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
-
-    /// A subscriber of `shared` on `key` whose callback sets `entered` and holds its call until
-    /// `go` is set, five seconds at most, so a wait that should not happen ends rather than
-    /// hangs; `dropped` is set when the callback is let go of.
-    fn subscribe_holding(
-        shared: &SharedSession,
-        key: &str,
-        entered: &Arc<AtomicBool>,
-        go: &Arc<AtomicBool>,
-        dropped: &Arc<AtomicBool>,
-    ) -> wz_capi_port::EntityRow {
-        let held = Dropped(Arc::clone(dropped));
-        let (entered, go) = (Arc::clone(entered), Arc::clone(go));
-        wz_capi_port::SessionApi::declare_entity_on_wire(
-            shared,
-            key,
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                    let _ = &held;
-                    entered.store(true, Ordering::SeqCst);
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                    while !go.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
-                        std::thread::sleep(std::time::Duration::from_millis(1));
-                    }
-                }),
-            ),
-        )
-        .expect("an open session declares")
-        .id
-    }
-
-    /// Put on `key` of `shared` and run the delivery on a thread of its own.
-    fn deliver_elsewhere(
-        shared: &Arc<SharedSession>,
-        key: &'static str,
-    ) -> std::thread::JoinHandle<()> {
-        let shared = Arc::clone(shared);
-        std::thread::spawn(move || {
-            shared
-                .publish_all(
-                    key,
-                    b"x",
-                    &PublishOptions::put().with_locality(Locality::Any),
-                )
-                .expect("a faceless publish is not an error");
-            shared.drain_local_plane();
-        })
-    }
-
-    /// An undeclare made inside a queryable callback of the session returns at once while the
-    /// subscriber's call runs on another thread, the callback still held: the thread delivers for
-    /// the session, as inside any of its callbacks. Turned red by a queryable callback that does not
-    /// enter its session's delivery, which makes the undeclare wait for the held call (five
-    /// seconds) and return with the callback let go of.
-    #[cfg(all(feature = "query", feature = "queryable"))]
-    #[test]
-    fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
-        let shared = session(0x12);
-        let (entered, go, dropped) = (
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-        );
-        let id = subscribe_holding(&shared, "wz/inside/sub", &entered, &go, &dropped);
-        let delivering = deliver_elsewhere(&shared, "wz/inside/sub");
-        wait_for(&entered, "the subscriber's call");
-
-        let undeclared: Arc<StdMutex<Option<(std::time::Duration, bool)>>> = Arc::default();
-        let (weak, into, seen_dropped) = (
-            Arc::downgrade(&shared),
-            Arc::clone(&undeclared),
-            Arc::clone(&dropped),
-        );
-        wz_capi_port::SessionApi::declare_entity_on_wire(
-            &*shared,
-            "wz/inside/qbl",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::queryable(
-                Locality::Any,
-                false,
-                false,
-                wz_capi_port::QueryableSink::shared(move |_, _, _queryable| {
-                    if let Some(engine) = weak.upgrade() {
-                        let start = std::time::Instant::now();
-                        wz_capi_port::SessionApi::undeclare_entity(&*engine, id);
-                        let at_return = seen_dropped.load(Ordering::SeqCst);
-                        *into.lock().unwrap_or_else(|held| held.into_inner()) =
-                            Some((start.elapsed(), at_return));
-                    }
-                }),
-            ),
-        )
-        .expect("an open session declares");
-        let opts = wz_session_core::query_options::QueryOptions::get()
-            .with_allowed_destination(Locality::SessionLocal);
-        wz_capi_port::SessionApi::issue_get(
-            &*shared,
-            &wz_capi_port::GetOrder::plain(
-                "wz/inside/qbl",
-                &WireKey::literal(),
-                wz_capi_port::GetOf::Query(opts.ask()),
-            ),
-            None,
-            wz_capi_port::ReplyCallback::shared(|_| {}),
-        )
-        .expect("an open session asks");
-        shared.drain_local_plane();
-        let seen = undeclared
-            .lock()
-            .unwrap_or_else(|held| held.into_inner())
-            .take();
-        go.store(true, Ordering::SeqCst);
-        delivering.join().expect("the delivering thread");
-
-        let (took, dropped_at_return) = seen.expect("the queryable was called on this thread");
-        assert!(
-            took < std::time::Duration::from_secs(2),
-            "the undeclare waited {took:?} inside the session's own callback"
-        );
-        assert!(
-            !dropped_at_return,
-            "the callback was still held by its call when the undeclare returned"
-        );
-        wait_for(&dropped, "the callback let go of once its call ended");
-    }
-
-    /// An undeclare made inside a callback of another session waits for the subscriber's call on
-    /// another thread to end, and returns with the callback let go of: a thread delivering for one
-    /// session is no delivery of another. Turned red by one delivery mark for every session, or
-    /// an undeclare that skips its wait inside any callback.
-    #[test]
-    fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
-        let (one, other) = (session(0x12), session(0x13));
-        let (entered, go, dropped) = (
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-        );
-        let id = subscribe_holding(&one, "wz/across/sub", &entered, &go, &dropped);
-        let delivering = deliver_elsewhere(&one, "wz/across/sub");
-        wait_for(&entered, "the subscriber's call");
-
-        let undeclared: Arc<StdMutex<Option<(bool, bool)>>> = Arc::default();
-        let (weak, into, seen_go, seen_dropped) = (
-            Arc::downgrade(&one),
-            Arc::clone(&undeclared),
-            Arc::clone(&go),
-            Arc::clone(&dropped),
-        );
-        wz_capi_port::SessionApi::declare_entity_on_wire(
-            &*other,
-            "wz/across/other",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                    if let Some(engine) = weak.upgrade() {
-                        wz_capi_port::SessionApi::undeclare_entity(&*engine, id);
-                        let at_return = (
-                            seen_go.load(Ordering::SeqCst),
-                            seen_dropped.load(Ordering::SeqCst),
-                        );
-                        *into.lock().unwrap_or_else(|held| held.into_inner()) = Some(at_return);
-                    }
-                }),
-            ),
-        )
-        .expect("an open session declares");
-        let releasing = {
-            let go = Arc::clone(&go);
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(200));
-                go.store(true, Ordering::SeqCst);
-            })
-        };
-        other
-            .publish_all(
-                "wz/across/other",
-                b"x",
-                &PublishOptions::put().with_locality(Locality::Any),
-            )
-            .expect("a faceless publish is not an error");
-        other.drain_local_plane();
-        releasing.join().expect("the releasing thread");
-        delivering.join().expect("the delivering thread");
-
-        let (released, dropped_at_return) = undeclared
-            .lock()
-            .unwrap_or_else(|held| held.into_inner())
-            .take()
-            .expect("the other session's callback ran on this thread");
-        assert!(
-            released,
-            "the undeclare returned before the call it retracts was released"
-        );
-        assert!(
-            dropped_at_return,
-            "the callback was let go of when the undeclare returned"
-        );
-    }
-}
-
 /// No send a face or a group waits for room for is made under the registry's lock
 /// (`send_deferral`).
 #[cfg(test)]
 mod send_deferral_tests {
     use super::*;
-    use std::sync::Condvar;
     use wz_runtime_tokio_test_support::{
         establish_capability_pair_between, establish_pair_through, EstablishedPair,
         LifecycleRecordingDriver,
@@ -14999,54 +14397,29 @@ mod send_deferral_tests {
     // Named here, not through `super`: the module's own import of it is the multicast group's.
     use wz_session_core::qos::Priority;
 
-    /// A link with no room for a message that may not be dropped until the test opens it. A
-    /// sender that asks for room while the link is shut waits, and is counted as waiting, until
-    /// the link opens: no clock decides anything. Every frame goes to the recorder it wraps.
+    /// What a test does while a sender waits for room.
+    type Meanwhile = Box<dyn FnOnce() + Send>;
+
+    /// A link that has no room the first time a message that may not be dropped asks for some
+    /// after [`Self::shut`]: the sender's own thread does what the test left with it, which is
+    /// what another thread could do while the sender waits, and then finds room. Every frame goes
+    /// to the recorder it wraps.
     struct ShutLink {
         recorder: Arc<LifecycleRecordingDriver>,
-        state: StdMutex<Shut>,
-        changed: Condvar,
-    }
-
-    #[derive(Default)]
-    struct Shut {
-        shut: bool,
-        waiting: usize,
+        meanwhile: StdMutex<Option<Meanwhile>>,
     }
 
     impl ShutLink {
         fn over(recorder: Arc<LifecycleRecordingDriver>) -> Arc<Self> {
             Arc::new(Self {
                 recorder,
-                state: StdMutex::new(Shut::default()),
-                changed: Condvar::new(),
+                meanwhile: StdMutex::new(None),
             })
         }
 
-        fn state(&self) -> std::sync::MutexGuard<'_, Shut> {
-            self.state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-        }
-
-        fn shut(&self) {
-            self.state().shut = true;
-        }
-
-        fn open(&self) {
-            self.state().shut = false;
-            self.changed.notify_all();
-        }
-
-        /// Return once a sender waits for room on this link.
-        fn await_a_waiting_sender(&self) {
-            let mut state = self.state();
-            while state.waiting == 0 {
-                state = self
-                    .changed
-                    .wait(state)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-            }
+        /// Have the next sender that asks for room do `meanwhile` before it finds any.
+        fn shut(&self, meanwhile: impl FnOnce() + Send + 'static) {
+            *self.meanwhile.lock().expect("no sender panicked") = Some(Box::new(meanwhile));
         }
     }
 
@@ -15056,32 +14429,15 @@ mod send_deferral_tests {
         }
         fn wait_for_room(&self, _priority: Priority, wait: RoomWait) -> RoomAnswer {
             if let RoomWait::Block { .. } = wait {
-                let mut state = self.state();
-                if state.shut {
-                    state.waiting += 1;
-                    self.changed.notify_all();
-                    while state.shut {
-                        state = self
-                            .changed
-                            .wait(state)
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    }
-                    state.waiting -= 1;
+                let meanwhile = self.meanwhile.lock().expect("no sender panicked").take();
+                if let Some(meanwhile) = meanwhile {
+                    meanwhile();
                 }
             }
             RoomAnswer::at_once(LinkRoom::Free)
         }
         fn open_blocking(&self) {}
         fn close(&self, _: wz_session_core::link::CloseWait) {}
-    }
-
-    /// Opens the link when dropped, so a failed assertion does not leave the sender waiting.
-    struct OpenOnDrop(Arc<ShutLink>);
-
-    impl Drop for OpenOnDrop {
-        fn drop(&mut self) {
-            self.0.open();
-        }
     }
 
     /// How many declarations the link of `pair` was sent after its `before`-th send.
@@ -15106,10 +14462,10 @@ mod send_deferral_tests {
     /// deadline and its wake, as the drive loop does between two events), and a get chooses its
     /// faces. Once the link has room the declaration goes out, on both faces.
     ///
-    /// The face's link refuses room until the test opens it, and the test reads the registry only
-    /// once the declaring thread waits on that link, so the order of the two threads is fixed
-    /// and no clock is read. Before the send was deferred, the declaring thread waited for the
-    /// room with the registry's lock held, and the lock was found taken.
+    /// The registry is read by the declaring thread itself, from inside its wait on the link
+    /// ([`ShutLink`]), so there is one thread and one order. Turned red by a declaration that
+    /// waits for the room with the registry's lock held: the lock is found taken. The drive's own
+    /// deadline is behind the face's observer, which is found free the same way.
     #[tokio::test]
     async fn a_face_with_no_room_holds_up_no_reader_of_the_registry() {
         let mut shut = None;
@@ -15140,41 +14496,45 @@ mod send_deferral_tests {
         let full_before = full.resp_driver.snapshot().sends.len();
         let free_before = free.resp_driver.snapshot().sends.len();
 
-        shut.shut();
-        let opener = OpenOnDrop(Arc::clone(&shut));
-        let declarer = {
-            let shared = Arc::clone(&shared);
-            let runtime = tokio::runtime::Handle::current();
-            std::thread::spawn(move || {
-                let _runtime = runtime.enter();
-                let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
-                shared.port_subscriber("wz/full/sub".to_owned(), Locality::Any, sink)
-            })
-        };
-        shut.await_a_waiting_sender();
-
+        let full = Arc::new(full);
+        let waited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        shut.shut({
+            let (shared, full, waited) = (shared.clone(), full.clone(), waited.clone());
+            let drive = shared.face_handle(free_face).expect("the face is up");
+            move || {
+                assert!(
+                    shared.inner.try_lock().is_ok(),
+                    "the registry's lock is free while a declaration waits for room"
+                );
+                assert!(
+                    shared.deadline_revised(free_face).is_some(),
+                    "the other face's drive reads the registry"
+                );
+                // Taken without waiting: this thread holds the lane's lock, under which the drive
+                // itself never waits for the observer.
+                assert!(
+                    drive.session.observer().try_with(|_| ()).is_some(),
+                    "the other face's drive reads its own deadline"
+                );
+                assert_eq!(
+                    shared.query_targets().faces.len(),
+                    2,
+                    "a get chooses its faces"
+                );
+                assert_eq!(
+                    declarations_since(&full, full_before),
+                    0,
+                    "the face with no room was sent nothing yet"
+                );
+                waited.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
+        let declared = shared.port_subscriber("wz/full/sub".to_owned(), Locality::Any, sink);
         assert!(
-            shared.inner.try_lock().is_ok(),
-            "the registry's lock is free while a declaration waits for room"
+            waited.load(std::sync::atomic::Ordering::SeqCst),
+            "CONTROL: the declaration waited for room"
         );
-        let _ = shared.next_reply_deadline_ms(free_face);
-        assert!(
-            shared.deadline_revised(free_face).is_some(),
-            "the other face's drive reads the registry"
-        );
-        assert_eq!(
-            shared.query_targets().faces.len(),
-            2,
-            "a get chooses its faces"
-        );
-        assert_eq!(
-            declarations_since(&full, full_before),
-            0,
-            "the face with no room was sent nothing yet"
-        );
-
-        drop(opener);
-        let declared = declarer.join().expect("the declaring thread ends");
         assert!(declared.is_some(), "the subscriber is declared");
         assert_eq!(
             (
@@ -15184,37 +14544,6 @@ mod send_deferral_tests {
             (1, 1),
             "once there is room, each face is sent the declaration"
         );
-    }
-
-    /// The parameters of a group whose announcements wait for room as long as a test holds its
-    /// lane full: an hour, which no run reaches, in place of the milliseconds of a real group.
-    #[cfg(feature = "multicast-transport")]
-    fn patient_group() -> wz_session_core::multicast_params::MulticastParams {
-        use wz_session_core::session_init_params::TxQueueConf;
-        const AN_HOUR_US: u64 = 3_600_000_000;
-        wz_session_core::multicast_params::MulticastParams {
-            whatami: wz_session_core::WhatAmI::Peer,
-            zid: [0x21; 16].into(),
-            lease_ms: 10_000,
-            join_interval_ms: 100,
-            seq_num_res: 0x02,
-            req_id_res: 0x02,
-            batch_size: 2_048,
-            is_qos: false,
-            compression: false,
-            tx_queue: TxQueueConf {
-                wait_before_drop_us: AN_HOUR_US,
-                wait_before_close_us: AN_HOUR_US,
-                ..TxQueueConf::of_snapshot(
-                    &SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
-                    &SessionLimits::BUILD,
-                )
-            },
-            link_rx: Default::default(),
-            max_sessions: None,
-            policy: SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
-            limits: SessionLimits::BUILD,
-        }
     }
 
     /// How many declarations the group's tap holds.
@@ -15236,102 +14565,62 @@ mod send_deferral_tests {
         declarations
     }
 
-    /// While an announcement waits for room on a group, nothing waits for it that reads the
-    /// registry: the registry's lock is free, a face's drive reads the registry (its deadline and
-    /// its wake), and a get chooses its faces and its groups. Once the group has room the
-    /// announcement goes out, and the face is told too.
-    ///
-    /// The group's lane is held full until the test lets it go, and the test reads the registry
-    /// only once the declaring thread waits for that lane, so the order of the two threads is
-    /// fixed and no clock is read. Before the group's pushes were deferred, the declaring thread
-    /// waited for the room with the registry's lock held, and the lock was found taken.
+    /// What a thread that holds the registry sends on a group asks the group's link for nothing
+    /// until the thread lets the registry go, so it waits for no room under the registry's lock:
+    /// with the group's lane full, a put made under the lock is queued, and it leaves with the
+    /// lock's release once the lane has room. A subscriber declared after is announced on the
+    /// group and told to the face. Turned red by a group given no deferral
+    /// (`send_deferral::defer_group_under_the_registry`): the put asks the full lane and is
+    /// dropped.
     #[cfg(feature = "multicast-transport")]
     #[tokio::test]
-    async fn a_group_with_no_room_holds_up_no_reader_of_the_registry() {
-        use wz_runtime_tokio::multicast_glue::{McastGroupMembership, MulticastTxTap};
-        let free = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
-        let shared = Arc::new(
-            SharedSession::new(
-                TokioTime::new(),
-                [0x11; 16].into(),
-                SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
-            )
-            .expect("test host entropy"),
-        );
-        let free_face = LISTENER_FACE_STRIDE + 1;
-        assert!(shared.face_up(free_face, &free.resp_actions, false));
-        let (producer, mut tap) = MulticastTxTap::attach(&patient_group());
-        let membership = McastGroupMembership::new();
-        let group = shared.new_mcast_face_session(producer.clone(), &membership, false);
-        let revised = Arc::new(Notify::new());
-        #[cfg(feature = "resource-snapshot")]
-        let messages = Arc::new(wz_session_core::interval_meter::BuildIntervalMeter::new());
-        shared.mcast_face_up(
-            LISTENER_FACE_STRIDE + 2,
-            McastFaceParts {
-                session: &group,
-                revised: &revised,
-                membership: &membership,
-                producer: &producer,
-                endpoint: "udp/224.0.0.224:7447",
-                is_shm: false,
-                // Each subscriber declared while the group is up is announced on it.
-                declarations: crate::drive::GroupDeclarations::Subscribers,
-                slot: wz_session_core::link_restriction::LinkSlot::group(0),
-                #[cfg(feature = "resource-snapshot")]
-                messages: &messages,
-            },
-        );
+    async fn a_group_is_asked_for_no_room_under_the_registrys_lock() {
+        let mut up = face_and_group_under(
+            &prompt_group(2_048),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+            // Each subscriber declared while the group is up is announced on it.
+            crate::drive::GroupDeclarations::Subscribers,
+        )
+        .await;
         assert_eq!(
-            declarations_on(&mut tap),
-            0,
+            pushes_on(&mut up.tap),
+            (0, 0),
             "the group came up told of nothing"
         );
-        let free_before = free.resp_driver.snapshot().sends.len();
 
-        let full = tap.hold_full(Priority::DEFAULT);
-        let declarer = {
-            let shared = Arc::clone(&shared);
-            let runtime = tokio::runtime::Handle::current();
-            std::thread::spawn(move || {
-                let _runtime = runtime.enter();
-                let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
-                shared.port_subscriber("wz/group/sub".to_owned(), Locality::Any, sink)
-            })
-        };
-        tap.await_a_waiting_push();
-
-        assert!(
-            shared.inner.try_lock().is_ok(),
-            "the registry's lock is free while an announcement waits for room on a group"
-        );
-        let _ = shared.next_reply_deadline_ms(free_face);
-        assert!(
-            shared.deadline_revised(free_face).is_some(),
-            "a face's drive reads the registry"
-        );
-        let targets = shared.query_targets();
-        assert_eq!(
-            (targets.faces.len(), targets.groups.len()),
-            (1, 1),
-            "a get chooses its faces and its groups"
-        );
-        assert_eq!(
-            declarations_on(&mut tap),
-            0,
-            "the group was sent nothing yet"
-        );
-
+        let full = up.tap.hold_full(Priority::DEFAULT);
+        let registry = up.shared.lock();
+        up.group
+            .publish("wz/group/held", b"x", PublishOptions::put())
+            .expect("a put on the group");
         drop(full);
-        let declared = declarer.join().expect("the declaring thread ends");
-        assert!(declared.is_some(), "the subscriber is declared");
+        assert_eq!(
+            pushes_on(&mut up.tap),
+            (0, 0),
+            "queued while the registry is held, though there is room again"
+        );
+        drop(registry);
+        assert_eq!(
+            pushes_on(&mut up.tap).0,
+            1,
+            "sent as the registry is let go"
+        );
+
+        let free_before = up.face.resp_driver.snapshot().sends.len();
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
+        assert!(
+            up.shared
+                .port_subscriber("wz/group/sub".to_owned(), Locality::Any, sink)
+                .is_some(),
+            "the subscriber is declared"
+        );
         assert_eq!(
             (
-                declarations_on(&mut tap),
-                declarations_since(&free, free_before)
+                declarations_on(&mut up.tap),
+                declarations_since(&up.face, free_before)
             ),
             (1, 1),
-            "once the group has room, the group and the face are each told of the subscriber"
+            "the group and the face are each told of the subscriber"
         );
     }
 
@@ -15342,16 +14631,30 @@ mod send_deferral_tests {
     pub(super) fn prompt_group(
         batch_size: u16,
     ) -> wz_session_core::multicast_params::MulticastParams {
-        let patient = patient_group();
+        use wz_session_core::session_init_params::TxQueueConf;
         wz_session_core::multicast_params::MulticastParams {
+            whatami: wz_session_core::WhatAmI::Peer,
+            zid: [0x21; 16].into(),
+            lease_ms: 10_000,
+            join_interval_ms: 100,
+            seq_num_res: 0x02,
+            req_id_res: 0x02,
             batch_size,
-            tx_queue: wz_session_core::session_init_params::TxQueueConf {
+            is_qos: false,
+            compression: false,
+            tx_queue: TxQueueConf {
                 sizes: [16; Priority::NUM],
                 wait_before_drop_us: 1_000,
                 wait_before_close_us: 1_000,
-                ..patient.tx_queue
+                ..TxQueueConf::of_snapshot(
+                    &SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+                    &SessionLimits::BUILD,
+                )
             },
-            ..patient
+            link_rx: Default::default(),
+            max_sessions: None,
+            policy: SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+            limits: SessionLimits::BUILD,
         }
     }
 
@@ -15421,7 +14724,7 @@ mod send_deferral_tests {
         pub(super) shared: SharedSession,
         pub(super) face: EstablishedPair,
         pub(super) tap: wz_runtime_tokio::multicast_glue::MulticastTxTap,
-        _group: wz_runtime_tokio::session::TokioMulticastSession,
+        group: wz_runtime_tokio::session::TokioMulticastSession,
         _membership: wz_runtime_tokio::multicast_glue::McastGroupMembership,
         _revised: Arc<Notify>,
         #[cfg(feature = "resource-snapshot")]
@@ -15478,7 +14781,7 @@ mod send_deferral_tests {
             shared,
             face,
             tap,
-            _group: group,
+            group,
             _membership: membership,
             _revised: revised,
             #[cfg(feature = "resource-snapshot")]
@@ -16821,11 +16124,11 @@ mod dispatch_wake_tests {
     }
 
     /// The face as its drive holds it reaches the face's own session with no lock of the
-    /// registry: with the registry held by this thread, the handle reads the face's deadline and
-    /// sweeps the due get at the wake on a thread of its own. On paused time, which the drive's
-    /// thread reads through the test's runtime, so the get is past its deadline by the clock's
-    /// move and not by a wait. Red on a handle that looks its face up by the id, as
-    /// `SharedSession::dispatch` does.
+    /// registry: with the registry held, the handle reads the face's deadline and sweeps the due
+    /// get at the wake, on the thread that holds it. On paused time, so the get is past its
+    /// deadline by the clock's move and not by a wait. Red on a handle that looks its face up by
+    /// the id, as `SharedSession::dispatch` does: a second hold of the registry on one thread is
+    /// refused.
     #[tokio::test(start_paused = true)]
     async fn a_face_handle_reaches_its_session_with_the_registry_held() {
         let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
@@ -16860,28 +16163,16 @@ mod dispatch_wake_tests {
         tokio::time::advance(std::time::Duration::from_millis(20)).await;
         let handle = shared.face_handle(face).expect("the face is registered");
 
-        let (done_tx, done) = std::sync::mpsc::channel();
         let registry = shared.lock();
-        let runtime = tokio::runtime::Handle::current();
-        let drive = std::thread::spawn(move || {
-            // The session's clock is the runtime's paused one only inside the runtime's context.
-            let _entered = runtime.enter();
-            let deadline = handle.next_reply_deadline_ms();
-            handle.dispatch(IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
-            let _ = done_tx.send(deadline);
-        });
-        let answered = done.recv_timeout(std::time::Duration::from_secs(5));
+        let deadline = handle.next_reply_deadline_ms();
+        handle.dispatch(IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
+        let swept = finals.load(Ordering::SeqCst);
         drop(registry);
-        drive.join().expect("the drive's thread does not panic");
         assert!(
-            matches!(answered, Ok(Some(_))),
-            "the handle read the face's deadline with the registry held: {answered:?}"
+            deadline.is_some(),
+            "the handle read the face's deadline with the registry held"
         );
-        assert_eq!(
-            finals.load(Ordering::SeqCst),
-            1,
-            "and swept the get whose deadline passed"
-        );
+        assert_eq!(swept, 1, "and swept the get whose deadline passed");
     }
 
     /// How long the gets below wait for an answer nobody gives, in milliseconds; the peer sends

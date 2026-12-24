@@ -72,6 +72,15 @@ impl ErrForm {
             unwritable: policy.unwritable_reply(),
         }
     }
+
+    /// Whether an Err stands in the place of a reply the session cannot write: where
+    /// `unwritable-reply` answers so and the build writes an Err (`query-reply-err`). Known when the
+    /// build is compiled where its domain holds one value, so nothing that writes such an Err is
+    /// linked there.
+    pub const fn answers_unwritable(self) -> bool {
+        cfg!(feature = "query-reply-err")
+            && matches!(in_build(self.unwritable), UnwritableReply::AnswerErr)
+    }
 }
 
 /// How a session writes an Interest of its own, read off its policy where the Interest is
@@ -853,7 +862,6 @@ mod tests {
         carried!(ScoutingExtReadPast, "carries-scouting-ext-read-past");
         carried!(TxFragmentCredit, "carries-tx-fragment-credit");
         carried!(TxHeldWait, "carries-tx-held-wait");
-        carried!(DialInFlight, "carries-dial-in-flight");
         carried!(DialAddressReader, "carries-dial-address-reader");
         carried!(HandshakeSieve, "carries-handshake-sieve");
         carried!(ClientConnectHoldsEndpoint, "carries-connect-holds-endpoint");

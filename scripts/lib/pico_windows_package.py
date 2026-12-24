@@ -24,6 +24,10 @@ width of Windows: x64 and x86.
     pico_windows_package.py --size-plan ZIP PLAN
     pico_windows_package.py --size-judge ZIP READING-DIR
     pico_windows_package.py --size-features READING-DIR
+    pico_windows_package.py --size-libraries ARCH I/N OUT
+    pico_windows_package.py --size-wanted ARCH TEXTS-DIR WANTED
+    pico_windows_package.py --size-recorded WANTED I/N OUT
+    pico_windows_package.py --size-join ARCH TEXTS-DIR RECORDED-DIR
     pico_windows_package.py --pinned-toolchain
     pico_windows_package.py --source [--clean]
     pico_windows_package.py --verify DIR|ZIP [--license-grants PATH]
@@ -126,8 +130,8 @@ stages them, in the default names
 and a pinning repository's and for each threading arm, and holds them to what `--build` refuses a
 package for in them: a name of the core, a directory of the source tree, wz's header by a name the
 package does not carry it under (`source_text_findings`). It holds the ceiling table's rows of this
-lane's cases to the toolset and the CMake the lane builds with (`off_pin_findings`): a row read on
-another toolchain is one no run of the lane can grade. It builds nothing and runs on any host, in
+lane's cases to the CMake the lane builds with and to a stated commit of wz (`off_pin_findings`): a row
+read otherwise is one no run of the lane can grade. It builds nothing and runs on any host, in
 Layer C0. One line a finding; exit 1 when any.
 
 `--build OUT --preset ORIGINAL` makes the same package of ORIGINAL's own default build in wz in the
@@ -252,7 +256,8 @@ its DLL, its config.h, its CMake cache entries, the linker and the toolchain in 
 section table, and grades the ratio of their texts. The text is `pe_sizes`' (the sections loaded
 read-only, the unwind data, import, export and debug directories among them; not the relocations,
 which a loaded image drops), as `size` reads a library on Linux. The two DLLs are compared only when
-they are of the width's machine, were written by one linker of one version, both hold unwind data or
+the C of both was compiled by one build of cl (`one_compiler`: the reading states the reference's, and the
+record of the package's build, kept beside the zip, the package's), they are of the width's machine, were written by one linker of one version, both hold unwind data or
 neither does, and the reference's CMake cache holds every argument the plan asked; any other reading
 is a finding and no figure. A switch zenoh-pico built otherwise than asked is printed, as on Linux.
 The Platform workflow's package job runs the three steps for each width on the package it built;
@@ -288,6 +293,14 @@ are printed in one order whatever order they end in. The most memory a build hel
 ends, so a run ended at its reservation says what the builds before it took. Each library built is
 kept in the user cache by what it was built from (`library_key`), so a run of the same sources takes
 it from there and builds the ones it lacks.
+
+The same verdict in parts, for a host that gives a job less time than the libraries take: `--size-libraries`
+builds part I of N of them on a Windows host, with zenoh-pico beside them, and leaves their texts in
+`OUT/texts.json` (`TEXTS_FILE`); `--size-wanted` joins the parts, on any host with git, and lists the
+libraries of earlier commits their rows are to be read beside, or writes none where they ask for none;
+`--size-recorded` builds part I of N of those on a Windows host of the same compiler; and
+`--size-join` grades the rows from the texts alone. A library is in one part, and the parts are refused
+unless they are the whole.
 
 `--pinned-toolchain` holds a Windows host to the MSVC toolset and the CMake every build this lane
 grades is made with (`MSVC_TOOLSET`, `CMAKE_VERSION`): a Visual Studio installation whose default
@@ -527,6 +540,8 @@ ARM_READS = {
         "crates/**/Cargo.toml",
         "crates/.cargo/*.toml",
         ".github/actions/pico-windows-package/action.yml",
+        ".github/actions/pico-windows-toolchain/action.yml",
+        ".github/workflows/platform.yml",
         "crates/wz-app-frame/catalog/synthetic.json5",
         "crates/wz-capi-c/include/wz_capi_c.h",
         "crates/wz-capi-c/src/lib.rs",
@@ -665,6 +680,7 @@ HOSTED_CHECKOUT = r"D:\a\watching-zenoh\watching-zenoh"
 NOSTD_DIR = "pico-nostd"
 SPLIT_DIR = "pico-split"
 PACKAGE_ACTION = ROOT / ".github" / "actions" / "pico-windows-package" / "action.yml"
+TOOLCHAIN_ACTION = ROOT / ".github" / "actions" / "pico-windows-toolchain" / "action.yml"
 # The size gate's client on Windows (`--measure`): (case, the ABI crate's features, cargo's profile
 # arguments), the features and profile of `capability_cost_gate.py`'s `pico-client-coop-nostd`.
 SIZE_CASES = (
@@ -795,7 +811,7 @@ RELEASE_DOORS = (
 RELEASE_BEHAVIOURS = (
     "accept-cookie", "accept-pending-close", "advanced-node-clock",
     "advanced-source-retention", "advanced-time-grammar", "concurrent-reads",
-    "dial-address-reader", "dial-in-flight", "ext-body-rules", "face-send-places",
+    "dial-address-reader", "ext-body-rules", "face-send-places",
     "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
     "listen-in-background", "multicast-loopback", "multicast-send-hold",
@@ -836,7 +852,7 @@ MACHINES = {"x64": 0x8664, "x86": 0x014C}
 CMAKE_PLATFORMS = {"x64": "x64", "x86": "Win32"}
 # What `--size-plan` writes, what scripts/host-bench/windows/size_ceiling.ps1 leaves beside a copy
 # of it, and the names of the files of that reading directory.
-SIZE_PLAN_SCHEMA = "wz-pico-size-windows-plan/3"
+SIZE_PLAN_SCHEMA = "wz-pico-size-windows-plan/4"
 SIZE_READING_SCHEMA = "wz-pico-size-windows-reading/2"
 # The linker a reading's reference is linked with, as its `--version` names itself: the package DLL is
 # linked by the Rust toolchain's `rust-lld` with no library of Visual Studio (`NOSTD_CONFIG`), so the
@@ -886,20 +902,17 @@ REFERENCE_CMAKE = ("-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON", "-DBU
                    "-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /OPT:REF /OPT:ICF")
 REFERENCE_CONFIG = "Release"
 # The MSVC toolset and the CMake every Windows build this lane grades is made with, on a hosted runner
-# and on a host given a plan by hand alike: a row's ratio is a reading of one compiler, which builds
-# zenoh-pico, its denominator, so a runner image that moved to the next compiler or CMake would grade
-# every row against another compiler's reading (`off_pin_findings` holds the rows to this pin). The
+# and on a host given a plan by hand alike (`off_pin_findings` holds the rows to this CMake). The
 # toolset is the one `vcvarsall.bat` sets up (`-vcvars_ver`), of an installation whose default it is
 # (`pinned_instance`), since the C a crate's build script compiles (Mbed TLS, through the cc and cmake
 # crates) is compiled with a default toolset; CMake is the one `CMAKE_REQUIREMENTS` pins by version
 # and hash, first on PATH. Moving either moves the toolchain every row states, so the rows are read
 # again on the new one in the same change.
 # The toolset is named in full: a runner image's servicing moves its build within one minor version.
-# The compiler is the version the toolset's cl states in its banner, which a reading states and a row
-# is compared by; it is not derived from the toolset's name, as the two builds differ (14.52.37025's
-# cl states 19.52.37029), so a reading of another compiler is refused (`reading_pin_findings`).
+# The version its cl states is not pinned: servicing moves it under one toolset's name, and a host
+# cannot be given the build it moved from. Both sides of a reading state it (`one_compiler`), and a row
+# is compared with a reading of the same one (`pico_host_ceiling.grade_by_compiler`).
 MSVC_TOOLSET = "14.52.37025"
-MSVC_COMPILER = "19.52.37029"
 CMAKE_VERSION = "4.5.1"
 # The compiler and the CMake a reading's toolchain states (`size_ceiling.ps1` writes the compiler's
 # banner first, then CMake's version).
@@ -1045,6 +1058,9 @@ INPUTS_DIR = "inputs"
 INPUTS_SUFFIX = ".inputs.json"
 # How the manifest states the digest of what its build read (`build_inputs.digest_of`).
 INPUT_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+# The tool of that record that is the version line of the cl the build's C was compiled with
+# (`cl_banner`), by which the size lane holds the package and its reference to one compiler.
+CL_TOOL = "cl"
 STATEMENT = "build-statement.json"
 
 # Full debug information in the build a package carries (`NOSTD_BUILDS`): the symbols are in the
@@ -3923,7 +3939,7 @@ def reference_facts(arch: str, features: list[str], table: dict, decl: dict, lim
             "reference_switches": {**wz_config.pico_reference(decl, enabled, ARCHES[arch][0]),
                                    **wz_config.pico_reference_values(decl, limits)},
             "reference_cmake": list(REFERENCE_CMAKE), "reference_config": REFERENCE_CONFIG,
-            "msvc_toolset": MSVC_TOOLSET, "msvc_compiler": MSVC_COMPILER, "cmake_version": CMAKE_VERSION}
+            "msvc_toolset": MSVC_TOOLSET, "cmake_version": CMAKE_VERSION}
 
 
 def features_arm_refusal(plan: dict) -> str | None:
@@ -3948,7 +3964,7 @@ def plan_mismatch(plan: dict, facts: dict) -> list[str]:
 # features of the DLL it was made for. A DLL is judged against a reading made for another only when
 # these are the same for it.
 REFERENCE_KEYS = ("arch", "vcvars", "cmake_platform", "reference_switches", "reference_cmake",
-                  "reference_config", "msvc_toolset", "msvc_compiler", "cmake_version")
+                  "reference_config", "msvc_toolset", "cmake_version")
 
 
 def reference_mismatch(plan: dict, facts: dict) -> list[str]:
@@ -4020,11 +4036,11 @@ def kept_library_dir(library: tuple[str, ...]) -> str:
     return "+".join((LIKE_PROFILE, *library))
 
 
-def kept_after(red: set[tuple[str, ...]]) -> set[tuple[str, ...]]:
+def kept_after(red: set[str]) -> set[str]:
     """The libraries `--size-features` keeps once every row is graded: each a red row reads, and the
-    like-for-like twin (`()`) whatever it read, whose DLL and PDB the Platform job uploads on every
+    like-for-like twin whatever it read, whose DLL and PDB the Platform job uploads on every
     run, so the twin is read by area (`size_ledger_gate.py --explain --dll`) without a build."""
-    return set(red) | {()}
+    return set(red) | {kept_library_dir(())}
 
 
 def build_width(libraries: int, env: Mapping[str, str], given: wz_jobs.Limits) -> tuple[int, int]:
@@ -4207,7 +4223,7 @@ class LibraryCache:
                         path.unlink()
 
 
-def explain_lines(case: str, base: tuple[str, ...], over: tuple[str, ...]) -> list[str]:
+def explain_lines(case: str, base: str, over: str) -> list[str]:
     """The runs that read where the bytes of the row `case` are, from the libraries `--size-features`
     kept (`SIZE_LIBRARIES`, relative to the reading directory): `size_ledger_gate.py --explain
     --dll` of the base `base`, then of the library `over` it read the feature in, both under the
@@ -4215,7 +4231,7 @@ def explain_lines(case: str, base: tuple[str, ...], over: tuple[str, ...]) -> li
     twin's row, read over no base, is one run."""
     libraries = (base,) if base == over else (base, over)
     return [f"python3 scripts/lib/size_ledger_gate.py --explain --dll "
-            f"{SIZE_LIBRARIES}/{kept_library_dir(library)}/{LIBRARY}.dll {case}"
+            f"{SIZE_LIBRARIES}/{library}/{LIBRARY}.dll {case}"
             for library in libraries]
 
 
@@ -4773,7 +4789,7 @@ def git(*args: str) -> str:
 SOURCE_ENV = "WZ_BUILD_SOURCE"
 SOURCE_RE = re.compile(r"commit=([0-9a-f]{40}),clean=(yes|no),date=([0-9]{1,12}),zenoh-pico=([0-9a-f]{40})")
 #: The functions that ask git, each with an answer for a tree that has none; the selftest refuses another.
-GIT_READERS = ("derivation_drift", "git", "git_source", "pico_pin")
+GIT_READERS = ("build_reference", "commit_tree", "derivation_drift", "git", "git_source", "pico_pin")
 
 
 @dataclass(frozen=True)
@@ -5040,14 +5056,12 @@ CHECK_LICENSING = Licensing((pathlib.Path("LICENSE"),), "Checked Library", "Lice
 
 def reading_pin_findings(toolchain: str) -> list[str]:
     """What of the toolchain a reading states (`size_ceiling.ps1`'s `toolchain`) is not the lane's
-    pin: its cl's version other than `MSVC_COMPILER`, or its CMake other than `CMAKE_VERSION`, or
-    either not stated."""
+    pin: its CMake other than `CMAKE_VERSION`, or that or an MSVC compiler not stated."""
     compiler = READING_MSVC_RE.match(toolchain)
     cmake = READING_CMAKE_RE.search(toolchain)
     found = []
-    if not compiler or compiler.group(1) != MSVC_COMPILER:
-        found.append(f"its compiler is {compiler.group(1) if compiler else 'not MSVC as stated'}, not the "
-                     f"pinned MSVC_COMPILER {MSVC_COMPILER}")
+    if not compiler:
+        found.append("it states no version of MSVC's cl")
     if not cmake or cmake.group(1).strip() != CMAKE_VERSION:
         found.append(f"its CMake is {cmake.group(1).strip() if cmake else 'not stated'}, not the pinned "
                      f"CMAKE_VERSION {CMAKE_VERSION}")
@@ -5055,28 +5069,26 @@ def reading_pin_findings(toolchain: str) -> list[str]:
 
 
 def off_pin_findings(rows: dict) -> list[str]:
-    """The rows of this lane's cases (`CASE_TARGETS`) whose reading was not made with the compiler and
-    the CMake the lane builds with (`reading_pin_findings`), the unit a row is compared by. Every run
-    of the lane builds
-    on the pin (`pinned_instance`), so such a row is graded against a reading of another compiler:
-    a lock fails whatever it reads (`pico_host_ceiling.moved_compiler`), and a ratchet, whose
-    tolerance is the spread between hosts of one compiler, reads the compiler's move as the library's
-    growth or gain. It is found on the tree that commits it, not first by a hosted run, and is read
-    again on the pin in the change that moves the pin. A row with no reading yet is left to its own
-    rule."""
+    """The rows of this lane's cases (`CASE_TARGETS`) with a reading, its own or one by another
+    compiler, that was not made with the CMake the lane builds with (`reading_pin_findings`), or that
+    names no commit of wz (`pico_host_ceiling.COMMIT`): a compiler the case has no reading of is
+    answered by building that commit. It is found on the tree that commits it, not first by a hosted
+    run. A row with no reading yet is left to its own rule."""
     out: list[str] = []
     for case in sorted(CASE_TARGETS):
         row = rows.get(case)
         reading = row.get("reading") if isinstance(row, dict) else None
         if not isinstance(reading, dict):
             continue
-        toolchain = str(reading.get("toolchain", ""))
-        off = reading_pin_findings(toolchain)
-        if not off:
-            continue
-        out.append(f"{case}: its row was read with {toolchain or 'no stated toolchain'}: {'; '.join(off)}, so "
-                   f"no run of the lane grades it: read it again on the pin (the Platform workflow's package "
-                   f"jobs print the row each reading sets)")
+        for one in (reading, *(row.get(ceiling.OTHERS) or [])):
+            toolchain = str(one.get("toolchain", ""))
+            off = reading_pin_findings(toolchain)
+            if ceiling.COMMIT not in one:
+                off.append(f"it names no `{ceiling.COMMIT}` of wz it measured")
+            if off:
+                out.append(f"{case}: its row was read with {toolchain or 'no stated toolchain'}: "
+                           f"{'; '.join(off)}, so no run of the lane grades it: read it again on the pin (the "
+                           f"Platform workflow's package jobs print the row each reading sets)")
     return out
 
 
@@ -5164,8 +5176,8 @@ def check(notes: pathlib.Path | None) -> int:
     off_pin = off_pin_findings(ceiling.ceiling_rows(ceiling.load_ceiling()))
     for finding in off_pin:
         print(f"  pico-package check: {finding}", file=sys.stderr)
-    print(f"  pico-package check: the rows of the lane's {len(CASE_TARGETS)} cases on MSVC {MSVC_COMPILER} "
-          f"and CMake {CMAKE_VERSION}: {'FAIL' if off_pin else 'OK'}")
+    print(f"  pico-package check: the rows of the lane's {len(CASE_TARGETS)} cases, each of a commit "
+          f"and on CMake {CMAKE_VERSION}: {'FAIL' if off_pin else 'OK'}")
     upstream = upstream_disagreement_findings(PICO_TREE)
     for finding in upstream:
         print(f"  pico-package check: {finding}", file=sys.stderr)
@@ -5440,13 +5452,15 @@ def input_tools(target: str, c_compiler: Mapping[str, str]) -> dict[str, str]:
             "target": target, **c_compiler}
 
 
-def c_compiler_identity(instances: list[dict], cmake_said: str | None) -> dict[str, str]:
-    """The C compiler a crate's build script compiles with on a Windows host, by the MSVC toolset of the
-    pinned installation (`pinned_instance`), which `toolset_env` holds cc to, and the first line of what
-    its cmake printed (`host_toolchain`)."""
+def c_compiler_identity(instances: list[dict], cmake_said: str | None, banner: str) -> dict[str, str]:
+    """The C compiler a crate's build script compiles with on a Windows host: the MSVC toolset of the
+    pinned installation (`pinned_instance`), which `toolset_env` holds cc to, the `banner` its cl
+    states (`cl_banner`), since two builds of the compiler are installed under one toolset's name, and
+    the first line of what its cmake printed (`host_toolchain`)."""
     chosen = pinned_instance(instances)
     lines = (cmake_said or "").strip().splitlines()
-    return {"msvc": f"MSVC {chosen['toolset']}" if chosen else "none", "cmake": lines[0].strip() if lines else "none"}
+    return {"msvc": f"MSVC {chosen['toolset']}" if chosen else "none", CL_TOOL: banner if chosen else "none",
+            "cmake": lines[0].strip() if lines else "none"}
 
 
 def input_record(runs: list[build_inputs.CargoRun], roots: build_inputs.Roots, more: build_inputs.Reads,
@@ -6558,7 +6572,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     packager = build_inputs.Reads()
     for log in logs:
         packager.merge(log.reads(roots))
-    inputs = input_record(cargo_runs, roots, packager, env, input_tools(target, c_compiler_identity(*host_toolchain())))
+    inputs = input_record(cargo_runs, roots, packager, env, input_tools(target, c_compiler_identity(
+        *host_toolchain(), cl_banner(vs_root(), ARCHES[arch_of_target(target)][1]))))
     (out / INPUTS_DIR).mkdir(exist_ok=True)
     (out / INPUTS_DIR / f"{name}{INPUTS_SUFFIX}").write_text(render_json(inputs), encoding="utf-8", newline="\n")
 
@@ -6760,14 +6775,484 @@ def read_reading(reading_dir: pathlib.Path) -> tuple[dict, dict]:
     if off_pin:
         raise Refusal(f"{reading_dir.name}/{SIZE_READING} is a reading off the lane's pin, which no row is "
                       f"compared with: {'; '.join(off_pin)}. Build on the pin, or move the pin "
-                      f"(MSVC_TOOLSET, MSVC_COMPILER, CMAKE_VERSION) and read the rows again in that change")
+                      f"(CMAKE_VERSION) and read the rows again in that change")
     return plan, reading
 
 
-def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[list[str], list[str]]:
+def package_compiler(package: pathlib.Path, manifest: dict) -> str:
+    """The version line of the cl the package zip `package` of the manifest `manifest` was built with, as
+    the record of its build states it (`CL_TOOL` of the record `INPUTS_DIR` beside the zip holds). The
+    record is held to the digest the manifest names, so it is this package's; one that is not there, or
+    that states no compiler, is refused, since a side whose compiler is not known is compared with none."""
+    path = package.parent / INPUTS_DIR / f"{manifest.get('name')}{INPUTS_SUFFIX}"
+    if not path.is_file():
+        raise Refusal(f"{package.name} has no record of its build beside it ({INPUTS_DIR}/{path.name}), which "
+                      f"states the compiler of its C: judge the package in the directory its build left it in")
+    held = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        digest = build_inputs.digest_of(held)
+    except (KeyError, TypeError):
+        digest = None
+    if digest is None or digest != manifest.get("input_digest"):
+        raise Refusal(f"{INPUTS_DIR}/{path.name} is not the record of {package.name}: its manifest names "
+                      f"{manifest.get('input_digest')}, and the record reads {digest}")
+    banner = held["tools"].get(CL_TOOL)
+    if not isinstance(banner, str) or not READING_MSVC_RE.match(banner):
+        raise Refusal(f"{INPUTS_DIR}/{path.name} states no version of the cl that compiled its C ({banner!r}): "
+                      f"build the package again")
+    return banner
+
+
+def one_compiler(wz: str, toolchain: str) -> None:
+    """Refuse a comparison of two libraries of different compilers: `wz` is the version line of the cl
+    that compiled wz's C, `toolchain` the reading's, whose first part is the reference's
+    (docs/upstream-parity.md D9 rule 1)."""
+    pico = toolchain.split(";")[0].strip()
+    if wz != pico:
+        raise Refusal(f"the two sides were built by two compilers, wz's library by {wz!r} and zenoh-pico by "
+                      f"{pico!r}: the ratio of their texts is no comparison of the libraries. Build both in one run")
+
+
+# The licence a recorded commit's package is made with, which its size does not read: the core's own, as
+# the package action gives it.
+RECORDED_LICENCE = ("--license-file", "LICENSE", "--license-file", "LICENSE-COMMERCIAL.md", "--notice-name",
+                    "watching-zenoh", "--spdx-id",
+                    "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial",
+                    "--copyright", "Copyright (c) 2026 newmassrael")
+
+
+def recorded_wanted(points: Mapping[str, dict], rows: dict) -> dict[tuple[str, str | None], list[str]]:
+    """The commits to build with this run's compiler to grade `points` (case -> reading) by `rows`
+    (`pico_host_ceiling.commit_to_build`), each with the profile of the package its cases are read
+    from, None for the libraries `--size-features` builds, and those cases."""
+    wanted: dict[tuple[str, str | None], list[str]] = {}
+    for case, point in points.items():
+        commit = ceiling.commit_to_build(case, rows.get(case), point)
+        if commit is not None:
+            profile = None if case in FEATURE_CASES else \
+                RELEASE_PROFILES[0 if case.startswith(CEILING_STEMS[True] + "-") else 1]
+            wanted.setdefault((commit, profile), []).append(case)
+    return wanted
+
+
+def recorded_readings(points: Mapping[str, dict], compiler: str, where: str, read: Callable[..., dict[str, dict]],
+                      clock: Callable[[], float]) -> dict[str, dict]:
+    """The reading of each case of `points` that is graded beside its recorded commit
+    (`recorded_wanted`), given by `read` of the commit, its package's profile and the cases, and
+    timed on `clock`. A commit that could not be read is said, and its cases have no reading, which
+    their grade is a finding of."""
+    out: dict[str, dict] = {}
+    for (commit, profile), cases in recorded_wanted(points, ceiling.ceiling_rows(ceiling.load_ceiling())).items():
+        say(f"{where}: {len(cases)} rows have no reading by {compiler}: they are read beside commit "
+            f"{commit[:12]}, which they measure, built by it")
+        began = clock()
+        try:
+            got = read(commit, profile, cases)
+        except (Refusal, OSError, subprocess.CalledProcessError) as err:
+            say(f"{where}: commit {commit[:12]} was not read: {err}")
+            got = {}
+        out.update({case: {**point, ceiling.COMMIT: commit, ceiling.WZ_COMPILER: compiler}
+                    for case, point in got.items() if case in cases})
+        say(f"{where}: commit {commit[:12]} gave {len(got)} of {len(cases)} readings in "
+            f"{clock() - began:.0f} s")
+    return out
+
+
+#: Short, since the deepest file a build writes lies about 200 characters below it (`path_budget_refusal`).
+COMMIT_TREE_PREFIX = "z"
+
+
+class CommitTree:
+    """A checkout of an earlier commit outside this one (`commit_tree`), with a target directory of its
+    own: its root `tree`, a directory `base` for what is made of it, and the commands run in it."""
+
+    def __init__(self, commit: str, base: pathlib.Path) -> None:
+        self.commit, self.base, self.tree = commit, base, base / "w"
+        # What the commit's lane prints for its own job is not this job's summary,
+        # nor is it asked of the repository a hook runs in.
+        self.env = {name: value for name, value in os.environ.items()
+                    if name != "GITHUB_STEP_SUMMARY" and not name.startswith("GIT_")}
+        self.env["CARGO_TARGET_DIR"] = str(base / "t")
+        # An earlier commit may look for the Kconfig interpreter where its own provisioner put it, in a
+        # checkout this one is not, so it is given the one of this run.
+        kconfig = wz_config.kconfiglib_module()
+        if kconfig is not None:
+            self.env["PYTHONPATH"] = str(pathlib.Path(kconfig.__file__).parent)
+
+    def step(self, words: list[str], cwd: pathlib.Path | None = None) -> None:
+        trace(words)
+        done = subprocess.run(words, cwd=cwd or self.tree, env=self.env)
+        if done.returncode != 0:
+            raise Refusal(f"`{' '.join(words[:4])}` at commit {self.commit[:12]} ended {done.returncode}")
+
+    def asked(self, command: str, out: str, *rest: str, whole: bool = True) -> dict:
+        """What the commit's own size lane answers `command` of `pico_windows_recorded.py`: the file
+        `out` it wrote, refused where it ended on a finding and its answer must be `whole`."""
+        path = self.base / out
+        words = [sys.executable, str(ROOT / "scripts" / "lib" / "pico_windows_recorded.py"), command, str(self.tree),
+                 str(path), *rest]
+        trace(words)
+        done = subprocess.run(words, cwd=self.tree, env=self.env)
+        if not path.is_file() or (whole and done.returncode != 0):
+            raise Refusal(f"its own size lane ended {done.returncode} at {command}")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def submodules(self) -> None:
+        """Check out what its builds read beside its own files. An absolute `-C` after this
+        repository's is the one git runs in."""
+        self.step(git_command("-C", str(self.tree), "submodule", "update", "--init", "--recursive", "--depth", "1"))
+
+    def reference(self, compiler: str, package: str, arch: str) -> pathlib.Path:
+        """The reading of its own zenoh-pico, built by `compiler` by its own `size_ceiling.ps1`: a
+        commit whose build asks zenoh-pico for other switches is a same build of no other's."""
+        self.asked("--plan", "plan.json", compiler, package, arch)
+        return build_reference(self.tree, self.base, self.step, lambda cmd: run(cmd, self.tree, self.env))
+
+
+def kconfig_pin(tree: pathlib.Path) -> str:
+    """The version of the Kconfig interpreter the files of `tree` pin."""
+    pinned = (tree / "scripts" / "requirements-kconfig.txt").read_text(encoding="utf-8")
+    return re.search(r"^kconfiglib==(\S+)", pinned, re.MULTILINE).group(1)
+
+
+@contextlib.contextmanager
+def commit_tree(commit: str, root: pathlib.Path = ROOT) -> Iterator[CommitTree]:
+    """The files of `commit` of the repository `root` checked out for as long as the block runs."""
+    if not holds_git(root):
+        raise Refusal("this tree has no git to check the commit out of")
+    made = CommitTree(commit, pathlib.Path(tempfile.mkdtemp(prefix=COMMIT_TREE_PREFIX, dir=os.environ.get("RUNNER_TEMP"))))
+    try:
+        at = ("-C", str(root))
+        if subprocess.run(git_command(*at, "cat-file", "-e", f"{commit}^{{commit}}"), env=made.env,
+                          capture_output=True).returncode != 0:
+            made.step(git_command(*at, "fetch", "--no-tags", "--depth", "1", "origin", commit), root)
+        made.step(git_command(*at, "worktree", "add", "--detach", str(made.tree), commit), root)
+        if kconfig_pin(made.tree) != kconfig_pin(root):
+            raise Refusal(f"commit {commit[:12]} pins another Kconfig interpreter than this tree, which would read "
+                          f"its declaration")
+        yield made
+    finally:
+        subprocess.run(git_command("-C", str(root), "worktree", "remove", "--force", "--force", str(made.tree)),
+                       env=made.env, capture_output=True)
+        shutil.rmtree(made.base, ignore_errors=True)
+
+
+def build_reference(tree: pathlib.Path, base: pathlib.Path, step: Callable[[list[str]], None],
+                    answer: Callable[[list[str]], str]) -> pathlib.Path:
+    """Build zenoh-pico as the plan `base/plan.json` asks by `tree`'s own `size_ceiling.ps1`, from its
+    pinned tree in an archive, which holds no untracked file, and linked by the toolchain's own
+    linker: the directory of the reading. `step` runs a command and `answer` gives what one prints."""
+    if not holds_git(tree / "vendor" / "zenoh-pico"):
+        raise Refusal("this tree has no git to read zenoh-pico's pinned files from")
+    source, reading = base / "zenoh-pico.zip", base / "reading"
+    step(git_command("-C", str(tree / "vendor" / "zenoh-pico"), "archive", "--format=zip", "--prefix=zenoh-pico/",
+                     "-o", str(source), "HEAD"))
+    host = re.search(r"^host: (\S+)$", answer(["rustc", "-vV"]), re.MULTILINE).group(1)
+    linker = pathlib.Path(answer(["rustc", "--print", "sysroot"]).strip()) / "lib" / "rustlib" / host / "bin" / \
+        "gcc-ld" / "lld-link.exe"
+    step(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+          str(tree / "scripts" / "host-bench" / "windows" / "size_ceiling.ps1"), "-Plan", str(base / "plan.json"),
+          "-PicoSource", str(source), "-Linker", str(linker), "-Work", str(base / "build"), "-Out", str(reading)])
+    return reading
+
+
+def read_recorded(commit: str, profile: str | None, cases: list[str], arch: str, compiler: str) -> dict[str, dict]:
+    """What `cases` read at `commit`, its libraries and its reference built here by `compiler` and read
+    by its own size lane: from its package of `profile` for a case of the all-doors DLL, and from the
+    libraries `--size-features` builds for the others."""
+    with commit_tree(commit) as at:
+        at.submodules()
+        if profile is None:
+            pairs = at.asked("--cases", "cases.json", *cases)
+            return library_points(read_libraries(at, compiler, arch, pairs, case_libraries(pairs)), lambda _: None)[0]
+        at.step([sys.executable, str(at.tree / "scripts" / "lib" / "pico_windows_package.py"), "--build",
+                 str(at.base / "p"), "--profile", profile, "--arch", arch, "--form", "single", *RECORDED_LICENCE])
+        made = sorted((at.base / "p").glob("*.zip"))
+        if len(made) != 1:
+            raise Refusal(f"the commit's build left {len(made)} packages, not one")
+        reading = at.reference(compiler, str(made[0]), arch)
+        return at.asked("--release", "readings.json", compiler, str(made[0]), str(reading), *cases)
+
+
+def read_libraries(at: CommitTree, compiler: str, arch: str, cases: dict[str, list[list[str]]],
+                   names: list[str]) -> dict:
+    """The texts (`texts_record`) of the libraries `names` of the commit `at`, built by `compiler` with
+    its own reference, `cases` the ones they are read in."""
+    said = at.asked("--libraries", "libraries.json", compiler, str(at.reference(compiler, "-", arch)), *names,
+                    whole=False)
+    return texts_record(arch, at.commit, compiler, said["toolchain"], said["date"], said["pin"], said["pico_text"],
+                        names, said["texts"], cases)
+
+
+# ---------------------------------------------------------------------------
+# The texts of the libraries `--size-features` builds, and what is read from them
+# ---------------------------------------------------------------------------
+# One build of the like-for-like library and the features over it is about a hundred and twenty libraries,
+# more than one hosted job holds, so jobs build them in parts and another grades them. What passes
+# between them is a record of texts (`texts_record`), and one process that builds them all grades the
+# same record, so a row is read by one body however its libraries were built.
+
+TEXTS_SCHEMA = "wz-pico-size-texts/1"
+WANTED_SCHEMA = "wz-pico-size-wanted/1"
+#: The file a job of a part leaves its record in, named by nothing of the part: each lies in its artifact's
+#: own directory, and `read_records` finds every one.
+TEXTS_FILE = "texts.json"
+#: The most libraries a part holds. A library took 65 s on x64 and 70 s on x86 built one at a time on a
+#: hosted runner (Platform run 48194602401, 92 libraries in 99 min and 108 min), so this many end
+#: within an hour, half of what the job is given.
+PART_LIBRARIES = 50
+
+
+def texts_record(arch: str, commit: str, compiler: str, toolchain: str, date: str, pin: str, pico_text: int,
+                 libraries: list[str], texts: Mapping[str, int], cases: dict[str, list[list[str]]]) -> dict:
+    """The texts of `libraries`, by their names (`kept_library_dir`), of the width `arch` at `commit`:
+    those built whole in `texts`, zenoh-pico's own `pico_text` at `pin`, the compiler of each side,
+    and `cases`, each case with the pairs (base, over) it is read over."""
+    return {"schema": TEXTS_SCHEMA, "arch": arch, "commit": commit, "compiler": compiler, "toolchain": toolchain,
+            "date": date, "pin": pin, "pico_text": pico_text, "libraries": list(libraries), "texts": dict(texts),
+            "cases": cases}
+
+
+def own_cases(arch: str, bases: dict[str, list[tuple[str, ...]]]) -> dict[str, list[list[str]]]:
+    """Each case of `FEATURE_CASES` of the width `arch` with the pairs of library names it is read
+    over: the twin over itself, a feature over each of its bases (`bases`, from `case_bases`)."""
+    return {case: [[kept_library_dir(()), kept_library_dir(())]] if feature is None else
+            [[kept_library_dir(base), kept_library_dir(with_feature(base, feature))] for base in bases[feature]]
+            for case, (width, feature) in FEATURE_CASES.items() if width == arch}
+
+
+def case_libraries(cases: Mapping[str, list[list[str]]]) -> list[str]:
+    """The names of the libraries `cases` are read over, each once."""
+    return sorted({name for pairs in cases.values() for pair in pairs for name in pair})
+
+
+def part_of(items: list, at: int, of: int) -> list:
+    """The part `at` (from 1) of `items` cut in `of` runs of their order, each item in one part: names
+    that share what is compiled lie together, and so do the libraries of one commit. More parts than
+    items are refused: a job with nothing to build would pass having judged nothing."""
+    if not 1 <= at <= of:
+        raise Refusal(f"part {at}/{of} is no part")
+    if of > len(items):
+        raise Refusal(f"{of} parts of {len(items)}: one of them holds none")
+    return items[(at - 1) * len(items) // of:at * len(items) // of]
+
+
+def part_selection(word: str) -> tuple[int, int]:
+    """The part `I/N` names."""
+    found = re.fullmatch(r"(\d{1,3})/(\d{1,3})", word)
+    if found is None:
+        raise Refusal(f"`{word}` names no part: give I/N")
+    return int(found.group(1)), int(found.group(2))
+
+
+def read_records(directory: pathlib.Path, arch: str) -> list[dict]:
+    """The records of the width `arch` under `directory`, each of its schema."""
+    out = []
+    for path in sorted(directory.rglob(TEXTS_FILE)):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        for one in record if isinstance(record, list) else [record]:
+            if one.get("schema") != TEXTS_SCHEMA:
+                raise Refusal(f"{path} is no record of schema {TEXTS_SCHEMA}")
+            if one["arch"] == arch:
+                out.append(one)
+    return out
+
+
+def joined_texts(records: list[dict], libraries: list[str]) -> dict:
+    """The record the parts `records` make together, refused unless they are of one commit, one
+    compiler and one zenoh-pico and hold `libraries` between them, each in one part."""
+    if not records:
+        raise Refusal("no part of the libraries was read")
+    first = records[0]
+    alike = ("arch", "commit", "compiler", "toolchain", "pin", "pico_text", "cases")
+    differ = sorted({key for record in records for key in alike if record[key] != first[key]})
+    if differ:
+        raise Refusal(f"the parts differ in {', '.join(differ)}, so no row is read from them together")
+    held = [name for record in records for name in record["libraries"]]
+    twice = sorted({name for name in held if held.count(name) > 1})
+    missing, strange = sorted(set(libraries) - set(held)), sorted(set(held) - set(libraries))
+    if twice or missing or strange:
+        raise Refusal("the parts are not the whole of the libraries: "
+                      + "; ".join(f"{word} {', '.join(names)}" for word, names in
+                                  (("no part holds", missing), ("two hold", twice), ("no case reads", strange)) if names))
+    return {**first, "libraries": sorted(held), "date": min(record["date"] for record in records),
+            "texts": {name: text for record in records for name, text in record["texts"].items()}}
+
+
+def library_points(record: dict, tell: Callable[[str], None]) -> tuple[dict[str, dict], dict[str, list[str]], bool]:
+    """What each case of `record` reads: the twin on its own text, a feature on the most it adds over
+    any of its bases, the text of the library it adds that much in. The readings, the pair each was
+    read over, and whether one could not be, for a library not built whole; `tell` is told each."""
+    texts, points, pairs_read, whole = record["texts"], {}, {}, True
+    for case, pairs in record["cases"].items():
+        feature = FEATURE_CASES[case][1] if case in FEATURE_CASES else case.partition("-with-")[2] or None
+        unread = sorted({name for pair in pairs for name in pair if name not in texts})
+        if unread:
+            tell(f"{case}: FAIL: it is read over {', '.join(unread)}, which this run did not build whole")
+            whole = False
+            continue
+        read = [(texts[over] - texts[base], texts[over], base, over) for base, over in pairs]
+        if feature is not None:
+            for adds, _, base, _ in read:
+                tell(f"{case}: {feature} adds {adds:+d} bytes of text to {base}, and nothing "
+                     f"to zenoh-pico, which has no switch of it")
+        adds, wz_text, base, over = max(read)
+        if len(read) > 1:
+            tell(f"{case}: {feature} adds at most {adds:+d} bytes of text, over {base}; its row is graded on it")
+        # A door's budget is the bytes it adds over its base, built beside it; a behaviour's row is
+        # a ratchet of its ratio alone, so its reading states none.
+        points[case] = ceiling.ceiling_reading(wz_text, record["pico_text"], record["pin"], record["toolchain"],
+                                               record["date"], adds if feature in RELEASE_DOORS else None,
+                                               commit=record["commit"], wz_compiler=record["compiler"])
+        pairs_read[case] = [base, over]
+    return points, pairs_read, whole
+
+
+def grade_libraries(record: dict, where: str, read: Callable[..., dict[str, dict]],
+                    clock: Callable[[], float]) -> tuple[bool, set[str]]:
+    """Grade each case of `record` by its row of the ceiling table, the commits rows of an earlier
+    compiler measure given by `read`, each asked for once for all of them: whether every row holds,
+    and the names of the libraries a failed one reads."""
+    points, pairs, whole = library_points(record, lambda line: say(f"{where}: {line}"))
+    recorded = recorded_readings(points, record["compiler"], where, read, clock)
+    remeasure = f"`pico_windows_package.py --size-features` on a reading of {record['arch']}"
+    red: set[str] = set()
+    for case, point in points.items():
+        graded, notes = ceiling_grade(case, point, f"{where}: {case}", remeasure, recorded)
+        for note in notes:
+            say(f"{where}: {case}: {note}")
+        for finding in graded:
+            say(f"{where}: {case}: FAIL: {finding}")
+        if graded:
+            red.update(pairs[case])
+            for line in explain_lines(case, *pairs[case]):
+                say(f"{where}: {case}: where its bytes are, read from the libraries this run kept: {line}")
+            whole = False
+    return whole, red
+
+
+def library_places(decl: dict) -> dict[str, list[tuple[str, ...]]]:
+    """The bases each feature held apart is read over, as this tree declares them (`case_bases`)."""
+    return case_bases(decl["caps"], {feature: hosts for feature, hosts in riders(decl).items() if feature in HELD_APART})
+
+
+def size_libraries(arch: str, part: str, out: pathlib.Path) -> int:
+    """Build part `part` of the libraries of `--size-features` for the width `arch` in `out`, with the
+    zenoh-pico of this tree beside them, and leave their texts in `out`/`TEXTS_FILE` for
+    `--size-join` (`--size-libraries`): 1 when one was not built whole. It grades nothing."""
+    import pico_windows_recorded  # noqa: PLC0415 -- it reads this module's plan as it does a commit's
+
+    names = part_of([kept_library_dir(library) for library in feature_builds(library_places(wz_config.load_decl()))],
+                    *part_selection(part))
+    out.mkdir(parents=True, exist_ok=True)
+    lane = sys.modules[__name__]
+    (out / "plan.json").write_text(json.dumps(pico_windows_recorded.own_plan(lane, arch, None)), encoding="utf-8")
+
+    def step(words: list[str]) -> None:
+        trace(words)
+        subprocess.run(words, cwd=ROOT, check=True)
+
+    made = build_libraries(build_reference(ROOT, out, step, lambda cmd: run(cmd, ROOT)), names)
+    if made is None:
+        return 1
+    record, red = made
+    (out / TEXTS_FILE).write_text(json.dumps(record), encoding="utf-8")
+    say(f"pico-size-ceiling on Windows {arch}: part {part}: {len(record['texts'])} of {len(names)} libraries read")
+    return 1 if red or len(record["texts"]) != len(names) else 0
+
+
+def own_record(directory: pathlib.Path, arch: str) -> dict:
+    """The record the parts of this tree's libraries under `directory` make together."""
+    bases = library_places(wz_config.load_decl())
+    record = joined_texts(read_records(directory, arch), [kept_library_dir(library) for library in feature_builds(bases)])
+    if record["cases"] != own_cases(arch, bases):
+        raise Refusal("the parts were built for other cases than this tree declares")
+    return record
+
+
+def size_wanted(arch: str, texts: pathlib.Path, out: pathlib.Path) -> int:
+    """Write to `out` the libraries of earlier commits the rows of the texts under `texts` are to be read
+    beside (`--size-wanted`). Where the table has a reading by this run's compiler for every row that
+    asks for one, there is none, which is said, and `out` is not written."""
+    record = own_record(texts, arch)
+    points, _, _ = library_points(record, lambda _: None)
+    commits: dict[str, dict] = {}
+    for (commit, _), cases in recorded_wanted(points, ceiling.ceiling_rows(ceiling.load_ceiling())).items():
+        with commit_tree(commit) as at:
+            commits[commit] = at.asked("--cases", "cases.json", *cases)
+    say(f"pico-size-ceiling on Windows {arch}: {len(wanted_libraries(commits))} libraries of {len(commits)} earlier "
+        f"commits are asked for beside this one's, all built by {record['compiler']}")
+    if commits:
+        out.write_text(json.dumps({"schema": WANTED_SCHEMA, "arch": arch, "compiler": record["compiler"],
+                                   "commits": commits}), encoding="utf-8")
+    return 0
+
+
+def wanted_libraries(commits: Mapping[str, dict]) -> list[tuple[str, str]]:
+    """The libraries `commits` (commit -> its cases) are read over, each with its commit."""
+    return [(commit, name) for commit in sorted(commits) for name in case_libraries(commits[commit])]
+
+
+def size_recorded(wanted: pathlib.Path, part: str, out: pathlib.Path) -> int:
+    """Build part `part` of the libraries `wanted` lists (`--size-wanted`) by the compiler it names,
+    and leave their texts in `out`/`TEXTS_FILE` for `--size-join` (`--size-recorded`). Of fewer
+    libraries than parts, one each is given to the first of them and the others say so; the join
+    holds the parts to the whole list."""
+    said = json.loads(wanted.read_text(encoding="utf-8"))
+    if said.get("schema") != WANTED_SCHEMA:
+        raise Refusal(f"{wanted.name} is not of schema {WANTED_SCHEMA}")
+    arch, compiler, commits = said["arch"], said["compiler"], said["commits"]
+    where = f"pico-size-ceiling on Windows {arch}: earlier commits, part {part}"
+    here = cl_banner(vs_root(), ARCHES[arch][1])
+    if here != compiler:
+        raise Refusal(f"this host compiles by {here}, and the libraries they are compared with by {compiler}")
+    whole, (at, of) = wanted_libraries(commits), part_selection(part)
+    mine = [] if at > len(whole) else part_of(whole, at, min(of, len(whole)))
+    if not mine:
+        say(f"{where}: {len(whole)} libraries are asked for, none of them of this part")
+    records, failed = [], False
+    for commit in sorted({commit for commit, _ in mine}):
+        names, began = [name for of_commit, name in mine if of_commit == commit], time.monotonic()
+        with commit_tree(commit) as tree:
+            tree.submodules()
+            records.append(read_libraries(tree, compiler, arch, commits[commit], names))
+        read = len(records[-1]["texts"])
+        failed = failed or read != len(names)
+        say(f"{where}: commit {commit[:12]} gave {read} of {len(names)} libraries in {time.monotonic() - began:.0f} s")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / TEXTS_FILE).write_text(json.dumps(records), encoding="utf-8")
+    return 1 if failed else 0
+
+
+def recorded_points(records: list[dict], commit: str, cases: list[str]) -> dict[str, dict]:
+    """What `cases` read at `commit`, from the parts of its libraries among `records`."""
+    of_commit = [record for record in records if record["commit"] == commit]
+    if not of_commit:
+        raise Refusal("no part of its libraries was read")
+    points = library_points(joined_texts(of_commit, case_libraries(of_commit[0]["cases"])), lambda _: None)[0]
+    return {case: point for case, point in points.items() if case in cases}
+
+
+def size_join(arch: str, texts: pathlib.Path, recorded: pathlib.Path) -> int:
+    """Grade the rows of the libraries the parts under `texts` read, beside the earlier commits' under
+    `recorded` (`--size-join`): 0 when each holds, 1 on a finding."""
+    where = f"pico-size-ceiling on Windows {arch}"
+    record = own_record(texts, arch)
+    earlier = read_records(recorded, arch) if recorded.is_dir() else []
+    if any(one["compiler"] != record["compiler"] for one in earlier):
+        raise Refusal("the earlier commits were built by another compiler than this tree's libraries")
+    holds, _ = grade_libraries(record, where, lambda commit, _, cases: recorded_points(earlier, commit, cases),
+                               time.monotonic)
+    say(f"{where}: the like-for-like library and the features over it: {'PASS' if holds else 'FAIL'}")
+    return 0 if holds else 1
+
+
+def ceiling_grade(case: str, point: dict, where: str, remeasure: str,
+                  recorded: Mapping[str, dict] | None = None) -> tuple[list[str], list[str]]:
     """The findings and the notes of the reading `point` of `case` against its row of the ceiling
     table, the row the reading sets printed first; a case with no row, or with a malformed one, is a
-    finding. `remeasure` names the command that prints the row again."""
+    finding. `remeasure` names the command that prints the row again, and `recorded` the readings of
+    the recorded commits this run built (`recorded_readings`)."""
     table = ceiling.load_ceiling()
     row = ceiling.ceiling_rows(table).get(case)
     debt = row.get("debt") if isinstance(row, dict) else None
@@ -6786,7 +7271,8 @@ def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[l
     shape = ceiling.row_findings(case, row, target)
     if shape:
         return shape, []
-    return ceiling.grade_ceiling(case, row, point, remeasure, owed=ceiling.table_owed(table))
+    return ceiling.grade_by_compiler(case, row, point, remeasure, owed=ceiling.table_owed(table),
+                                     recorded=(recorded or {}).get(case))
 
 
 def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
@@ -6799,6 +7285,8 @@ def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
     toolchain, date, cache = reading["toolchain"], reading["date"], reading["reference_cache"]
     manifest, statement, wz_image = read_package(package)
     facts = package_facts(manifest, statement)
+    wz_compiler = package_compiler(package, manifest)
+    one_compiler(wz_compiler, toolchain)
     differ = plan_mismatch(plan, facts)
     if differ:
         raise Refusal(f"the plan's {', '.join(differ)} differ from what this tree derives for the "
@@ -6815,9 +7303,14 @@ def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
     say(f"{where}: wz text {wz_text} against {pico_text}, {wz_text / pico_text:.4f} times it ({toolchain})")
     if not findings:
         point = ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date,
-                                        build_digest=wz_config.build_digest(statement))
+                                        build_digest=wz_config.build_digest(statement),
+                                        commit=manifest["built_from"]["commit"], wz_compiler=wz_compiler)
         graded, more = ceiling_grade(case, point, where,
-                                     f"`pico_windows_package.py --size-judge` on a reading of {arch}")
+                                     f"`pico_windows_package.py --size-judge` on a reading of {arch}",
+                                     recorded_readings({case: point}, wz_compiler, where,
+                                                       lambda commit, profile, cases:
+                                                       read_recorded(commit, profile, cases, arch, wz_compiler),
+                                                       time.monotonic))
         findings += graded
         notes += more
     for note in notes:
@@ -6829,11 +7322,32 @@ def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
 
 
 def size_features(reading_dir: pathlib.Path) -> int:
+    """Build the like-for-like library and every library the doors and behaviours are read over
+    (`build_libraries`), and grade each case against the reading's zenoh-pico by its row of the ceiling
+    table (`--size-features`), each feature's bytes over each of its bases printed: 0 when every row
+    holds, 1 on a finding."""
+    made = build_libraries(reading_dir)
+    if made is None:
+        return 1
+    record, red = made
+    arch, compiler = record["arch"], record["compiler"]
+    where = f"pico-size-ceiling on Windows {arch}"
+    holds, read_red = grade_libraries(record, where, lambda commit, profile, cases:
+                                      read_recorded(commit, profile, cases, arch, compiler), time.monotonic)
+    # The libraries a failed row reads: their DLLs and PDBs stay kept, every other library's go.
+    for name in set(record["libraries"]) - kept_after(red | read_red):
+        shutil.rmtree(reading_dir / SIZE_LIBRARIES / name, ignore_errors=True)
+    holds = holds and not red
+    say(f"{where}: the like-for-like library and the features over it: {'PASS' if holds else 'FAIL'}")
+    return 0 if holds else 1
+
+
+def build_libraries(reading_dir: pathlib.Path, only: list[str] | None = None) -> tuple[dict, set[str]] | None:
     """Build the like-for-like library, each base a door or a behaviour is read over and each base
-    with it (`feature_builds`, `case_bases`) for the width of the reading `size_ceiling.ps1` left
-    in `reading_dir`, each as the all-doors DLL is built, and grade each case against that reading's
-    zenoh-pico by its row of the ceiling table (`--size-features`), each feature's bytes over each
-    of its bases printed: 0 when every row holds, 1 on a finding. The reading is the all-doors DLL's (`--size-plan` makes its plan from
+    with it (`feature_builds`, `case_bases`), or of them the ones `only` names, for the width of the
+    reading `size_ceiling.ps1` left in `reading_dir`, each as the all-doors DLL is built: the record of
+    their texts (`texts_record`) and the names of the ones found at fault, each library's DLL and PDB
+    kept under `SIZE_LIBRARIES`, or None where the profiles do not hold what is read apart. The reading is the all-doors DLL's (`--size-plan` makes its plan from
     the package), so it is a same build of each library only while no feature held apart turns a
     switch of zenoh-pico's on, which is held here library by library."""
     if sys.platform != "win32":
@@ -6858,6 +7372,9 @@ def size_features(reading_dir: pathlib.Path) -> int:
     unread = features_arm_refusal(plan)
     if unread:
         raise Refusal(f"{reading_dir.name}/{SIZE_PLAN}: {unread}")
+    wz_compiler = cl_banner(vs_root(), ARCHES[arch][1])
+    one_compiler(wz_compiler, toolchain)
+    commit = tree_source().commit
     decl = wz_config.load_decl()
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
     like_plan = resolve_profile(decl, LIKE_PROFILE)
@@ -6870,7 +7387,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
         for finding in findings:
             say(f"{where}: FAIL: {finding}")
         say(f"{where}: the like-for-like library and the features over it: FAIL")
-        return 1
+        return None
     pico_image = (reading_dir / REFERENCE_DLL).read_bytes()
     header = (reading_dir / REFERENCE_HEADER).read_text(encoding="utf-8")
     pin = str(plan.get("reference_pin", ""))[:12]
@@ -6883,7 +7400,10 @@ def size_features(reading_dir: pathlib.Path) -> int:
     target_root = pathlib.Path(metadata["target_directory"])
     release_dirs = [profile_dir(dict(NOSTD_BUILDS)["release"])]
     env = {**os.environ, **like_plan["env"], **DEBUG_INFO_ENV, **toolset_env(instances)}
-    libraries = feature_builds(bases)
+    libraries = [library for library in feature_builds(bases) if only is None or kept_library_dir(library) in only]
+    unknown = sorted(set(only or ()) - {kept_library_dir(library) for library in libraries})
+    if unknown:
+        raise Refusal(f"no feature is read over {', '.join(unknown)}")
     # What this process holds is not counted against the builds, which are programs of their own.
     width, jobs = build_width(len(libraries), os.environ, wz_jobs.limits(room=lambda: None))
     places = Places(build_places(target_root / NOSTD_DIR, width))
@@ -6892,15 +7412,12 @@ def size_features(reading_dir: pathlib.Path) -> int:
     sources = sources_digest(ROOT, target_root)
     built_by = run(["rustc", "-vV"], CRATES, env) + str(toolchain)
     cache = LibraryCache(library_cache_root(os.environ, pathlib.Path.home()), LIBRARY_CACHE_LIMIT)
-    # The text of each library built whole over the like-for-like one, by its name (`held_closure`):
-    # the twin's, each base a feature is read over and each base with its feature.
-    texts: dict[tuple[str, ...], int] = {}
-    remeasure = f"`pico_windows_package.py --size-features` on a reading of {arch}"
-    failed = False
+    # The text of each library built whole over the like-for-like one: the twin's, each base a
+    # feature is read over and each base with its feature.
+    texts: dict[str, int] = {}
     kept = reading_dir / SIZE_LIBRARIES
     shutil.rmtree(kept, ignore_errors=True)
-    # The libraries a failed row reads: their DLLs and PDBs stay kept, every other library's go.
-    red: set[tuple[str, ...]] = set()
+    red: set[str] = set()
     like_limits = statement_limits(like_plan["statement"], f"{LIKE_PROFILE}'s build statement")
     facts = {library: reference_facts(arch, like + list(library), table, decl, like_limits)
              for library in libraries}
@@ -6945,13 +7462,13 @@ def size_features(reading_dir: pathlib.Path) -> int:
             if differs[library]:
                 say(f"{said}: FAIL: its zenoh-pico differs from the reading's in {', '.join(differs[library])}, "
                     f"so the reading is no same build of it")
-                failed = True
+                red.add(kept_library_dir(library))
                 continue
             try:
                 reused += builds[library].result()
             except Refusal as err:
                 say(f"{said}: FAIL: {err}")
-                failed = True
+                red.add(kept_library_dir(library))
                 continue
             image = (kept / kept_library_dir(library) / f"{LIBRARY}.dll").read_bytes()
             found, notes = size_findings(facts[library], image, pico_image, header, reference_cache)
@@ -6963,56 +7480,15 @@ def size_features(reading_dir: pathlib.Path) -> int:
             for finding in found:
                 say(f"{said}: FAIL: {finding}")
             if found:
-                red.add(library)
-                failed = True
+                red.add(kept_library_dir(library))
                 continue
-            texts[library] = wz_text
+            texts[kept_library_dir(library)] = wz_text
     print(f"{where}: {reused} of {len(libraries)} libraries are of an earlier run of the same sources", flush=True)
     for line in memory_lines(memory):
         print(f"{where}: {line}", flush=True)
-    # Each case graded once every library it reads is built: the twin on its own text, a feature on
-    # the most it adds over any of its bases, the text of the library it adds that much in.
-    for case, (width, feature) in FEATURE_CASES.items():
-        if width != arch:
-            continue
-        said = f"{where}: {case}"
-        pairs = [((), ())] if feature is None else \
-            [(base, with_feature(base, feature)) for base in bases[feature]]
-        unread = [library_name(library) for pair in pairs for library in pair if library not in texts]
-        if unread:
-            say(f"{said}: FAIL: it is read over {', '.join(sorted(set(unread)))}, which this run did not "
-                f"build whole")
-            failed = True
-            continue
-        read = [(texts[over] - texts[base], texts[over], base) for base, over in pairs]
-        if feature is not None:
-            for adds, _, base in read:
-                say(f"{said}: {feature} adds {adds:+d} bytes of text to {library_name(base)}, and nothing "
-                    f"to zenoh-pico, which has no switch of it")
-        adds, wz_text, base = max(read)
-        if len(read) > 1:
-            say(f"{said}: {feature} adds at most {adds:+d} bytes of text, over {library_name(base)}; its "
-                f"row is graded on it")
-        # A door's budget is the bytes it adds over its base, built in this run; a behaviour's row is
-        # a ratchet of its ratio alone, so its reading states none.
-        point = ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date,
-                                        adds if feature in RELEASE_DOORS else None)
-        graded, notes = ceiling_grade(case, point, said, remeasure)
-        for note in notes:
-            say(f"{said}: {note}")
-        for finding in graded:
-            say(f"{said}: FAIL: {finding}")
-        if graded:
-            over = base if feature is None else with_feature(base, feature)
-            red.update((base, over))
-            for line in explain_lines(case, base, over):
-                say(f"{said}: where its bytes are, read from the libraries this run kept: {line}")
-        failed = failed or bool(graded)
-    for library in libraries:
-        if library not in kept_after(red):
-            shutil.rmtree(kept / kept_library_dir(library), ignore_errors=True)
-    say(f"{where}: the like-for-like library and the features over it: {'FAIL' if failed else 'PASS'}")
-    return 1 if failed else 0
+    names = [kept_library_dir(library) for library in libraries]
+    return texts_record(arch, commit, wz_compiler, toolchain, date, pin, pico_text, names, texts,
+                        own_cases(arch, bases)), red
 
 
 # ---------------------------------------------------------------------------
@@ -7241,6 +7717,34 @@ def run_cl_said(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str, ar
     done = subprocess.run(["cmd.exe", "/c", str(cl_bat(vs, vcvars, work, name, args, std))],
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
     return done.returncode == 0, done.stdout
+
+
+def cl_banner_script(vs: pathlib.Path, vcvars: str) -> str:
+    """A batch file that runs `cl` alone, in the environment `vcvars_line` sets up, which prints its
+    version line. `VSLANG` 1033 asks for it in English, which `READING_MSVC_RE` reads: Visual Studio
+    prints it in the language of its installation otherwise."""
+    return "@echo off\r\nset VSLANG=1033\r\n" + vcvars_line(vs, vcvars) + "cl\r\n"
+
+
+def stated_banner(said: str) -> str | None:
+    """The version line of cl in what a batch printed, or None where it holds none."""
+    return next((line.strip() for line in said.splitlines() if READING_MSVC_RE.match(line.strip())), None)
+
+
+def cl_banner(vs: pathlib.Path, vcvars: str) -> str:
+    """The version line of the `cl` the environment `vcvars` sets up from `vs`, as
+    `size_ceiling.ps1` states the reference's. cl ends non-zero with no input, so the line is the answer
+    and not the status; a cl that states none is refused."""
+    with tempfile.TemporaryDirectory() as tmp:
+        bat = pathlib.Path(tmp) / "cl-banner.bat"
+        bat.write_text(cl_banner_script(vs, vcvars), encoding="ascii")
+        said = subprocess.run(["cmd.exe", "/c", str(bat)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              encoding="utf-8", errors="replace").stdout
+    banner = stated_banner(said)
+    if banner is None:
+        raise Refusal(f"the cl vcvarsall.bat {vcvars} sets up from {vs} states no version: "
+                      f"{' / '.join(line.strip() for line in said.splitlines() if line.strip())!r}")
+    return banner
 
 
 def cl_script_finds(vs: pathlib.Path, vcvars: str, work: pathlib.Path) -> str:
@@ -8304,6 +8808,47 @@ def source_selftest(expect) -> None:
                asked("--source")[1] == read[1].replace("clean=yes", "clean=no"))
 
 
+def commit_tree_cases(expect: Callable[[str, bool], None]) -> None:
+    """The checkout of an earlier commit (`commit_tree`), of a repository made here."""
+    import pico_windows_recorded
+
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = pathlib.Path(tmp) / "repo"
+        lib, pins = repo / "scripts" / "lib", repo / "scripts" / "requirements-kconfig.txt"
+        lib.mkdir(parents=True)
+        clean = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+
+        def fixture(*words: str) -> str:
+            return subprocess.run(["git", "-c", "user.name=wz", "-c", "user.email=wz@invalid",
+                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", str(repo), *words],
+                                  env=clean, check=True, capture_output=True, encoding="utf-8").stdout.strip()
+
+        def commit(lane: str, pin: str) -> str:
+            (lib / "pico_windows_package.py").write_text(lane, encoding="utf-8")
+            pins.write_text(f"kconfiglib=={pin} \\\n", encoding="utf-8")
+            fixture("add", "scripts")
+            fixture("commit", "-q", "-m", "one")
+            return fixture("rev-parse", "HEAD")
+
+        fixture("init", "-q")
+        (lib / "beside.py").write_text("WORD = 'the commit'\n", encoding="utf-8")
+        other_pin = commit(pico_windows_recorded.STAND_IN, "1.0")
+        earlier = commit(pico_windows_recorded.STAND_IN, "2.0")
+        commit("raise SystemExit('the later commit was asked')\n", "2.0")
+        with commit_tree(earlier, repo) as at:
+            pairs, place = at.asked("--cases", "cases.json", "b"), at.base
+        expect("an earlier commit's own files answer for it, and its checkout is gone afterwards",
+               pairs == {"b": [["like+a", "like+a+b"]]} and not place.exists()
+               and len(fixture("worktree", "list").splitlines()) == 1)
+        try:
+            with commit_tree(other_pin, repo):
+                said = ""
+        except Refusal as err:
+            said = str(err)
+        expect("a commit that pins another Kconfig interpreter is refused, and leaves no checkout",
+               "another Kconfig interpreter" in said and len(fixture("worktree", "list").splitlines()) == 1)
+
+
 def repro_cases(expect: Callable[[str, bool], None]) -> None:
     """The reading of two builds' bytes (`first_difference`, `pe_field_at`, `zip_field_at`,
     `difference_findings`, `compare_builds`), the link through `StableLink`, and `linked_with`'s
@@ -8455,11 +9000,53 @@ def repro_cases(expect: Callable[[str, bool], None]) -> None:
            and stable_link_program(pathlib.Path("/t"), True).name == "wz-stable-link.exe"
            and stable_link_program(pathlib.Path("/t"), False) == pathlib.Path("/t/wz-stable-link/release/wz-stable-link"))
     pinned = {"path": "C:/VS/18", "version": "18.0.1", "toolset": MSVC_TOOLSET}
-    expect("the C compiler a package's input digest states is the pinned installation's toolset and the "
-           "first line its cmake printed, none where there is none",
-           c_compiler_identity([pinned, {**pinned, "toolset": "14.0.1"}], f"cmake version {CMAKE_VERSION}\n\nmore\n")
-           == {"msvc": f"MSVC {MSVC_TOOLSET}", "cmake": f"cmake version {CMAKE_VERSION}"}
-           and c_compiler_identity([{**pinned, "toolset": "14.0.1"}], None) == {"msvc": "none", "cmake": "none"})
+    said_by_cl = "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37032 for x64"
+    expect("the C compiler a package's input digest states is the pinned installation's toolset, the version "
+           "its cl states and the first line its cmake printed, none where there is none",
+           c_compiler_identity([pinned, {**pinned, "toolset": "14.0.1"}],
+                               f"cmake version {CMAKE_VERSION}\n\nmore\n", said_by_cl)
+           == {"msvc": f"MSVC {MSVC_TOOLSET}", CL_TOOL: said_by_cl, "cmake": f"cmake version {CMAKE_VERSION}"}
+           and c_compiler_identity([{**pinned, "toolset": "14.0.1"}], None, said_by_cl)
+           == {"msvc": "none", CL_TOOL: "none", "cmake": "none"})
+    expect("cl's version line is read out of what its batch printed, and a batch that printed none has none",
+           stated_banner(f"\r\n{said_by_cl}\r\nCopyright (C) Microsoft Corporation.\r\n\r\nusage: cl\r\n")
+           == said_by_cl and stated_banner("'cl' is not recognized\r\n") is None)
+    banner_script = cl_banner_script(pathlib.Path("C:/VS"), "x86")
+    expect("cl is asked for that line in English, by the environment the width's C is compiled in",
+           banner_script.index("set VSLANG=1033\r\n") < banner_script.index("vcvarsall.bat")
+           and vcvars_line(pathlib.Path("C:/VS"), "x86") in banner_script and banner_script.endswith("\r\ncl\r\n"))
+    one_compiler(said_by_cl, f"{said_by_cl}; cmake version {CMAKE_VERSION}; linker LLD 1")
+    try:
+        one_compiler(said_by_cl.replace("37032", "37029"), f"{said_by_cl}; cmake version {CMAKE_VERSION}")
+        expect("two sides of two builds of the compiler are refused", False)
+    except Refusal as err:
+        expect(f"two sides of two builds of the compiler are refused, naming both ({err})",
+               "37029" in str(err) and "37032" in str(err))
+    with tempfile.TemporaryDirectory() as tmp:
+        zipped = pathlib.Path(tmp) / "p.zip"
+        body = {"files": {}, "trees": {}, "listed": {}, "env": {}, "commands": [], "tools": {CL_TOOL: said_by_cl}}
+        kept_record = zipped.parent / INPUTS_DIR / f"p{INPUTS_SUFFIX}"
+
+        def compiler_of(held: dict | None, manifest: dict) -> str:
+            shutil.rmtree(kept_record.parent, ignore_errors=True)
+            if held is not None:
+                kept_record.parent.mkdir()
+                kept_record.write_text(render_json(held), encoding="utf-8")
+            try:
+                return package_compiler(zipped, manifest)
+            except Refusal as err:
+                return f"refused: {err}"
+
+        named = {"name": "p", "input_digest": build_inputs.digest_of(body)}
+        old = {**body, "tools": {"msvc": f"MSVC {MSVC_TOOLSET}"}}
+        expect("a package's compiler is the one the record of its build states",
+               compiler_of(body, named) == said_by_cl)
+        expect("a package without its record is refused", "no record of its build" in compiler_of(None, named))
+        expect("another package's record, and a file that is none, are refused",
+               all("is not the record" in compiler_of(held, {**named, "input_digest": digest})
+                   for held, digest in ((body, "sha256:" + "0" * 64), ({}, None))))
+        expect("a record that states a toolset's name and no version of its cl is refused",
+               "states no version" in compiler_of(old, {**named, "input_digest": build_inputs.digest_of(old)}))
     with tempfile.TemporaryDirectory() as tmp:
         place = pathlib.Path(tmp).resolve() / "w"
         # The library as cargo 1.100 leaves it: linked in its unit's directory beside rustc's dep-info,
@@ -8753,36 +9340,39 @@ def selftest() -> int:
     serviced = {**vs26, "toolset": f"{pin_build[0]}.{int(pin_build[1]) + 4}"}
     expect("an installation of another build of the pin's minor version is not the pin",
            pinned_instance([serviced]) is None and len(toolchain_findings([serviced], pinned_cmake)) == 1)
-    compiler_build = MSVC_COMPILER.rsplit(".", 1)
-    other_build = f"{compiler_build[0]}.{int(compiler_build[1]) + 1}"
+    one_build, other_build = "19.52.37029", "19.52.37032"
 
     def read_with(compiler: str, cmake: str) -> dict:
-        return {"ratio_at_most": 1.5, "reading": {"toolchain": (
+        return {"ratio_at_most": 1.5, "reading": {ceiling.COMMIT: "c" * 40, "toolchain": (
             f"Microsoft (R) C/C++ Optimizing Compiler Version {compiler} for x64; cmake version {cmake}; "
             "generator Visual Studio 18 2026 x64; linker LLD 22.1.6")}}
 
-    on_pin = read_with(MSVC_COMPILER, CMAKE_VERSION)
+    on_pin = read_with(one_build, CMAKE_VERSION)
     case, other_case = "pico-api-windows-x64", "pico-api-windows-x86"
-    expect("a row of the lane read on the pinned compiler and CMake is no finding, nor is an unfilled "
-           "row or a case of another lane",
-           off_pin_findings({case: on_pin, other_case: on_pin,
+    expect("a row of the lane read on the pinned CMake is no finding, by whatever compiler, nor is an "
+           "unfilled row or a case of another lane",
+           off_pin_findings({case: on_pin, other_case: {**read_with(other_build, CMAKE_VERSION),
+                                                        ceiling.OTHERS: [on_pin["reading"]]},
                              "pico-release-windows-x64": {"target": "ratchet", "ratio_at_most": None},
                              "not-a-windows-case": read_with("19.44.35216", "4.2.1")}) == [])
-    off = {case: read_with("19.44.35216", CMAKE_VERSION), other_case: read_with(MSVC_COMPILER, "4.2.1"),
-           "pico-api-windows-x64-with-scout-rx-verdicts": read_with(other_build, CMAKE_VERSION),
+    off = {case: {**on_pin, ceiling.OTHERS: [read_with(other_build, "4.2.0")["reading"]]},
+           other_case: read_with(one_build, "4.2.1"),
+           "pico-api-windows-x64-with-scout-rx-verdicts": {"ratio_at_most": 1.5, "reading": {
+               "toolchain": on_pin["reading"]["toolchain"]}},
            "pico-api-windows-x64-with-udp-listen": {"ratio_at_most": 1.5, "reading": {"toolchain": "gcc 13"}},
            "pico-release-windows-x86": {"ratio_at_most": 1.5, "reading": {}}}
     found_off = off_pin_findings(off)
-    expect("a row of the lane read on another compiler, another build of the pinned compiler's minor "
-           "version, another CMake, a toolchain that is not MSVC's or none stated is a finding each, "
-           "naming the case, what it was read with and the pin it misses",
+    expect("a row of the lane read with another CMake, its reading by another compiler among them, one that "
+           "names no commit, a toolchain that is not MSVC's or none stated is a finding each, naming the "
+           "case, what it was read with and the pin it misses",
            len(found_off) == 5
            and all(any(f.startswith(f"{c}: ") for f in found_off) for c in off)
-           and any("19.44.35216" in f and MSVC_COMPILER in f for f in found_off)
-           and any(other_build in f and MSVC_COMPILER in f for f in found_off)
+           and any(other_build in f and "CMake is 4.2.0" in f for f in found_off)
+           and any(one_build in f and "names no `commit`" in f for f in found_off)
            and any("CMake is 4.2.1" in f and CMAKE_VERSION in f for f in found_off)
+           and any("no version of MSVC's cl" in f and "gcc 13" in f for f in found_off)
            and any("no stated toolchain" in f for f in found_off))
-    expect("the committed table's rows of the lane are all read on the pin",
+    expect("the committed table's rows of the lane are all read on the pinned CMake, each of a commit",
            off_pin_findings(ceiling.ceiling_rows(ceiling.load_ceiling())) == [])
     expect("a host whose newest installation's default is the pin and whose cmake is the pinned one is held "
            "to nothing, another installation beside it kept at its own default",
@@ -8817,7 +9407,7 @@ def selftest() -> int:
     expect("size_ceiling.ps1 reads plans of this schema and holds its build to the toolset and the CMake "
            "the plan states, the toolset's default and vcvarsall's alike",
            f"$PlanSchema = '{SIZE_PLAN_SCHEMA}'" in ps1 and "$planDoc.msvc_toolset" in ps1
-           and "$planDoc.msvc_compiler" in ps1
+           and "msvc_compiler" not in ps1
            and "$planDoc.cmake_version" in ps1 and "-vcvars_ver=" in ps1
            and "Microsoft.VCToolsVersion.default.txt" in ps1 and "-all -products" in ps1
            and "-latest" not in ps1)
@@ -11740,6 +12330,7 @@ def selftest() -> int:
                and f"link-arg=/OUT:{renamed_scratch / 'link' / 'pinned_more.dll'}" in given[0])
 
     repro_cases(expect)
+    commit_tree_cases(expect)
     if sys.platform == "linux":
         linked_twice_cases(expect)
 
@@ -11799,7 +12390,7 @@ def selftest() -> int:
                      "cmake_platform": "x64", "features": ["multi-thread", "os-host", "query"],
                      "reference_switches": asked, "reference_cmake": list(REFERENCE_CMAKE),
                      "reference_config": "Release", "msvc_toolset": MSVC_TOOLSET,
-                     "msvc_compiler": MSVC_COMPILER, "cmake_version": CMAKE_VERSION})
+                     "cmake_version": CMAKE_VERSION})
     # The single-threaded library is read as the multi-threaded one is, by the arm its statement
     # states and not by its profile's name, beside zenoh-pico built in that arm.
     single = {**shipped, "profile": RELEASE_PROFILES[1], "features": ["query", "os-host"]}
@@ -11888,10 +12479,12 @@ def selftest() -> int:
         reading_dir = pathlib.Path(tmp)
         (reading_dir / SIZE_PLAN).write_text(json.dumps({"schema": SIZE_PLAN_SCHEMA}), encoding="utf-8")
         stated = {"schema": SIZE_READING_SCHEMA, "date": "d", "reference_cache": {}, "linker": "LLD 20.1.8",
-                  "toolchain": read_with(MSVC_COMPILER, CMAKE_VERSION)["reading"]["toolchain"]}
-        (reading_dir / SIZE_READING).write_text(json.dumps(stated), encoding="utf-8")
-        expect("a reading whose reference the Rust toolchain's lld-link linked is read",
-               read_reading(reading_dir)[1]["linker"] == "LLD 20.1.8")
+                  "toolchain": read_with(one_build, CMAKE_VERSION)["reading"]["toolchain"]}
+        for compiler in (other_build, one_build):
+            (reading_dir / SIZE_READING).write_text(json.dumps(
+                {**stated, "toolchain": read_with(compiler, CMAKE_VERSION)["reading"]["toolchain"]}), encoding="utf-8")
+            expect(f"a reading whose reference the Rust toolchain's lld-link linked is read, by cl {compiler}",
+                   read_reading(reading_dir)[1]["linker"] == "LLD 20.1.8")
         for linker in ("Microsoft (R) Incremental Linker Version 14.52.37029.0", None):
             (reading_dir / SIZE_READING).write_text(json.dumps({**stated, "linker": linker}), encoding="utf-8")
             try:
@@ -11899,8 +12492,8 @@ def selftest() -> int:
                 expect(f"a reading whose reference was linked by {linker!r} is refused", False)
             except Refusal as err:
                 expect(f"the refusal names the linker to give ({err})", "-Linker" in str(err))
-        for toolchain in (read_with(other_build, CMAKE_VERSION)["reading"]["toolchain"],
-                          read_with(MSVC_COMPILER, "4.2.1")["reading"]["toolchain"]):
+        for toolchain in (f"gcc 13; cmake version {CMAKE_VERSION}; linker LLD 20.1.8",
+                          read_with(one_build, "4.2.1")["reading"]["toolchain"]):
             (reading_dir / SIZE_READING).write_text(json.dumps({**stated, "toolchain": toolchain}),
                                                     encoding="utf-8")
             try:
@@ -11908,7 +12501,7 @@ def selftest() -> int:
                 expect(f"a reading off the pin ({toolchain}) is refused", False)
             except Refusal as err:
                 expect(f"a reading off the pin is refused, naming what it misses ({err})",
-                       "off the lane's pin" in str(err) and (MSVC_COMPILER in str(err) or CMAKE_VERSION in str(err)))
+                       "off the lane's pin" in str(err) and ("MSVC's cl" in str(err) or CMAKE_VERSION in str(err)))
         (reading_dir / SIZE_READING).write_text(
             json.dumps({**stated, "schema": "wz-pico-size-windows-reading/1"}), encoding="utf-8")
         try:
@@ -12019,6 +12612,102 @@ def selftest() -> int:
         "link-set-reads": (1_107, 919), "matching-links": (10_652, 11_341),
         "proto-text": (102_062, 93_300), "publish-retry": (10_484, 11_165),
     }
+    # A run by a compiler the committed rows have no reading of asks each commit once, by the lane its
+    # cases are read in, and grades beside what that commit read.
+    by_other = f"Microsoft (R) C/C++ Optimizing Compiler Version {other_build} for x64"
+    twin_case, all_case = "pico-api-windows-x64", ceiling_case("x64", True)
+
+    def read_by_other(case: str, grown: int = 0) -> dict:
+        was = committed_rows[case]["reading"]
+        return {**was, "toolchain": f"{by_other}; cmake version {CMAKE_VERSION}; linker LLD 1",
+                "wz_text": was["wz_text"] * (100 + grown) // 100, ceiling.COMMIT: "d" * 40}
+
+    asked_points = {case: read_by_other(case) for case in (twin_case, all_case, f"{twin_case}-with-udp-listen")}
+    wanted = recorded_wanted(asked_points, committed_rows)
+    expect("a compiler the committed rows have no reading of asks for the commits they measure, the "
+           "all-doors DLL's from its package's profile, and one they have asks for none",
+           wanted == {(committed_rows[twin_case]["reading"][ceiling.COMMIT], None):
+                      [twin_case, f"{twin_case}-with-udp-listen"],
+                      (committed_rows[all_case]["reading"][ceiling.COMMIT], RELEASE_PROFILES[0]): [all_case]}
+           and recorded_wanted({case: committed_rows[case]["reading"] for case in asked_points}, committed_rows) == {})
+    asked_of: list[tuple] = []
+
+    def stand_in(commit: str, profile: str | None, cases: list[str]) -> dict[str, dict]:
+        asked_of.append((commit, profile))
+        if profile is not None:
+            raise Refusal("its build ended 1")
+        return {case: read_by_other(case, 10) for case in cases}
+
+    beside = recorded_readings(asked_points, by_other, "selftest", stand_in, lambda: 0.0)
+    grown_code, _ = ceiling_grade(twin_case, read_by_other(twin_case, 14), "selftest", "", beside)
+    by_the_compiler, _ = ceiling_grade(twin_case, read_by_other(twin_case, 10), "selftest", "", beside)
+    not_read, _ = ceiling_grade(all_case, asked_points[all_case], "selftest", "", beside)
+    expect("each commit is built once, and one that was not leaves its cases a finding that names it",
+           sorted(asked_of, key=str) == sorted(wanted, key=str) and all_case not in beside
+           and len(not_read) == 1 and committed_rows[all_case]["reading"][ceiling.COMMIT] in not_read[0])
+    expect("a case the new compiler made a tenth larger passes at its recorded commit's size, and one the "
+           "library grew over it fails",
+           by_the_compiler == [] and len(grown_code) == 1 and "over its ratchet" in grown_code[0])
+    # The libraries read in parts: the lane's own jobs, then the rows graded from their texts alone.
+    places_read = library_places(wz_config.load_decl())
+    every = [kept_library_dir(library) for library in feature_builds(places_read)]
+    lane_parts = re.search(r"^  pico-size-libraries:\n(?:.*\n)*?        part: \[([\d, ]+)\]$",
+                           (ROOT / ".github/workflows/platform.yml").read_text(encoding="utf-8"), re.MULTILINE)
+    parts = [int(word) for word in lane_parts.group(1).split(",")] if lane_parts else [1]
+    cut = [part_of(every, at, len(parts)) for at in parts]
+    expect("the lane's parts are the whole of the libraries, each in one, and none is longer than a job's half",
+           parts == list(range(1, len(parts) + 1)) and sorted(sum(cut, [])) == sorted(every)
+           and max(map(len, cut)) <= PART_LIBRARIES)
+
+    def refuses(call: Callable[[], object]) -> bool:
+        try:
+            call()
+        except Refusal:
+            return True
+        return False
+
+    expect("a part that holds nothing, or is none of the parts, is refused",
+           refuses(lambda: part_of(every, 1, len(every) + 1)) and refuses(lambda: part_of(every, 0, 3))
+           and refuses(lambda: part_of(every, 4, 3)) and refuses(lambda: part_selection("1of3")))
+    twin_row = committed_rows[twin_case]["reading"]
+    door_case = f"{twin_case}-with-udp-listen"
+
+    def part_record(names: list[str], grown: int = 100, **moved: object) -> dict:
+        return {**texts_record("x64", "e" * 40, by_other, read_by_other(twin_case)["toolchain"], "2026-12-24",
+                               str(twin_row["pico_pin"]), twin_row["pico_text"], names,
+                               {name: twin_row["wz_text"] * grown // 100 + len(name) for name in names},
+                               own_cases("x64", places_read)), **moved}
+
+    halves = [part_record(part_of(every, at, 2)) for at in (1, 2)]
+    whole = joined_texts(halves, every)
+    expect("the parts join to the texts of every library, and not with one missing, one held twice, one no case "
+           "reads or one of another compiler",
+           sorted(whole["texts"]) == sorted(every)
+           and refuses(lambda: joined_texts([], every)) and refuses(lambda: joined_texts(halves[:1], every))
+           and refuses(lambda: joined_texts([*halves, halves[0]], every))
+           and refuses(lambda: joined_texts(halves, every[1:]))
+           and refuses(lambda: joined_texts([halves[0], {**halves[1], "compiler": by_other.replace(other_build, one_build)}],
+                                             every)))
+    read_points, read_pairs, all_read = library_points(whole, lambda _: None)
+    short = {**whole, "texts": {name: text for name, text in whole["texts"].items() if name != read_pairs[door_case][1]}}
+    short_points, _, short_read = library_points(short, lambda _: None)
+    expect("a case reads the text of its library, a door its bytes over its base too, and a case over a library "
+           "not built whole reads nothing",
+           all_read and set(read_points) == set(whole["cases"])
+           and read_points[twin_case]["wz_text"] == whole["texts"][LIKE_PROFILE]
+           and ceiling.DOOR_BYTES not in read_points[twin_case]
+           and read_points[door_case][ceiling.DOOR_BYTES] > 0
+           and not short_read and door_case not in short_points and twin_case in short_points)
+    of_commit = twin_row[ceiling.COMMIT]
+    earlier_names = case_libraries({twin_case: whole["cases"][twin_case]})
+    earlier = part_record(earlier_names, 110, commit=of_commit, cases={twin_case: whole["cases"][twin_case]})
+    expect("an earlier commit's rows are read from its parts, and one no part read, or read in part, is refused",
+           recorded_points([earlier], of_commit, [twin_case])[twin_case]["wz_text"] == earlier["texts"][LIKE_PROFILE]
+           and refuses(lambda: recorded_points([earlier], "f" * 40, [twin_case]))
+           and refuses(lambda: recorded_points([{**earlier, "libraries": []}], of_commit, [twin_case])))
+    expect("the libraries of earlier commits asked for are each named with its commit, once",
+           wanted_libraries({"b": {"c": [["x", "y"], ["x", "z"]]}, "a": {"c": [["x", "x"]]}})
+           == [("a", "x"), ("b", "x"), ("b", "y"), ("b", "z")])
     expect("each door's committed row states the budget the owner approved for its width, or none",
            set(approved) <= set(RELEASE_DOORS)
            and all(committed_rows[case].get("budget")
@@ -12300,17 +12989,18 @@ def selftest() -> int:
            == f"{LIKE_PROFILE}+switch-doors+keyexpr-on-links")
     expect("a red row of a feature is read from its base's kept DLL and then its own library's, both "
            "under the row's id, and the twin's from its one library",
-           explain_lines("c", (), ("x",)) == [
+           explain_lines("c", LIKE_PROFILE, f"{LIKE_PROFILE}+x") == [
                f"python3 scripts/lib/size_ledger_gate.py --explain --dll {SIZE_LIBRARIES}/"
                f"{LIKE_PROFILE}/{LIBRARY}.dll c",
                f"python3 scripts/lib/size_ledger_gate.py --explain --dll {SIZE_LIBRARIES}/"
                f"{LIKE_PROFILE}+x/{LIBRARY}.dll c"]
-           and explain_lines("t", (), ()) == [
+           and explain_lines("t", LIKE_PROFILE, LIKE_PROFILE) == [
                f"python3 scripts/lib/size_ledger_gate.py --explain --dll {SIZE_LIBRARIES}/"
                f"{LIKE_PROFILE}/{LIBRARY}.dll t"])
     expect("the twin's library is kept whatever its rows read, beside each library a red row reads, "
            "and no other",
-           kept_after(set()) == {()} and kept_after({("x",), ("x", "y")}) == {(), ("x",), ("x", "y")})
+           kept_after(set()) == {LIKE_PROFILE}
+           and kept_after({kept_library_dir(("x",))}) == {LIKE_PROFILE, f"{LIKE_PROFILE}+x"})
     looped = {**caps, "switch-doors": {"implies": ["keyexpr-on-links"]}}
     expect("a feature that what it implies implies again is a finding, as is a host not held apart",
            len(base_findings(case_bases(looped, {}))) == 2
@@ -12900,10 +13590,11 @@ def selftest() -> int:
            cmake_builders({("a-sys", "1.0.0"), ("b", "1.0.0"), ("c-sys", "1.0.0")}, cmake_metadata) == ["a-sys"])
     action = PACKAGE_ACTION.read_text(encoding="utf-8")
     exported = re.search(r'^\s*run: echo "CARGO_TARGET_DIR=\$\(cygpath -w "\$RUNNER_TEMP/([^"]+)"\)" '
-                         r'>> "\$GITHUB_ENV"$', action, re.M)
+                         r'>> "\$GITHUB_ENV"$', TOOLCHAIN_ACTION.read_text(encoding="utf-8"), re.M)
+    named_at = action.find("uses: ./.github/actions/pico-windows-toolchain")
     builds_at = action.find("python scripts/lib/pico_windows_package.py --build")
     expect("the package action names the job's cargo target directory among its temporary files before it builds",
-           exported is not None and 0 <= builds_at and exported.start() < builds_at)
+           exported is not None and 0 <= named_at < builds_at)
     # The workspace's own crates, read by cargo as a build reads them (a target's build
     # dependencies included), and judged by the rule the build's own graph is.
     expect("every reading of a workspace is held to its lock, so a stale lock fails it and is not written",
@@ -12921,6 +13612,11 @@ def selftest() -> int:
                      for leg in (NOSTD_DIR, SPLIT_DIR) for triple, _ in ARCHES.values()), key=len)
         expect(f"the deepest path a hosted package build writes, {worst} ({len(worst)} characters), keeps "
                f"{PATH_MARGIN} below Windows' limit of {PATH_LIMIT}", len(worst) <= PATH_LIMIT - PATH_MARGIN)
+        beside = CommitTree("0" * 40, pathlib.PureWindowsPath(HOSTED_RUNNER_TEMP, COMMIT_TREE_PREFIX + "x" * 8))
+        worst = max((str(deepest_build_path(str(pathlib.PureWindowsPath(beside.env["CARGO_TARGET_DIR"], NOSTD_DIR)),
+                                            triple, nostd_dirs, builders)) for triple, _ in ARCHES.values()), key=len)
+        expect(f"the deepest path a hosted build of an earlier commit writes, {worst} ({len(worst)} characters), is "
+               f"within that limit", len(worst) <= PATH_LIMIT)
 
     notes_scratch.cleanup()
     for failure in failures:
@@ -13003,6 +13699,14 @@ def main(argv: list[str]) -> int:
             return size_judge(pathlib.Path(argv[2]), pathlib.Path(argv[3]))
         if len(argv) == 3 and argv[1] == "--size-features":
             return size_features(pathlib.Path(argv[2]))
+        if len(argv) == 5 and argv[1] == "--size-libraries" and argv[2] in ARCHES:
+            return size_libraries(argv[2], argv[3], pathlib.Path(argv[4]).resolve())
+        if len(argv) == 5 and argv[1] == "--size-wanted" and argv[2] in ARCHES:
+            return size_wanted(argv[2], pathlib.Path(argv[3]), pathlib.Path(argv[4]).resolve())
+        if len(argv) == 5 and argv[1] == "--size-recorded":
+            return size_recorded(pathlib.Path(argv[2]), argv[3], pathlib.Path(argv[4]).resolve())
+        if len(argv) == 5 and argv[1] == "--size-join" and argv[2] in ARCHES:
+            return size_join(argv[2], pathlib.Path(argv[3]), pathlib.Path(argv[4]))
         if len(argv) == 2 and argv[1] == "--pinned-toolchain":
             return pinned_toolchain()
         if argv[1:] in (["--source"], ["--source", "--clean"]):

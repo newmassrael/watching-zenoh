@@ -68,7 +68,7 @@ use wz_session_core::json::escape_into;
 use crate::e2e_plane::E2eTable;
 use crate::fields_json::RowCoordinates;
 use crate::payload::formats::FormatMap;
-use crate::payload::Encoding;
+use crate::payload::{Encoding, Slot};
 use crate::payload_decode::{
     decode_payload_parts, ChosenBy, Declarations, PayloadDecoding, PayloadParts,
 };
@@ -193,7 +193,7 @@ struct Held {
     /// The payload's bytes; emptied once joining has taken it as a piece, whose
     /// bytes are in the message it joins and are never read alone.
     bytes: Vec<u8>,
-    elsewhere: bool,
+    slot: Slot,
     /// Whether the joining pass has taken it ([`ValuesFold::join`]).
     fed: bool,
     /// What joining made of it, when it is a piece of a split message.
@@ -254,7 +254,7 @@ impl ValuesFold {
                 let _ = segments.close(held.list, Some(held.from_low), request);
                 continue;
             }
-            if held.elsewhere || !map.has_segment_rules() {
+            if !held.slot.is_here() || !map.has_segment_rules() {
                 continue;
             }
             let Some(carrier) = held.carrier else {
@@ -351,8 +351,12 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
                     from_low: payload.from_low,
                     carrier: payload.carrier,
                     declared: HeldEncoding::of(payload.declared),
-                    bytes: payload.bytes.to_vec(),
-                    elsewhere: payload.elsewhere,
+                    // A stand-in is no value to keep.
+                    bytes: match payload.slot {
+                        Slot::Retired => Vec::new(),
+                        Slot::Here | Slot::Elsewhere => payload.bytes.to_vec(),
+                    },
+                    slot: payload.slot,
                     fed: false,
                     piece: None,
                     closes: None,
@@ -372,7 +376,7 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
                     carrier: None,
                     declared: HeldEncoding::Absent,
                     bytes: Vec::new(),
-                    elsewhere: false,
+                    slot: Slot::Here,
                     fed: false,
                     piece: None,
                     closes: Some(seen.request),
@@ -422,6 +426,9 @@ enum Outcome {
         declared: String,
     },
     NotOnTheWire,
+    /// The payload was let go of before the walk read it, to stay inside the
+    /// capture's byte ceiling.
+    Retired,
     KeyexprUnresolved,
     /// A piece of a split message that does not complete it: the message is
     /// not whole here, so it has no value yet, and the record's `segment` or
@@ -452,6 +459,7 @@ pub(crate) fn state_names() -> Vec<&'static str> {
             declared: String::new(),
         },
         Outcome::NotOnTheWire,
+        Outcome::Retired,
         Outcome::KeyexprUnresolved,
         Outcome::SegmentPiece,
     ]
@@ -467,6 +475,7 @@ impl Outcome {
             Self::Refused { .. } => "refused",
             Self::EncodingMismatch { .. } => "encoding_mismatch",
             Self::NotOnTheWire => "not_on_the_wire",
+            Self::Retired => crate::RETIRED,
             Self::KeyexprUnresolved => "keyexpr_unresolved",
             Self::SegmentPiece => "segment_piece",
         }
@@ -534,12 +543,13 @@ fn read(
         // plot asked about some key is told a record of an unknown one came.
         return Some(Outcome::KeyexprUnresolved);
     };
-    // A payload that rides shared memory is a descriptor here, and no rule's
-    // decoder reads it; the field document says the same.
-    if held.elsewhere {
-        return map.matching_rule(keyexpr).map(|_| Outcome::NotOnTheWire);
+    match held.slot {
+        Slot::Here => outcome_of(map, paths, keyexpr, &held.bytes, held.declared.get()),
+        // A payload that rides shared memory is a descriptor here, and no rule's
+        // decoder reads it; the field document says the same.
+        Slot::Elsewhere => map.matching_rule(keyexpr).map(|_| Outcome::NotOnTheWire),
+        Slot::Retired => map.matching_rule(keyexpr).map(|_| Outcome::Retired),
     }
-    outcome_of(map, paths, keyexpr, &held.bytes, held.declared.get())
 }
 
 /// Read one PIECE: the message it completed, when it completed one, and
@@ -989,7 +999,10 @@ fn push_record(
             out.push_str(",\"declared\":");
             escape_into(declared, out);
         }
-        Outcome::NotOnTheWire | Outcome::KeyexprUnresolved | Outcome::SegmentPiece => {}
+        Outcome::NotOnTheWire
+        | Outcome::Retired
+        | Outcome::KeyexprUnresolved
+        | Outcome::SegmentPiece => {}
     }
     out.push('}');
 }

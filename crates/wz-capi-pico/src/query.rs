@@ -63,7 +63,7 @@ use wz_session_core::reply_stage::TimestampParts;
 use crate::abi::{impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
-use crate::option_defaults::{preset, write_defaults, Defaults};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::option_fields::field_at;
 use crate::pubsub::{SendFacts, SendParts};
 use crate::result::{
@@ -77,7 +77,8 @@ pub use crate::lent_query::*;
 
 // The enum-typed option fields (`z_congestion_control_t`, `z_priority_t`) are in
 // `crate::qos`. Both are documented "Deprecated: ignored, taken from query" on the
-// reply options (`~/zenoh-pico/include/zenoh-pico/api/types.h:318-321`), so the reply
+// reply options, `z_query_reply_options_t` (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
+// `} z_query_reply_options_t;`), so the reply
 // options below carry them for layout only.
 use crate::qos::{z_congestion_control_t, z_priority_t};
 
@@ -910,7 +911,8 @@ crate::abi::impl_boxed_element!(
 ///
 /// `{ bool complete; }` — the `allowed_origin` field exists only under
 /// `Z_FEATURE_LOCAL_QUERYABLE`, which pico defaults to **0**
-/// (`~/zenoh-pico/CMakeLists.txt:353`), so the default-config layout is this
+/// (`vendor/zenoh-pico/cmake/feature_config.cmake` @
+/// `set(Z_FEATURE_LOCAL_QUERYABLE 0 CACHE STRING "Toggle local queriables")`), so the default-config layout is this
 /// one. Mirroring pico's api.c feature gates rather than its header is the rule
 /// here: the header declares fields/ops unconditionally, the gates decide what a
 /// default build actually has.
@@ -933,14 +935,16 @@ crate::locality::locality_option_field!(
 
 /// The defaults [`z_queryable_options_default`] writes: not complete, and with
 /// `locality-options-query` an `allowed_origin` of `Z_LOCALITY_ANY`.
-static QUERYABLE_DEFAULTS: Defaults =
-    Defaults::of::<z_queryable_options_t>(crate::option_defaults::image!(&[
+const QUERYABLE_DEFAULTS: Defaults = defaults!(
+    z_queryable_options_t,
+    &[
         #[cfg(feature = "locality-options-query")]
         preset!(
             z_queryable_options_t,
             allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY
         ),
-    ]));
+    ]
+);
 
 /// Fill default queryable options (pico `z_queryable_options_default`):
 /// `complete = false`, the incomplete default, and with `locality-options-query` an
@@ -948,7 +952,7 @@ static QUERYABLE_DEFAULTS: Defaults =
 #[no_mangle]
 pub unsafe extern "C" fn z_queryable_options_default(options: *mut z_queryable_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &QUERYABLE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), QUERYABLE_DEFAULTS) };
 }
 
 /// Reply options (pico `z_query_reply_options_t`, `api/types.h:327-337`).
@@ -1050,20 +1054,22 @@ static REPLY_SEND: SendFacts = SendFacts {
 /// (`vendor/zenoh-pico/src/api/api.c` @
 /// `void z_query_reply_options_default(z_query_reply_options_t *options) {`), the rest null and
 /// `false`.
-static REPLY_DEFAULTS: Defaults =
-    Defaults::of::<z_query_reply_options_t>(crate::option_defaults::image!(&[
+const REPLY_DEFAULTS: Defaults = defaults!(
+    z_query_reply_options_t,
+    &[
         preset!(z_query_reply_options_t, priority: z_priority_t = crate::qos::Z_PRIORITY_DEFAULT),
         preset!(
             z_query_reply_options_t,
             congestion_control: z_congestion_control_t = crate::qos::Z_CONGESTION_CONTROL_BLOCK
         ),
-    ]));
+    ]
+);
 
 /// Fill default reply options (pico `z_query_reply_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_options_default(options: *mut z_query_reply_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &REPLY_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), REPLY_DEFAULTS) };
 }
 
 /// Del-reply options (pico `z_query_reply_del_options_t`,
@@ -1116,14 +1122,15 @@ static REPLY_DEL_SEND: SendFacts = SendFacts {
 
 /// The defaults [`z_query_reply_del_options_default`] writes: the levels pico writes and ignores,
 /// as a Put reply's, the rest null and `false`.
-static REPLY_DEL_DEFAULTS: Defaults = Defaults::of::<z_query_reply_del_options_t>(
-    crate::option_defaults::image!(&[
+const REPLY_DEL_DEFAULTS: Defaults = defaults!(
+    z_query_reply_del_options_t,
+    &[
         preset!(z_query_reply_del_options_t, priority: z_priority_t = crate::qos::Z_PRIORITY_DEFAULT),
         preset!(
             z_query_reply_del_options_t,
             congestion_control: z_congestion_control_t = crate::qos::Z_CONGESTION_CONTROL_BLOCK
         ),
-    ]),
+    ]
 );
 
 /// Fill default del-reply options (pico `z_query_reply_del_options_default`).
@@ -1132,7 +1139,7 @@ pub unsafe extern "C" fn z_query_reply_del_options_default(
     options: *mut z_query_reply_del_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &REPLY_DEL_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), REPLY_DEL_DEFAULTS) };
 }
 
 /// Err-reply options (pico `z_query_reply_err_options_t`) — `{ encoding }`.
@@ -1153,7 +1160,7 @@ static REPLY_ERR_SEND: SendFacts = SendFacts {
 };
 
 /// The defaults [`z_query_reply_err_options_default`] writes: a null encoding.
-static REPLY_ERR_DEFAULTS: Defaults = Defaults::of::<z_query_reply_err_options_t>(&[]);
+const REPLY_ERR_DEFAULTS: Defaults = defaults!(z_query_reply_err_options_t);
 
 /// Fill default err-reply options (pico `z_query_reply_err_options_default`).
 #[no_mangle]
@@ -1161,7 +1168,7 @@ pub unsafe extern "C" fn z_query_reply_err_options_default(
     options: *mut z_query_reply_err_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &REPLY_ERR_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), REPLY_ERR_DEFAULTS) };
 }
 
 // --- queryable handle ------------------------------------------------------
@@ -1874,7 +1881,10 @@ pub(crate) mod tests {
     /// anywhere but the final location.
     /// pico's `_anyke` is a SELECTOR PARAMETER, not a wire field, and the
     /// boundary rules are what make it a parse rather than a substring search.
-    /// Ported from `~/zenoh-pico/src/utils/query_params.c:46-70`.
+    /// Ported from `vendor/zenoh-pico/src/utils/query_params.c` @
+    /// `bool _z_parameters_has_anyke(const char *parameters, size_t parameters_len) {`; what a
+    /// program sees of the flag end to end is held to the real `libzenohpico.so` by
+    /// `pico_accept_replies_twice_and_diff.rs`.
     #[test]
     fn anyke_parses_with_picos_parameter_boundary_rules() {
         assert!(parameters_has_anyke(b"_anyke"));
@@ -2227,7 +2237,7 @@ pub(crate) mod tests {
         // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
         // struct given pico's defaults by name.
         unsafe {
-            let put = defaulted(&REPLY_DEFAULTS, |at| {
+            let put = defaulted(REPLY_DEFAULTS, |at| {
                 z_query_reply_options_default(at.cast());
             });
             let want = zeroed_with(|want: &mut z_query_reply_options_t| {
@@ -2236,7 +2246,7 @@ pub(crate) mod tests {
             });
             assert_eq!(put, want, "pico's reply defaults");
 
-            let del = defaulted(&REPLY_DEL_DEFAULTS, |at| {
+            let del = defaulted(REPLY_DEL_DEFAULTS, |at| {
                 z_query_reply_del_options_default(at.cast());
             });
             let want = zeroed_with(|want: &mut z_query_reply_del_options_t| {
@@ -2245,13 +2255,13 @@ pub(crate) mod tests {
             });
             assert_eq!(del, want, "pico's Del reply defaults");
 
-            let err = defaulted(&REPLY_ERR_DEFAULTS, |at| {
+            let err = defaulted(REPLY_ERR_DEFAULTS, |at| {
                 z_query_reply_err_options_default(at.cast());
             });
             let want = zeroed_with(|_: &mut z_query_reply_err_options_t| {});
             assert_eq!(err, want, "the Err reply's encoding null");
 
-            let queryable = defaulted(&QUERYABLE_DEFAULTS, |at| {
+            let queryable = defaulted(QUERYABLE_DEFAULTS, |at| {
                 z_queryable_options_default(at.cast());
             });
             #[allow(unused_variables)]

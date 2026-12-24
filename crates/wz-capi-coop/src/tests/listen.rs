@@ -38,7 +38,9 @@ use wz_session_core::WhatAmI;
 
 use super::get::remote_get;
 use super::get::{ask, Leg};
-use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial, SESSION_HOST};
+use super::sim::{
+    each_seed, HandedSession, IpEngine, SetClock, Sim, SimStream, SimTcpDial, SESSION_HOST,
+};
 #[cfg(all(
     feature = "push",
     any(
@@ -53,8 +55,7 @@ use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial,
 ))]
 use super::DoorPut;
 use super::{client_config, config_zid};
-use crate::CoopConfig;
-use crate::EngineHold;
+use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// A session of the world that listens on a `tcp/` port the world's stack picks on the host `at`
 /// and dials nothing, with the endpoint it is bound to, held by the test: handed to the world
@@ -142,9 +143,9 @@ fn world_reader(
 /// What `arrive` brings to `listener`, a session the test reads on its own thread: the listener is
 /// handed to the world while a client's open waits on its answer, until it holds `faces` faces and
 /// the world rests, and is then the test's to read again.
-pub(super) fn arrived<T>(
+pub(super) fn arrived<T, L: CoopLinks + 'static>(
     sim: &Sim,
-    listener: &EngineHold<IpEngine>,
+    listener: &EngineHold<Session<L, SetClock>>,
     faces: usize,
     arrive: impl FnOnce() -> T,
 ) -> T {
@@ -159,7 +160,10 @@ pub(super) fn arrived<T>(
 }
 
 /// A subscriber on `key` of `session`, and how many samples it has heard.
-pub(super) fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize> {
+pub(super) fn counting<L: CoopLinks + 'static>(
+    session: &Session<L, SetClock>,
+    key: &'static str,
+) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     session
@@ -243,7 +247,7 @@ fn hearing(session: &IpEngine, key: &'static str) -> Arc<Mutex<Vec<Vec<u8>>>> {
 }
 
 /// `peer` puts `payload` on `key`, remote only.
-pub(super) fn put(peer: &IpEngine, key: &str, payload: &[u8]) {
+pub(super) fn put<L: CoopLinks + 'static>(peer: &Session<L, SetClock>, key: &str, payload: &[u8]) {
     peer.publish_on_wire_all(
         key,
         &WireKey::literal(),
@@ -1502,7 +1506,7 @@ fn a_peer_opens_while_another_connections_handshake_goes_nowhere() {
 /// the InitAck, where its OpenSyn does not. The CONTROL is the session's other port, which states
 /// nothing: the same two connections to it are kept to the bound of the whole handshake. Turned red
 /// by a bound that does not reach the timers of a link taken on a port
-/// (`TransportState::build_wire`), or by one port's read for another's links. Run under each seed
+/// (`TransportState::place_wire`), or by one port's read for another's links. Run under each seed
 /// of `SEEDS`, the clock moved 10 ms a turn.
 #[cfg(feature = "link-times")]
 #[test]
@@ -4296,7 +4300,10 @@ fn quiet_beside_a_keeping_client(
 
 /// `listener` read as its read task reads it (`Session::read_as_task`) until its `faces` faces
 /// are found quiet.
-pub(super) fn read_until_quiet(listener: &IpEngine, faces: usize) {
+pub(super) fn read_until_quiet<L: CoopLinks + 'static>(
+    listener: &Session<L, SetClock>,
+    faces: usize,
+) {
     const READS: usize = 64;
     let mut reads = 0;
     while listener.quiet_faces() != faces {
@@ -4854,7 +4861,7 @@ fn read_until_untaken(listener: &IpEngine) {
 
 /// A peer's declaration owes the session's turn where a filter of the session meets it, and
 /// changes nothing a read's wait names, so the wait after it finds the session's entries as the
-/// one before left them and takes no lock (`ReaderOwn::kept_ms`). CONTROL: the declaration is
+/// one before left them and takes no lock (`SessionWaits::KEPT`). CONTROL: the declaration is
 /// read and its turn served. Turned red by a turn that has each next wait put them anew, whatever
 /// owed it (`Session::session_turn`). Run under each seed of `SEEDS`.
 // The seat's read of an established face, which no read makes where the team's threads own the
@@ -4896,7 +4903,7 @@ fn a_wait_after_a_declaration_takes_nothing_of_the_session() {
 }
 
 /// A message read off a face leaves the session's entries of the wait after it as they were, so
-/// that wait takes no lock, whichever thread's read stepped the face (`ReaderOwn::kept_ms`).
+/// that wait takes no lock, whichever thread's read stepped the face (`SessionWaits::KEPT`).
 /// CONTROL: the put is heard. Turned red by a pass that has the next wait put them anew for each
 /// face it lends another read's step (`Session::lead`). Run under each seed of `SEEDS`.
 #[cfg(not(wz_owners))]
@@ -4924,7 +4931,7 @@ fn a_wait_after_a_message_takes_nothing_of_the_session() {
 
 /// A session whose wait for input is bounded at nothing, as one the application drives is, keeps
 /// the session's entries of a wait for the next as one with a bound does, so the read after a
-/// message takes no lock of the session (`ReaderOwn::kept_ms`). CONTROL: a read that takes nothing,
+/// message takes no lock of the session (`SessionWaits::KEPT`). CONTROL: a read that takes nothing,
 /// and the put heard. Turned red by entries kept under a bound of 0 read as none kept, which puts
 /// them anew under the session's lock at every read (`Session::seat_wait`). Run under each seed of
 /// `SEEDS`.
@@ -6313,7 +6320,7 @@ impl Work {
 /// wake, the one read, the one write and the one try of the face's read slot; its takes of the
 /// session's lock are the dispatch of the sample and the put's decision, beside zenoh-pico's takes
 /// of its session's mutex and its transmit mutex, and its wait takes none, on the side that listens too,
-/// whose ports' entries the last wait left in its rows (`ReaderOwn::kept_ms`). Where a key's Pushes are handed as a run (`wz_push_runs`), each sample of
+/// whose ports' entries the last wait left in its rows (`SessionWaits::KEPT`). Where a key's Pushes are handed as a run (`wz_push_runs`), each sample of
 /// a steady trip repeats the Push kept on its key and is handed with nothing of the session held
 /// (`Session::begin_repeat`). The read
 /// pass reads the session's own due off the word its last hold left, with no take (`SessionDue`),

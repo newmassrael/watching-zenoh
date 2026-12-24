@@ -7,7 +7,7 @@
 //! hold of the session's lock clears.
 
 use core::mem::{size_of, MaybeUninit};
-use core::ptr::{addr_of_mut, slice_from_raw_parts_mut, NonNull};
+use core::ptr::{slice_from_raw_parts_mut, NonNull};
 
 use super::*;
 use crate::atomic::{fence, AtomicPtr, AtomicUsize};
@@ -201,9 +201,11 @@ struct Slot<const WORDS: usize> {
 /// read sees the mark, which is cleared, and a read that saw it before is of a put sent as one
 /// taken before the hold was.
 ///
-/// A slot is written the first time a put is kept in it, not with the puts: a session's open makes
-/// the marks and the word alone. Laid out as declared (`repr(C)`), what the open writes first and
-/// the slots last, so the pages of the slots are not touched until a put is kept.
+/// A slot is written the first time a put is kept in it, and at zero no mark is set and the word is
+/// even, so the block a session's open takes zeroed holds puts of which none is kept and the open
+/// writes none of them (`crate::bounded::left_empty`). Laid out as declared (`repr(C)`), the marks
+/// and the word first and the slots last, so the pages of the slots are not touched until a put is
+/// kept.
 #[repr(C)]
 pub struct HeldPuts<const WORDS: usize> {
     /// The places whose slot keeps a put. A place is marked once its slot was written.
@@ -212,6 +214,10 @@ pub struct HeldPuts<const WORDS: usize> {
     turn: AtomicU32,
     slots: [MaybeUninit<Slot<WORDS>>; FILTER_ROWS],
 }
+
+// SAFETY: at zero no mark is set, so no slot is read, and the word is even, which is no keep under
+// way; a slot's type allows any bytes, and nothing of the puts is given back.
+unsafe impl<const WORDS: usize> ZeroEmpty for HeldPuts<WORDS> {}
 
 impl<const WORDS: usize> Default for HeldPuts<WORDS> {
     fn default() -> Self {
@@ -231,23 +237,6 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         }
     }
 
-    /// Make the puts at `at`, none kept, and no slot written.
-    ///
-    /// # Safety
-    /// `at` is valid for writes of a `Self` and aligned for it, and nothing reads the puts there
-    /// while they are made.
-    pub unsafe fn init_at(at: NonNull<Self>) {
-        // SAFETY: the caller's contract; the slots are left as they lie, which their type allows.
-        unsafe {
-            addr_of_mut!((*at.as_ptr()).kept).write(Places::new());
-            addr_of_mut!((*at.as_ptr()).turn).write(AtomicU32::new(0));
-            // As in `Self::new`.
-            #[cfg(feature = "model")]
-            addr_of_mut!((*at.as_ptr()).slots).write_bytes(0, 1);
-        }
-    }
-
-    /// Write the slot of row `filter`, and mark its place.
     ///
     /// # Safety
     /// As for [`Self::keep`].
@@ -538,34 +527,32 @@ mod tests {
         assert_eq!(size_of::<Slot<2>>(), 56 + 8, "a word a word");
     }
 
-    /// Puts made again where others lay keep none of them, though the slots lie as they were.
-    /// Turned red by puts made again with the marks they were kept by (`HeldPuts::init_at`).
+    /// Puts at a place of zero bytes, written by nothing, hold none and keep one as those made do,
+    /// and verdicts there hold no row's. Turned red by a mark or a word that reads as kept at zero
+    /// (`Places::contains`, `word_of`).
     #[test]
-    fn held_puts_made_again_where_they_lay_read_none_of_what_was_kept() {
-        let mut lay = MaybeUninit::<HeldPuts<WORDS>>::uninit();
-        let at = NonNull::from(&mut lay).cast::<HeldPuts<WORDS>>();
-        let key = "demo/again";
-        let read = || {
-            // SAFETY: made below before each call.
-            unsafe { at.as_ref() }.read(handle(3)).is_some()
-        };
-        // SAFETY: `at` is a place of a `HeldPuts`, which nothing reads while it is made.
-        unsafe { HeldPuts::init_at(at) };
+    fn puts_and_verdicts_at_zero_bytes_hold_none() {
+        let puts = MaybeUninit::<HeldPuts<WORDS>>::zeroed();
+        // SAFETY: a value of zero bytes is a valid one of no put (`ZeroEmpty`).
+        let puts = unsafe { puts.assume_init_ref() };
+        let row = handle(3);
+        // SAFETY: one thread keeps and reads, and the key outlives every read.
+        let read = || unsafe { puts.read(row) }.is_some();
+        assert!(!puts.marked(row));
         assert!(!read());
-        // SAFETY: made above, and reached on this thread alone.
-        unsafe {
-            at.as_ref()
-                .keep(handle(3), key, head(7), SEND, &reached(1, &[0]));
-        }
-        assert!(read(), "CONTROL: the put kept is read");
         // SAFETY: as above.
-        unsafe { HeldPuts::init_at(at) };
-        assert!(!read(), "the same handle, of puts made again");
+        unsafe { puts.keep(row, "demo/zero", head(7), params(None), &reached(1, &[0])) };
+        assert!(read(), "CONTROL: a put kept there is read");
+
+        let verdicts = MaybeUninit::<FilterVerdicts>::zeroed();
+        // SAFETY: as above, for the verdicts.
+        let verdicts = unsafe { verdicts.assume_init_ref() };
+        assert!(word_of(&verdicts.words, row, PUBLISHED).is_none());
+        assert!(!verdicts.written.contains(row.place(), Ordering::Relaxed));
     }
 
-    /// The marks, which a session's open writes, lie before the slots, which it does not, and the
-    /// slots end the puts. Turned red by the compiler's order of the fields, which laid the marks
-    /// after the slots.
+    /// The marks lie before the slots, and the slots end the puts. Turned red by the compiler's
+    /// order of the fields, which laid the marks after the slots.
     #[test]
     fn the_marks_lie_before_the_slots() {
         type Puts = HeldPuts<WORDS>;

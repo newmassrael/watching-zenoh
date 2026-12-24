@@ -562,14 +562,17 @@ impl Deliveries {
         self.delivers(me)
     }
 
-    /// Whether the thread of `word` delivers for the engine now.
+    /// Whether the calling thread, `word` its own, delivers for the engine now.
     fn delivers(&self, word: usize) -> bool {
+        // Every delivery but the standing thread's, which holds the owner's place, is counted in
+        // from before it holds a place until after, so its own thread reads the count above zero.
         self.owner.load(Ordering::Acquire) == word
-            || self
-                .places
-                .iter()
-                .any(|place| place.load(Ordering::Acquire) == word)
-            || (self.beside.load(Ordering::Acquire) > 0 && self.is_beside(word))
+            || (self.active.load(Ordering::Acquire) != 0
+                && (self
+                    .places
+                    .iter()
+                    .any(|place| place.load(Ordering::Acquire) == word)
+                    || (self.beside.load(Ordering::Acquire) > 0 && self.is_beside(word))))
     }
 
     /// Whether the thread of `word` is linked in the list of those delivering beside the owner.

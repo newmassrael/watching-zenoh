@@ -1453,6 +1453,17 @@ impl LinkWaits for AppWaits {
         }
     }
 
+    fn mark_of(&self, on: WaitOn) -> Option<u32> {
+        match on {
+            WaitOn::AppLink(handle) => Some(self.transport.mark_of(handle)),
+            WaitOn::Wake(_) | WaitOn::Socket(_) | WaitOn::Event(_) => None,
+        }
+    }
+
+    fn marks(&self) -> u32 {
+        self.transport.marks()
+    }
+
     // The transport's one wake, which a wait beside it takes when it finds it woken. An image
     // has no thread to park, and no wake to give.
     fn wake(&self) -> Option<StackWake> {
@@ -1626,7 +1637,7 @@ where
         self.0.link_cells()
     }
 
-    fn answer_wait(&self) -> Option<WaitOn> {
+    fn answer_wait(&self) -> Option<LinkWait> {
         self.0.answer_wait()
     }
 
@@ -1667,8 +1678,10 @@ where
 
     // The program's report that the link is up or refused wakes what waits on the link's room
     // (`HeldTable::poll_writable` keeps the opener's waker while it opens).
-    fn answer_wait(&self) -> Option<WaitOn> {
-        Some(WaitOn::AppLink(self.asked.as_ref()?.0.handle))
+    fn answer_wait(&self) -> Option<LinkWait> {
+        Some(LinkWait::room(WaitOn::AppLink(
+            self.asked.as_ref()?.0.handle,
+        )))
     }
 
     const NAMES_ANSWER: bool = true;
@@ -3805,8 +3818,9 @@ mod tests {
             (opens[0].0, opens[1].0)
         };
         let names = |held: &HeldDial<_, _>| held.pending().and_then(PendingDial::answer_wait);
-        assert_eq!(names(&made), Some(WaitOn::AppLink(first)));
-        assert_eq!(names(&refused), Some(WaitOn::AppLink(second)));
+        let answer = |link| Some(LinkWait::room(WaitOn::AppLink(link)));
+        assert_eq!(names(&made), answer(first));
+        assert_eq!(names(&refused), answer(second));
         fn names_answer<L: SessionLinks>(_: &L) -> bool {
             <L::Dial as PendingDial<L::Body>>::NAMES_ANSWER
         }

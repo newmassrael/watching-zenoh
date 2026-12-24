@@ -110,7 +110,7 @@ mod modelled {
                 .compare_exchange(free, held, Ordering::Acquire, Ordering::Relaxed)
                 .is_err()
             {
-                model::nap();
+                model::nap(self.location());
             }
             let _ = self.exchanged(free, held, Ordering::Acquire);
             true
@@ -138,7 +138,7 @@ mod modelled {
         ) -> Result<u32, u32> {
             let exchange = || self.compare_exchange(current, new, success, Ordering::Relaxed);
             model::mark_lock(self.location(), exchange).unwrap_or_else(|| {
-                model::nap();
+                model::nap(self.location());
                 Err(self.0.load(Ordering::Relaxed))
             })
         }

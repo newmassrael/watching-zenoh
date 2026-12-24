@@ -564,7 +564,7 @@ fn resolve(
         .map(SecretBytes::from),
         require_client_auth: mutual,
         // The session's policy, not the keys' material: the open states it over this
-        // (`SessionTls::refusing_empty_roots`).
+        // (`SessionTls::refuse_empty_roots`).
         refuse_empty_roots: false,
         // zenoh-pico states no key for it: its links close at no date.
         close_link_on_expiration: false,
@@ -621,6 +621,9 @@ fn each_own_endpoint<'a, E>(
     feature = "transport-link-quic",
     feature = "tls-mbedtls"
 ))]
+// Out of line: what an endpoint's material is made in is let go before the open reads on, and the
+// open's frame, which stands under every later step of the reading, holds none of it.
+#[inline(never)]
 pub(crate) fn resolve_session_tls<'a>(
     cfg: &crate::config::ConfigState,
     open: &crate::session::OpenConfig<'a>,

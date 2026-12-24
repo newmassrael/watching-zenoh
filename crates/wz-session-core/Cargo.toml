@@ -189,7 +189,6 @@ carries-zenoh-session-rules = []
 carries-scouting-ext-read-past = []
 carries-tx-fragment-credit = []
 carries-tx-held-wait = []
-carries-dial-in-flight = []
 carries-dial-address-reader = []
 carries-handshake-sieve = []
 # The pacing of a lost link's dials past its mode's (`link_life::Reconnect`): the wait before the
@@ -1076,6 +1075,8 @@ sha256-compact = ["sha2/force-soft-compact"]
 # `Display` does.
 # `libc` names a POSIX host's family numbers, which differ by host.
 host-address-text = ["dep:libc"]
+# The reader of a peer's KeepAlive. `session-unicast` and `transport-keepalive` bring it, so it is
+# a choice only of a build with neither, which reads a capture or a group.
 codec-keep-alive = ["wz-codecs/codec-keep-alive"]
 codec-close = ["wz-codecs/codec-close"]
 # R311kt — codec-join forwards the wz-codecs JOIN body codec. Gates the
@@ -1260,7 +1261,10 @@ scout-rx-verdicts = []
 # unblocks (the IScriptEngine trait the no_std runtime elides is what Lua
 # needed). The wz-runtime-tokio `transport-unicast` foundational feature
 # forwards here.
-session-unicast = ["dep:sce-rust-runtime", "link-dial-walk"]
+#
+# A session reads its peer's KeepAlive whatever the build: every zenoh peer sends them, and a
+# message a session cannot read ends its link.
+session-unicast = ["dep:sce-rust-runtime", "link-dial-walk", "codec-keep-alive"]
 
 # `retry-schedule`: the waits between the tries of a link's open, and between the rounds of a
 # session that dials its endpoints again, grow by a rule its owner states (`link_life::PaceRule`,
@@ -1709,6 +1713,11 @@ declare-relay = ["codec-declare", "declare-final", "alloc"]
 # `_z_liveliness_unregister_pending_query`).
 liveliness-token = ["codec-declare", "declare-final", "rx-control"]
 liveliness-subscriber = ["codec-declare", "rx-control"]
+# A liveliness subscriber told of a key and not of each token on it, as zenoh's tables tell a
+# session: the news of a token carries which other links hold its key
+# (`link_restriction::KeyHolders`), and reaches the rows none of them reaches. zenoh-pico's session
+# tells each token, so its images name none.
+liveliness-by-key = ["liveliness-subscriber"]
 # liveliness-get — requester-side snapshot get. The CURRENT Interest +
 # the inbound DeclToken / DeclFinal reply decode are the declaration
 # plane, so the dependency is `codec-declare` (NOT the query / Request
@@ -1739,10 +1748,9 @@ paced-window = ["transport-batching", "session-unicast", "alloc"]
 # the migrated `start_keepalive_worker` / `stop_keepalive_worker` action
 # bodies (the Established-side keepalive cadence). A sender writes the
 # message through its document (`sources/codecs/transport_keep_alive.scxml`),
-# so it takes the KeepAlive codecs of wz-codecs; the receive arm that parses
-# a peer's KeepAlive stays the separate codec-keep-alive axis of this crate.
+# and one that sends a KeepAlive reads its peers' too (`codec-keep-alive`).
 # The wz-runtime-tokio side forwards here.
-transport-keepalive = ["wz-codecs/codec-keep-alive"]
+transport-keepalive = ["codec-keep-alive"]
 
 # A4 — session-reconnect gates the declaration-cache STORAGE on the
 # actions bundle (`declaration_cache` field + the append/prune hooks in
@@ -2430,6 +2438,7 @@ workspace = true
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
 listen-set = "use: A node that listens on several addresses gives one of them a budget of handshakes of its own, so that a burst on one address leaves the others theirs."
+liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"
 replay-cache = "use: A subscriber that arrives late asks each publisher for what it last sent, and takes that and the live samples in one order."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its

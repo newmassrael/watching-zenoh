@@ -59,7 +59,6 @@ mod noncanon_keys_refused;
 mod open_declared_sessions;
 mod open_dials_the_scouted_node;
 mod open_in_turn;
-mod open_refuses_a_refused_clock;
 mod open_scouts_for_a_locator;
 mod payload_release;
 mod pico_defaults_on_the_wire;

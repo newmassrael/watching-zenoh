@@ -134,6 +134,13 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         false
     }
 
+    /// A conduit another sender holds is left to it: this sender holds its own, and waits for no
+    /// second one. A loss is the batch's own, settled where it is flushed.
+    #[cfg(wz_bands_share_ring)]
+    fn filled(&self, priority: Priority) {
+        let _ = self.route.send_batches_before(priority, false);
+    }
+
     /// Counted on the link the conduit routes to, the one its frames were handed to.
     #[cfg(feature = "link-loss-count")]
     fn lost_messages(

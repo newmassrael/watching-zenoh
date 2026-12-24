@@ -32,7 +32,6 @@
   <sce:feature name="carries-connect-joins-group"/>
   <sce:feature name="carries-declaration-sync-lose-link"/>
   <sce:feature name="carries-dial-address-reader"/>
-  <sce:feature name="carries-dial-in-flight"/>
   <sce:feature name="carries-ext-body-rules"/>
   <sce:feature name="carries-group-tx-coalesce"/>
   <sce:feature name="carries-handshake-regions"/>
@@ -158,6 +157,7 @@
   <sce:feature name="link-wire-reports"/>
   <sce:feature name="listen-set"/>
   <sce:feature name="listener-sets" requires="alloc"/>
+  <sce:feature name="liveliness-by-key" requires="liveliness-subscriber"/>
   <sce:feature name="liveliness-get" requires="codec-declare rx-control"/>
   <sce:feature name="liveliness-subscriber" requires="codec-declare rx-control"/>
   <sce:feature name="liveliness-token" requires="codec-declare declare-final rx-control"/>
@@ -241,7 +241,7 @@
   <sce:feature name="session-multicast" requires="rx-control rx-push rx-response"/>
   <sce:feature name="session-reconnect" requires="alloc"/>
   <sce:feature name="session-slot" requires="bounded-heapless session-fixed-storage storage-profile tx-lend-only"/>
-  <sce:feature name="session-unicast" requires="link-dial-walk"/>
+  <sce:feature name="session-unicast" requires="codec-keep-alive link-dial-walk"/>
   <sce:feature name="session-unicast-accept" requires="rx-control rx-push rx-response"/>
   <sce:feature name="session-unicast-open"/>
   <sce:feature name="sha256-compact"/>
@@ -263,7 +263,7 @@
   <sce:feature name="transport-compose" requires="alloc codec-close codec-fragment codec-frame codec-init-body codec-keep-alive codec-open-body reassembly transport-qos"/>
   <sce:feature name="transport-compression" requires="alloc"/>
   <sce:feature name="transport-fragmentation" requires="codec-fragment reassembly"/>
-  <sce:feature name="transport-keepalive"/>
+  <sce:feature name="transport-keepalive" requires="codec-keep-alive"/>
   <sce:feature name="transport-link-raweth"/>
   <sce:feature name="transport-link-serial" requires="alloc"/>
   <sce:feature name="transport-link-ws"/>

@@ -128,6 +128,32 @@ use super::{EngineHalf, EngineState};
 #[cfg(wz_told_at_once)]
 mod at_once;
 
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "group",
+    feature = "app-transport",
+    feature = "threads",
+    not(wz_told_at_once)
+))]
+std::thread_local! {
+    /// How many declarations' rows this thread read to tell a group (`rows_read_for_groups`).
+    static ROWS_READ_FOR_GROUPS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// How many declarations' rows this thread read to tell a group of them.
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "group",
+    feature = "app-transport",
+    feature = "threads",
+    not(wz_told_at_once)
+))]
+pub(crate) fn rows_read_for_groups() -> usize {
+    ROWS_READ_FOR_GROUPS.get()
+}
+
 /// The one walk of what a face is owed (`wz_session_control::owed::write_owed`), out of line where
 /// a row is also written ahead of a replay's turns: the two writes share one body of it.
 #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
@@ -215,6 +241,15 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
 pub(super) struct OwedTurn {
     pub(super) end: TurnEnd,
     pub(super) whole_refused: bool,
+}
+
+#[cfg(not(wz_told_at_once))]
+impl OwedTurn {
+    /// A write of nothing.
+    const NONE: Self = Self {
+        end: TurnEnd::Kept,
+        whole_refused: false,
+    };
 }
 
 /// What a declaration sends a link, handed to the walks of the faces by reference: whether the link
@@ -956,6 +991,16 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         whole: Option<DeclaredRow>,
     ) -> OwedTurn;
 
+    /// [`Self::tell_owed`] of a face found owed something ([`Self::owes_changes`]).
+    #[cfg(not(wz_told_at_once))]
+    fn tell_owing(
+        &mut self,
+        at: usize,
+        now_ms: Option<u64>,
+        reach: &Reach<'_, C, L>,
+        whole: Option<DeclaredRow>,
+    ) -> OwedTurn;
+
     /// [`Self::tell_owed`] of every face, through `legs`: whether a link refused the declaration the
     /// operation fails whole. A face the operation's own message was held back from (`Legs::own`)
     /// is written what it is owed waiting for its link's room, as the message waits, then the
@@ -1144,6 +1189,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 return;
             }
+            #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
+            ROWS_READ_FOR_GROUPS.set(ROWS_READ_FOR_GROUPS.get() + 1);
             let tables = super::tables(&self.app);
             if let Some(delta) = tables.declared_as::<Delta<'_>>(declared, Telling::AsMade) {
                 // An entity declared on a set is told to the groups its links admit alone.
@@ -1319,9 +1366,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(&mut face.replay)
     }
 
-    // Out of line: the one body of every transfer, a link brought up, a redeclare and a paced turn
-    // alike.
-    #[inline(never)]
+    // Out of line where it writes the changes itself: the one body of every transfer, a link brought
+    // up, a redeclare and a paced turn alike. Elsewhere that body is `tell_owed`, and this a call of
+    // it.
+    #[cfg_attr(wz_told_at_once, inline(never))]
     fn transfer(&mut self, at: usize, now_ms: u64, legs: &mut Legs<'_, C, L, Abi>) -> TurnEnd {
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
@@ -1361,10 +1409,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    // Out of line: the one body of every write of what a face is owed, an operation's, a turn's
-    // and the reader's alike.
     #[cfg(not(wz_told_at_once))]
-    #[inline(never)]
+    #[inline]
     fn tell_owed(
         &mut self,
         at: usize,
@@ -1372,15 +1418,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reach: &Reach<'_, C, L>,
         whole: Option<DeclaredRow>,
     ) -> OwedTurn {
-        let mut out = OwedTurn {
-            end: TurnEnd::Kept,
-            whole_refused: false,
-        };
         // A face owed nothing is not reached to change it, which the bookkeeping would count as
         // a move of the faces (`Seen`).
         if !self.owes_changes(at) {
-            return out;
+            return OwedTurn::NONE;
         }
+        self.tell_owing(at, now_ms, reach, whole)
+    }
+
+    // Out of line: the one body of every write of what a face is owed, an operation's, a turn's
+    // and the reader's alike.
+    #[cfg(not(wz_told_at_once))]
+    #[inline(never)]
+    fn tell_owing(
+        &mut self,
+        at: usize,
+        now_ms: Option<u64>,
+        reach: &Reach<'_, C, L>,
+        whole: Option<DeclaredRow>,
+    ) -> OwedTurn {
+        let mut out = OwedTurn::NONE;
         let pacing = self.replay_pacing;
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
@@ -1562,14 +1619,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut refused = false;
         // The faces owed something are found once: a face's write changes what its own place
         // owes and nothing of another's, so a face found owing nothing here is written nothing.
-        let mut faces = self.owing_changes();
+        let owing = self.owing_changes();
+        let mut faces = owing;
         faces.join(&held);
         for at in faces.places() {
-            let reach = Reach::Held {
-                tx: legs.tx,
-                waits: held.has(at),
-            };
-            refused |= self.tell_owed(at, now_ms, &reach, whole).whole_refused;
+            if owing.has(at) {
+                let reach = Reach::Held {
+                    tx: legs.tx,
+                    waits: held.has(at),
+                };
+                refused |= self.tell_owing(at, now_ms, &reach, whole).whole_refused;
+            }
             if !held.has(at) {
                 continue;
             }
@@ -4864,6 +4924,7 @@ mod tests {
     #[cfg(not(wz_on_use))]
     const ONE_TABLE_BYTES: usize = match wz_session_core::bounded::laid_out_bytes(
         super::super::CoopTables::<wz_capi_port::PortCallbacks>::places(0).seq_lines(),
+        false,
     ) {
         Ok(bytes) => bytes,
         Err(refused) => panic!("{}", refused.reason()),

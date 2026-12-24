@@ -44,17 +44,20 @@ A judgment runs where its inputs are, once.
 
 ## 3. The submit side after this design
 
-Steps 1, 2, 3, 5, 6 and 7. Step 3 also refuses an impact id with white space in it (no section
-id of the store holds any; such an id is a phrase, not an id). Step 4 leaves
-`land.sh`: nothing on the submit side reads the store, builds a tool or reads the upstream
-checkout. `file-round.sh --check` stays, unchanged, as the whole dry run an author may ask for
-before landing; it needs `mnemosyne-cli` and tools/wz-verify, so it is run through bx
-(`bx -- bash scripts/file-round.sh --check <descriptor>`), where bx places it.
+Every step of section 1. Step 3 also refuses an impact id with white space in it (no section
+id of the store holds any; such an id is a phrase, not an id).
 
-What an author loses: an impact id that names no section, or a citation that does not resolve,
-is returned by the integrator (`derive-failed`, the derive's own words) after the item's turn,
-not refused before submission. That is the integrator's verdict on the tree the round is filed
-on, where the local check judged another tree and could pass a round the integrator refuses.
+Step 4 was taken out of `land.sh` on 2026-12-10, for the tool it built on the session's machine and
+because the integrator judges the same round again, and it is back. Items are judged many at a time
+now, and a derive that fails on one item's round ends the turn of all: on 2026-12-24 a hard-wrapped
+bullet of one item failed a turn of 25. The build is gone too: bx makes a gate binary the machine has not
+kept (section 4). `land.sh` runs `file-round.sh --check` with no file, so the round being submitted and every
+descriptor the commit already carries are asked by the script that files them, and there is no
+second list of the checks. The step that must not be made twice is a build; this one reads prose for
+seconds.
+
+The integrator's verdict, on the tree the round is filed on, still decides: a section or a cited
+line that main removed since is returned there (`derive-failed`, the derive's own words).
 
 ## 4. Tool binaries are made once for their sources
 
@@ -143,7 +146,8 @@ Exit codes are split the same way. Submitting: 0 submitted (or nothing to land),
 refused before anything was submitted (the commit named is not HEAD, the preflight, the
 descriptor), 2 usage, a dirty tree or no bx, 3 the queue did not take the item. Waiting: 0 landed, 1 returned, 3 cancelled, not in the
 queue or its end not known, 4 landed and the branch was not moved because that conflicted or the
-tree had uncommitted changes, 2 usage.
+tree had uncommitted changes, 5 a form does not compile at the queue's tip since this item, which is still
+in the queue, 2 usage.
 
 A branch whose item is still open may be submitted again with more commits. The second item
 carries the first one's commits, so their reach overlaps and the queue lands them in its order;
@@ -151,10 +155,28 @@ the first one's round descriptor is carried by both, and git keeps its deletion 
 lands before the second. A new round on such a branch is therefore allowed when every descriptor
 already in its tree is carried, the same blob at the same path, by an item the queue holds open.
 A descriptor no open item carries is the round of an item that was returned or never submitted,
-and arguments after `--` would file a second round for the same work: the preflight refuses
-that (`land_preflight.py --check --new-round`), and `bash scripts/land.sh --commit <sha>` with no
-round lands it again, as before. The preflight already reads the open items for step 2, so this costs no second
-read of the queue.
+and arguments after `--` would file a second round for the same work; `bash scripts/land.sh --commit <sha>`
+with no round lands it again, as before. A call that does write a round takes such a descriptor out in
+the commit of its own (`land_preflight.py --ahead`, `rounds_left`), and says its name: the branch gained
+commits since the item came back, so the author tells the whole of it anew. Refused instead, as it
+was, each came back to its author to be taken out by hand: on 2026-12-24 two submissions of 21. What is
+taken out is what the queue's record says, never what a file looks like. A descriptor the merge base with
+main holds came with an item that landed and is not asked about. One whose path an open item holds in another
+text stays and the preflight refuses it (`--check --new-round`), since this branch may hold that item's
+commit, and taken out here the round would be gone from what that item lands. Where the commit of an
+open item cannot be read, or an item ended between the two reads of the queue, the refusal stands too.
+
+**The queue's tip is compiled while the items wait** (`scripts/lib/queue_forms.py`). Two items that merge
+without a conflict may not compile together: on 2026-12-24 one item had taken away a method another
+called, one added an import main had gained at another line of the same file, and two had added one dependency to
+a manifest. The integrator finds that when the second item's turn comes, after the whole of its wait.
+So `land.sh` starts, once the item is submitted and apart from the call, a compile of the forms gate 1l
+would ask, by its judge, at the commit that holds main and every open item. One runs at a time in a
+clone and one waits for it, so many submissions close together are one compile, of what is new since
+the last. A red is narrowed to the item it starts failing at and is told, never acted on: the item stays
+in the queue. `--wait` ends with it once, in 5, and `--status` shows it. The verdicts are a file of the
+clone, so a wait reads nothing more of the remote. The third of the three needs no compiler, and the
+preflight returns it: a merge that leaves a manifest cargo does not read is a conflict.
 
 The steps' records (section 6) keep `submit` as the handover alone and `wait` as the queue's
 time, so the time on this machine is every step but `wait`.
@@ -206,13 +228,22 @@ judges by. Gates 1b and 1d are not asked: what they refuse (a pending ABI record
 for its round) is what the integrator files on the candidate. A gate that could not judge is said
 and refuses nothing, since the integrator asks it again.
 
+**Gate 0m judges by the landing's scripts** (`landing_checkout`). The integrator makes each merge of the
+item again on the candidate, so by main's merge drivers. Run in the item's checkout it used the drivers
+the branch left main with: two merges whose lock an older driver had written without a dependency were
+git's own merge to that driver, passed before the item was submitted, and were refused on the candidate
+nine minutes into its landing (2026-12-24). So the gate runs in a checkout of its own that holds the
+scripts and bx.toml of git's merge of the item onto main, and links to the rest; and a merge the clone
+kept as passed is kept under the drivers' programs too (`merge_keeps_parents_gate.rule_of`).
+
 **The preflight has an end** (`GATE_SECS`, `MERGE_SECS`). It predicts what the integrator decides, so
 a prediction that has not come costs an item's return at worst, and waiting for it costs every
 submission. The gates start before the queue is read and are ended, with what they started, a fixed
 time later; the merges likewise, since a merge driver may derive a file. What was ended is said in
-one line and refuses nothing. One gate is waited for (`TipGate.waited`): 1j, the capability macros a
-profile turns on with no pending record, which ends by itself in seconds and whose miss was charged
-to the next item that held a record. Only an item ahead that changes a path the item changes is merged: one
+one line and refuses nothing. Three gates end by themselves and are waited for (`TipGate.waited`): 1j, the
+capability macros a profile turns on with no pending record, whose miss was charged to the next item
+that held a record; `model`, the feature models; and 0m, the item's own merges, whose miss is found after
+the candidate is derived and returns every item of it. Only an item ahead that changes a path the item changes is merged: one
 that changes none of them decides neither a conflict nor what is left. What paths do not show, a
 directory one item renames and another adds to, is the integrator's to say. On 2026-12-11, sixteen
 items ahead took 44 of the preflight's 47 seconds; eighteen take one of six.

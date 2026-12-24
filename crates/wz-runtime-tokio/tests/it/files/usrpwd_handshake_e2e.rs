@@ -58,6 +58,15 @@ const PASSWORD: &[u8] = b"s3cret";
 /// Iteration cap for the real-TCP open loops (matches accept_and_open_session.rs).
 const ITER_CAP_OPEN: usize = 64;
 
+/// The initiator's parameters: the fixture's, of another node than the responder's, which refuses
+/// an Init of its own zid.
+fn initiator_params() -> SessionInitParams {
+    SessionInitParams {
+        zid: [0x5A; 4].into(),
+        ..fixture_session_init_params()
+    }
+}
+
 /// Build one session side of `params`: actions over a recording outbound driver with the
 /// usrpwd `dispatch` installed, plus its initialized engine.
 fn side(
@@ -146,11 +155,7 @@ async fn drive_handshake_of(
     // moved into the session (open-debt item 803).
     let responder_dispatch = AuthDispatch::new(vec![Box::new(responder_method) as _]);
 
-    let init_actions = side(
-        &init_driver,
-        fixture_session_init_params(),
-        initiator_dispatch,
-    );
+    let init_actions = side(&init_driver, initiator_params(), initiator_dispatch);
     let resp_actions = side(&resp_driver, params, responder_dispatch);
 
     let mut init_engine = new_session_engine(&init_actions);
@@ -306,7 +311,7 @@ async fn the_usrpwd_challenge_rides_the_cookie_between_init_ack_and_open_syn() {
     let resp_driver = Arc::new(LifecycleRecordingDriver::default());
     let init_actions = side(
         &init_driver,
-        fixture_session_init_params(),
+        initiator_params(),
         AuthDispatch::new(vec![
             Box::new(UsrPwdMethod::initiator(USER.to_vec(), PASSWORD.to_vec())) as _,
         ]),

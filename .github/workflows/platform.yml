@@ -119,7 +119,7 @@ jobs:
     outputs:
       # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
       # row of each matrix; a plan job that did not pass runs every job by each job's guard.
-      jobs: ${{ steps.plan.outputs.jobs || '["capi","capi-coop","capi-examples","interop","leg","package-windows","package-windows-pinned-library","package-windows-preset","package-windows-preset-udp","package-windows-single-thread","pico-upstream-windows","pico-upstream-windows-single-thread"]' }}
+      jobs: ${{ steps.plan.outputs.jobs || '["capi","capi-coop","capi-examples","interop","leg","package-windows","package-windows-pinned-library","package-windows-preset","package-windows-preset-udp","package-windows-single-thread","pico-size-join","pico-size-libraries","pico-size-recorded","pico-upstream-windows","pico-upstream-windows-single-thread"]' }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
     steps:
@@ -1445,10 +1445,10 @@ jobs:
 
       # The package build, every example's: the profile's list without `os-host`, since
       # scripts/pico-c-program.sh names the engine itself (it puts `os-host` in front of the
-      # program's capabilities), and the limits and policies the profile sets, which
-      # that script builds the library with from the environment. The package's library is
-      # built from the same resolution (`resolve_profile` of scripts/lib/pico_windows_package.py,
-      # through `wz_config.resolved_build`), so an example here runs against the all-doors DLL's
+      # program's capabilities), and the limits and policies the profile sets and the file of
+      # session profiles it names, which that script builds the library with from the environment.
+      # The package's library is built from the same resolution (`resolve_profile` of
+      # scripts/lib/pico_windows_package.py, through `wz_config.resolved_build`), so an example here runs against the all-doors DLL's
       # build and not the profile's features over the build's default limits. A profile that no
       # longer resolves to that engine fails here, and not as an example that ran against another
       # build.
@@ -1472,8 +1472,8 @@ jobs:
           while IFS= read -r line; do
             if [ -n "$line" ]; then
               case "$line" in
-                WZ_LIMIT_*=*|WZ_POLICY_*=*) ;;
-                *) echo "--resolve-env printed a line that is no limit or policy: $line" >&2; exit 1 ;;
+                WZ_LIMIT_*=*|WZ_POLICY_*=*|WZ_SESSION_PROFILES_FILE=*) ;;
+                *) echo "--resolve-env printed a line that is no limit, policy or file of session profiles: $line" >&2; exit 1 ;;
               esac
               echo "the package's build states: $line"
               echo "$line" >> "$GITHUB_ENV"
@@ -1725,6 +1725,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
+            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
@@ -1784,50 +1785,203 @@ jobs:
           arch: ${{ matrix.arch }}
           directory: ${{ steps.package.outputs.directory }}
 
-      # The like-for-like verdict of the same DLL (docs/upstream-parity.md D9): the all-doors DLL counts
-      # wz's own doors and behaviours, which zenoh-pico has no switch of, on wz's side alone. Its twin
-      # (`configs/profiles/host-peer-admin.conf`: the zenoh-pico preset with the switches of zenoh-pico's
-      # the package build turns on) is held to WIN; each door over it to a size budget of its own, a ratchet
-      # at its reading until what it adds is within the budget, then a lock at the budget; and each
-      # behaviour over it to a ratchet (D9 rule 10). The twin and each door and behaviour over it alone
-      # are built as the all-doors DLL is, side by side in its target directory and others beside it, and
-      # each is held to its row against
-      # the reading the step above left, which is a same build of each while none of them turns a
-      # switch of zenoh-pico's on (the judge holds it). It runs whatever the step above found, so a red release row still
-      # reads the rows that say where the bytes are; a reading the step above did not leave fails it.
-      - name: the all-doors DLL's twin and each door and behaviour over it, held to their ceiling rows (gated)
-        id: size-features
-        if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.form == 'single' }}
+  # THE LIKE-FOR-LIKE VERDICT of the all-doors DLL (docs/upstream-parity.md D9), in the three jobs below:
+  # the all-doors DLL counts wz's own doors and behaviours, which zenoh-pico has no switch of, on wz's side
+  # alone. Its twin (`configs/profiles/host-peer-admin.conf`: the zenoh-pico preset with the switches of
+  # zenoh-pico's the package turns on) is held to WIN; each door over it to a size budget of its own, a
+  # ratchet at its reading until what it adds is within the budget, then a lock at the budget; and each
+  # behaviour over it to a ratchet (D9 rule 10).
+  #
+  # Jobs of their own, in parts, because one job does not hold them: built one at a time in the package
+  # job, 92 libraries of x64 took 99 minutes and those of x86 were cut at the job's 120 (run 48194602401),
+  # and each has more now. The package job waits for none of them, and a red here keeps no package.
+  #
+  # First this commit's libraries, each part with zenoh-pico built beside it by the same compiler. A part
+  # grades nothing: it leaves its libraries' texts. Each library is in one part, and the parts are the
+  # whole of them (pico_windows_package.py's selftest holds the list below; `--size-join` holds what
+  # the parts left). No Rust cache, as for `package-windows`.
+  pico-size-libraries:
+    name: pico library sizes ${{ matrix.arch }} part ${{ matrix.part }} (windows-latest)
+    needs: plan
+    runs-on: windows-latest
+    timeout-minutes: 120
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-size-libraries')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+        part: [1, 2, 3]
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it, so the checkout below could not write them.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: the toolchain of a Windows build of the library
+        uses: ./.github/actions/pico-windows-toolchain
+
+      - name: build this part of the libraries, and zenoh-pico beside them
+        shell: bash
+        env:
+          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
+          WZ_SIZE_PART: ${{ matrix.part }}/3
+        run: python scripts/lib/pico_windows_package.py --size-libraries "$WZ_PACKAGE_ARCH" "$WZ_SIZE_PART" "$(cygpath -w "$RUNNER_TEMP/size")"
+
+      # Whether or not every library was built: the join says which rows a missing one leaves unread.
+      - name: Upload the texts of this part
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-size-texts-${{ matrix.arch }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/size/texts.json
+          if-no-files-found: warn
+          retention-days: 7
+
+      # The DLL and the PDB of each library, the twin's among them (`host-peer-admin`), so a red row is read
+      # function by function (`size_ledger_gate.py --explain --dll`, the runs the join prints under it) from
+      # this run's bytes, which no other step builds. Which rows are red is known only at the join.
+      - name: Upload the libraries of this part
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-size-libraries-${{ matrix.arch }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/size/reading/libraries
+          if-no-files-found: warn
+          retention-days: 3
+
+  # Then, where this run's compiler is new to a row (D9 rule 4), the libraries of the commit the row
+  # measures, built by it: the row is graded beside them, so the compiler's part is told from the library's.
+  # Where the table has a reading by this compiler for every row that asks, nothing is built.
+  pico-size-recorded:
+    name: pico library sizes ${{ matrix.arch }} of the recorded commits, part ${{ matrix.part }} (windows-latest)
+    needs: [plan, pico-size-libraries]
+    runs-on: windows-latest
+    timeout-minutes: 120
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-size-recorded')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+        part: [1, 2, 3, 4]
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it, so the checkout below could not write them.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Set up Python (the packager is python)
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .github/python-version
+
+      # The packager reads the declaration through the build configuration reader.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
+
+      - name: Download this width's texts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pico-windows-size-texts-${{ matrix.arch }}-*
+          path: ${{ runner.temp }}/texts
+
+      - name: the libraries of earlier commits its rows ask for
+        id: wanted
         shell: bash
         env:
           WZ_PACKAGE_ARCH: ${{ matrix.arch }}
         run: |
-          work="$(cygpath -u "$RUNNER_TEMP")/pico-size-$WZ_PACKAGE_ARCH"
-          python scripts/lib/pico_windows_package.py --size-features "$(cygpath -w "$work/reading")"
+          python scripts/lib/pico_windows_package.py --size-wanted "$WZ_PACKAGE_ARCH" "$(cygpath -w "$RUNNER_TEMP/texts")" "$(cygpath -w "$RUNNER_TEMP/wanted.json")"
+          if [ -f "$RUNNER_TEMP/wanted.json" ]; then echo "any=true" >> "$GITHUB_OUTPUT"; fi
 
-      # The like-for-like twin's DLL and PDB (`pico-api-windows-WIDTH`), which the step above keeps on
-      # every run (pico_windows_package.py `kept_after`): the twin read by area against its Linux twin
-      # with `size_ledger_gate.py --explain --dll` from this run's bytes, which no other step builds.
-      - name: Upload the like-for-like library and its symbols
-        if: ${{ !cancelled() && (steps.size-features.outcome == 'success' || steps.size-features.outcome == 'failure') }}
+      - name: the toolchain of a Windows build of the library
+        if: ${{ steps.wanted.outputs.any == 'true' }}
+        uses: ./.github/actions/pico-windows-toolchain
+
+      - name: build this part of them, and each commit's own zenoh-pico
+        if: ${{ steps.wanted.outputs.any == 'true' }}
+        shell: bash
+        env:
+          WZ_SIZE_PART: ${{ matrix.part }}/4
+        run: python scripts/lib/pico_windows_package.py --size-recorded "$(cygpath -w "$RUNNER_TEMP/wanted.json")" "$WZ_SIZE_PART" "$(cygpath -w "$RUNNER_TEMP/size")"
+
+      - name: Upload the texts of this part
+        if: ${{ !cancelled() && steps.wanted.outputs.any == 'true' }}
         uses: actions/upload-artifact@v4
         with:
-          name: pico-windows-api-library-${{ matrix.arch }}
-          path: ${{ runner.temp }}/pico-size-${{ matrix.arch }}/reading/libraries/host-peer-admin
+          name: pico-windows-recorded-texts-${{ matrix.arch }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/size/texts.json
           if-no-files-found: warn
           retention-days: 7
 
-      # The DLL and the PDB of each library a red row of the step above reads, which it keeps beside
-      # its reading and no other step builds again, so the row is read function by function from this
-      # run with the two `size_ledger_gate.py --explain --dll` runs the step printed under it.
-      - name: Upload the libraries the red ceiling rows read
-        if: ${{ !cancelled() && steps.size-features.outcome == 'failure' }}
-        uses: actions/upload-artifact@v4
+  # And the verdict: each row graded from the texts alone. A part that is missing, or that left out a
+  # library, is a red here, never a row unread.
+  pico-size-join:
+    name: pico library sizes ${{ matrix.arch }} held to their ceiling rows
+    needs: [plan, pico-size-libraries, pico-size-recorded]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-size-join')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
         with:
-          name: pico-windows-size-libraries-${{ matrix.arch }}
-          path: ${{ runner.temp }}/pico-size-${{ matrix.arch }}/reading/libraries
-          if-no-files-found: warn
-          retention-days: 7
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Set up Python (the packager is python)
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .github/python-version
+
+      # The packager reads the declaration through the build configuration reader.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
+
+      - name: Download the texts of this commit's libraries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pico-windows-size-texts-${{ matrix.arch }}-*
+          path: ${{ runner.temp }}/texts
+
+      - name: Download the texts of the recorded commits'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pico-windows-recorded-texts-${{ matrix.arch }}-*
+          path: ${{ runner.temp }}/recorded
+
+      - name: the all-doors DLL's twin and each door and behaviour over it, held to their ceiling rows (gated)
+        env:
+          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
+        run: python3 scripts/lib/pico_windows_package.py --size-join "$WZ_PACKAGE_ARCH" "$RUNNER_TEMP/texts" "$RUNNER_TEMP/recorded"
 
   # The Windows packages of the second library, zenoh-pico's single-threaded arm
   # (`host-peer-ext-admin-st`, pico_windows_package.py RELEASE_PROFILES), one per width, built and tested
@@ -1886,6 +2040,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
+            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
@@ -1960,6 +2115,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
+            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
@@ -2007,6 +2163,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
+            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
@@ -2061,6 +2218,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
+            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 

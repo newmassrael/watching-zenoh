@@ -932,8 +932,8 @@ tools = ["kconfiglib", "cc"]
 # THE IMAGES OF THE SIZE VERDICT (scripts/size-verdict.sh): each a product of bx RFC 0105, made once in the
 # fleet for what it is built from and kept, taken by `bx --product size-<image> --at <driver> --source measured=<commit>
 # --source toolchain=<commit> --into <dir>`. The driver is the commit the verdict runs from;
-# its program (scripts/lib/size_image.py) builds the tree laid at products/size-src as Layer C1cs builds the case, or
-# links the all-doors DLL as Layer C1pd does, with the rust-toolchain.toml laid at products/size-toolchain, and writes
+# its program (scripts/lib/size_image.py) builds the tree where it is laid, products/size-work/<image>/tree, as Layer
+# C1cs builds the case, or links the all-doors DLL as Layer C1pd does, with the rust-toolchain.toml laid at products/size-toolchain, and writes
 # the receipt of scripts/lib/size_verdict.py. The measured tree is projected on what an image is built from (bx RFC
 # 0107, 15): the workspace and its path dependencies, the generated sources, the captures a crate includes, the
 # configuration and the scripts that build it, bx.toml for the tool it resolves kconfiglib by; so a commit that moves
@@ -953,7 +953,7 @@ tools = ["kconfiglib", "cc"]
 # over thirteen builds on three machines (2026-12-09), and of the DLL's link, 2.2 to 2.8 GB over Layer C1pd's runs.
 [actions.size-nostd]
 run = "python3 scripts/lib/size_image.py build nostd products/size-nostd"
-sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/nostd/tree", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
           "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
@@ -966,7 +966,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 
 [actions.size-pdef]
 run = "python3 scripts/lib/size_image.py build pdef products/size-pdef"
-sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/pdef/tree", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
           "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
@@ -979,7 +979,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 
 [actions.size-api]
 run = "python3 scripts/lib/size_image.py build api products/size-api"
-sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/api/tree", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
           "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
@@ -992,7 +992,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 
 [actions.size-ship]
 run = "python3 scripts/lib/size_image.py build ship products/size-ship"
-sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "docs/abi", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/ship/tree", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "docs/abi", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
           "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py", "scripts/toolchain/cc/pin.json", "rust-toolchain.toml",
           "deploy/image_forms.toml"]
@@ -1478,13 +1478,14 @@ inputs = [
 outputs = ["sources/features/wz-session-core.scxml"]
 cache = true
 
-# The transport chart's TLA+ modules (docs/formal/transport) written by the sce-codegen of the SCE
-# revision wz pins: `bx --action formal-transport-models`, in the commit that moves the pin, since
-# the judge refuses a module written at another revision. The inputs are the document and what it
-# includes, the pinned SCE the generator is built from, the cargo configuration and toolchain pin
-# that build reads (as `regen-codegen` and `formal-units` declare them for the same build) and the
-# scripts the run sources; the outputs are the generated modules alone, the configurations beside
-# them being written by hand.
+# The transport chart's TLA+ modules (docs/formal/transport), written by the sce-codegen of the SCE
+# revision wz pins (scripts/formal/regen-transport-models.sh). The landing queue writes them on each
+# candidate that moves the document, what it imports or the pin, so a commit carries the source alone:
+# main's six were stale from 2026-12-15 on, since the commit that moved the source had to write them.
+# What the judge is told of the model beside them (models.json, the configurations) is written by hand.
+# The inputs are the document and the feature model it imports (derive_outputs_gate.py holds them to its
+# imports), the pinned SCE the generator is built from, the cargo configuration and toolchain pin that
+# build reads and the scripts the run sources, as `regen-codegen` declares them for the same build.
 #
 # `cache = true`: the modules are a function of those inputs, and the action runs before
 # `formal-units`, whose inputs read them, where bx takes no action that has no key (bx RFC 0105,
@@ -1495,11 +1496,25 @@ inputs = [
     ".cargo/**",
     ".gitmodules",
     "rust-toolchain.toml",
-    "scripts/**",
-    "sources/**",
+    "scripts/build-sce.sh",
+    "scripts/formal/regen-transport-models.sh",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/build-evidence.sh",
+    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/vendored-oracle.sh",
+    "sources/features/wz-session-core.scxml",
+    "sources/session/proposed/transport.scxml",
     "vendor/sce/**",
 ]
-outputs = ["docs/formal/transport/TransportChart*.tla"]
+outputs = [
+    "docs/formal/transport/TransportChart.tla",
+    "docs/formal/transport/TransportChartAssumptions.tla",
+    "docs/formal/transport/TransportChartFlat.tla",
+    "docs/formal/transport/TransportChartLeaseClose.tla",
+    "docs/formal/transport/TransportChartLeaseCloseAssumptions.tla",
+    "docs/formal/transport/TransportChartLeaseCloseFlat.tla",
+]
 cache = true
 
 # THE UNITS OF LAYER FM (scripts/lib/formal_units.py): what the judge of the SCE revision wz pins
@@ -1636,7 +1651,10 @@ inputs = [
     "mnemosyne.toml",
     "scripts/file-round.sh",
     "scripts/append-round.sh",
-    "scripts/lib/**",
+    "scripts/wz-verify.sh",
+    "scripts/lib/*.py",
+    "scripts/lib/*.sh",
+    "scripts/lib/tool_budgets.toml",
     "deploy/gate-landings.toml",
 ]
 outputs = ["docs/.atomic/workspace.atomic.json", "docs/.atomic/ledger/segment-*.json",
@@ -1652,8 +1670,9 @@ when = ["docs/rounds/pending/*.toml"]
 # file into its layer's record and deletes it, on the candidate, so the record is a function of
 # the candidate's tree alone. A fold is a union less the removed names (a timing keeps its latest
 # reading), so two items whose pending files overlap file the same record in either order. No pending
-# file, no run. The outputs are the records, their timings and the pending files it folds and deletes,
-# and not removed.toml, which it only reads; scripts/lib/derive_outputs_gate.py holds
+# file, no run. A record is both read and written: the kept result of this filing, and of the others
+# that are cached, is keyed by the records as they are before the run (bx RFC 0003, 9d). The outputs are
+# the records, their timings and the pending files it folds and deletes, and not removed.toml, which it only reads; scripts/lib/derive_outputs_gate.py holds
 # them to the code, since a conflict on a derive output is settled with main's side (4.5a).
 [actions.test-sets]
 run = "python3 -I scripts/lib/test_sets.py --file-pending deploy/test-sets/pending"
@@ -1676,6 +1695,7 @@ outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/tes
            "deploy/test-sets/pending/gone/*.txt", "deploy/test-sets/pending/times/*.txt"]
 when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]
+cache = true
 
 # HOW MANY JOBS THE CENSUS OF LAYER C1cn RUNS AS (scripts/lib/test_sets.py, "The census's jobs"): a
 # function of the non-default test legs, the crate rows, the timings `test-sets` files and the count in
@@ -1726,6 +1746,7 @@ inputs = [
 ]
 outputs = ["deploy/size-steps/landed.toml", "deploy/size-steps/pending/*.toml"]
 when = ["deploy/size-steps/pending/*.toml"]
+cache = true
 
 # THE INSTRUCTION COUNTS A LANE READ BELOW THEIR ROWS (scripts/lib/opcount_lowered.py): the lanes of
 # main that judge deploy/opcount_ratchet.json keep a receipt of each cell that cost less than its
@@ -1744,6 +1765,7 @@ inputs = [
     "deploy/opcount-ratchet/**",
     "scripts/lib/opcount_lowered.py",
     "scripts/lib/hosted_artifacts.py",
+    "scripts/lib/row_table.py",
     "scripts/lib/opcount_ratchet.py",
     "scripts/host-bench/opcount_agree.py",
     "scripts/lib/wz_config.py",
@@ -1752,6 +1774,27 @@ inputs = [
 ]
 outputs = ["deploy/opcount-ratchet/lowered.json", "deploy/opcount-ratchet/pending/*.json"]
 when = ["deploy/opcount-ratchet/pending/*.json"]
+cache = true
+
+# UP TO WHEN MAIN'S HOSTED RUNS WERE READ (scripts/lib/hosted_artifacts.py): GitHub keeps what a run
+# left for the tree for days and then lists it no more, so main says up to when a landing has read it. An
+# item that carries what it read carries a mark of from when up to when, and the filing moves the row of
+# deploy/hosted-read/read.toml by each mark that starts where the row stands and deletes the marks, so
+# the row counts nothing an item that never landed read. Run only where a candidate carries a mark; the
+# last three inputs are the memory it is held to.
+[actions.hosted-read]
+run = "python3 -I scripts/lib/hosted_artifacts.py --file-pending"
+inputs = [
+    "deploy/hosted-read/**",
+    "scripts/lib/hosted_artifacts.py",
+    "scripts/lib/row_table.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/tool_budgets.toml",
+]
+outputs = ["deploy/hosted-read/read.toml", "deploy/hosted-read/pending/*.txt"]
+when = ["deploy/hosted-read/pending/*.txt"]
+cache = true
 
 # THE SIZE REGISTER'S VIEW (scripts/lib/size_register_gate.py, "The view"): docs/size/README.md is
 # the register rendered, a function of its files (deploy/size_register.toml, a file a step under
@@ -2038,9 +2081,9 @@ cache = true
 # THE FOREIGN WITNESSES (scripts/lib/crossimpl_links.py): each claim of the cross-implementation
 # tests is a row of docs/crossimpl/links.toml, and a row no test gives is Layer A4's failure. The
 # filing adds the rows a candidate's tests bring, so no item writes one, and refuses a candidate that
-# loses a witness it did not take out of the record, which returns the item before main is red. It
-# reads the record it adds to, so it is not cached; the integrator runs it for a candidate that
-# changes one of the inputs (bx RFC 0024, 4.5d). The record is the item's to take a row out of and
+# loses a witness it did not take out of the record, which returns the item before main is red. The
+# integrator runs it for a candidate that changes one of the inputs (bx RFC 0024, 4.5d) and that no
+# kept result answers. The record is the item's to take a row out of and
 # the filing's to add one to, so it merges by rows ([land.merge.row-table]). `when` names the tests:
 # with none there is no corpus to file.
 [actions.crossimpl-links]
@@ -2058,6 +2101,7 @@ inputs = [
 ]
 outputs = ["docs/crossimpl/links.toml"]
 when = ["crates/wz-integration-tests/tests/**"]
+cache = true
 
 # THE WHOLE GATE AS A SET OF CHECKS the fleet judges unit by unit (bx RFC 0004): `bx --checks ci`.
 # A unit is one lane of `scripts/run-ci.sh`, run the way a hosted job runs it, or one part of a lane
@@ -2107,6 +2151,11 @@ local = "never"
 # integrator's hook runs once to judge and once for the landing push, and the second reads the
 # first's verdicts, as a prefix of a batch and a reading after the landing read those of every form
 # whose inputs are the same. A unit whose inputs cannot be said names none and is keyed by the tree.
+#
+# A form builds into one of a few target directories of its checkout (`shape_runner.py`, "A target
+# directory of a few"), so the units exclude nothing and run side by side as far as a machine's cores
+# and memory go. The two variables each unit names (`env`) move the directories and their number for a
+# measurement; a caller that sets neither, as the integrator does, puts nothing of them in a key.
 [checks.land-forms]
 plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
@@ -2129,16 +2178,17 @@ local = "never"
 # filed on the candidate, with the numbers the register and the store give them there, and the
 # derived commit carries the fixed message below. The message states no number because the register
 # and the store are the places that know them; nothing here reads a number from a commit subject.
-# The two write disjoint files. `file-round` writes the gate headers under scripts/lib, which
+# The two write disjoint files. `file-round` writes `deploy/gate-landings.toml`, which
 # `abi-file` reads, so `abi-file` runs after it (bx RFC 0029, 4.8); `file-round` reads nothing
 # `abi-file` writes, so the order has one direction. `regen-codegen` derives `out/**` from the SCXML
 # sources, whole; it reads nothing another derive writes, and only a candidate that changes what it
 # reads pays for it (bx RFC 0024, 4.5d).
 # `size-view` writes the size register's view whole; it reads nothing another derive writes and
-# nothing reads what it writes, so it has no order with them; `opcount-file` has none either.
+# nothing reads what it writes, so it has no order with them; `opcount-file` and `hosted-read` have none either.
 # `census-shards` reads the timings `test-sets` files, so it runs after it.
 #
-# `feature-models` writes the models the machines import, so `regen-codegen` runs after it.
+# `feature-models` writes the models the machines import, so `regen-codegen` runs after it, and
+# `formal-transport-models`, whose document is one of those machines.
 #
 # `crossimpl-links` writes the foreign witnesses' rows, which no other derive reads or writes.
 #
@@ -2192,7 +2242,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 remote         = "origin"
 ref            = "main"
 derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "census-shards", "size-file", "size-view",
-                  "opcount-file", "feature-models", "regen-codegen", "crossimpl-links"]
+                  "opcount-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
@@ -2274,11 +2324,18 @@ driver = "python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-s
 # without its leg is refused there too. What a merge cannot judge (a feature the merged manifests
 # no longer declare) the legs' and the census's own checks judge on the merged tree. The replay of
 # the merges that met in the two tables before they were rows is the driver's --selftest.
+# The tab-separated tables, one line a row under its first cell, merge by the same driver
+# (row_table.py, "Tables of one line a row"): every lane writes rows of them, and neighbouring
+# rows met as text.
 # .gitattributes names the same driver as `wz-row-table` for a session's own clone.
 [land.merge.row-table]
 paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml",
           "scripts/lib/lane_forms.toml", "deploy/test-sets/removed.toml",
-          "docs/crossimpl/links.toml", "deploy/neutral-basis-owed.toml"]
+          "docs/crossimpl/links.toml", "deploy/neutral-basis-owed.toml",
+          "docs/deterministic-tests/python-nondeterministic.tsv", "docs/deterministic-tests/python-system-layer.tsv",
+          "docs/deterministic-tests/system-layer.tsv",
+          "docs/deterministic-tests/wall-clock-lines.tsv", "tools/wz-verify/retired-scripts.tsv",
+          "deploy/test-sets/pending"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
 # THE ROW TABLES OF THE LOGIC CENSUS AND OF THE TOKIO EXIT'S NOTE ARE MERGED BY THEIR ROWS. Lanes

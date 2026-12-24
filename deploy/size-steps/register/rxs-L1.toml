@@ -1,11 +1,12 @@
-title = "the program's stream bytes taken into the link's stream buffer, one copy, as zenoh-pico reads its socket"
+title = "a ring's bytes are moved in one copy where they lie straight"
 design = "docs/size/steps/rx-session.md"
 section = "3.3"
-status = "not-started"
+status = "branch"
+branch = "rxs-turn-1224"
+change = "I6030e2fb8a843357e40748d1bbaf85c68c153a7d"
 families = ["transport", "read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "rx-session-1223"
-# Instructions of the link read, the application link's: receive/8 1,247 to about 700 (note 3.3),
-# estimated. The ring stays for bytes handed while a batch is lent, and for datagrams.
-estimate = [-600, 300]
-deletes = ["RxRing push and take_into for a stream link with room"]
+# Judged on instructions. Not measured yet. The copy into the link's own buffer, which this row named
+# before, is rxs-R's (note 2.10): the batch is read where it lies in the ring.
+deletes = ["the second copy of RxRing::push and RxRing::take_into where nothing wraps", "RxRing::copy_at"]

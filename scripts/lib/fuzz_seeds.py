@@ -206,6 +206,11 @@ LITERAL: dict[str, tuple[str, ...]] = {
     "pico_session": (
         "AgACAAIAsAADAANkAAIABAACAAQBAgAEABAACQ8BBQAAAP8AAQAAAAAABCIACgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP8BCgEEAA4CABABAAsCAAwAAgAjAgEAAAIAAQQDAAMgTg==",
     ),
+    # The harness held a stated count of payload bytes to a refusal, which is the
+    # size of the payload arena the pools are reserved with.
+    "pico_statements": (
+        "LwEyfSx7Im5hbWUiOiJzZXEiLH5ieXRlcyI6Mn0seyJuYW1lIjoid2hvbGUiLCJieXRlcyILAAEEAP9hIGZyYW1lCwABBAD/Ynl0ZXMiOjJ9XSwic3RyZWFtIjpbInNvdXJjZSJdLCJ0cmFuc2ZlciI6InOTjt3TH3RvdGFsIjoid2hvbGUiLCJvZmZzZXQiOiJwb3MiLCJ0b3RhbF9tYXgiOjEwMjV9fQB7InNvdXJjZSI6IDl9AAsAAQQA/2EgZnJhbWULAAEEAP9hIGZyYW1l",
+    ),
     "selector_term": (
         "AQQBAAABAQDUw7KhAgAEAAAAAAAAAAAA//8AAAEAAAAAAAAAAAAAAEgAAABIAAAAAAAAAAAAAgAAAAABCABFAAA6AAAAAEARZrEKAAABCgAAAqjKHRcAJgAAJb3B8T9dASJBFFsgIDQ5XSBjb3JwdXMgc2FtcGxl",
     ),

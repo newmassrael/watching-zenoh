@@ -127,6 +127,14 @@ pub trait PlaceWire {
     /// Whether the transport's session ended, after which nothing drains its link.
     fn ended(&self) -> bool;
 
+    /// A batch a window filled left on `priority`'s conduit, for a message that did not fit it: the
+    /// link may keep it behind a batch a less urgent conduit's window holds open, which the
+    /// transport then sends. Asked under the conduit's lock. The default has no other conduit.
+    #[cfg(wz_bands_share_ring)]
+    fn filled(&self, priority: Priority) {
+        let _ = priority;
+    }
+
     /// Whether the place tells its sender that the link failed a batch it handed it
     /// ([`PushOutcome::Lost`]). A wire whose sender counts what it handed its socket as sent (a
     /// group's) says no, and the place records no loss for it, which no one would read.
@@ -1716,6 +1724,10 @@ impl PlaceState {
             };
             #[cfg(not(any(wz_link_parks, test)))]
             let given_up = self.send_batch(io, may_wait, false);
+            #[cfg(wz_bands_share_ring)]
+            if ride.in_window {
+                io.wire.filled(lane.priority);
+            }
             // The message goes no further than the batch its link failed, whose loss is its answer:
             // written all the same, it would be answered as failed and reach the peer
             // (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -1786,7 +1798,12 @@ impl PlaceState {
                     self.release(io);
                     return io.lend.fell_short(io.wire);
                 }
-                self.chain::<KEEPS, _, _, _>(io, sns, lane, *deadline, body)
+                let chained = self.chain::<KEEPS, _, _, _>(io, sns, lane, *deadline, body);
+                #[cfg(wz_bands_share_ring)]
+                if ride.in_window {
+                    io.wire.filled(lane.priority);
+                }
+                chained
             }
             Err(error) => {
                 self.release(io);

@@ -3755,7 +3755,7 @@ mod replying_dispatch_tests {
     }
 
     impl ResponseSink for Written {
-        fn send_reply_parts(&self, parts: ReplyParts<'_>) {
+        fn send_reply_parts(&self, parts: &ReplyParts<'_>) {
             self.0.borrow_mut().push(format!("reply {}", parts.rid));
         }
 

@@ -60,6 +60,18 @@ as today (`begin_frame` at the frame's open); no reserved header room or late pa
    (an open batch for each conduit and the frame that leaves meanwhile, `SESSION_TX_SLOTS`); a stream
    writes the published records from the oldest, and a record still reserved at the front holds those
    behind it, so frames leave whole, in the order the session opened them, whichever conduit each is of.
+   Where a build carries a conduit for each priority in one ring, a window's open batch would then hold
+   an urgent frame lent after it for as long as the window lasts, which neither original does: upstream
+   keeps a stage for each priority (`io/zenoh-transport/src/common/pipeline.rs` @
+   `zlock!(self.stage_in[idx])`), and zenoh-pico sends its one open batch with the express message in it
+   (`vendor/zenoh-pico/src/transport/common/tx.c` @ `// Send immediately`). So an express message, a batch
+   a window filled and a chain of fragments ask the link whether a frame waits behind one still open
+   (`BoxedLinkDriver::tx_held_back`), and send the open batches of the less urgent conduits while it
+   does (`TxRoute::send_batches_before`). The cost is batch length: the less urgent window's batch
+   leaves as short as it is, ahead of the urgent frame, where upstream's would go on filling. A put
+   that only joins an open batch asks nothing, and a build of one conduit has none of it. An express
+   message waits for a conduit another sender holds; a filled batch, whose sender holds its own
+   conduit, leaves such a conduit's batch to the next step that sends it.
    A datagram link sends each record as it is published, out of the ring's turn (the socket takes the
    datagram whole and at once), and its bytes come back once the records before it are gone. A
    KeepAlive published behind another record is answered sent and let go: that record speaks the line

@@ -57,9 +57,10 @@ use std::time::Duration;
 
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
-    zp_start_read_task, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_open_options_default,
+    z_open_options_t, z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan_mut,
+    z_session_move, zp_config_insert, zp_start_read_task, Z_CONFIG_CONNECT_KEY,
+    Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use wz_host_test_support::free_port;
@@ -257,14 +258,9 @@ fn written_bytes(start: usize, end: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// The pages the image head lies on in a pico form at most: its head is 27,296 B
-/// (`docs/size/steps/listener-face-at-open.md`, section 8.5.1).
-#[cfg(all(target_os = "linux", feature = "link-tcp"))]
-const HEAD_PAGES: usize = 8;
-
 /// The spans of `bytes` that are not zero, each `(first, last)` by offset, two spans fewer than
-/// `gap` zero bytes apart joined: where in the image head the open's writes lie, to be read
-/// against the layout of its fields.
+/// `gap` zero bytes apart joined: where the open's writes lie, to be read against the layout
+/// of what holds them.
 fn nonzero_spans(bytes: &[u8], gap: usize) -> Vec<(usize, usize)> {
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for (at, _) in bytes.iter().enumerate().filter(|(_, byte)| **byte != 0) {
@@ -295,24 +291,6 @@ fn written_spans(start: usize, end: usize, gap: usize) -> Vec<(usize, usize)> {
             nonzero_spans(&bytes, gap)
                 .into_iter()
                 .map(move |(low, high)| (first + low, first + high))
-        })
-        .collect()
-}
-
-/// The image head's bytes, `HEAD_PAGES` pages from `start` and none past `end`, a page the
-/// process does not hold read as zero and not touched.
-#[cfg(all(target_os = "linux", feature = "link-tcp"))]
-fn head_bytes(start: usize, end: usize) -> Vec<u8> {
-    let head_end = (start + HEAD_PAGES * PAGE).min(end);
-    let present = present_pages(start, head_end);
-    (start..head_end)
-        .map(|at| {
-            if present[(at - start) / PAGE] {
-                // SAFETY: the page is mapped readable and present, and a byte is read whole.
-                unsafe { std::ptr::read_volatile(at as *const u8) }
-            } else {
-                0
-            }
         })
         .collect()
 }
@@ -494,8 +472,7 @@ unsafe fn open_read(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> Opened {
     }
     std::thread::sleep(SETTLE);
     let [_, pools] = mapped_between(&bare, &configured, thread_stack);
-    // The open starts the read task itself where its options say so, as they do by default.
-    let [stack, _] = mapped_between(&configured, &reading, thread_stack);
+    let [stack, _] = mapped_between(&opened, &reading, thread_stack);
     let beside = Beside { pools, stack };
     beside.report("open");
     print_pools();
@@ -641,11 +618,11 @@ fn report(point: &str, faces: usize, reservation: Option<(usize, usize)>, before
     );
     let (sum, each) = written_runs(&written_bytes(start, end));
     println!("region-pages: written {point} bytes={sum} pages={each}");
-    let spans: Vec<String> = nonzero_spans(&head_bytes(start, end), 16)
+    let spans: Vec<String> = written_spans(start, end, 16)
         .iter()
         .map(|(first, last)| format!("{first}-{last}"))
         .collect();
-    println!("region-pages: head-spans {point} {}", spans.join(","));
+    println!("region-pages: spans {point} {}", spans.join(","));
 }
 
 /// A config of `mode` with `endpoint` under `key`.
@@ -671,12 +648,17 @@ unsafe fn config(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> z_owned_conf
     cfg
 }
 
-/// Open a session of `cfg`.
+/// Open a session of `cfg` whose read task [`read_task`] starts, so what is mapped while this runs
+/// is the open's own: a thread maps its stack, and a sanitizer maps more beside it, which may be
+/// larger than the session's block.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 unsafe fn open(mut cfg: z_owned_config_t) -> z_owned_session_t {
     let mut session: z_owned_session_t = unsafe { std::mem::zeroed() };
+    let mut options: z_open_options_t = unsafe { std::mem::zeroed() };
+    unsafe { z_open_options_default(&mut options) };
+    options.auto_start_read_task = false;
     assert_eq!(
-        unsafe { z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) },
+        unsafe { z_open(&mut session, z_config_move(&mut cfg), &options) },
         Z_OK
     );
     session
@@ -809,6 +791,163 @@ fn a_listening_sessions_resident_pages_measured() {
     }
     report("closed", 0, reservation, written_before);
     unsafe { z_session_drop(z_session_move(&mut peer)) };
+}
+
+/// The view of `key`.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn view(key: &std::ffi::CStr) -> wz_capi_pico::z_view_keyexpr_t {
+    let mut view = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { wz_capi_pico::z_view_keyexpr_from_str(&mut view, key.as_ptr()) },
+        Z_OK
+    );
+    view
+}
+
+/// The C sample callback of the measured subscribers: nothing is published, so it is never called.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe extern "C" fn on_sample(
+    _sample: *const wz_capi_pico::z_loaned_sample_t,
+    _ctx: *mut std::ffi::c_void,
+) {
+}
+
+/// The C query callback of the measured queryables: nothing is asked, so it is never called.
+#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "queryable"))]
+unsafe extern "C" fn on_query(
+    _query: *const wz_capi_pico::z_loaned_query_t,
+    _ctx: *mut std::ffi::c_void,
+) {
+}
+
+/// Declare on `session` one entity of each kind a program of the default build declares, all of
+/// `key`: a key expression, a subscriber, a publisher, a queryable, a querier and a liveliness token.
+/// Their handles are left to the session, which the process ends with.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn declare_one_of_each(session: &z_owned_session_t, key: &std::ffi::CStr) {
+    use std::mem::zeroed;
+    use std::ptr::{null, null_mut};
+    use wz_capi_pico::z_view_keyexpr_loan;
+    unsafe {
+        let session = wz_capi_pico::z_session_loan(session);
+        let key = view(key);
+        let mut declared = zeroed();
+        assert_eq!(
+            wz_capi_pico::z_declare_keyexpr(session, &mut declared, z_view_keyexpr_loan(&key)),
+            Z_OK
+        );
+        let mut closure = zeroed();
+        assert_eq!(
+            wz_capi_pico::z_closure_sample(&mut closure, Some(on_sample), None, null_mut()),
+            Z_OK
+        );
+        let mut subscriber = zeroed();
+        assert_eq!(
+            wz_capi_pico::z_declare_subscriber(
+                session,
+                &mut subscriber,
+                z_view_keyexpr_loan(&key),
+                wz_capi_pico::z_closure_sample_move(&mut closure),
+                null(),
+            ),
+            Z_OK
+        );
+        let mut publisher = zeroed();
+        assert_eq!(
+            wz_capi_pico::z_declare_publisher(
+                session,
+                &mut publisher,
+                z_view_keyexpr_loan(&key),
+                null(),
+            ),
+            Z_OK
+        );
+        #[cfg(feature = "queryable")]
+        {
+            let mut closure = zeroed();
+            assert_eq!(
+                wz_capi_pico::z_closure_query(&mut closure, Some(on_query), None, null_mut()),
+                Z_OK
+            );
+            let mut queryable = zeroed();
+            assert_eq!(
+                wz_capi_pico::z_declare_queryable(
+                    session,
+                    &mut queryable,
+                    z_view_keyexpr_loan(&key),
+                    wz_capi_pico::z_closure_query_move(&mut closure),
+                    null(),
+                ),
+                Z_OK
+            );
+        }
+        #[cfg(feature = "query")]
+        {
+            let mut querier = zeroed();
+            assert_eq!(
+                wz_capi_pico::z_declare_querier(
+                    session,
+                    &mut querier,
+                    z_view_keyexpr_loan(&key),
+                    null_mut(),
+                ),
+                Z_OK
+            );
+        }
+        #[cfg(feature = "liveliness")]
+        {
+            let mut token = zeroed();
+            assert_eq!(
+                wz_capi_pico::liveliness::z_liveliness_declare_token(
+                    session,
+                    &mut token,
+                    z_view_keyexpr_loan(&key),
+                    null(),
+                ),
+                Z_OK
+            );
+        }
+    }
+}
+
+/// The pages each of two sessions writes as it opens, once a face joins the two, and once each has
+/// declared one, two, four and eight entities of each kind and was told the other's: a listener and
+/// the session that dials it. Read of one build whose tables take their memory at the open and of
+/// the same build with `tables-on-use`, `grown_kib` is what the two moments cost in resident
+/// memory, of both sessions together, as they share the process.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+#[test]
+#[ignore = "a measurement of the pages an entity writes; run with --ignored --nocapture"]
+fn the_pages_an_open_and_each_entity_write_measured() {
+    let _alone = alone();
+    let endpoint = format!("tcp/127.0.0.1:{}", free_port());
+    // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
+    let listener = unsafe { open_read(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint) };
+    let before = listener.written_before;
+    report("listener-open", 0, listener.reservation, before);
+    let dialler = unsafe { open_read(c"client", Z_CONFIG_CONNECT_KEY, &endpoint) };
+    let both = |point: &str| {
+        std::thread::sleep(SETTLE);
+        report(
+            &format!("listener-{point}"),
+            1,
+            listener.reservation,
+            before,
+        );
+        report(&format!("dialler-{point}"), 1, dialler.reservation, before);
+    };
+    both("joined");
+    let mut declared = 0;
+    for count in [1, 2, 4, 8] {
+        while declared < count {
+            declared += 1;
+            for (who, opened) in [("dial", &dialler), ("listen", &listener)] {
+                let key = CString::new(format!("probe/{who}/{declared}")).expect("no NUL");
+                unsafe { declare_one_of_each(&opened.session, &key) };
+            }
+        }
+        both(&format!("declared-{count}"));
+    }
 }
 
 /// The parts `zext_session_get_memory_row` states that lie outside the block of a session whose

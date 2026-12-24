@@ -292,10 +292,10 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
         let _router = sim.stand_in(CatchAll::None);
         let plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
         let bytes = plan.reserved_bytes().expect("within the address space");
-        // A session of the region's form asks for its image, its application half's rows and its
-        // arena as one block, each after the one before on a span's alignment, the rows sized by
-        // the build and none of them by the plan; one whose tables take their memory on use
-        // reserves no arena, and the one block it asks the memory for is its image.
+        // A session of the region's form asks for its image, its plan's rows, what the build lays
+        // past its arena and its keys' blocks as one block, on a span's alignment; one whose tables
+        // take their memory on use reserves no arena, and the one block it asks the memory for is its
+        // image.
         #[cfg(wz_on_use)]
         let bytes = {
             assert_eq!(bytes, 0, "CONTROL: an on-use plan reserves no arena");
@@ -305,10 +305,9 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
         let bytes = bytes
             + wz_session_core::bounded::Arena::span(SimEngine::IMAGE_BYTES)
                 .expect("an image within the address space")
-            + wz_session_core::bounded::Arena::span(crate::engine::app_row_bytes::<
-                wz_capi_port::PortCallbacks,
-            >())
-            .expect("rows within the address space");
+            + crate::engine::AfterArena::<wz_capi_port::PortCallbacks>::BYTES
+            + wz_session_core::bounded::Arena::span(SessionLimits::defaults().key_arena_bytes())
+                .expect("the keys within the address space");
         let refused = open_dialling(&sim, SessionLimits::defaults(), &NoMemory).err();
         assert_eq!(
             refused,
@@ -3251,9 +3250,15 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         peer.rows().filter(kept).count(),
         KEPT_PARTS.len() * usize::from(keeps)
     );
-    let of_peer: Vec<_> = peer.rows().filter(|row| !kept(row)).collect();
-    assert_eq!(of_peer.len(), client.rows().count());
-    for (theirs, ours) in of_peer.into_iter().zip(client.rows()) {
+    let mut of_peer: Vec<_> = peer.rows().filter(|row| !kept(row)).collect();
+    let mut of_client: Vec<_> = client.rows().collect();
+    assert_eq!(of_peer.len(), of_client.len());
+    // The peer's links' buffers lie past its pools there, and the client's before.
+    if crate::arena::ROWS_BESIDE {
+        of_peer.sort_by_key(|row| row.part());
+        of_client.sort_by_key(|row| row.part());
+    }
+    for (theirs, ours) in of_peer.into_iter().zip(of_client) {
         assert_eq!(
             (theirs.part(), theirs.basis()),
             (ours.part(), ours.basis()),
@@ -3486,14 +3491,11 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     #[cfg(all(feature = "listen", not(wz_on_use)))]
     plan.lay_port_rows(64);
     #[cfg(wz_face_spans)]
-    plan.lay_face_rows(64);
+    plan.lay_face_rows(plan.face_sets(), 64);
     // Links over a program's transport, which keep their queues in a table of the arena.
     // Their one wake, a place of the arena too.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(64);
-    // The blocks of the session's keys, whose space's state its region keeps.
-    #[cfg(not(wz_on_use))]
-    plan.lay_keys(&SessionLimits::defaults());
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_program_queues(true);
     plan.settled()
@@ -4347,8 +4349,9 @@ impl ArenaMemory for LastBlock {
 
 /// The block an open by a region asks its memory for is the one the engine says it takes for that
 /// region (`Session::image_block_layout`), which a build that lays its images out in its static
-/// storage sizes each block by. Turned red by a layout that leaves out the image's head, the rows
-/// beside its state or the region's arena, or pads them otherwise than the take does.
+/// storage sizes each block by, and it follows the keys' limit, which no plan counts. Turned red by a
+/// layout that leaves out the image's head, the rows beside its state, the region's arena or the
+/// keys' blocks, or pads them otherwise than the take does.
 #[test]
 fn an_open_by_a_region_asks_the_block_the_engine_sizes_for_it() {
     use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom};
@@ -4380,10 +4383,22 @@ fn an_open_by_a_region_asks_the_block_the_engine_sizes_for_it() {
             )
             .expect("the session opens by its region");
         assert_eq!(memory.held.load(Ordering::SeqCst), 1, "one block");
-        assert_eq!(
-            SimEngine::image_block_layout(region).map(|layout| layout.size()),
-            Some(memory.size.load(Ordering::SeqCst))
-        );
+        let limits = sim.config().limits;
+        let sized = |limits: &SessionLimits| {
+            SimEngine::image_block_layout(region, limits)
+                .expect("the block lies in memory")
+                .size()
+        };
+        assert_eq!(sized(&limits), memory.size.load(Ordering::SeqCst));
+        // Where the tables take their memory on use the keys take their blocks as they are made.
+        let fewer = super::entity_tables::lowered(|l| l.select_key_arena_bytes(512));
+        let keys = if cfg!(wz_on_use) {
+            0
+        } else {
+            limits.key_arena_bytes().next_multiple_of(16) - 512
+        };
+        assert!(cfg!(wz_on_use) || keys > 0, "CONTROL: the limit is lower");
+        assert_eq!(sized(&limits) - sized(&fewer), keys);
         drop(engine);
     });
 }
@@ -4871,6 +4886,77 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
     assert_eq!(places.entry_bytes, span(SimEngine::FACE_ROW_BYTES));
 }
 
+/// What an open writes of the session's rows lies apart from what it does not: the directory of the
+/// peers' pools and their heads in the arena's head, and in the body the ABI's places, then the
+/// faces' rows, ahead of the pools' rows. In a build whose pools lie beside one another a session of many faces lays its links'
+/// receive buffers right past them, and one that dials alone right past its face's row. Turned red by a
+/// plan that lays the pools' rows out in the head, the first face's row past rows the limits size, or a buffer the pools' first slots do not meet.
+#[cfg(wz_face_spans)]
+#[test]
+fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
+    use crate::arena::ArenaPart;
+    let faces = crate::arena::admitted_faces(&SessionLimits::defaults()).expect("the build's");
+    for max_faces in [0, faces] {
+        let config = client_config().with(|config| CoopConfig {
+            max_faces,
+            ..config
+        });
+        let plan = sim_plan(&config).expect("lays an arena out");
+        let body: Vec<ArenaPart> = plan
+            .rows()
+            .map(|row| row.name)
+            .filter(|name| name.in_body())
+            .collect();
+        let faces = body
+            .iter()
+            .position(|name| matches!(name, ArenaPart::FaceRows))
+            .expect("CONTROL: the plan lays the faces' rows out");
+        assert!(
+            body[..faces]
+                .iter()
+                .all(|name| matches!(name, ArenaPart::AbiPlaces(_))),
+            "only the ABI's places lie ahead of the faces' rows"
+        );
+        let session = plan.session();
+        let (rows, _) = session.face_rows_at();
+        assert!(rows.is_body());
+        if wz_session_core::peer_tables::SHARES_ROWS {
+            let (pools, bytes) = session.pools_at();
+            assert!(bytes > 0, "CONTROL: the plan lays the pools' rows out");
+            assert!(
+                !session.directory_at().is_body(),
+                "the directory is written"
+            );
+            assert!(pools.is_body() && rows.offset() < pools.offset());
+            let past = |last: fn(&ArenaPart) -> bool| {
+                let at = body.iter().rposition(last).expect("the plan lays it out");
+                body.get(at + 1).copied()
+            };
+            let of_pools = |name: &ArenaPart| {
+                matches!(
+                    name,
+                    ArenaPart::PeerAliasPool
+                        | ArenaPart::PeerDeclarationPools
+                        | ArenaPart::PeerInterestPool
+                )
+            };
+            let of_faces = |name: &ArenaPart| matches!(name, ArenaPart::FaceRows);
+            #[cfg(wz_links_lent)]
+            assert_eq!(
+                [past(of_pools), past(of_faces)]
+                    .map(|next| next == Some(ArenaPart::LinkReceiveBuffers)),
+                if crate::arena::ROWS_BESIDE && plan.peers().tables > 1 {
+                    [true, false]
+                } else {
+                    [false, true]
+                }
+            );
+            #[cfg(not(wz_links_lent))]
+            let _ = (past, of_pools, of_faces);
+        }
+    }
+}
+
 /// An open's plan lays out what a listed plan of the same session lays out, every sum and every
 /// layer's rows, and lists no row where no session reports its memory, so the open's frame holds no
 /// table of them; a listed plan taken on by an open's plan, as a region's is, is the same plan, in
@@ -4883,6 +4969,9 @@ fn an_open_s_plan_lays_out_a_listed_plan_s_sums() {
     let config = client_config();
     let listed = config.plan(&config.limits).expect("lays an arena out");
     let mut open = crate::arena::OpenPlan::blank();
+    // Every plan an open lends tables by lays the table records first, a listed one among them.
+    #[cfg(not(wz_on_use))]
+    open.lay_table_records();
     open.count(&config, &config.group_views(), &config.limits)
         .expect("lays an arena out");
     assert!(
@@ -4934,6 +5023,8 @@ fn an_open_s_blank_plan_made_in_place_is_the_blank_plan() {
 fn a_reporting_open_s_plan_keeps_the_rows_its_bytes_are_the_sum_of() {
     let config = client_config();
     let mut open = crate::arena::OpenPlan::blank();
+    #[cfg(not(wz_on_use))]
+    open.lay_table_records();
     open.count(&config, &config.group_views(), &config.limits)
         .expect("lays an arena out");
     assert!(open.rows().count() > 0, "the open's plan keeps its rows");

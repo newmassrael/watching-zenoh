@@ -146,6 +146,38 @@ fn a_change_of_a_fact_the_kind_lacks_or_of_a_row_that_went_is_refused() {
     );
 }
 
+/// A withdrawal is looked for until each face it is owed to took it, whatever is declared
+/// meanwhile, and by no write once none may owe it. The CONTROL is that none is looked for before
+/// one is made. Turned red by `end_quiet` letting go of the mark while a face is owed the
+/// withdrawal, or keeping it past the last, or by `owe_withdrawals` marking it before the faces.
+#[cfg(feature = "declare-subscriber")]
+#[test]
+fn a_withdrawal_is_looked_for_until_every_face_took_it() {
+    let mut tables = faces_up();
+    let sub = subscribe(&mut tables, "demo/withdrawn");
+    let row = sub_row(&sub);
+    for at in 0..FACES {
+        assert_eq!(tell_all(&mut tables, at), [Owed::Declared(row)]);
+    }
+    assert!(!tables.told.retracts(), "CONTROL");
+    let _ = change_origin(&mut tables, row, Locality::SessionLocal);
+    tables.owe_withdrawals();
+    assert!(tables.told.withdrawn());
+    assert_eq!(tell_all(&mut tables, 0), [Owed::Retraction(row)]);
+    let other = subscribe(&mut tables, "demo/other");
+    let declared = Owed::Declared(sub_row(&other));
+    assert_eq!(tell_all(&mut tables, 0), [declared]);
+    for at in 1..FACES {
+        assert_eq!(
+            tell_all(&mut tables, at),
+            [Owed::Retraction(row), declared],
+            "the face at {at}"
+        );
+    }
+    subscribe(&mut tables, "demo/later");
+    assert!(!tables.told.retracts(), "none is owed it still");
+}
+
 /// A subscriber withdrawn and then undeclared before the face took the withdrawal is owed one
 /// retraction, the one of its going. Turned red by `first_withdrawn` reading a row that went, which
 /// would owe the face a second retraction of the same id.

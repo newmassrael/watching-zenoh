@@ -36,6 +36,15 @@
 //! alive by its own last write and keepalive, since the peer leases it on its
 //! own (`BoxedLinkDriver::carries_apart`).
 //!
+//! ## The handshake is read on the bidirectional stream alone
+//!
+//! QUIC orders one stream and not two, so what the peer sends once it is
+//! established, on a stream of a priority or on a datagram, can arrive ahead of
+//! the OpenAck it sent first. Neither is read until this end's session is
+//! established (`ConnectionReader`): a stream unread waits under QUIC's flow
+//! control, and a datagram in quinn's receive buffer, which lets the oldest go
+//! when it is full, as a best-effort batch may be lost anyway.
+//!
 //! ## QUIC endpoint lifecycle (the wz keep-alive wrinkle)
 //!
 //! Unlike a TCP/unixsock/vsock socket (where the stream owns the OS fd), a QUIC
@@ -72,6 +81,7 @@ use quinn::{
     SendDatagramError, SendStream, ServerConfig as QuinnServerConfig, TransportConfig,
 };
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Notify;
 use tokio_rustls::rustls::{
     ClientConfig as RustlsClientConfig, ServerConfig as RustlsServerConfig,
 };
@@ -505,10 +515,12 @@ impl LinkDriver for QuicReadDriver {
 }
 
 /// What one source of a link's frames yields: a frame or a loss read off a
-/// stream or a datagram, or a stream the peer opened.
+/// stream or a datagram, a stream the peer opened, or the session's
+/// establishment.
 enum Arrival {
     Event(LinkEvent),
     Opened(RecvStream),
+    Established,
 }
 
 /// One source of [`Arrival`]s, boxed once when it joins the reader.
@@ -528,8 +540,16 @@ type Arrivals = Pin<Box<dyn Stream<Item = Arrival> + Send>>;
 /// A frame carries its own priority and reliability, so which source it came
 /// from is not handed up: the sources separate them on the wire, where a lost
 /// packet of one no longer holds up the others.
+///
+/// The bidirectional stream carries the handshake and is read from the start;
+/// every other source is held back until the session is established, as upstream
+/// starts the read tasks of a link and of its companion once it is
+/// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+/// `associated_link.start_rx(transport, other_lease);`).
 struct ConnectionReader {
     arrivals: SelectAll<Arrivals>,
+    /// The sources not read yet: none once the session is established.
+    held: Vec<Arrivals>,
     /// The link's one receive pool, which every stream reads into.
     arena: LinkArena,
     /// The loss of the first source that ended, which is the link's.
@@ -539,24 +559,43 @@ struct ConnectionReader {
 impl ConnectionReader {
     /// A reader of the bidirectional stream `control`, and, on `connection`,
     /// the peer's priority streams when `priority_streams` and its datagrams
-    /// when `datagrams`.
+    /// when `datagrams`, once `established` is told.
     fn new(
         control: RecvStream,
         connection: &Connection,
         arena: LinkArena,
         priority_streams: bool,
         datagrams: bool,
+        established: Arc<Notify>,
     ) -> Self {
-        let mut arrivals = SelectAll::new();
-        arrivals.push(read_stream(control, arena.clone()));
+        let mut held = Vec::new();
         if priority_streams {
-            arrivals.push(accept_priority_streams(connection.clone()));
+            held.push(accept_priority_streams(connection.clone()));
         }
         if datagrams {
-            arrivals.push(read_datagrams(connection.clone()));
+            held.push(read_datagrams(connection.clone()));
         }
+        Self::over(
+            read_stream(control, arena.clone()),
+            held,
+            established,
+            arena,
+        )
+    }
+
+    /// A reader of `control`, and of `held` once `established` is told.
+    fn over(
+        control: Arrivals,
+        held: Vec<Arrivals>,
+        established: Arc<Notify>,
+        arena: LinkArena,
+    ) -> Self {
+        let mut arrivals = SelectAll::new();
+        arrivals.push(control);
+        arrivals.push(once_established(established));
         Self {
             arrivals,
+            held,
             arena,
             lost: None,
         }
@@ -573,11 +612,13 @@ impl ConnectionReader {
                     // dropped, and their connection with them once the driver goes.
                     self.lost = Some(cause);
                     self.arrivals.clear();
+                    self.held.clear();
                 }
                 Some(Arrival::Event(event)) => return event,
                 Some(Arrival::Opened(recv)) => {
                     self.arrivals.push(read_stream(recv, self.arena.clone()));
                 }
+                Some(Arrival::Established) => self.arrivals.extend(self.held.drain(..)),
                 // Unreachable while the bidirectional stream is read, which
                 // ends only with a loss; answered as the peer gone rather than
                 // a wait for nothing.
@@ -599,6 +640,15 @@ fn read_stream(recv: RecvStream, arena: LinkArena) -> Arrivals {
             Some((Arrival::Event(event), reader))
         },
     ))
+}
+
+/// The session's establishment, which the link's write half is told of
+/// ([`QuicWriteDriver`]'s `shape_tx_queue`).
+fn once_established(established: Arc<Notify>) -> Arrivals {
+    Box::pin(futures_util::stream::once(async move {
+        established.notified().await;
+        Arrival::Established
+    }))
 }
 
 /// The streams the peer opens for its priorities, as it opens them: upstream's
@@ -737,6 +787,9 @@ impl DatagramCompanion {
 pub struct QuicWriteDriver {
     streams: StreamWriteDriver,
     datagrams: Option<DatagramCompanion>,
+    /// Tells the link's reader the session is established, on a link whose
+    /// reader holds sources back until then ([`ConnectionReader`]).
+    established: Option<Arc<Notify>>,
 }
 
 impl QuicWriteDriver {
@@ -892,8 +945,13 @@ impl BoxedLinkDriver for QuicWriteDriver {
         }
     }
 
+    // Told by the session at Established. The streams' half settles the receive
+    // pool first, which the sources read from then on take their buffers from.
     fn shape_tx_queue(&self, shape: TxQueueShape) {
-        self.streams.shape_tx_queue(shape)
+        self.streams.shape_tx_queue(shape);
+        if let Some(established) = &self.established {
+            established.notify_one();
+        }
     }
 
     fn set_idle_flush(
@@ -1402,25 +1460,30 @@ pub(crate) fn wire_stream_over_quic(
             })
         }
     };
-    let reader = if has_priority_streams || mixed_reliability {
-        QuicReader::Sources(ConnectionReader::new(
+    let (reader, established) = if has_priority_streams || mixed_reliability {
+        let established = Arc::new(Notify::new());
+        let reader = QuicReader::Sources(ConnectionReader::new(
             recv,
             &connection,
             arena,
             has_priority_streams,
             mixed_reliability,
-        ))
+            Arc::clone(&established),
+        ));
+        (reader, Some(established))
     } else {
-        QuicReader::Single(StreamReadDriver::with_arena(
+        let reader = QuicReader::Single(StreamReadDriver::with_arena(
             recv,
             Arc::new(AtomicBool::new(false)),
             arena,
-        ))
+        ));
+        (reader, None)
     };
     let outbound = Arc::new(QuicWriteDriver {
         streams: StreamWriteDriver::new(tx, Arc::new(AtomicBool::new(false)), subject, endpoints)
             .settling_rx(rx_settler),
         datagrams: mixed_reliability.then(|| DatagramCompanion::new(connection.clone())),
+        established,
     });
     let inbound = QuicReadDriver {
         inner: reader,
@@ -1452,6 +1515,181 @@ mod tests {
             at,
             "the frame IS the datagram's storage"
         );
+    }
+
+    /// What the peer sends once it is established, which reached this end before its OpenAck, is
+    /// not read until this end is established too. Both ends are machines this thread steps: the
+    /// acceptor's link carries its best-effort class apart, as the companion does, so its
+    /// keepalives leave on two lines, and the dialler is handed the companion's first, the order
+    /// two lines of one connection can arrive in. The arrivals are queues of the test's in place
+    /// of quinn's, which keep what is not read as quinn does.
+    ///
+    /// Turned red by a `held` source polled with the bidirectional stream
+    /// (`ConnectionReader::over`), which hands the dialler the KeepAlive in `GotInitAck`, and by
+    /// a `shape_tx_queue` that does not tell the reader, which never reads it.
+    #[cfg(all(
+        feature = "transport-unicast",
+        feature = "transport-keepalive",
+        feature = "session-unicast-open",
+        feature = "session-unicast-accept",
+        feature = "codec-init-body",
+        feature = "codec-open-body"
+    ))]
+    #[tokio::test]
+    async fn what_arrives_beside_the_handshake_waits_for_the_session() {
+        use crate::runtime_impl::TokioTime;
+        use crate::session_fsm_unicast::{
+            SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
+        };
+        use crate::session_glue::{
+            check_keepalive_deadline, new_session_actions, new_session_engine,
+            poll_and_dispatch_one, KeepAliveCheckOutcome,
+        };
+        use std::sync::Mutex;
+        use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+        use wz_runtime_core::TimeSource;
+        use wz_runtime_tokio_test_support::fixture_session_init_params;
+        use wz_session_core::link::CloseWait;
+
+        /// The dialler's read half, over the arrivals of the test.
+        struct Reads(ConnectionReader);
+        impl LinkDriver for Reads {
+            async fn open(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            async fn send(&mut self, _: &TxFrame<'_>, _: Reliability) -> io::Result<()> {
+                Ok(())
+            }
+            async fn close(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            async fn poll_event(&mut self) -> LinkEvent {
+                self.0.poll_event().await
+            }
+        }
+
+        /// The acceptor's link: what it wrote on its stream and on its companion.
+        #[derive(Default)]
+        struct Lines {
+            stream: Mutex<Vec<Vec<u8>>>,
+            companion: Mutex<Vec<Vec<u8>>>,
+        }
+        impl BoxedLinkDriver for Lines {
+            fn send_blocking(&self, bytes: &[u8], class: Reliability) -> LinkSendOutcome {
+                let line = match class {
+                    Reliability::Reliable => &self.stream,
+                    Reliability::BestEffort => &self.companion,
+                };
+                line.lock().expect("line").push(bytes.to_vec());
+                LinkSendOutcome::Sent
+            }
+            fn open_blocking(&self) {}
+            fn close(&self, _: CloseWait) {}
+            fn carries_apart(&self, class: Reliability) -> bool {
+                class == Reliability::BestEffort
+            }
+        }
+
+        fn arrivals(frames: UnboundedReceiver<Vec<u8>>) -> Arrivals {
+            Box::pin(futures_util::stream::unfold(
+                frames,
+                |mut frames| async move {
+                    let frame = frames.recv().await?;
+                    let event = LinkEvent::Rx(frame_of_datagram(Bytes::from(frame)));
+                    Some((Arrival::Event(event), frames))
+                },
+            ))
+        }
+
+        let lines = Arc::new(Lines::default());
+        let mut params = fixture_session_init_params();
+        params.zid = [0x02; 4].into();
+        let acceptor = new_session_actions(lines.clone(), params, TokioTime::new())
+            .expect("the heap has room");
+        let mut acceptor_engine = new_session_engine(&acceptor);
+
+        let (stream, on_stream) = unbounded_channel();
+        let (companion, on_companion) = unbounded_channel();
+        let established = Arc::new(Notify::new());
+        let mut reads = Reads(ConnectionReader::over(
+            arrivals(on_stream),
+            vec![arrivals(on_companion)],
+            Arc::clone(&established),
+            link_arena(64 * 1024),
+        ));
+        let (tx, mut writer) = crate::stream_link::stream_outbound_channel();
+        let link = QuicWriteDriver {
+            streams: StreamWriteDriver::new(
+                tx,
+                Arc::new(AtomicBool::new(false)),
+                LinkSubject::UNKNOWN,
+                None,
+            ),
+            datagrams: None,
+            established: Some(established),
+        };
+        let dialler = new_session_actions(
+            Arc::new(link),
+            fixture_session_init_params(),
+            TokioTime::new(),
+        )
+        .expect("the heap has room");
+        let mut dialler_engine = new_session_engine(&dialler);
+        for engine in [&mut acceptor_engine, &mut dialler_engine] {
+            engine.initialize().unwrap_or_else(|never| match never {});
+        }
+
+        // The acceptor reads its stream alone, so what the dialler wrote is handed to it as is.
+        let (to_acceptor, on_acceptor) = unbounded_channel();
+        let mut acceptor_reads = Reads(ConnectionReader::over(
+            arrivals(on_acceptor),
+            Vec::new(),
+            Arc::new(Notify::new()),
+            link_arena(64 * 1024),
+        ));
+        let mut dialled = move || {
+            let wire = writer.try_recv().expect("the dialler wrote");
+            let batch = wire.get(2..).expect("a batch behind its length").to_vec();
+            to_acceptor.send(batch).expect("the acceptor reads");
+        };
+        let answered = |line: &Mutex<Vec<Vec<u8>>>| line.lock().expect("line").remove(0);
+
+        acceptor_engine.process_event(E::InboundStart);
+        dialler_engine.process_event(E::OutboundStart);
+        dialler_engine.process_event(E::LinkOpened);
+        dialled();
+        poll_and_dispatch_one(&mut acceptor_reads, &acceptor, &mut acceptor_engine).await;
+        stream.send(answered(&lines.stream)).expect("read");
+        poll_and_dispatch_one(&mut reads, &dialler, &mut dialler_engine).await;
+        assert_eq!(dialler_engine.get_current_state(), S::GotInitAck);
+        dialled();
+        poll_and_dispatch_one(&mut acceptor_reads, &acceptor, &mut acceptor_engine).await;
+        assert_eq!(acceptor_engine.get_current_state(), S::Established);
+        let idle = acceptor.clock.now_monotonic_ms() + 4_000;
+        assert_eq!(
+            check_keepalive_deadline(&acceptor, idle),
+            KeepAliveCheckOutcome::Emitted
+        );
+
+        // The companion's line arrives, and the stream's is on its way.
+        companion.send(answered(&lines.companion)).expect("read");
+        assert!(
+            poll_and_dispatch_one(&mut reads, &dialler, &mut dialler_engine)
+                .now_or_never()
+                .is_none(),
+            "nothing beside the handshake is read during it"
+        );
+        assert_eq!(dialler_engine.get_current_state(), S::GotInitAck);
+
+        stream.send(answered(&lines.stream)).expect("read");
+        poll_and_dispatch_one(&mut reads, &dialler, &mut dialler_engine).await;
+        assert_eq!(dialler_engine.get_current_state(), S::Established);
+
+        // And what waited is read now.
+        let LinkEvent::Rx(waited) = reads.poll_event().now_or_never().expect("it waited") else {
+            panic!("a frame waited");
+        };
+        assert_eq!(waited.bytes.as_slice(), [0x04], "the companion's KeepAlive");
     }
 
     /// A link that armed no expiry watcher says so and has nothing to wait for; one that armed

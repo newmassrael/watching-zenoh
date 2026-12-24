@@ -1370,7 +1370,7 @@ fn a_told_sets_write_answers_whether_the_row_is_told_to_a_face() {
     let handle = sub.handle.erase();
     let (table, place, generation) = (ToldTable::Entities, handle.place(), handle.generation());
     let told = &mut tables.told;
-    let named = |rows: RowPlaces| rows.places().any(|at| at == (table, place));
+    let named = |rows: &RowPlaces| rows.places().any(|at| at == (table, place));
     assert!(told.tell(table, place, generation, 0), "CONTROL");
     assert!(told.told(table, place, generation).has(0));
     assert!(named(told.named()));

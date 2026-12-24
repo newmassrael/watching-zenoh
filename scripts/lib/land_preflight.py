@@ -24,18 +24,21 @@ before submission: nothing of them has to wait for the integrator.
      no conflict: the integrator takes main's copy and derives it again. A row table of the notes
      (`doc_rows.CLOSED`) whose merged copy carries an id finding (`doc_rows.made_findings`) its
      first parent does not, a name each side gave a row of its own at two places above all, is a
-     conflict too: git merges those rows cleanly, and doc_rows leaves them to the merged tree;
+     conflict too: git merges those rows cleanly, and doc_rows leaves them to the merged tree. So is a
+     cargo manifest the merge leaves unread where its first parent's was read (`_manifests_made`): a
+     dependency each side added at a place of its own is there twice, and cargo builds nothing of the tree;
   2. the queue: the open items ahead that change a path the item changes, in the queue's order, are
      merged one by one onto the tip the ones before them made (an item that conflicts there would be
      returned, and is left out and named), and the item is merged onto the tip the last one made. An
      item ahead that changes none of those paths decides nothing here and is counted, not merged.
      Where the item conflicts there, or has nothing left of its own, it is merged onto each of those
      tips: a path that first conflicts on the tip item N made is item N's conflict;
-  3. with `--new-round` (land.sh has a round to write): each round descriptor already in the
-     item's tree (`docs/rounds/pending`) is carried, the same blob at the same path, by an open
-     item of the queue (`uncarried_rounds`). One no open item carries is the round of an item
-     that was returned or never submitted; a new round beside it would file the same work twice,
-     and `land.sh` with no round lands it. A branch submitted again while its item is open carries
+  3. with `--new-round` (land.sh has a round to write): each round descriptor the item adds to main
+     (`docs/rounds/pending`) is carried, the same blob at the same path, by an open item of the
+     queue (`uncarried_rounds`), or left out of the landing (`--left`). One no open item carries is
+     the round of an item that was returned or never submitted; a new round beside it would file the
+     same work twice, so `land.sh` takes those `--ahead` names (`rounds_left`) out in the commit
+     of its own round. A branch submitted again while its item is open carries
      that item's round, which is no refusal (docs/design/land-submit-side.md, 7);
   4. what is the item's own: the paths its merge changes of the tip, round descriptors aside, on
      main and then on the tip of 2. An item that changes nothing main and the items ahead do not
@@ -85,9 +88,10 @@ before submission: nothing of them has to wait for the integrator.
      it changes. A check not made in `GATE_SECS` is said and refuses nothing.
 
 Nothing here waits without an end or compiles. The gates of 5 run side by side, beside the rest, and
-are ended `GATE_SECS` after they started, gate 0m, which makes the item's merges again,
-`MERGE_GATE_SECS` later for each of them (a merge it passed once is not made again: its
-`KEPT_MERGES`). The merges of 1 and 2 are ended `MERGE_SECS` after the first started. What was ended is
+are ended `GATE_SECS` after they started, but those that end by themselves and are waited for
+(`TipGate.waited`): gate 0m, which makes the item's merges again by the scripts its landing holds
+(`landing_checkout`; a merge it passed once is not made again: its `KEPT_MERGES`), is one. The
+merges of 1 and 2 are ended `MERGE_SECS` after the first started. What was ended is
 said and refuses nothing, since the integrator judges it again (the lanes, for gate `arms`), so a
 time the gate's own work does not fit in lets past what holds the queue. A gate whose binary is not
 kept for its sources (`scripts/wz-verify.sh`) is said and not run (`no_binary`). The seconds of each
@@ -108,9 +112,13 @@ queue (`bx --land-queue --json`, `read_queue`) and fetching the commits of its i
 judges the same before it submits.
 
   python3 scripts/lib/land_preflight.py --check [--bx <path>] [--commit <sha>] [--new-round]
-                                    [--ledger-only] [--base <rev>]
+                                    [--ledger-only] [--base <rev>] [--left <path>]...
       the commit (HEAD) against origin/main (or `<rev>`: land.sh names main's tip it fetched, since
       its fetch moves no remote-tracking ref) and the queue's open items
+  python3 scripts/lib/land_preflight.py --ahead [--bx <path>] [--commit <sha>] [--base <rev>]
+      `item <sha>` for each open item of the queue, in its order: what lands before an item submitted
+      now; and `round <path>` for each round descriptor of the commit a landing with a round of its
+      own leaves out
   python3 scripts/lib/land_preflight.py --selftest
 
 Exit codes: 0 the queue would take the item as far as this says; 1 it would return it (a conflict
@@ -130,6 +138,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import zipfile
@@ -145,6 +154,7 @@ from git_tree import (  # noqa: E402
     GitError,
     clean_env,
     git,
+    links_beside,
     repo_env,
     scratch_objects,
 )
@@ -162,6 +172,7 @@ from merge_keeps_parents_gate import (  # noqa: E402
     remerge,
     run_within,
 )
+import hosted_artifacts  # noqa: E402
 import opcount_lowered  # noqa: E402
 import opcount_ratchet  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
@@ -186,10 +197,10 @@ LANDING_WRITES = "the landing writes "
 #: ended by then is said and refuses nothing: the integrator judges it again.
 GATE_SECS = 15.0
 MERGE_SECS = 15.0
-#: The seconds more gate 0m is given for each merge of the item. One whose generated files are derived
-#: again took 11 to 14 s on a workstation of 32 CPUs at a load of 22 (2026-12-13), and an item that is
-#: returned for a merge holds the queue for longer than any item's merges take to read.
-MERGE_GATE_SECS = 30.0
+#: What gate 0m judges a merge by: its program, the merge drivers' programs and what declares them.
+JUDGED_BY = ("scripts", BX_TOML)
+#: git's empty tree: a merge that reads its attributes there runs no merge driver.
+NO_ATTRIBUTES = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 #: What runs a gate of tools/wz-verify, and the action of bx.toml that makes its binary in the fleet.
 WZ_VERIFY = "scripts/wz-verify.sh"
 WZ_VERIFY_ACTION = "[actions.wz-verify]"
@@ -229,10 +240,10 @@ class TipGate:
     the commit. `clean`, where the gate reads the checkout, names the paths that must be the commit's. `reads`, where the gate does not itself read only what the
     item moves, names what it judges by: an item that moves none of it is not judged again. `binary`
     says it runs the binary of tools/wz-verify, which is not built to judge an item. `judge` names
-    what judges the item where the gate did not: for a gate of the hook, the integrator. `each_merge`,
-    where the gate makes each merge of the item again, is the seconds it is given for each of them
-    beside what every gate is given. `waited` says the gate is waited for to its end: it ends by itself in
-    seconds, and what it lets past is charged to the items behind this one."""
+    what judges the item where the gate did not: for a gate of the hook, the integrator. `waited` says the
+    gate is waited for to its end: it ends by itself, and what it lets past is charged to the items behind
+    this one. `merges` says the gate makes each merge of the item again: it runs in a checkout that holds
+    the scripts of the item's landing (`landing_checkout`), and not at all for an item with no merge."""
 
     name: str
     script: str
@@ -241,8 +252,8 @@ class TipGate:
     reads: tuple[str, ...] = ()
     binary: bool = False
     judge: str = "the integrator judges it"
-    each_merge: float = 0.0
     waited: bool = False
+    merges: bool = False
 
     def argv(self, base: str, range_: str, head: str) -> list[str]:
         start = range_.partition("..")[0]
@@ -259,7 +270,7 @@ LANES_READS = (":(glob)**/Cargo.toml", ":(glob)**/Cargo.lock", "scripts/lib/lane
 TIP_GATES = (
     TipGate("0m", "scripts/lib/merge_keeps_parents_gate.py",
             ("python3", "-I", "-B", "scripts/lib/merge_keeps_parents_gate.py", "--range", "{base}..{head}"),
-            each_merge=MERGE_GATE_SECS),
+            waited=True, merges=True),
     # The file is sourced and not the program, so `$0` names something else.
     TipGate("0d", "scripts/lib/merge_drivers.py",
             ("python3", "-I", "-B", "scripts/lib/merge_drivers.py", "--check", "--clone", "--tree", "{head}")),
@@ -410,7 +421,8 @@ class Report:
     nothing: bool = False
     #: what the base is called to whoever reads the report: the name it was asked by
     name: str = BASE
-    #: the round descriptors of the head no open item carries, judged when a new round is asked
+    #: the round descriptors of the head neither an open item carries nor the landing leaves out,
+    #: judged when a new round is asked
     rounds: list[str] = field(default_factory=list)
     #: the paths, round descriptors aside, the item changes of the tip the items ahead make; None
     #: where that was not judged
@@ -431,7 +443,8 @@ class Report:
     #: the paths the generator of out/** reads that the item changes, where nothing shows it takes them
     ungenerated: list[str] = field(default_factory=list)
     #: what doc_rows finds of the row ids of each path a merge made here that its first parent does
-    #: not hold (_rows_made): a conflict git's merge cannot show
+    #: not hold (_rows_made), and why a manifest a merge made is not read (_manifests_made): conflicts
+    #: git's merge cannot show
     rows: dict[str, list[str]] = field(default_factory=dict)
     #: the tip the item is merged onto last (main's, or the queue's), and the tree of that merge
     onto: str = ""
@@ -471,17 +484,22 @@ class Report:
                            "conflicts and land again; or now: git fetch origin "
                            f"{ref} && git merge FETCH_HEAD, resolve only the conflicts, and land with "
                            f"--land-after {item.id}")
-        if any(c.path in self.rows for c in [*self.main, *self.queue]):
+        shown = [c.path for c in [*self.main, *self.queue] if c.path in self.rows]
+        if any(_is_manifest(p) for p in shown):
+            out.append("  to land it: git merges the manifest without a conflict, and cargo reads no key or table "
+                       "twice: merge the other side, keep one of the two in the merge, and land again")
+        if any(not _is_manifest(p) for p in shown):
             out.append("  to land it: git merges those rows without a conflict, and the merged tree carries "
                        "their id twice or one taken past the file's closed ids: give the item's row a name "
                        "no other row of the file carries (scripts/lib/doc_rows.py), move its citations in "
                        "the same commit, and land again")
         for path in self.rounds:
-            out.append(f"  ROUND {path} is in the tree and no open item of the queue carries it")
+            out.append(f"  ROUND {path} is in the tree and no open item of the queue carries it as it is there")
         if self.rounds:
-            out.append("  it is the round of an item that was returned or never submitted, and a new round "
-                       "beside it would file the same work twice: land it with `bash scripts/land.sh "
-                       "--commit <its commit>` and no round, or drop its descriptor in a commit first")
+            out.append("  a new round beside it would file the same work twice, and scripts/land.sh leaves out "
+                       "only what no open item of the queue it read carries: run it again where an item ended "
+                       "since; put back the text an open item carries where the branch changed it; or land the "
+                       "round itself with `bash scripts/land.sh --commit <its commit>` and no round")
         if self.bare():
             out.append(f"  NOTHING OF ITS OWN: beside round descriptors, {self.head[:12]} changes nothing "
                        f"that {self.name} and the queue's open items do not hold already")
@@ -585,6 +603,22 @@ def _commits_on(root: Path, path: str, side: str, *lacking: str) -> list[str]:
     return [line for line in log.splitlines() if line.strip()]
 
 
+def merging(root: Path, base: str, land: LandMerges, ends: float, clock: Callable[[], float],
+            rows: dict[str, list[str]]) -> Callable[[str, str], tuple[str, set[str]]]:
+    """The merge of two commits as the integrator makes it on `base`, given until `ends` of `clock`: its tree and
+    the paths the integrator returns the item for, git's conflicts and those git does not show, the words of
+    the latter into `rows`. Called inside a `scratch_objects` scope."""
+    derives = _derives(root, base)
+
+    def merge(p1: str, p2: str) -> tuple[str, set[str]]:
+        tree, conflicted = _merge(root, land, p1, p2, max(0.0, ends - clock()))
+        made = {**_rows_made(root, p1, tree, conflicted), **_manifests_made(root, p1, tree, conflicted)}
+        rows.update(made)
+        return tree, {p for p in conflicted | set(made) if not landing_writes(derives, p)}
+
+    return merge
+
+
 def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
               land: LandMerges | None = None, new_round: bool = False,
               ledger_only: bool = False, stages: Stages | None = None,
@@ -611,15 +645,7 @@ def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
         return report
     if land is None:
         land = checkout_land_merges(root)
-    ends = stages.clock() + within
-    derives = _derives(root, base)
-
-    def merge(p1: str, p2: str) -> tuple[str, set[str]]:
-        tree, conflicted = _merge(root, land, p1, p2, max(0.0, ends - stages.clock()))
-        rows = _rows_made(root, p1, tree, conflicted)
-        report.rows.update(rows)
-        return tree, {p for p in conflicted | set(rows) if not landing_writes(derives, p)}
-
+    merge = merging(root, base, land, stages.clock() + within, stages.clock, report.rows)
     with scratch_objects(root):
         _preflight_merges(root, report, asked, queue, ledger_only, stages, within, merge)
         if report.candidate and not (ledger_only or report.refused()):
@@ -794,6 +820,35 @@ def _rows_made(root: Path, before: str, tree: str, conflicted: set[str]) -> dict
     return out
 
 
+def _is_manifest(path: str) -> bool:
+    return path.rpartition("/")[2] == "Cargo.toml"
+
+
+def _manifests_made(root: Path, before: str, tree: str, conflicted: set[str]) -> dict[str, list[str]]:
+    """The cargo manifests that `tree`, a merge onto `before`, leaves unread where `before` did not,
+    each path with why; a path git left in conflict is git's to tell. Two sides that add one key at two
+    places of a file merge cleanly, and every build of that workspace then ends before it starts."""
+    import lane_graph  # noqa: PLC0415 -- its reader, for a merge that changes a manifest alone
+
+    changed = _text(root, "diff-tree", "-r", "-z", "--no-renames", "--name-only", f"{before}^{{tree}}", tree,
+                    "--", ":(glob)**/Cargo.toml")
+
+    def unread(text: str) -> str:
+        try:
+            lane_graph.read_toml(text)
+        except lane_graph.TomlError as err:
+            return str(err)
+        return ""
+
+    out: dict[str, list[str]] = {}
+    for path in (p for p in changed.split("\0") if p and p not in conflicted):
+        after = _file_at(root, tree, path)
+        why = "" if after is None else unread(after)
+        if why and not unread(_file_at(root, before, path) or ""):
+            out[path] = [f"cargo does not read it: {why}"]
+    return out
+
+
 def _blob(root: Path, rev: str, path: str) -> str | None:
     try:
         return _text(root, "rev-parse", "--verify", "-q", f"{rev}:{path}").strip()
@@ -801,11 +856,21 @@ def _blob(root: Path, rev: str, path: str) -> str | None:
         return None
 
 
-def uncarried_rounds(root: Path, head: str, queue: list[Queued] | None) -> list[str]:
-    """The round descriptors of `head`'s tree that no open item of `queue` carries as the same
+def added_rounds(root: Path, base: str, head: str) -> list[str]:
+    """The round descriptors `head` adds to `base`: those of its tree that their merge base lacks. One
+    the merge base holds came to main with the item that carried it, and the filing took it out."""
+    def held(rev: str) -> list[str]:
+        listed = _text(root, "ls-tree", "-r", "--name-only", rev, "--", ROUNDS_PENDING)
+        return [p for p in listed.splitlines() if p.endswith(".toml")]
+
+    before = set(held(_text(root, "merge-base", base, head).strip()))
+    return [p for p in held(head) if p not in before]
+
+
+def uncarried_rounds(root: Path, base: str, head: str, queue: list[Queued] | None) -> list[str]:
+    """The round descriptors `head` adds to `base` that no open item of `queue` carries as the same
     blob at the same path; every one of them where the queue was not read (None)."""
-    listed = _text(root, "ls-tree", "-r", "--name-only", head, "--", ROUNDS_PENDING)
-    paths = [p for p in listed.splitlines() if p.endswith(".toml")]
+    paths = added_rounds(root, base, head)
     out: list[str] = []
     for path in paths:
         mine = _blob(root, head, path)
@@ -814,6 +879,19 @@ def uncarried_rounds(root: Path, head: str, queue: list[Queued] | None) -> list[
         if not carried:
             out.append(path)
     return out
+
+
+def rounds_left(root: Path, base: str, head: str, queue: list[Queued]) -> tuple[list[str], str]:
+    """The round descriptors `head` adds to `base` whose path no open item of `queue` holds, which a
+    landing with a round of its own takes out, and why none is named where that cannot be told. A path
+    an open item holds in another text is that item's round, and this branch may hold that item's
+    commit: taken out here it would be gone from what that item lands."""
+    paths = added_rounds(root, base, head)
+    lacking = [item.name() for item in queue if not _has_commit(root, item.commit)]
+    if paths and lacking:
+        return [], (f"whether {_some(paths)} is the round of an open item is not known: the commit of "
+                    f"{', '.join(lacking)} is not in this clone")
+    return [p for p in paths if all(_blob(root, item.commit, p) is None for item in queue)], ""
 
 
 def queue_ahead(doc: dict) -> list[Queued]:
@@ -907,6 +985,32 @@ def no_binary(root: Path, make: Callable[[Path], object] = make_binary) -> str:
     return "no binary of its tools/wz-verify is kept"
 
 
+def landing_checkout(root: Path, base: str, head: str, into: Path) -> None:
+    """`into` made a checkout of `root`'s clone whose `JUDGED_BY` is what git's merge of `head` onto `base`
+    holds, and whose every other entry is a link to `root`'s checkout. The integrator makes the item's merges
+    again on the candidate, so by main's merge drivers and not by the copy a branch left main with: a merge
+    an older driver made, which dropped a line, is git's own merge to that driver alone (2026-12-24). The
+    merge is git's of the text, no driver run; where it conflicts there the file is `base`'s, and the
+    conflict itself is `preflight`'s to refuse."""
+    links_beside(Path(_text(root, "rev-parse", "--show-toplevel").strip()), into)
+    # A git directory that names the clone's as its common one, as a linked worktree's does.
+    (into / ".git").mkdir()
+    (into / ".git" / "HEAD").write_text(f"{base}\n", encoding="ascii")
+    (into / ".git" / "commondir").write_text(
+        _text(root, "rev-parse", "--path-format=absolute", "--git-common-dir"), encoding="utf-8")
+    for name in JUDGED_BY:
+        (into / name).unlink(missing_ok=True)
+    with scratch_objects(root):
+        with as_git_merge(root, base, head, {}) as env:
+            tree, conflicted, _ = remerge(env, NO_ATTRIBUTES, base, head)
+        clash = tuple(p for p in sorted(conflicted) if p.split("/")[0] in JUDGED_BY)
+        for rev, paths in ((tree, JUDGED_BY), (base, clash)):
+            held = [p for p in _text(root, "ls-tree", "-z", "--name-only", rev, "--", *paths).split("\0") if p] if paths else []
+            if held:
+                with tarfile.open(fileobj=io.BytesIO(git(root, "archive", "--format=tar", rev, "--", *held))) as tar:
+                    tar.extractall(into, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+
+
 class Gates:
     """The gates of the hook, started side by side on an item's commit: `told` waits for them and
     says what they said, `end` ends what still runs. What the item adds to main starts at their
@@ -921,7 +1025,8 @@ class Gates:
         head = _text(root, "rev-parse", "--verify", f"{head}^{{commit}}").strip()
         range_ = f"{_text(root, 'merge-base', base, head).strip()}..{head}"
         at_head = _text(root, "rev-parse", "HEAD").strip() == head
-        self.merges = int(_text(root, "rev-list", "--count", "--merges", f"{base}..{head}"))
+        merges = int(_text(root, "rev-list", "--count", "--merges", f"{base}..{head}"))
+        self.landing: tempfile.TemporaryDirectory | None = None
         for gate in gates:
             if not _text(root, "ls-tree", "--name-only", head, "--", gate.script).strip():
                 self.notes.append(f"gate {gate.name} was not run: {head[:12]} has no {gate.script}")
@@ -937,20 +1042,27 @@ class Gates:
             if why:
                 self.notes.append(f"gate {gate.name} was not run: {why}; {gate.judge}")
                 continue
+            where = root
+            if gate.merges:
+                if not merges:
+                    continue
+                self.landing = tempfile.TemporaryDirectory(prefix="wz-landing-")
+                where = Path(self.landing.name, "tree")
+                try:
+                    landing_checkout(root, base, head, where)
+                except GitError as err:
+                    self.notes.append(f"gate {gate.name} was not run: {err}; {gate.judge}")
+                    continue
             # A file, so a gate that says much is not held by a pipe nobody reads yet.
             said = tempfile.TemporaryFile()
             try:
-                run = subprocess.Popen(gate.argv(base, range_, head), cwd=root, stdin=subprocess.DEVNULL,
+                run = subprocess.Popen(gate.argv(base, range_, head), cwd=where, stdin=subprocess.DEVNULL,
                                        stdout=said, stderr=subprocess.STDOUT, start_new_session=True)
             except OSError as err:
                 said.close()
                 self.notes.append(f"gate {gate.name} was not run: {err}")
                 continue
             self.running.append((gate, run, said))
-
-    def seconds(self, gate: TipGate) -> float:
-        """What `gate` is given, from when the gates started, where it is not waited for (`TipGate.waited`)."""
-        return self.within + gate.each_merge * self.merges
 
     def told(self, stages: Stages) -> tuple[list[tuple[TipGate, str]], list[str]]:
         """The gates that refuse the commit, each with the end of what it printed, and a note for
@@ -959,10 +1071,10 @@ class Gates:
         for gate, run, said in self.running:
             try:
                 with stages.of(f"gate {gate.name}"):
-                    left = self.began + self.seconds(gate) - self.clock()
+                    left = self.began + self.within - self.clock()
                     status = run.wait(timeout=None if gate.waited else max(0.0, left))
             except subprocess.TimeoutExpired:
-                self.notes.append(f"gate {gate.name} did not end in {self.seconds(gate):.0f} s and refuses nothing here: "
+                self.notes.append(f"gate {gate.name} did not end in {self.within:.0f} s and refuses nothing here: "
                                   f"{gate.judge}")
                 continue
             said.seek(0)
@@ -984,6 +1096,8 @@ class Gates:
                 end_group(run)
             said.close()
         self.running = []
+        if self.landing is not None:
+            self.landing.cleanup()
 
 
 def tip_gates(root: Path, base: str, head: str, gates: tuple[TipGate, ...] = TIP_GATES,
@@ -1105,9 +1219,35 @@ def ungenerated(root: Path, base: str, head: str, fleet: str | None, bx: str | N
     return ([] if kept else read), ""
 
 
+def cmd_ahead(root: Path, bx: str | None, head: str = "HEAD", base: str = BASE) -> int:
+    """`--ahead`: the commits of the open items, fetched, one a line in the queue's order. An item landed now
+    lands after every one of them; one whose commit cannot be fetched is said and left out. Then the
+    round descriptors of `head` its landing leaves out (`rounds_left`)."""
+    queue, why = read_queue(root, bx) if bx is not None else (None, "no bx on PATH or at ~/.local/bin/bx")
+    if queue is None:
+        print(f"land preflight: the queue was not read: {why}", file=sys.stderr)
+        return EXIT_USAGE
+    fetch_items(root, queue)
+    for item in queue:
+        if _has_commit(root, item.commit):
+            print(f"item {item.commit}")
+        else:
+            print(f"land preflight: {item.name()} is left out: its commit is not in this clone", file=sys.stderr)
+    try:
+        left, unknown = rounds_left(root, base, head, queue)
+    except GitError as err:
+        print(f"land preflight: {err}", file=sys.stderr)
+        return EXIT_USAGE
+    for path in left:
+        print(f"round {path}")
+    if unknown:
+        print(f"land preflight: {unknown}", file=sys.stderr)
+    return EXIT_OK
+
+
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
               head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] = TIP_GATES,
-              reader: str | None = None, clock: Callable[[], float] = still) -> int:
+              reader: str | None = None, clock: Callable[[], float] = still, left: tuple[str, ...] = ()) -> int:
     stages = Stages(clock)
     notes: list[str] = []
     queue: list[Queued] | None = None
@@ -1128,7 +1268,7 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
                 fetch_items(root, queue)
         report = preflight(root, base, head, queue, None, new_round, ledger_only, stages)
         if new_round:
-            report.rounds = uncarried_rounds(root, head, queue)
+            report.rounds = [p for p in uncarried_rounds(root, base, head, queue) if p not in left]
         if report.declares is not None:
             with stages.of("declaration"):
                 report.unread, unjudged = declaration_refusal(report.declares, reader)
@@ -1170,6 +1310,19 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         git(root, "remote", "add", REMOTE, str(root))
         # A copy: a state with a link out of the tree is one no validation is recorded of.
         shutil.copytree(REPO_ROOT / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        # The filing's own check reads a store and a gate binary (run-ci.sh, Layer C0i): here it says what it
+        # was asked of, and refuses a round of one word.
+        (root / "scripts/file-round.sh").write_text(
+            '[ "$*" = --check ] || exit 2\nfor f in docs/rounds/pending/*.toml; do\n    [ -f "$f" ] || continue\n'
+            '    echo "asked of $f"\n    ! grep -q unshaped "$f" || { echo "a bullet is wrapped" >&2; exit 1; }\ndone\n',
+            encoding="utf-8")
+        # The compile of the queue's tip outlives the call and asks the fleet (queue_forms.py's own arms): here
+        # it says how it was called, and a wait is told of a red where the file `red` is.
+        (root / "scripts/lib/queue_forms.py").write_text(
+            "import pathlib, sys, time\nat = pathlib.Path('.git/fx-bin')\n"
+            "with open(at / 'forms', 'a') as f:\n    print(*sys.argv[1:], file=f)\n"
+            "if sys.argv[1] == '--watch':\n    if (at / 'red').exists():\n        sys.exit(5)\n    time.sleep(600)\n",
+            encoding="utf-8")
         start = fx.commit({"a.txt": "a\n", "b.txt": "b\n"})
         git(root, "checkout", "-q", "-b", "work")
         git(root, "branch", "-f", TARGET, start)
@@ -1184,6 +1337,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         bx.write_text('#!/bin/sh\nhere="$(dirname "$0")"\ncase "$1" in\n'
                       '--land-queue) cat "$here/queue.json"; [ ! -f "$here/aside" ] || sh "$here/aside" ;;\n'
                       '--land) echo "$2" >>"$here/submitted" && echo "item 9 id9" ;;\n'
+                      '--land-wait) [ ! -f "$here/red" ] || exec sleep 600; exit "$(cat "$here/ended")" ;;\n'
                       "*) exit 2 ;;\nesac\n", encoding="utf-8")
         bx.chmod(0o755)
         told = []
@@ -1223,9 +1377,24 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         rc, said, took, after = land(start, "--commit", start, *told)
         expect("land.sh: a round alone is refused", rc == 1 and took == [] and after == start, (rc, said))
 
+        # Red when a call that submitted nothing has the queue's tip compiled.
+        expect("land.sh: a call that submits nothing starts no compile", not (tools / "forms").exists())
         rc, said, took, after = land(own, "--commit", own)
         expect("land.sh: the commit named, with a change of its own, is submitted",
                rc == 0 and took == [own] and "LAND_ITEM=id9" in said.splitlines(), (rc, said))
+        expect("land.sh: a submission starts the compile of the queue's tip once",
+               (tools / "forms").read_text(encoding="utf-8").splitlines() == ["--start"])
+        # A wait ends with the item, and before it where a form of the queue's tip does not compile with it.
+        # Red when the red waits for the item's end, or an end is read as the watcher's.
+        waits = {}
+        for ended in ("0", "1", "2"):
+            (tools / "ended").write_text(ended, encoding="utf-8")
+            waits[ended] = land(own, "--wait", "id9")[0]
+        (tools / "red").touch()
+        rc, said, _, _ = land(own, "--wait", "id9")
+        (tools / "red").unlink()
+        expect("land.sh: a wait ends as its item does, and at once in 5 where the item is red at the tip",
+               waits == {"0": 0, "1": 1, "2": 3} and rc == 5 and "still in the queue" in said, (waits, rc, said))
         rc, said, took, after = land(own, "--commit", own[:9], *told)
         expect("land.sh: its round is committed on it, and that commit submitted",
                rc == 0 and took == [after] and _text(root, "rev-parse", f"{after}^").strip() == own, (rc, said))
@@ -1233,12 +1402,66 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                  for name in ln.partition("(")[2].rstrip(")").split(", ")]
         # Red when a step runs untimed, or its time is not said.
         expect("land.sh: what each step took is said in one line",
-               steps == ["fetch", "descriptor", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
+               steps == ["fetch", "descriptor", "ahead", "round", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
         rc, said, took, after = land(start, "--commit", start, "--ledger-only", *told)
         expect("land.sh: a round alone lands with --ledger-only",
                rc == 0 and took == [after] and _text(root, "rev-parse", f"{after}^").strip() == start, (rc, said))
         rc, said, took, _ = land(own, "--commit", own, "--ledger-only", *told)
         expect("land.sh: --ledger-only with a change beside the round is refused", rc == 1 and took == [], (rc, said))
+        (tools / "changes").write_text("unshaped\n", encoding="utf-8")
+        rc, said, took, after = land(own, "--commit", own, *told)
+        # Red when a round the integrator would refuse is submitted, or its descriptor is left behind.
+        expect("land.sh: a round its filing would refuse is not submitted, and leaves no descriptor",
+               rc == 1 and took == [] and after == own and "a bullet is wrapped" in said and "would not file" in said
+               and not _text(root, "status", "--porcelain", "--", "docs").strip(), (rc, said))
+        (tools / "changes").write_text("changes\n", encoding="utf-8")
+        git(root, "reset", "-q", "--hard", own)
+        carried = fx.commit({"docs/rounds/pending/20260101T000000Z-carried.toml": "unshaped\n"})
+        rc, said, took, _ = land(carried, "--commit", carried)
+        # Red when only a round written now is asked, and one the commit carries reaches the integrator unasked.
+        expect("land.sh: a round the commit carries is asked too", rc == 1 and took == [] and "carried.toml" in said, (rc, said))
+
+        # What is left of an item that came back: its round, in the branch whose next landing writes another.
+        def rounds_of(commit: str) -> list[str]:
+            return _text(root, "ls-tree", "-r", "--name-only", commit, "--", ROUNDS_PENDING).split()
+
+        def open_items(*commits: str) -> None:
+            (tools / "queue.json").write_text(json.dumps({"order": [*range(7, 7 + len(commits))], "items": [
+                {"seq": n, "id": f"id{n}", "commit": at, "branch": f"b{n}", "state": "open"}
+                for n, at in enumerate(commits, 7)]}), encoding="utf-8")
+
+        old = "docs/rounds/pending/20260101T000000Z-carried.toml"
+        rc, said, took, after = land(carried, "--commit", carried, *told)
+        # Red when it is left to its author, asked of the filing, or taken out with no word.
+        expect("land.sh: a round no open item holds is taken out by the commit of the new one, and named",
+               rc == 0 and took == [after] and len(rounds_of(after)) == 1 and old not in rounds_of(after)
+               and _text(root, "rev-parse", f"{after}^").strip() == carried and f"land: {old} is no open item's round" in said
+               and f"asked of {old}" not in said and not _text(root, "status", "--porcelain", "--", "docs").strip(), (rc, said))
+        rc, said, took, after = land(carried, "--commit", carried, "--ledger-only", *told)
+        expect("land.sh: nor does a refused item lose it",
+               rc == 1 and took == [] and after == carried and f"land: {old} is no open item's round" in said
+               and (root / old).exists() and not _text(root, "status", "--porcelain", "--", "docs").strip(),
+               (rc, _text(root, "status", "--porcelain"), said))
+        git(root, "reset", "-q", "--hard", carried)
+        (root / old).write_text("shaped\n", encoding="utf-8")
+        theirs_open = fx.commit({old: "shaped\n"})
+        more = fx.commit({"c.txt": "more of this item's\n"})
+        open_items(queued, theirs_open)
+        rc, said, took, after = land(more, "--commit", more, *told)
+        # Red when an open item's round is taken out of a branch that stands on it: its landing would lose it.
+        expect("land.sh: a round an open item holds stays beside the new one",
+               rc == 0 and took == [after] and old in rounds_of(after) and len(rounds_of(after)) == 2
+               and "no open item's round" not in said, (rc, said))
+        reworded = fx.commit({old: "shaped otherwise\n"})
+        rc, said, took, after = land(reworded, "--commit", reworded, *told)
+        expect("land.sh: one an open item holds in another text is refused, not taken out",
+               rc == 1 and took == [] and after == reworded and f"ROUND {old} " in said and (root / old).exists(), (rc, said))
+        open_items(queued, "0" * 40)
+        rc, said, took, after = land(more, "--commit", more, *told)
+        expect("land.sh: nor is any taken out while an open item's commit is not in the clone",
+               rc == 1 and took == [] and after == more and "is not known: the commit of item 8" in said
+               and f"ROUND {old} " in said and (root / old).exists(), (rc, said))
+        open_items(queued)
         # Red when a folder another process moves under the call submits what it was moved to.
         (tools / "aside").write_text(f"git reset -q --hard {queued}\n", encoding="utf-8")
         rc, said, took, _ = land(own, "--commit", own)
@@ -1269,6 +1492,10 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         cli.write_text(f'#!/bin/sh\necho failed >>"{ran}"\necho "a new orphan" >&2\nexit 1\n', encoding="utf-8")
         ran.unlink()
         rc, said, took, after = land(own, "--commit", own, *told)
+        # Red when a refused commit leaves what it staged: the folder's next landings were each refused for it.
+        expect("land.sh: a commit its hook refuses leaves the folder as it was",
+               after == own and not _text(root, "status", "--porcelain", "--", "docs", "deploy").strip()
+               and "is taken back" in said, (_text(root, "status", "--porcelain"), said))
         # Red when a validation that failed beside the preflight is not made again by the hook.
         expect("land.sh: a state that does not validate is refused by the hook, and not submitted",
                rc == 1 and took == [] and "a new orphan" in said
@@ -1284,33 +1511,50 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                and not list((root / ".git").glob("wz-land-index.*")), _text(root, "status", "--porcelain"))
         # What a lane of main read below its row, on a main that holds the row, asked of a program in
         # GitHub's place.
+        import test_sets  # noqa: PLC0415 -- the fixture's alone; no landing's preflight reads the records
+
+        # A record so old no artifact of its time is kept, which loses nothing where no run of main ended since.
+        long_ago, to_come, then = "20200101T000000Z", "20990101T000000Z", "2026-12-24T00:00:00Z"
+        no_run, one_run = ({"total_count": len(runs), "workflow_runs": runs} for runs in ([], [
+            {"id": 71, "path": ".github/workflows/nightly.yml", "created_at": "2020-02-01T00:00:00Z"}]))
+
+        def read_up_to(at: str) -> str:
+            """The record of a main whose last landing read the runs up to that time."""
+            return "# Read.\n\n" + "".join(f'"{name}" = "{at}"\n'
+                                           for name in sorted((opcount_lowered.ARTIFACT, test_sets.HOSTED_NAME)))
+
+        def marks_in(commit: str) -> list[str]:
+            return [name.partition(".")[0].rpartition("/")[2] for name in _text(
+                root, "ls-tree", "-r", "--name-only", commit, "--", hosted_artifacts.PENDING).split()]
+
         tool = {"valgrind": "3"}
         row = {"ir": 100.0, "waits": 1.0, "commit": "a" * 40, "date": "2026-12-13", "counts": "1 2",
                "instrument": opcount_ratchet.digest(tool)}
         fewer = {**row, "ir": 90.0, "commit": start, "of": {"ir": 100.0, "commit": "a" * 40}}
         rowed = fx.commit({
             opcount_ratchet.TABLE: opcount_ratchet.render({"cells": {"get/op": row}, "instruments": {row["instrument"]: tool}}),
-            opcount_ratchet.LOWERED: opcount_ratchet.render(opcount_ratchet.EMPTY, lowered=True)})
+            opcount_ratchet.LOWERED: opcount_ratchet.render(opcount_ratchet.EMPTY, lowered=True),
+            hosted_artifacts.READ: read_up_to(long_ago)})
         git(root, "branch", "-f", TARGET, rowed)
         theirs = fx.commit({"b.txt": "this item's own\n"})
         with zipfile.ZipFile(tools / "lowered.zip", "w") as into:
             into.writestr("get.json", opcount_ratchet.render(
                 {"cells": {"get/op": fewer}, "instruments": {row["instrument"]: tool}}, lowered=True))
         (tools / "artifacts.json").write_text(json.dumps({"artifacts": [{
-            "id": 5, "name": opcount_lowered.ARTIFACT, "expired": False, "size_in_bytes": 400,
+            "id": 5, "name": opcount_lowered.ARTIFACT, "expired": False, "size_in_bytes": 400, "created_at": then,
             "workflow_run": {"head_branch": "main", "repository_id": 1, "head_repository_id": 1}}]}), encoding="utf-8")
+        (tools / "runs.json").write_text(json.dumps(no_run), encoding="utf-8")
         hub = tools / "gh"
         # And what main's runs kept of the tests they ran, under a name and a number of its own.
-        import test_sets  # noqa: PLC0415 -- the fixture's alone; no landing's preflight reads the records
-
         ran_there = {"C1z": {test_sets.row_key("leg one", "p|src/lib.rs|t")}}
         with zipfile.ZipFile(tools / "tests.zip", "w") as into:
             into.writestr(test_sets.pending_name("C1z", ran_there["C1z"]), test_sets.render_record(ran_there["C1z"]))
         (tools / "tests.json").write_text(json.dumps({"artifacts": [{
-            "id": 6, "name": test_sets.HOSTED_NAME, "expired": False, "size_in_bytes": 400,
+            "id": 6, "name": test_sets.HOSTED_NAME, "expired": False, "size_in_bytes": 400, "created_at": then,
             "workflow_run": {"head_branch": "main", "repository_id": 1, "head_repository_id": 1}}]}), encoding="utf-8")
         # It knows no flag for escape bytes, as an older gh does not (`commit_verdict.gh_api_flags`).
         hub.write_text('#!/bin/sh\nhere="$(dirname "$0")"\ncase "$2" in\n--*) exit 1 ;;\n'
+                       '*/runs[?]*) cat "$here/runs.json" ;;\n'
                        f'*name={test_sets.HOSTED_NAME}*) cat "$here/tests.json" ;;\n'
                        '*name=*) cat "$here/artifacts.json" ;;\n*/6/zip) cat "$here/tests.zip" ;;\n'
                        '*) cat "$here/lowered.zip" ;;\nesac\n', encoding="utf-8")
@@ -1326,8 +1570,49 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         names = _text(root, "ls-tree", "-r", "--name-only", after, "--", "deploy/test-sets/pending").split()
         expect("land.sh: the same commit carries the tests main's runs ran that its records lack",
                names == [f"deploy/test-sets/pending/{test_sets.pending_name('C1z', ran_there['C1z'])}"], (names, said))
+        # Red when what a landing read is not marked, and every later one reads it again.
+        expect("land.sh: and marks up to when each was read",
+               marks_in(after) == [opcount_lowered.ARTIFACT, test_sets.HOSTED_NAME], (marks_in(after), said))
+        # Red when a landing carries again what an open item does: two files of one test met in a merge, and
+        # the count the filing derives from both was refused of each author.
+        (tools / "queue.json").write_text(json.dumps({"order": [7, 8], "items": [
+            {"seq": 7, "id": "id7", "commit": queued, "branch": "b7", "state": "open"},
+            {"seq": 8, "id": "id8", "commit": after, "branch": "b8", "state": "open"}]}), encoding="utf-8")
+        git(root, "reset", "-q", "--hard", theirs)
+        beside = fx.commit({"c.txt": "another item's\n"})
+        rc, said, took, after = land(beside, "--commit", beside, *told)
+        expect("land.sh: what an open item carries of main's runs is not carried again",
+               rc == 0 and took == [after] and receipts_in(after) == []
+               and not _text(root, "ls-tree", "-r", "--name-only", after, "--", "deploy/test-sets/pending").split(),
+               (rc, said))
+        (tools / "queue.json").write_text(json.dumps({"order": [7], "items": [
+            {"seq": 7, "id": "id7", "commit": queued, "branch": "b7", "state": "open"}]}), encoding="utf-8")
         rc, said, took, after = land(theirs, "--commit", theirs)
         expect("land.sh: a landing with no round is submitted as it was named", rc == 0 and took == [theirs], (rc, said))
+        # Red when what no landing can read any more goes unsaid, or is said and the item lands.
+        (tools / "runs.json").write_text(json.dumps(one_run), encoding="utf-8")
+        rc, said, took, after = land(theirs, "--commit", theirs, *told)
+        expect("land.sh: a landing that finds a run of main no landing can read any more names it and is not submitted",
+               rc == 1 and took == [] and after == theirs and "71 (nightly.yml" in said and "can be read no more" in said
+               and not _text(root, "status", "--porcelain", "--", "docs", "deploy").strip(), (rc, said))
+        repaired = fx.commit({hosted_artifacts.READ: read_up_to(to_come)})
+        rc, said, took, after = land(repaired, "--commit", repaired, *told)
+        expect("land.sh: an item that repairs it by the row lands", rc == 0 and took == [after], (rc, said))
+        (tools / "runs.json").write_text(json.dumps(no_run), encoding="utf-8")
+        # Beside a round, the files of main's runs. Red when the hook's refusal leaves one of them.
+        cli.write_text('#!/bin/sh\necho "a new orphan" >&2\nexit 1\n', encoding="utf-8")
+        hook.write_text("#!/bin/sh\nexec python3 -I scripts/lib/validate_once.py\n", encoding="utf-8")
+        for program in (cli, hook):
+            program.chmod(0o755)
+        git(root, "config", "core.hooksPath", str(tools))
+        rc, said, took, after = land(theirs, "--commit", theirs, *told)
+        git(root, "config", "core.hooksPath", "/dev/null")
+        cli.unlink()
+        hook.unlink()
+        expect("land.sh: nor does it leave the files of main's runs the round carried",
+               rc == 1 and took == [] and after == theirs
+               and not _text(root, "status", "--porcelain", "--", "docs", "deploy").strip(),
+               (rc, _text(root, "status", "--porcelain"), said))
         hub.write_text("#!/bin/sh\necho 'no network' >&2\nexit 1\n", encoding="utf-8")
         rc, said, took, after = land(theirs, "--commit", theirs, *told)
         # Red when a landing waits on a reading it could not make.
@@ -1547,6 +1832,33 @@ def selftest() -> int:
                r.lines())
         r = preflight(root, row_a, row_c, [], {})
         expect("CONTROL: a row of another name lands after it", not r.refused(), r.lines())
+        # A dependency two items add to one manifest at two places (2026-12-24, a dev-dependency each
+        # lane wrote beside its own neighbours): git merges them cleanly. Red when the merged manifest, which
+        # cargo does not read, is not returned as a conflict of the second.
+        manifest = "crates/one/Cargo.toml"
+
+        def crate(first: str = "", last: str = "") -> str:
+            return ('[package]\nname = "one"\nversion = "0.1.0"\n\n[dev-dependencies]\n' + first
+                    + "".join(f'd{i} = "1"\n' for i in range(8)) + last)
+
+        at(main)
+        dep0 = fx.commit({manifest: crate()})
+        dep_a = fx.commit({manifest: crate(first='support = { path = "../support" }\n')})
+        at(dep0)
+        dep_b = fx.commit({manifest: crate(last='support = { path = "../support" }\n')})
+        at(dep0)
+        dep_c = fx.commit({manifest: crate(last='other = "1"\n')})
+        r = preflight(root, dep_a, dep_b, [], {})
+        expect("a dependency the merge leaves twice in a manifest is a conflict, and is said",
+               r.refused() and [(c.path, c.item) for c in r.main] == [(manifest, None)]
+               and any("cargo does not read it: line 15: key 'support' given twice" in ln for ln in r.lines())
+               and any("keep one of the two" in ln for ln in r.lines())
+               and not any("give the item's row a name" in ln for ln in r.lines()), r.lines())
+        r = preflight(root, dep0, dep_b, [item(22, dep_a)], {})
+        expect("behind the first in the queue, it conflicts with that item too",
+               r.refused() and [(c.path, c.item.seq if c.item else None) for c in r.queue] == [(manifest, 22)], r.lines())
+        r = preflight(root, dep_a, dep_c, [], {})
+        expect("CONTROL: another dependency at that place lands", not r.refused(), r.lines())
         # Red when what main carries already is charged to an item beside it.
         at(rows0)
         taken = fx.commit({census_slice: census(first="| 233 | x |\n", second="| 233 | y |\n")})
@@ -1586,27 +1898,50 @@ def selftest() -> int:
         # Red when a gate past its time refuses the item, is waited for, or is not said.
         expect("a gate that does not end in its time is a note, and refuses nothing",
                got == [] and len(said) == 1 and "gate slow did not end in 0 s" in said[0], (got, said))
-        # The hook's gate 0m makes each merge of the item again, so its time is the merges'. The item that
-        # waits ends by itself: what is read is whether it was waited for.
-        merged_item = merge_of(judged, judged, main)
-        paced = TipGate("0m", "gate.sh", ("bash", "-c", "sleep 0.2; echo carries; exit 1"), each_merge=600.0)
-        got, said = tip_gates(root, start, merged_item, (paced,), 0.0)
-        # Red when the merges of an item, however many, get the time of one gate, and the refusal is lost.
-        expect("a gate that reads the item's merges is given time for each, and its refusal is told",
-               [(g.name, text) for g, text in got] == [("0m", "carries")] and said == [], (got, said))
-        got, said = tip_gates(root, start, judged, (TipGate("0m", "gate.sh", ("bash", "-c", "sleep 600"),
-                                                            each_merge=600.0),), 0.0)
-        expect("CONTROL: an item with no merge gives it no more time than another gate",
-               got == [] and len(said) == 1 and "gate 0m did not end in 0 s" in said[0], (got, said))
-        shipped = next(g for g in TIP_GATES if g.name == "0m")
-        expect("gate 0m is given time for each merge", shipped.each_merge >= GATE_SECS, shipped.each_merge)
+        # A gate that makes the item's merges again judges by the scripts the landing holds, not by the item's
+        # copy of them: here the item's lock driver takes their copy whole, and main's merges the two.
+        at(main)
+        older = fx.commit({"gate.sh": "", "aside.txt": "aside\n", "lock.txt": body, "scripts/both.sh": body,
+                           "scripts/lock.sh": 'cp "$3" "$2"\n', "scripts/say.sh": "echo older\n",
+                           BX_TOML: '[land.merge.lock]\npaths  = ["lock.txt"]\ndriver = "sh scripts/lock.sh %O %A %B"\n'})
+        newer = fx.commit({"scripts/lock.sh": 'git merge-file -q "$2" "$1" "$3"\n', "scripts/both.sh": edit(body, 2, "main"),
+                           "scripts/say.sh": "sleep 0.2\ncat aside.txt\nsed -n 2p scripts/both.sh\n"
+                                             "git rev-parse --path-format=absolute --git-common-dir HEAD\npwd\nexit 1\n"})
+        at(older)
+        lock_a = fx.commit({"lock.txt": edit(body, 2, "ours"), "scripts/both.sh": edit(body, 2, "item")})
+        at(older)
+        lock_b = fx.commit({"lock.txt": edit(body, 15, "theirs")})
+        at(lock_a)
+        dropping = merge_of(fx.commit({"lock.txt": edit(body, 15, "theirs")}), lock_a, lock_b)
+        at(dropping)
+        again = (sys.executable, "-I", "-B", str(REPO_ROOT / "scripts/lib/merge_keeps_parents_gate.py"), "--range", "{base}..{head}")
+        expect("CONTROL: by the item's own driver, which drops a side's line, its merge is git's, and is kept as held",
+               tip_gates(root, newer, dropping, (TipGate("0m", "gate.sh", again, waited=True),)) == ([], []))
+        got, said = tip_gates(root, newer, dropping, (TipGate("0m", "gate.sh", again, waited=True, merges=True),))
+        # Red when the merge is made again by the item's driver, or a pass under it stands for main's.
+        expect("a merge the item's older driver made is refused by the driver of the landing, as the integrator does",
+               [g.name for g, _ in got] == ["0m"] and "lock.txt: a file git merged without conflict" in got[0][1]
+               and said == [], (got, said))
+        says = TipGate("0m", "gate.sh", ("bash", "scripts/say.sh"), waited=True, merges=True)
+        objects = _text(root, "count-objects")
+        got, said = tip_gates(root, newer, dropping, (says,), 0.0)
+        told = got[0][1].splitlines() if got else []
+        # Red when the gate is given up past the others' time, runs the item's scripts, reads a script with
+        # conflict markers, or has no checkout around it.
+        expect("a gate of the item's merges is waited for, in a checkout of the landing's scripts and this clone",
+               said == [] and told[:4] == ["aside", "main", str(Path(os.path.realpath(root), ".git")), newer], (got, said))
+        expect("the checkout goes with the judgment, and leaves no object in the clone",
+               len(told) == 5 and not Path(told[4]).exists() and _text(root, "count-objects") == objects, told)
+        got, said = tip_gates(root, newer, lock_a, (says,), 0.0)
+        expect("an item with no merge is asked nothing of its merges", got == [] and said == [], (got, said))
+        expect("gate 0m is such a gate, waited for", [(g.name, g.waited) for g in TIP_GATES if g.merges] == [("0m", True)])
         held = TipGate("1j", "gate.sh", ("bash", "-c", "sleep 0.2; echo undeclared; exit 1"), waited=True)
         got, said = tip_gates(root, start, judged, (held,), 0.0)
         # Red when a gate that is waited for is given up like another, and its refusal reads as a pass.
         expect("a gate that is waited for refuses past the time of the others",
                [(g.name, text) for g, text in got] == [("1j", "undeclared")] and said == [], (got, said))
-        expect("the capability macros and the feature models are waited for",
-               [g.name for g in TIP_GATES if g.waited] == ["1j", "model"],
+        expect("the merges, the capability macros and the feature models are waited for",
+               [g.name for g in TIP_GATES if g.waited] == ["0m", "1j", "model"],
                [g.name for g in TIP_GATES if g.waited])
         lanes = TipGate("arms", "gate.sh", ("bash", "-c", "sleep 600", "{range}"), judge="the lanes judge it")
         got, said = tip_gates(root, start, judged, (lanes,), 0.0)
@@ -2011,22 +2346,33 @@ def selftest() -> int:
         first = fx.commit({r1: "round 1\n", "b.txt": edit(body, 4, "first")})
         stacked = fx.commit({"b.txt": edit(body, 5, "second")})
         expect("CONTROL: a tree with no descriptor carries nothing to refuse",
-               uncarried_rounds(root, start, []) == [], uncarried_rounds(root, start, []))
+               uncarried_rounds(root, start, start, []) == [], uncarried_rounds(root, start, start, []))
         # Red when an open item's round in the branch is taken for a returned item's.
         expect("a descriptor an open item carries is no refusal",
-               uncarried_rounds(root, stacked, [item(20, first)]) == [],
-               uncarried_rounds(root, stacked, [item(20, first)]))
-        expect("a descriptor no open item carries is named", uncarried_rounds(root, stacked, []) == [r1],
-               uncarried_rounds(root, stacked, []))
-        expect("an unread queue carries no descriptor", uncarried_rounds(root, stacked, None) == [r1],
-               uncarried_rounds(root, stacked, None))
+               uncarried_rounds(root, start, stacked, [item(20, first)]) == [],
+               uncarried_rounds(root, start, stacked, [item(20, first)]))
+        expect("a descriptor no open item carries is named", uncarried_rounds(root, start, stacked, []) == [r1],
+               uncarried_rounds(root, start, stacked, []))
+        expect("an unread queue carries no descriptor", uncarried_rounds(root, start, stacked, None) == [r1],
+               uncarried_rounds(root, start, stacked, None))
         changed = fx.commit({r1: "round 1, edited\n"})
         expect("a descriptor the branch changed is not the open item's",
-               uncarried_rounds(root, changed, [item(20, first)]) == [r1],
-               uncarried_rounds(root, changed, [item(20, first)]))
+               uncarried_rounds(root, start, changed, [item(20, first)]) == [r1],
+               uncarried_rounds(root, start, changed, [item(20, first)]))
         expect("an item whose commit the clone lacks carries nothing",
-               uncarried_rounds(root, stacked, [item(21, "0" * 40)]) == [r1],
-               uncarried_rounds(root, stacked, [item(21, "0" * 40)]))
+               uncarried_rounds(root, start, stacked, [item(21, "0" * 40)]) == [r1],
+               uncarried_rounds(root, start, stacked, [item(21, "0" * 40)]))
+        # Main after the item that held it landed: the branch still has the descriptor, and the merge takes
+        # main's word. Red when it is taken for a returned item's.
+        at(first)
+        filed = fx.commit({r1: None})
+        expect("a descriptor of an item that landed is not asked about", uncarried_rounds(root, filed, stacked, []) == []
+               and rounds_left(root, filed, stacked, []) == ([], ""), uncarried_rounds(root, filed, stacked, []))
+        expect("a landing leaves out what no open item's path is, and nothing where one cannot be read",
+               [rounds_left(root, start, at_, items)[0] for at_, items in (
+                   (stacked, []), (stacked, [item(20, first)]), (changed, [item(20, first)]), (stacked, [item(21, "0" * 40)]))]
+               == [[r1], [], [], []]
+               and "item 21" in rounds_left(root, start, stacked, [item(21, "0" * 40)])[1])
         held_round = Report(main, stacked, rounds=[r1])
         expect("a descriptor no open item carries refuses, and says how to land it",
                held_round.refused() and any("--commit <its commit>` and no round" in ln
@@ -2058,29 +2404,36 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
-    if argv[:1] == ["--check"]:
+    if argv[:1] in (["--check"], ["--ahead"]):
         rest, bx, new_round, ledger_only = argv[1:], find_bx(), False, False
         head, base = "HEAD", BASE
+        left: list[str] = []
+        checks = argv[0] == "--check"
         while rest:
             if rest[0] == "--bx" and len(rest) >= 2:
                 bx, rest = rest[1], rest[2:]
             elif rest[0] == "--commit" and len(rest) >= 2:
                 head, rest = rest[1], rest[2:]
-            elif rest[0] == "--ledger-only":
-                ledger_only, rest = True, rest[1:]
             elif rest[0] == "--base" and len(rest) >= 2:
                 base, rest = rest[1], rest[2:]
-            elif rest[0] == "--new-round":
+            elif checks and rest[0] == "--ledger-only":
+                ledger_only, rest = True, rest[1:]
+            elif checks and rest[0] == "--new-round":
                 new_round, rest = True, rest[1:]
+            elif checks and rest[0] == "--left" and len(rest) >= 2:
+                left, rest = [*left, rest[1]], rest[2:]
             else:
                 break
+        if not rest and not checks:
+            return cmd_ahead(Path.cwd(), bx, head, base)
         if not rest:
             return run_check(Path.cwd(), bx, new_round, ledger_only, head, base, reader=find_bx("bx-fleet"),
-                             clock=time.monotonic)
+                             clock=time.monotonic, left=tuple(left))
     if argv[:1] == ["--declaration"] and len(argv) == 2:
         return check_declaration(Path.cwd(), argv[1], find_bx("bx-fleet"), os.environ.get("GIT_INDEX_FILE"))
     print("usage: land_preflight.py --declaration <rev>|: | --check [--bx <path>] [--commit <sha>] [--new-round] [--ledger-only] "
-          "[--base <rev>] | --selftest", file=sys.stderr)
+          "[--base <rev>] [--left <path>]... | --ahead [--bx <path>] [--commit <sha>] [--base <rev>] | --selftest",
+          file=sys.stderr)
     return EXIT_USAGE
 
 

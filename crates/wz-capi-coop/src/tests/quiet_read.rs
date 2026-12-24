@@ -32,8 +32,12 @@ use super::listen::{
 use super::sim::{each_seed, IpEngine, Sim, SESSION_HOST};
 #[cfg(not(wz_owners))]
 use super::sim::{Dialler, StandIn};
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+use super::world_group::open_member;
 use super::{client_config, config_zid};
 use crate::{CoopConfig, EngineHold};
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+use wz_capi_port::PeerLists;
 
 /// The key the clients put on, under the listener's subscriber on `demo/quiet/**`.
 const KEY: &str = "demo/quiet/x";
@@ -220,6 +224,77 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
     });
 }
 
+/// A session that listens and joins a group reads its quiet client face and the group in one run
+/// of its read task: puts from its client and from another member of the group, in turn, each its
+/// own batch, are each heard by the read's next rest, and cost the face a few turns between them,
+/// not one a batch. The CONTROL is the face found quiet beside the group at the first rest, and
+/// each put heard. Turned red by a look that refuses a face for a joined group
+/// (`Session::row_turn`), or a wait that leaves the group's input out (`Timing::own_waits`), whose
+/// datagrams would then wait for the face's deadline.
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+#[test]
+fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = open_member(&sim, SESSION_HOST, 0xa1, |config| {
+            config.set_listen(vec![format!("tcp/{SESSION_HOST}:0")]);
+            config.max_faces = 1;
+            config.idle_wait_ms = 1_000;
+            config.lease_ms = 60_000;
+        });
+        let endpoint = crate::tests::listened(&listener)
+            .pop()
+            .expect("one port is bound");
+        let heard = counting(&listener, "demo/quiet/**");
+        let client = arrived(&sim, &listener, 1, || client_of(&sim, &endpoint, 3, 0xc1));
+        let member = open_member(&sim, host(4), 0xb2, |_| {});
+        let _handed = (sim.beside(&client), sim.beside(&member));
+        {
+            let _listener = sim.beside(&listener);
+            sim.turns_with_time(10, "the members to list each other", || {
+                listener.group_member_zids() == [vec![0xb2; 4]]
+                    && member.group_member_zids() == [vec![0xa1; 4]]
+            });
+            known_at_peer(&sim, &client, KEY);
+            // The member asks its group for no write filter, so its put goes out whatever it knows
+            // (`GroupDeclarations::asks_for_filters`).
+        }
+        sim.spend_idle_waits();
+        read_until_quiet(&listener, 1);
+        let marks = Rc::new(RefCell::new((Vec::new(), 0, 0, 0)));
+        let (read, record) = (listener.clone(), marks.clone());
+        sim.read_task_at_each_rest(&listener, move |rest| {
+            let mut marks = record.borrow_mut();
+            marks.0.push(load(&heard));
+            if rest == 0 {
+                marks.1 = read.quiet_faces();
+                marks.2 = load(&read.takes.face_turns);
+            }
+            if rest == RUN {
+                marks.3 = load(&read.takes.face_turns);
+                return false;
+            }
+            if rest.is_multiple_of(2) {
+                put(&client, KEY, b"q");
+            } else {
+                put(&member, KEY, b"q");
+            }
+            true
+        });
+        let (heard_at, quiet, first, last) = marks.take();
+        assert_eq!(
+            quiet, 1,
+            "CONTROL: seed {seed:#x}: the face quiet beside the group"
+        );
+        each_heard(seed, &heard_at);
+        let turns = last - first;
+        assert!(
+            turns * 4 < RUN,
+            "seed {seed:#x}: the face was turned {turns} times for {RUN} batches beside the group"
+        );
+    });
+}
+
 /// A session's waits past a look and the takes of its pump.
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
@@ -309,6 +384,51 @@ fn a_pass_reads_the_faces_dues_once() {
         assert!(
             dues <= gathers,
             "seed {seed:#x}: {dues} readings of the faces' dues for {gathers} waits gathered"
+        );
+    });
+}
+
+/// A listener's read task reads its faces' entries once and waits on them from then on: a run of
+/// puts of two clients, which moves neither what the links wait on nor how many stand, reads none.
+/// A client that goes moves it, and the wait after its end reads them. CONTROL: each put heard by
+/// the rest after it, and the run waited past a look once for every two puts at least. Turned red
+/// by a wait that reads the entries at each gather (`wz_runtime_coop::faces::gather_faces`), which a
+/// received message paid in an entry a face, or one that keeps those of a link that went.
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`). A stack that keeps timers of its own has them read at each wait.
+#[cfg(not(any(wz_owners, feature = "quic")))]
+#[test]
+fn a_quiet_reads_waits_keep_the_faces_entries() {
+    fn waits_and_entries(session: &IpEngine) -> [usize; 2] {
+        [
+            load(&session.takes.waits_past_look),
+            load(&session.takes.faces_entries_read),
+        ]
+    }
+    each_seed(|seed| {
+        let (heard_at, first, last) = quiet_puts(seed, "tcp", 2, waits_and_entries);
+        each_heard(seed, &heard_at);
+        let [seat, entries] = since(last, first);
+        assert!(
+            seat * 2 >= RUN,
+            "CONTROL: seed {seed:#x}: {seat} waits past a look for {RUN} batches"
+        );
+        assert_eq!(
+            entries, 0,
+            "seed {seed:#x}: the entries read again for {RUN} batches"
+        );
+        let sim = Sim::new(seed);
+        let (listener, peers, _handed, _heard) = listener_of(&sim, "tcp", 2, 1_000);
+        sim.spend_idle_waits();
+        read_until_quiet(&listener, 2);
+        let before = load(&listener.takes.faces_entries_read);
+        peers[1].close();
+        read_until_quiet(&listener, 1);
+        // The read above ended on the step that took the close, with no wait after it.
+        listener.read_as_task().expect("the session is open");
+        assert!(
+            load(&listener.takes.faces_entries_read) > before,
+            "seed {seed:#x}: a link that went leaves the wait"
         );
     });
 }
@@ -544,7 +664,7 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 
 /// No quiet wait of `ends` ([`quiet_ends`]) was spent on a link's due word only to read it, and
 /// none was bounded at nothing: a word to be read anew is read where it lies (`LinkRecord::due_ms`)
-/// as the wait is bounded (`DirectFace::hold_word`); the deadlines a link's establishment moved,
+/// as the wait is bounded (`DirectFace::held_word_due_us`); the deadlines a link's establishment moved,
 /// its opening keep-alive tick ending at it, are served in the walk that took the establishing
 /// unit; and a pass whose rows brought the second face up binds its read anew where they end it,
 /// so no step after a wait finds a word to be read anew and no wait is a poll. Turned red by a

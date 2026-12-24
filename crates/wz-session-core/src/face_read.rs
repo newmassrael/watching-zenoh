@@ -158,6 +158,15 @@ impl<W: WordCell> FaceMarks<W> {
         self.kind() != RowKind::Free
     }
 
+    /// Whether a read's pass turns the row: it holds a face that does not rest, or a group's
+    /// session, which rests for its life and is turned.
+    #[inline(always)]
+    pub fn turned(&self) -> bool {
+        let word = self.marks.load(Ordering::Acquire);
+        word & RowKind::Group.bits() != 0
+            || word & (RowKind::Face.bits() | RESTS_BIT) == RowKind::Face.bits()
+    }
+
     /// Whether the row's face rests.
     #[inline(always)]
     pub fn rests(&self) -> bool {
@@ -281,18 +290,22 @@ mod tests {
             dial.walked_to() && !dial.rests(),
             "the dial role's row is walked, awake"
         );
+        assert!(dial.turned());
         let free = FaceMarks::<W>::new(RowKind::Free, true);
         assert!(
             !free.walked_to() && free.rests(),
             "a row past it rests and holds no face"
         );
+        assert!(!free.turned());
         free.set_kind(RowKind::Face);
         assert_eq!(free.kind(), RowKind::Face);
         assert!(
             free.rests(),
             "a face given to a row keeps its rest until it is woken"
         );
+        assert!(!free.turned(), "and no pass turns it until then");
         free.set_rests(false);
+        assert!(free.turned());
         assert_eq!(
             free.kind(),
             RowKind::Face,
@@ -308,6 +321,7 @@ mod tests {
             group.walked_to() && group.rests(),
             "a group's row is walked and rests"
         );
+        assert!(group.turned(), "and is turned all the same");
         assert!(!dial.owes_parts(), "no row of a new table owes parts");
         dial.set_owes_parts(true);
         assert!(dial.owes_parts());

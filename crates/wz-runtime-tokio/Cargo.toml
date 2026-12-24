@@ -719,13 +719,9 @@ routing-namespace = ["wz-session-core/routing-namespace", "wz-router-core/routin
 storage-mgr-complete-flag = ["storage-backend"]
 codec-init-body = ["wz-codecs/codec-init-body", "wz-session-core/codec-init-body"]
 codec-open-body = ["wz-codecs/codec-open-body", "wz-session-core/codec-open-body"]
-# R311b — codec-keep-alive forwards the wz-codecs gate. Session lease
-# refresh path (last_inbound_keepalive_at stamp inside handle_inbound)
-# is gated together with the wire-level KeepAlive parse/handle/FSM
-# arms in session_glue.rs. Feature-off means a long-lived session
-# eventually trips the lease.expired path because no peer KeepAlive
-# can be decoded into a stamp update; the existing established_at
-# baseline remains so short sessions still complete normally.
+# R311b — codec-keep-alive forwards the wz-codecs gate. The session core's
+# `session-unicast` brings it, so every session of this engine reads its
+# peer's KeepAlive; the feature here gates the tests that read one.
 codec-keep-alive = ["wz-codecs/codec-keep-alive", "wz-session-core/codec-keep-alive"]
 # R311c — codec-close forwards wz-codecs. Wire encode (encode_close +
 # send_close_with_reason + bind_unit "send_close_frame_with_reason")
@@ -964,9 +960,8 @@ codec-response = ["wz-codecs/codec-response", "codec-frame", "wz-session-core/co
 #                            disabled (the bind_unit registers a no-op
 #                            so the SCXML script-action surface stays
 #                            available; the spawn body short-circuits).
-#                            Wire-level KeepAlive parse stays governed
-#                            by codec-keep-alive — transport-keepalive
-#                            disables only the active sender side.
+#                            It disables only the active sender side: a
+#                            session reads its peer's KeepAlive either way.
 #   transport-batching     — TX coalescing window (BatchTx accumulation
 #                            + batch_start/flush/stop), zenoh-pico
 #                            Z_FEATURE_BATCHING parity. The INIT

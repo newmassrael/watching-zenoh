@@ -45,7 +45,7 @@ use crate::abi::{
 use crate::bytes::{BytesState, Payload};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
-use crate::option_defaults::{image, preset, write_defaults, Defaults};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::{sample_kind_of, SampleMarshal};
 use crate::session::session_handle;
@@ -94,9 +94,9 @@ pub const Z_CONSOLIDATION_MODE_LATEST: c_int = 2;
 /// `libzenohc.so` after this crate had it as 0. Read from the constant rather
 /// than restated, so the two cannot drift.
 ///
-/// R2239 — RENAMED from `zc_reply_keyexpr_default`. zenoh-c 1.10.0 defines
-/// `z_reply_keyexpr_default` and NO `zc_` spelling (measured with `nm -D` on
-/// the pinned `libzenohc.so`), so the old name was a symbol wz exported and the
+/// R2239 — RENAMED from `zc_reply_keyexpr_default`. zenoh-c defines
+/// `z_reply_keyexpr_default` and NO `zc_` spelling
+/// (`zenoh-c/src/commons.rs` @ `pub extern "C" fn z_reply_keyexpr_default() -> z_reply_keyexpr_t {`), so the old name was a symbol wz exported and the
 /// reference did not while the new one was a symbol a C program could name and
 /// not link. One rename closes both halves. Note the contrast with its
 /// neighbour: upstream kept BOTH spellings of `locality_default`, which is why
@@ -257,7 +257,7 @@ pub unsafe extern "C" fn z_query_target_default() -> c_int {
 #[no_mangle]
 pub unsafe extern "C" fn z_get_options_default(this_: *mut z_get_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &GET_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), GET_DEFAULTS) };
 }
 
 /// The defaults [`z_get_options_default`] writes, over null pointers, no express and no
@@ -266,21 +266,24 @@ pub unsafe extern "C" fn z_get_options_default(this_: *mut z_get_options_t) {
 /// (`CongestionControl::DEFAULT_REQUEST`), which the zenoh preset states. The reply keys are
 /// MATCHING_QUERY (1), measured against the real libzenohc on the unstable oracle. A timeout of 0
 /// means the session's, not never: the runtime resolves it, as upstream does.
-static GET_DEFAULTS: Defaults = Defaults::of::<z_get_options_t>(image!(&[
-    preset!(z_get_options_t, target: c_int = Z_QUERY_TARGET_BEST_MATCHING),
-    preset!(z_get_options_t, consolidation.mode: c_int = Z_CONSOLIDATION_MODE_AUTO),
-    preset!(
-        z_get_options_t,
-        congestion_control: c_int = crate::publisher::REQUEST_CONGESTION
-    ),
-    preset!(
-        z_get_options_t,
-        allowed_destination: c_int = crate::publisher::ZC_LOCALITY_ANY
-    ),
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    preset!(z_get_options_t, accept_replies: c_int = ZC_REPLY_KEYEXPR_MATCHING_QUERY),
-    preset!(z_get_options_t, priority: c_int = crate::publisher::Z_PRIORITY_DATA),
-]));
+const GET_DEFAULTS: Defaults = defaults!(
+    z_get_options_t,
+    &[
+        preset!(z_get_options_t, target: c_int = Z_QUERY_TARGET_BEST_MATCHING),
+        preset!(z_get_options_t, consolidation.mode: c_int = Z_CONSOLIDATION_MODE_AUTO),
+        preset!(
+            z_get_options_t,
+            congestion_control: c_int = crate::publisher::REQUEST_CONGESTION
+        ),
+        preset!(
+            z_get_options_t,
+            allowed_destination: c_int = crate::publisher::ZC_LOCALITY_ANY
+        ),
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+        preset!(z_get_options_t, accept_replies: c_int = ZC_REPLY_KEYEXPR_MATCHING_QUERY),
+        preset!(z_get_options_t, priority: c_int = crate::publisher::Z_PRIORITY_DATA),
+    ]
+);
 
 /// The owned marshal behind a borrowed `z_loaned_reply_t`.
 ///

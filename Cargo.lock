@@ -5153,6 +5153,7 @@ dependencies = [
  "log",
  "socket2",
  "windows-sys 0.61.2",
+ "wz-codegen-build",
  "wz-dgram-dest",
 ]
 
@@ -6011,6 +6012,7 @@ dependencies = [
  "wz-session-core",
  "wz-shm-host",
  "wz-storage",
+ "wz-workload",
  "zenoh-buffers",
  "zenoh-codec",
  "zenoh-collections",
@@ -6210,10 +6212,10 @@ dependencies = [
  "event-listener",
  "futures",
  "tokio",
+ "wz-host-test-support",
  "zenoh-buffers",
  "zenoh-collections",
  "zenoh-core",
- "zenoh-result",
 ]
 
 [[package]]

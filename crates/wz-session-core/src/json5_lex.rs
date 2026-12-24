@@ -73,6 +73,10 @@ pub struct Json5Str<'a> {
     escaped: bool,
 }
 
+/// Room for a string of `N` bytes decoded ([`Json5Str::text_in`]), of which nothing but the count
+/// is written until one is.
+pub type TextRoom<const N: usize> = heapless::String<N>;
+
 impl<'a> Json5Str<'a> {
     /// The raw source bytes, escapes unresolved.
     pub fn raw(&self) -> &'a [u8] {
@@ -83,6 +87,22 @@ impl<'a> Json5Str<'a> {
     /// escape; `None` for one that has to be decoded ([`Self::decode_into`]).
     pub fn plain(&self) -> Option<&'a str> {
         (!self.escaped).then_some(self.raw)
+    }
+
+    /// The decoded text, for a reader that matches it against texts it knows: where it lies in
+    /// the source, or decoded into `room`, handed empty, for one written with an escape. `None`
+    /// for one decoded past `room`.
+    // One body for every text a reader matches.
+    #[inline(never)]
+    pub fn text_in<'r, const N: usize>(&self, room: &'r mut TextRoom<N>) -> Option<&'r str>
+    where
+        'a: 'r,
+    {
+        if let Some(plain) = self.plain() {
+            return Some(plain);
+        }
+        self.decode_into(room).ok()?;
+        Some(room.as_str())
     }
 
     /// Whether this came from a bare identifier rather than a quoted string.
@@ -266,6 +286,29 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// [`Self::skip_trivia`] where the next byte may begin some, and nothing done where it begins a
+    /// token: what a walk asks for between two tokens, most of which touch.
+    #[inline]
+    pub(crate) fn next_token(&mut self) -> Result<(), Json5Error> {
+        match self.peek() {
+            Some(b' ' | b'\t' | b'\r' | b'\n' | b'/') => self.skip_trivia(),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Self::consume`] past any trivia before `byte`, which begins none itself.
+    #[inline]
+    pub(crate) fn consume_next(
+        &mut self,
+        byte: u8,
+        expected: &'static str,
+    ) -> Result<(), Json5Error> {
+        if self.peek() != Some(byte) {
+            self.skip_trivia()?;
+        }
+        self.consume(byte, expected)
+    }
+
     /// Whether the next byte starts a number.
     pub fn at_number(&self) -> bool {
         matches!(self.peek(), Some(c) if c == b'-' || c == b'+' || c.is_ascii_digit() || c == b'.')
@@ -309,18 +352,16 @@ impl<'a> Lexer<'a> {
             return self.string();
         }
         let start = self.pos;
-        while let Some(c) = self.peek() {
-            if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' {
-                self.advance(1);
-            } else {
-                break;
-            }
-        }
-        let raw = self.text.get(start..self.pos).unwrap_or_default();
-        if raw.is_empty() || raw.starts_with(|first: char| first.is_ascii_digit()) {
-            self.pos = start;
+        let rest = self.text.as_bytes().get(start..).unwrap_or_default();
+        let len = rest
+            .iter()
+            .position(|&c| !(c.is_ascii_alphanumeric() || c == b'_' || c == b'$'))
+            .unwrap_or(rest.len());
+        if len == 0 || rest.first().is_some_and(u8::is_ascii_digit) {
             return Err(self.err("a member name"));
         }
+        self.advance(len);
+        let raw = self.text.get(start..self.pos).unwrap_or_default();
         Ok(Json5Str {
             raw,
             at: self.base.saturating_add(start),
@@ -729,6 +770,51 @@ mod tests {
             Lexer::new("name: 1").member_name().unwrap().plain(),
             Some("name")
         );
+    }
+
+    /// The text a reader matches is where the source holds it, whatever the room, for a string
+    /// written with no escape, and is decoded into the room for one with an escape, which has to
+    /// fit it. Turned red by a text with no escape copied or held to the room, or by one that
+    /// does not fit cut short.
+    #[test]
+    fn a_text_to_match_takes_room_only_where_it_holds_an_escape() {
+        let doc = "'longer than the room'";
+        let mut room = TextRoom::<4>::new();
+        let plain = Lexer::new(doc).string().unwrap();
+        let text = plain.text_in(&mut room).unwrap();
+        assert_eq!(text.as_ptr(), doc[1..].as_ptr());
+        assert_eq!(text, "longer than the room");
+        let fits = Lexer::new("'\\u0061bcd'").string().unwrap();
+        assert_eq!(fits.text_in(&mut room), Some("abcd"));
+        let past = Lexer::new("'\\u0061bcde'").string().unwrap();
+        assert_eq!(past.text_in(&mut TextRoom::<4>::new()), None);
+    }
+
+    /// A bare name is the letters, digits, `_` and `$` up to the first byte that is none, at the
+    /// end of the text too; one of no such byte or that a digit begins is refused with nothing
+    /// read. Turned red by a byte of another kind taken into a name, or a cursor moved by a
+    /// refusal.
+    #[test]
+    fn a_bare_name_ends_at_the_first_byte_that_is_none_of_its_own() {
+        for (doc, name) in [
+            ("MAX_9$z:1", "MAX_9$z"),
+            ("a-b", "a"),
+            ("a\u{e9}", "a"),
+            ("_", "_"),
+            ("zZaA09 ", "zZaA09"),
+        ] {
+            let mut lex = Lexer::new(doc);
+            let read = lex.member_name().unwrap();
+            assert_eq!(read.plain(), Some(name), "{doc}");
+            assert!(read.is_identifier(), "{doc}");
+            assert_eq!(lex.pos(), name.len(), "{doc}");
+        }
+        for doc in ["", "9a", ":a", "\u{e9}a", "-"] {
+            let mut lex = Lexer::new(doc);
+            let refused = lex.member_name().unwrap_err();
+            assert_eq!((refused.offset, refused.expected), (0, "a member name"));
+            assert_eq!(lex.pos(), 0, "{doc}");
+        }
     }
 
     /// A string is refused at the escape it does not know, wherever the text before it ends, at

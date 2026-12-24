@@ -169,6 +169,10 @@ owner = "link-pick-1221"
 #   its .rodata is two jump tables of 48 B, which no symbol names: Leg::send_on reads eight where it
 #   read four, and the two of LinkLeg::send_as went with that body, laid in Leg::send_on now. The
 #   pdef's +96 is the same two. Owed: the replacement is not finished while they stand.
+# On the main it lands over last (10d7744f00b against cbb475cae40): nostd -96, pdef -64, api -64,
+#   ship -564, RAM 0 in each. The .rodata is +0, +88, +88 and -36 beside .text -96, -152, -152 and
+#   -528. The api's and the pdef's 88 B stand where the two tables owed above stood as 96 B; which
+#   bytes they are was not read again.
 # What the 7c-6 tip reaches of the 8 B cells (rate 0.73, processor a message 1.20; the sending
 #   thread's 573 cycles against 306, 361 stores against 193, 10.8 locked RMW against 6.0, counted
 #   on fc4d44604c0): not met, by the bodies it holds. Locked RMW: the conduit's pair goes (3b), so
