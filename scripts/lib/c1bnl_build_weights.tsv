@@ -1170,7 +1170,6 @@ zenoh:api::session::advanced_host:::949961f5 69 zenoh:6693ceaf
 zenoh:api::session::coop_engine:::72f83dc3 57 zenoh:926661e9
 zenoh:api::session::coop_engine:::c7d90385 61 zenoh:0139c797
 zenoh:api::session::coop_engine::group::tests:::9aa07ca0 55 zenoh:a9230d61
-zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff 57 zenoh:0301e2e2
 zenoh:api::session::coop_engine::links:::17453042 72 zenoh:f7743964
 zenoh:api::session::coop_engine::links:::323764d9 57 zenoh:543d799a
 zenoh:api::session::coop_engine::links::family_tests:::c507bb3f 45 zenoh:f4065f21

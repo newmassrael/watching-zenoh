@@ -1024,7 +1024,7 @@ zenoh-protocol:core::endpoint::empty_:a4c83025 0  # zenoh-protocol --features <1
 zenoh:*:9baf38c1 59  # zenoh --features <2> <whole crate>
 zenoh:*:b8944e48 0  # zenoh --features <2> <whole crate>
 zenoh:*:bd4b4d4f 23  # zenoh --features <5> <whole crate>
-zenoh:--test=zenoh_system:9c18b97a 1  # zenoh --features <6> --test=zenoh_system
+zenoh:--test=zenoh_system:9c18b97a 5  # zenoh --features <6> --test=zenoh_system
 zenoh:api::config::tests:::393d45d5 0  # zenoh --features <7> api::config::tests::
 zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 0  # zenoh --features <1> api::config::tests::the_members_key_ids_are_read_as_a_documents
 zenoh:api::loader:::8fa37c02 1  # zenoh --features <3> api::loader::
