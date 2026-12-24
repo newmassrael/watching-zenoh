@@ -86,7 +86,6 @@ crates/wz-capi-pico/src/link_stability_tests.rs	13
 crates/wz-capi-pico/src/os/windows.rs::tests	2
 crates/wz-capi-pico/src/sync.rs::tests	2
 crates/wz-capi-pico/src/time_base.rs::tests	2
-crates/wz-capi-port/src/cancellation.rs::tests	3
 crates/wz-capture/src/agg/tests/cost_tests.rs	6
 crates/wz-conformance-lt/src/adapter.rs::tests	1
 crates/wz-conformance-lt/src/stream_link.rs::tests	1
