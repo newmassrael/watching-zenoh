@@ -2500,11 +2500,6 @@ impl PlaceRows {
     }
 }
 
-/// What a session's arena holds, row by row, and the rows each layer lends its tables from
-/// ([`Self::transport`], [`Self::session`], [`Self::places`]). The arena is two sections, the
-/// head the open writes and the body after it the open leaves zero, each the sum of its rows'
-/// spans, each row laid out at the bytes of the rows before it in its section, which the layer
-/// that lays it out keeps as the offset its table is made at ([`At`]).
 /// A sum of a plan's spans past the 32 bits an offset of the arena is counted in: off
 /// [`ARENA_ALIGN`], so no sum of spans is it.
 const PAST: u32 = u32::MAX;
@@ -2513,6 +2508,11 @@ const ROUND_UP: u32 = ARENA_ALIGN as u32 - 1;
 /// The most bytes a section of the arena takes: the last sum of spans below [`PAST`].
 const LAST_SUM: usize = (PAST & !ROUND_UP) as usize;
 
+/// What a session's arena holds, row by row, and the rows each layer lends its tables from
+/// ([`Self::transport`], [`Self::session`], [`Self::places`]). The arena is two sections, the
+/// head the open writes and the body after it the open leaves zero, each the sum of its rows'
+/// spans, each row laid out at the bytes of the rows before it in its section, which the layer
+/// that lays it out keeps as the offset its table is made at ([`At`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArenaPlan<const ROWS: usize = ARENA_ROWS> {
     /// The rows laid out, in order, the first `len` of them: a row is written when it is laid
@@ -3429,7 +3429,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// with the others' ([`Self::lay_places`]). The plan is not settled.
     #[cfg(not(wz_on_use))]
     pub(crate) const fn lay_kept_places(&mut self, rows: &[PlaceRow], kinds: &KindRows) {
-        self.places.kept_places_at = self.next_at(true);
+        self.places.kept_places_at = match self.body {
+            PAST => At::START,
+            sum => At::after(sum, true),
+        };
         self.lay_places_run(rows, kinds, false);
     }
 
