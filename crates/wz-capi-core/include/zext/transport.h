@@ -235,12 +235,12 @@ typedef uint8_t zext_link_address_family_t;
  * bytes to another link from inside send). The program's calls may come from
  * any thread, including from inside open, send and close: each takes the
  * transport's table for the length of one copy, never waits on the session,
- * and wakes the session's tasks after letting go of it. open, send and close
- * must not block for long: a send that cannot take the bytes now answers
+ * and wakes the session's tasks. open, send and close must not block for long: a send that cannot take the bytes now answers
  * WOULD_BLOCK.
- * A library built for one thread (single-thread) keeps no second thread out:
- * there the program makes these calls, and the commit of a receive place,
- * from any of its threads but only while no other thread is in the library.
+ * A library built for one thread (single-thread) takes these calls, and the
+ * commit of a receive place, from any thread of the program's too, while a
+ * call of the library stands on another: they are the exception to its rule
+ * that its calls come from one thread at a time.
  * In every build the last commit gives back, on the thread that calls it,
  * what the place kept: the transport, and the memory of a session dropped
  * before it (WHAT A LOAN KEEPS, below).

@@ -1,6 +1,6 @@
 # A build of one thread
 
-The register's steps `OT-1` and `OT-2` (`deploy/size-steps/register`), the publish and declare cells of the library
+The register's steps `OT-1` to `OT-3` (`deploy/size-steps/register`), the publish and declare cells of the library
 built with `WZ_CAP_MULTI_THREAD` off, against zenoh-pico built with `Z_FEATURE_MULTI_THREAD` 0.
 
 ## 1. The promise
@@ -15,12 +15,18 @@ to one of two sets.
 
 | who reaches it | words | in a build of one thread |
 |---|---|---|
-| the library's calls alone | a session's state, a conduit, a place, a send half, a sender's name | a flag, a load and a store |
-| a hand-in of the program's thread too | the transport's table, its links' wakes, the counts a hand-in lets go of | locked, as in any build |
+| the library's calls alone | a session's state, a conduit, a place, a send half, a sender's name, the counts of a session's memory | a flag, a load and a store |
+| a hand-in of the program's thread too | the transport's table, its links' wakes | locked, as in any build |
+| a last commit of a lent place too | the counts, and the memory of the sessions | locked, in a build with `app-transport-lend` |
 
 A hand-in reaches a session's memory: it wakes the links' wake by a counted waker, and the end of the last count gives
-the memory back through the lock of the pool it came from. A count kept with a load and a store would lose an update
-there, and a pool's lock that is a flag would let two threads in.
+the memory back through the lock of the area it came from. A count kept with a load and a store would lose an update
+there, and an area's lock that is a flag would let two threads in. So a hand-in lets go of nothing: it wakes by the
+waker the link's row keeps, with the table's lock held, and leaves a run of rows it retired in the table for the
+library's next call (`wz_own::ONE_THREAD_LETS_GO`, `Performer::Program`).
+
+One door cannot keep that: the commit of a place lent to the program's stack (`app-transport-lend`) gives back what the
+place kept, on the thread that makes it. A build with it keeps its counts locked (`threads-let-go` of `wz-own`).
 
 ## 2. What a put runs
 
@@ -29,8 +35,8 @@ one thread over the program's transport, on x86-64. Zenoh-pico's are 0.
 
 | locked instructions a put | OT-1 | OT-2 |
 |---|---:|---:|
-| in an open batch | 4 at most, each a count | 0 |
-| sent alone, with the pass that follows it | 16 at most: 8 counts, 4 of the table's lock, 2 wakes, 2 of the time base | the 8 counts gone |
+| in an open batch | 4, each a count | 0 |
+| sent alone, with the pass that follows it | 16: 8 counts, 4 of the table's lock, 2 wakes, 2 of the time base | 8 |
 
 The sent-alone put keeps the table's lock and the wakes: the program's thread may hand in bytes during it.
 
@@ -43,10 +49,11 @@ library's own promise could not be switched on. A conduit is taken at one place 
 (`Runtime::take_mutex_mut`): the write named at two takes was a function of its own, which cost the build of one
 thread 5 instructions a put, 46 a declaration and 32 bytes of the second session's stack.
 
-**OT-2, the counts and the switch.** The counts of a session's memory are kept with a load and a store where no hand-in
-lets one go, which takes a hand-in that wakes with no count of its own. Then `WZ_CAP_MULTI_THREAD` off turns
-`single-thread` on in the package. Until then the package keeps the host's locks: switched on over counts a hand-in
-lets go of, the library would promise what it does not keep.
+**OT-2, the counts.** The counts of a session's memory are kept with a load and a store, and a hand-in lets go of none
+of them.
+
+**OT-3, the switch.** `WZ_CAP_MULTI_THREAD` off turns `single-thread` on in the package. Until then the package keeps
+the host's locks: switched on over counts a hand-in lets go of, the library would have promised what it did not keep.
 
 ## 4. What holds it
 
@@ -54,6 +61,9 @@ lets go of, the library would promise what it does not keep.
 |---|---|
 | a hand-in beside a step, from another thread | `files::hand_in_beside_a_step` |
 | the locked instructions of a put, batched and alone | `files::locked_instructions` |
+| a hand-in that lets go of no count and of no run | `a_program_call_wakes_with_a_count_it_does_not_let_go_of_in_one_thread`, `a_run_a_program_call_retires_goes_back_by_the_library_in_one_thread` |
+| a waker kept by its row, once, until the release | `a_wake_is_the_hosts_to_make_but_where_one_thread_lets_go` |
+| a last commit beside a call of the library | `files::last_commit_beside_a_call` |
 | a lock that keeps threads out in every build | `a_threads_lock_keeps_a_thread_out_in_every_build` |
 | a mark of the send half, in both arms | `a_mark_of_the_send_half_reads_the_word_it_leaves_held` |
 | a send named apart, in both arms | `each_send_is_named_apart` |

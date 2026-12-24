@@ -90,11 +90,10 @@ a program is promised. What it says beyond the table of section 2:
   end was told need come;
 - neither function calls `open`, `send`, `close` or `drained`, so a completion of the stack commits
   from inside any of them, and from any thread;
-- a library built for one thread (`single-thread`) is the exception, for these two as for every call
-  into the transport: a host's lock is a flag there (`wz-host-sync`'s `one-thread`), the transport's
-  table lies behind it, and two threads in the library at once would race on it. The header says so.
-  The table's lock that keeps the program's threads out in that build, and the counts a last commit
-  gives back, are the LC steps'; the header's sentence widens with them.
+- a library built for one thread (`single-thread`) takes both from any thread too, beside its other
+  calls: the transport's table keeps threads out in that build (`ThreadsLock`), and a build that lends
+  places keeps its counts and its sessions' memory locked, since a last commit gives them back on the
+  thread that makes it (one-thread.md, section 1).
 
 ## 4. The promises, and a program that breaks them
 

@@ -1,13 +1,20 @@
-title = "a build of one thread counts its session's memory with loads and stores, and the package builds it"
+title = "a build of one thread counts its session's memory with loads and stores, and a hand-in lets go of none"
 design = "docs/size/steps/one-thread.md"
 section = "3"
-status = "not-started"
+status = "branch"
+branch = "one-thread-2-1225"
+change = "Ibdc7351e0a25bb52ba3185ea5a4ae334a7d1104d"
 families = ["publish-tx"]
 cases = ["pico-peer-coop"]
 owner = "one-drive-1220"
-# The locked instructions OT-1 leaves a put: 4 in an open batch and 8 of the 16 of one sent alone, all
-# counts. A hand-in first wakes a session with no count of its own.
+# Locked instructions of a build of one thread, not bytes, read by files::locked_instructions of
+# wz-capi-pico: a put in an open batch 4 to 0, as the compared stack's, and one sent alone 16 to 8,
+# each of the 8 on a word the program's own threads reach. No image of the register is built for one
+# thread.
 estimate = [0, 0]
-deletes = ["the locked counts of a session's memory in a build of one thread"]
+deletes = [
+    "the locked counts of a session's memory in a build of one thread",
+    "the count a hand-in of the program's gave back to wake a session there",
+]
 adds = []
 after = ["OT-1"]

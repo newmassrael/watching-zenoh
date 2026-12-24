@@ -1,0 +1,13 @@
+title = "the package builds its library for one thread where a configuration leaves multi-thread out"
+design = "docs/size/steps/one-thread.md"
+section = "3"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-peer-coop"]
+owner = "one-drive-1220"
+# What the single-threaded arm of the package pays today over OT-2's build: the host's locks, as they
+# are, on every word.
+estimate = [0, 0]
+deletes = ["the host's locks of a library whose configuration leaves multi-thread out"]
+adds = []
+after = ["OT-2"]

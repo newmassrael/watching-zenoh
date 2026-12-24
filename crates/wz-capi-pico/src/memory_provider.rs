@@ -187,8 +187,8 @@ impl Provided {
 /// One area's memory: what the program provided for it, or the library's own.
 pub(crate) struct Area {
     own: &'static dyn ArenaMemory,
-    /// Kept from threads in a build of one thread too, as the process's pools are: a program's
-    /// thread that lets go of the last count of a session gives its block back here.
+    /// Kept from threads in a build of one thread too: the last commit of a place the program's
+    /// stack was lent gives a session's block back here, on whichever thread makes it.
     held: ThreadsLock<Held>,
 }
 
