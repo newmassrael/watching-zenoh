@@ -11,10 +11,11 @@
 //! it dials itself leaves that dial to its own endpoints, and holds one face to the node.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use wz_capi_port::{SubscriberSink, WireKey};
 use wz_codecs::whatami::WhatAmIMatcher;
+use wz_host_sync::Mutex;
 use wz_router_core::gossip::{GossipPolicy, SCOUTING_DELAY_MS};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
@@ -105,7 +106,7 @@ fn hearing(session: &IpEngine) -> Arc<Mutex<Vec<Vec<u8>>>> {
             wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock().unwrap().push(sample.payload.to_vec());
+                    into.lock().push(sample.payload.to_vec());
                 }),
             ),
         )
@@ -156,7 +157,7 @@ fn two_peers_that_each_dial_a_hub_come_to_hold_a_face_to_each_other() {
         put(&b, b"from-b");
         sim.turns_to_rest();
         assert_eq!(
-            heard.lock().unwrap().as_slice(),
+            heard.lock().as_slice(),
             [b"from-b".to_vec()],
             "seed {seed:#x}: what B puts reaches C once"
         );
@@ -191,7 +192,7 @@ fn two_peers_stay_apart_where_gossip_introduces_neither() {
             put(&b, b"from-b");
             sim.turns_to_rest();
             assert!(
-                heard.lock().unwrap().is_empty(),
+                heard.lock().is_empty(),
                 "{case}: what B puts does not reach C"
             );
         });
@@ -243,7 +244,7 @@ fn a_peer_told_of_a_node_at_an_endpoint_it_dials_holds_one_face_to_it() {
         put(&b, b"from-b");
         sim.turns_to_rest();
         assert_eq!(
-            heard.lock().unwrap().as_slice(),
+            heard.lock().as_slice(),
             [b"from-b".to_vec()],
             "seed {seed:#x}: what B puts reaches the session once"
         );
@@ -602,9 +603,7 @@ fn a_face_that_takes_nothing_holds_back_no_other_and_hears_the_list_first() {
         );
         super::sim::room_again(told.a_end);
         put(&told.m, b"after-room");
-        sim.turns_until("A to hear the put", || {
-            !told.heard.lock().unwrap().is_empty()
-        });
+        sim.turns_until("A to hear the put", || !told.heard.lock().is_empty());
         let written = sim.recorded_writes();
         assert_eq!(written.len(), 2, "seed {seed:#x}: A's stream and C's");
         let list = first_of(&written[0], &[C_ZID; 4]).expect("A is told of C");
@@ -615,7 +614,7 @@ fn a_face_that_takes_nothing_holds_back_no_other_and_hears_the_list_first() {
         );
         sim.turns_to_rest();
         assert_eq!(
-            told.heard.lock().unwrap().as_slice(),
+            told.heard.lock().as_slice(),
             [b"after-room".to_vec()],
             "seed {seed:#x}: once"
         );
@@ -674,13 +673,13 @@ fn a_put_that_waits_for_room_goes_behind_the_list_it_writes() {
             let (a_end, given_ms, clock) = (told.a_end, Arc::clone(&given_ms), sim.clock());
             move || {
                 super::sim::room_again(a_end);
-                *given_ms.lock().unwrap() = Some(clock.now_us() / 1000);
+                *given_ms.lock() = Some(clock.now_us() / 1000);
             }
         });
         let blocking = PublishOptions::put().with_congestion_control(CongestionControl::Block);
         put_as(&told.m, b"waited", &blocking);
         let ended_ms = sim.clock().now_us() / 1000;
-        let given_ms = given_ms.lock().unwrap().take();
+        let given_ms = given_ms.lock().take();
         let given_ms = given_ms.expect("CONTROL: the put waited for room");
         assert!(
             ended_ms - given_ms < 100,
@@ -696,7 +695,7 @@ fn a_put_that_waits_for_room_goes_behind_the_list_it_writes() {
         );
         sim.turns_to_rest();
         assert_eq!(
-            told.heard.lock().unwrap().as_slice(),
+            told.heard.lock().as_slice(),
             [b"staged".to_vec(), b"waited".to_vec()],
             "seed {seed:#x}: each once"
         );
@@ -830,7 +829,7 @@ fn a_put_the_reader_makes_goes_behind_the_list_it_writes() {
         assert_eq!(a_was_told(), None, "seed {seed:#x}: CONTROL: A is owed it");
         put(&told._a, b"up");
         sim.turns_until("A to hear the answer", || {
-            told.heard.lock().unwrap().contains(&b"answered".to_vec())
+            told.heard.lock().contains(&b"answered".to_vec())
         });
         let (list, data) = a_was_told().expect("A is told of C and sent the answer");
         assert!(
@@ -862,7 +861,7 @@ fn a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends() {
         super::sim::room_again(told.a_end);
         put(&told.m, b"routed");
         sim.turns_until("A to hear the put the router sent it", || {
-            told.heard.lock().unwrap().contains(&b"routed".to_vec())
+            told.heard.lock().contains(&b"routed".to_vec())
         });
     });
 }
