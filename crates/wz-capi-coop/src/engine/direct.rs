@@ -5380,6 +5380,16 @@ fn records_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallb
     read.beside().link()
 }
 
+/// Whether the link of the row `read` carries datagrams and no stream, as zenoh-pico tells a link's
+/// flow; `false` while no pump is written.
+fn carries_datagrams<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    read: &RowRead<L, C, Abi>,
+) -> bool {
+    records_of(read)
+        .and_then(|records| records.actions.link_kind())
+        .is_some_and(|kind| !kind.is_streamed())
+}
+
 /// The pump of the row `read`, `None` while none is written.
 #[inline(always)]
 fn pump_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
@@ -11303,7 +11313,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break read;
             }
         };
+        // A link the wait found nothing on is not stepped, so no step told the read its flow.
+        #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
+        let read = read.map(|took| self.with_unstepped_flows(took));
         self.read_ends(kept_slot.as_deref_mut(), read)
+    }
+
+    /// What a read came to, `took` what its steps did: one that took nothing answers by the flow
+    /// of its faces' links as well, whether its wait ended before it stepped any or stepped another.
+    /// Its caller is in the reader's seat and holds no row's slot.
+    #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
+    fn with_unstepped_flows(&self, took: Took) -> Took {
+        if took.read() != super::ReadTook::Nothing {
+            return took;
+        }
+        let datagrams = self
+            .direct
+            .walked()
+            .any(|face| carries_datagrams(&self.seat_slot(face).0));
+        Took::of_step(0, || datagrams)
     }
 
     /// The read of a session whose one face is the dial role's, which no other read leads and no
@@ -14999,11 +15027,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
         let taken = read.taken().wrapping_sub(before);
         // What the step came to: the link's flow is read only where it took nothing.
-        took.and(Took::of_step(taken, || {
-            records_of(read)
-                .and_then(|records| records.actions.link_kind())
-                .is_some_and(|kind| !kind.is_streamed())
-        }));
+        took.and(Took::of_step(taken, || carries_datagrams(read)));
         #[cfg(test)]
         self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
         let chains_ms = read.rx().chains_due_ms();
