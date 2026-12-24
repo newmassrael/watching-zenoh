@@ -12,7 +12,6 @@
 //! side what the other sent. The clock is the simulated world's and stands still.
 
 use std::collections::HashMap;
-#[cfg(feature = "time-base")]
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
