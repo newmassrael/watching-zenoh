@@ -1483,17 +1483,18 @@ impl HeldFace {
     }
 }
 
-/// Where a liveliness subscriber's history stands ([`next_history_token`]): the face
-/// whose peer's tokens it reads now, by id, and the last token handed from them.
+/// Where a walk of the tokens the session knows stands ([`next_known_token`]): the face whose
+/// peer's tokens it reads now, by id, and the last token read of them.
 #[cfg(feature = "liveliness")]
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(wz_own_snapshot, derive(PartialEq, Eq))]
 pub(super) struct HistoryCursor {
     face: Option<FaceId>,
     after: Option<u64>,
 }
 
-/// The face a history reads the session's own tokens at ([`next_history_or_own_token`]): no id the
-/// face table gives.
+/// The face a walk reads the session's own tokens at ([`next_known_token`]): no id the face table
+/// gives.
 #[cfg(feature = "liveliness-to-self")]
 pub(super) const LOCAL_FACE: FaceId = u64::MAX;
 
@@ -3245,111 +3246,158 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         )
     }
 
-    /// The session itself owes the snapshot `get` names no more of its tokens: its leg there ends,
-    /// and with it the snapshot, where that leg was its last.
-    #[cfg(wz_own_snapshot)]
-    pub(super) fn end_own_tokens(&mut self, get: PendingGetHandle) {
-        // A snapshot already ended or retired has no leg left to end there: nothing to say.
-        let _ = self.state.app.tables.answer_leg(get, LOCAL_PLACE);
+    /// Admit `reply`, the token a walk of what the session knows read at `at`
+    /// ([`next_known_token`]), to the snapshot `get` names on the leg of the face it is of, or on
+    /// the session itself's ([`LOCAL_PLACE`]) for its own, as [`Self::admit_token`] admits a
+    /// peer's: the call begun for it, to make once the session is let go of. A snapshot no longer
+    /// standing, or that is owed nothing more there, begins none.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn admit_known_token(
+        &mut self,
+        get: PendingGetHandle,
+        at: HistoryCursor,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+    ) -> Option<GetCall<Abi>> {
+        let place = match at.face? {
+            #[cfg(wz_own_snapshot)]
+            LOCAL_FACE => LOCAL_PLACE,
+            face => self.state.faces.held(face).at(),
+        };
+        admit_to(
+            &mut self.state.app.tables,
+            get,
+            Answering::Token,
+            place,
+            None,
+            reply,
+        )
     }
 }
 
-/// The token liveliness subscriber `id` is owed next by its history, from where `cursor` stands:
-/// the faces `faces` holds in ascending id that the subscriber's links admit, and on each the token
-/// of the lowest id above the last one handed that its peer holds and the subscriber's pattern
-/// matches, as `app`'s tables hold the subscriber. With it, the cursor to ask for the one after;
-/// `None` once every face is read. A face that came up since is read in its turn, and one that
-/// went down is passed over.
+/// What a walk of the tokens the session knows reads ([`next_known_token`]): a liveliness
+/// subscriber's history, or what the session's own tables answer a snapshot.
 #[cfg(feature = "liveliness")]
-pub(super) fn next_history_token<'a, Abi: EngineCallbacks>(
-    app: &'a App<Abi>,
+#[derive(Clone, Copy)]
+pub(super) struct KnownTokens<'a> {
+    /// The key a token read meets.
+    pub(super) pattern: &'a str,
+    /// The links whose faces' tokens are read.
+    pub(super) links: wz_session_core::link_restriction::RowLinks,
+    /// The places of the faces whose tokens alone are read; every face's for none.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) places: Option<&'a LinkLegs>,
+    /// Whether the session's own tokens are read, after every face's.
+    #[cfg(feature = "liveliness-to-self")]
+    pub(super) own: bool,
+}
+
+#[cfg(feature = "liveliness")]
+impl<'a> KnownTokens<'a> {
+    /// The tokens on `pattern` of every face `links` admits.
+    pub(super) const fn of_faces(
+        pattern: &'a str,
+        links: wz_session_core::link_restriction::RowLinks,
+    ) -> Self {
+        Self {
+            pattern,
+            links,
+            #[cfg(feature = "liveliness-get")]
+            places: None,
+            #[cfg(feature = "liveliness-to-self")]
+            own: false,
+        }
+    }
+}
+
+/// The token a walk of `known` reads next from where `cursor` stands: the faces `faces` holds in
+/// ascending id that `known` admits, and on each the token of the lowest id above the last one
+/// read that its peer holds on a key `known`'s pattern meets, then the session's own of `app`'s
+/// tables, read at [`LOCAL_FACE`] as no face's. With it, the cursor to ask for the one after;
+/// `None` once every one is read. A face that came up since is read in its turn, and one that
+/// went down is passed over. The one read of the tokens the session knows, as zenoh hands a history
+/// and answers a snapshot from the tokens it holds (`zenoh/src/api/session.rs` @
+/// `.remote_tokens`, `zenoh/src/net/routing/dispatcher/interests.rs` @
+/// `let other_token_matches = hats`).
+#[cfg(feature = "liveliness")]
+pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
+    #[cfg(feature = "liveliness-to-self")] app: &'a App<Abi>,
+    #[cfg(not(feature = "liveliness-to-self"))] _: &App<Abi>,
     faces: &'a impl FaceSets,
-    id: u64,
+    known: KnownTokens<'a>,
     cursor: HistoryCursor,
 ) -> Option<(HistoryCursor, u64, &'a str)> {
-    let mut face = match cursor.face {
-        Some(face) => face,
-        None => faces.next_id(None)?,
-    };
     let mut after = cursor.after;
-    // A subscriber limited to a set is handed the tokens of the faces its links admit alone.
-    let links = app
-        .tables
-        .liveliness_subscribers()
-        .iter()
-        .find(|(_, row)| u64::from(row.id()) == id)
-        .map_or(
-            wz_session_core::link_restriction::RowLinks::ANY,
-            |(_, row)| row.links(),
-        );
-    loop {
+    let mut next = cursor.face.or_else(|| faces.next_id(None));
+    while let Some(face) = next {
+        #[cfg(feature = "liveliness-to-self")]
+        if face == LOCAL_FACE {
+            break;
+        }
         let held = faces.held(face);
         let admitted = faces
             .set(held)
-            .filter(|set| links.admits(super::link_sets::face_link(set)));
-        if let Some(set) = admitted {
-            if let Some((token, key)) =
-                set.peer
-                    .tokens()
-                    .next_known_token(app.tables.liveliness_subscribers(), id, after)
-            {
-                let next = HistoryCursor {
-                    face: Some(face),
-                    after: Some(token),
-                };
-                return Some((next, token, key));
-            }
+            .filter(|set| known.links.admits(super::link_sets::face_link(set)));
+        #[cfg(feature = "liveliness-get")]
+        let admitted = admitted.filter(|_| {
+            use wz_session_core::get_legs::LegColumn;
+            known.places.is_none_or(|places| places.owes(held.at()))
+        });
+        let token =
+            admitted.and_then(|set| set.peer.tokens().next_known_token(known.pattern, after));
+        if let Some((token, key)) = token {
+            let at = HistoryCursor {
+                face: Some(face),
+                after: Some(token),
+            };
+            return Some((at, token, key));
         }
-        face = faces.next_id(Some(face))?;
+        next = faces.next_id(Some(face));
         after = None;
     }
-}
-
-/// The session's own token of the lowest id above `after` whose key meets `keyexpr`, with that
-/// id: what a snapshot of the session is handed next of its own tokens, read from where the last
-/// one stood, as a history reads its next ([`next_history_token`]). `None` once none is left.
-#[cfg(feature = "liveliness-to-self")]
-pub(super) fn next_own_token<'a, Abi: EngineCallbacks>(
-    tables: &'a super::CoopTables<Abi>,
-    keyexpr: &'a str,
-    after: Option<u64>,
-) -> Option<(u64, &'a str)> {
-    tables
-        .tokens_for(keyexpr)
-        .map(|(_, row)| (u64::from(row.id()), row.key().as_str()))
-        .filter(|&(id, _)| after.is_none_or(|after| id > after))
-        .min_by_key(|&(id, _)| id)
-}
-
-/// The token liveliness subscriber `id` is owed next by its history, the peers' first
-/// ([`next_history_token`]) and the session's own after them ([`next_own_token`]),
-/// those its pattern meets, read at [`LOCAL_FACE`] as no face's: what a history of a session
-/// whose own tokens are told to it is handed, as zenoh's history hands every token its session
-/// knows, its own among them (`zenoh/src/api/session.rs` @ `.remote_tokens`).
-#[cfg(feature = "liveliness-to-self")]
-pub(super) fn next_history_or_own_token<'a, Abi: EngineCallbacks>(
-    app: &'a App<Abi>,
-    faces: &'a impl FaceSets,
-    id: u64,
-    cursor: HistoryCursor,
-) -> Option<(HistoryCursor, u64, &'a str)> {
-    if cursor.face != Some(LOCAL_FACE) {
-        if let Some(next) = next_history_token(app, faces, id, cursor) {
-            return Some(next);
-        }
+    #[cfg(feature = "liveliness-to-self")]
+    if known.own {
+        let own = app
+            .tables
+            .tokens_for(known.pattern)
+            .map(|(_, row)| (u64::from(row.id()), row.key().as_str()))
+            .filter(|&(id, _)| after.is_none_or(|after| id > after))
+            .min_by_key(|&(id, _)| id);
+        return own.map(|(token, key)| {
+            let at = HistoryCursor {
+                face: Some(LOCAL_FACE),
+                after: Some(token),
+            };
+            (at, token, key)
+        });
     }
-    let after = cursor.after.filter(|_| cursor.face == Some(LOCAL_FACE));
-    let (_, pattern) = app
-        .tables
-        .liveliness_subscribers()
-        .iter()
-        .find(|(_, row)| u64::from(row.id()) == id)?;
-    let (token, key) = next_own_token(&app.tables, pattern.key().as_str(), after)?;
-    let next = HistoryCursor {
-        face: Some(LOCAL_FACE),
-        after: Some(token),
+    None
+}
+
+/// Whether the token on `key` a walk of `known` read at `at` is the first of that walk on it: what
+/// a session told of keys (`CoopConfig::liveliness_to_self`) hands a snapshot, each key once, as
+/// zenoh's tables answer one from the set of the keys they hold
+/// (`zenoh/src/net/routing/dispatcher/interests.rs` @ `.collect::<HashSet<_>>();`). Read again
+/// from the tables, so nothing is kept of what was handed.
+#[cfg(wz_own_snapshot)]
+pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
+    app: &App<Abi>,
+    faces: &impl FaceSets,
+    known: KnownTokens<'_>,
+    at: HistoryCursor,
+    key: &str,
+) -> bool {
+    let on_key = KnownTokens {
+        pattern: key,
+        ..known
     };
-    Some((next, token, key))
+    let mut cursor = HistoryCursor::default();
+    while let Some((read, _, held)) = next_known_token(app, faces, on_key, cursor) {
+        if held == key {
+            return read == at;
+        }
+        cursor = read;
+    }
+    true
 }
 
 /// Drop the application's tables: the one body every drop of their hold runs, whichever crate
