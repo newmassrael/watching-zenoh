@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open whose endpoints state no first wait before a retry dials and listens once, as upstream does. The plan read the retry from the phase's budget alone, so an unbounded budget with a first period of 0 handed the engine a retry without end at the smallest wait it counts.
+'''
+changes = '''
+- The plan of the cooperative engine tries an endpoint, or a port, once where none of the phase's endpoints waits before its first retry, whatever the budget.
+- The period of each endpoint is its own tail's over the document's, as upstream resolves it.
+'''
+verification = '''
+- Two new tests hold the connect side and the listen side; both fail with the old rule put back, which answers a retry without end.
+- The plan's 40 tests pass with listen and open-plan.
+- Clippy of wz-capi-coop is clean with listen and open-plan, and with open-plan, router and routing-namespace.
+- The static gates pass.
+'''
+carry = '''
+- The engine runs one retry for a phase: an endpoint that states no first wait beside one that waits is still tried again with it, where upstream decides each alone.
+'''
