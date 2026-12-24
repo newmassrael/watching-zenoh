@@ -6,3 +6,9 @@ commit = "8b631576e5433ff3a9b1d8f77aeef772fce046aa"
 base = "9abbb2846805330751a21f71f1d94ce6db97b103"
 machine = "mf977c53d872e"
 at = 1798085511
+
+[return]
+reason = "conflict"
+detail = "crates/wz-runtime-tokio/src/session_glue.rs"
+report = "m4ebcafa55b94:0000003682-ba1eed2b7ee4/attempt-3.log"
+at = 1798093305
