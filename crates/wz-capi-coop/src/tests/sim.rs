@@ -110,7 +110,7 @@ use wz_runtime_coop::session_drive::LinkListener;
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 use wz_runtime_coop::session_drive::ReadySet;
 use wz_runtime_coop::session_drive::{
-    BodyPlace, DialBegun, Dialled, HeapBody, HeldDial, LinkProto, LinkWait, LinkWaits, Locator,
+    BodyPlace, Dialled, HeapBody, HeldDial, KeepDial, LinkProto, LinkWait, LinkWaits, Locator,
     OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
 };
 use wz_runtime_coop::stream_link::{
@@ -2522,14 +2522,12 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
     fn begin_initiator_in(
         &self,
         to: Locator,
+        keep: impl KeepDial<PlannedDial>,
         place: &mut dyn BodyPlace<SimBody>,
-    ) -> Result<DialBegun<PlannedDial>, LinkOpenError> {
+    ) -> Result<(), LinkOpenError> {
         let under_way = match self.dials.met(to) {
             DialPlan::Made => {
-                return self
-                    .links
-                    .open_initiator_in(to, place)
-                    .map(|()| DialBegun::Made)
+                return self.links.open_initiator_in(to, place);
             }
             DialPlan::HeldThenRefused(ms) => {
                 self.clock.advance_ms(ms);
@@ -2540,7 +2538,8 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
             DialPlan::Unanswered => PlannedDial::Silent,
             DialPlan::MadeWhenTold => self.told(to),
         };
-        Ok(DialBegun::Pending(under_way))
+        keep.keep(under_way);
+        Ok(())
     }
 }
 
