@@ -36,7 +36,8 @@
 //! entered: `per_round` is the fewest allocations a window made there over its rounds, what the
 //! gate would read were it the only site, `allocs` all it made and `windows` how many windows
 //! made any. The family lines are not printed then, since the records' own allocations fall in
-//! the windows; the gate reads no site line.
+//! the windows; the gate reads no site line. A line with `held` names the site of the blocks a
+//! family's run took and still held at its end, its warm-ups' among them: what `grown` counts.
 //! `scripts/lib/no_heap_ratchet_gate.py --check` holds the family lines to
 //! `deploy/no_heap_ratchet.json`: the allocations of a round may only fall, and a family that
 //! reached 0 stays there. Layer C1nh builds and runs this file; its measuring test is
@@ -147,6 +148,13 @@ static SITE_WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// once every round has run: reading a stack's symbols takes far longer than capturing it, and a
 /// round that took that long would not see its traffic cross within the wait.
 static SITES: Mutex<Vec<(usize, usize, Backtrace)>> = Mutex::new(Vec::new());
+/// The stack of each block a family's run took and did not let go yet, its warm-ups' blocks among
+/// them, by the block's address: what `grown` counts, while the sites are asked for.
+static HELD: Mutex<BTreeMap<usize, Backtrace>> = Mutex::new(BTreeMap::new());
+/// Whether a family's run is under way, whose blocks `HELD` keeps.
+static HELD_ON: AtomicBool = AtomicBool::new(false);
+/// What `HELD` was left with at the end of each family's run, with the place of its round.
+static HELD_SITES: Mutex<Vec<(usize, Backtrace)>> = Mutex::new(Vec::new());
 
 thread_local! {
     /// Whether this thread is recording a site, whose own allocations are not recorded. A `const`
@@ -164,22 +172,91 @@ struct Sited;
 unsafe impl GlobalAlloc for Sited {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         record_site();
-        unsafe { Injecting.alloc(layout) }
+        let ptr = unsafe { Injecting.alloc(layout) };
+        held_from(ptr);
+        ptr
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         record_site();
-        unsafe { Injecting.alloc_zeroed(layout) }
+        let ptr = unsafe { Injecting.alloc_zeroed(layout) };
+        held_from(ptr);
+        ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // Before the block goes back: past that its address may be another thread's new block.
+        held_no_more(ptr);
         unsafe { Injecting.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         record_site();
-        unsafe { Injecting.realloc(ptr, layout, new_size) }
+        let was_held = held_no_more(ptr);
+        let moved = unsafe { Injecting.realloc(ptr, layout, new_size) };
+        if was_held {
+            held_from(if moved.is_null() { ptr } else { moved });
+        }
+        moved
     }
+}
+
+/// Keep the stack of the block at `ptr`, just taken, while a family's run is under way and the
+/// sites are asked for. The record's own blocks are not kept.
+fn held_from(ptr: *mut u8) {
+    if ptr.is_null() || !HELD_ON.load(Ordering::Relaxed) || RECORDING.with(Cell::get) {
+        return;
+    }
+    RECORDING.with(|recording| recording.set(true));
+    let stack = Backtrace::force_capture();
+    HELD.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(ptr as usize, stack);
+    RECORDING.with(|recording| recording.set(false));
+}
+
+/// Let the record of the block at `ptr` go; whether there was one.
+fn held_no_more(ptr: *mut u8) -> bool {
+    if !HELD_ON.load(Ordering::Relaxed) || RECORDING.with(Cell::get) {
+        return false;
+    }
+    RECORDING.with(|recording| recording.set(true));
+    let stack = HELD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&(ptr as usize));
+    let held = stack.is_some();
+    drop(stack);
+    RECORDING.with(|recording| recording.set(false));
+    held
+}
+
+/// Move what the run of the round at `place` still holds to `HELD_SITES`.
+fn end_held(place: usize) {
+    HELD_ON.store(false, Ordering::SeqCst);
+    let held = std::mem::take(&mut *HELD.lock().unwrap_or_else(PoisonError::into_inner));
+    HELD_SITES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(held.into_values().map(|stack| (place, stack)));
+}
+
+/// The `no-heap-site:` lines of the blocks the families' runs still held at their ends, one line a
+/// round and site.
+fn held_lines(records: impl IntoIterator<Item = (usize, String)>) -> Vec<String> {
+    let mut sites: BTreeMap<(usize, String), u64> = BTreeMap::new();
+    for record in records {
+        *sites.entry(record).or_insert(0) += 1;
+    }
+    sites
+        .into_iter()
+        .map(|((round, site), blocks)| {
+            let name = Round::ALL
+                .get(round)
+                .map_or_else(|| String::from("?"), |round| format!("{round:?}"));
+            format!("{SITE_PREFIX} {name} held={blocks} {site}")
+        })
+        .collect()
 }
 
 /// Record where the allocation being made is, when the sites are asked for and a round's counted
@@ -241,7 +318,23 @@ fn site_of(stack: &str) -> String {
     match (inner, door) {
         (Some((symbol, at)), Some((door, _))) => format!("{symbol} [{}] <- {door}", place(at)),
         (Some((symbol, at)), None) => format!("{symbol} [{}]", place(at)),
-        (None, _) => String::from("(no wz frame)"),
+        // The frames themselves, innermost first, past those of the record: what a thread the
+        // library did not start takes, or its start does.
+        (None, _) => {
+            let frames: Vec<&str> = frames
+                .iter()
+                .map(|(symbol, _)| *symbol)
+                .skip_while(|symbol| !symbol.contains("GlobalAlloc"))
+                .skip_while(|symbol| {
+                    ["__rustc::", "alloc::", "core::"]
+                        .iter()
+                        .any(|library| bare(symbol).starts_with(library))
+                        || symbol.contains("GlobalAlloc")
+                })
+                .take(8)
+                .collect();
+            format!("(no wz frame) {}", frames.join(" <- "))
+        }
     }
 }
 
@@ -8687,11 +8780,19 @@ unsafe fn window(open: &mut Open, round: Round, index: usize) -> Seen {
 /// sees it again.
 unsafe fn measure(open: &mut Open, round: Round) -> (Vec<Seen>, u64) {
     let mut seen = Vec::with_capacity(WINDOWS);
+    let place = Round::ALL
+        .iter()
+        .position(|of| *of == round)
+        .unwrap_or(NO_ROUND);
     let before = LIVE_ALLOCATIONS.load(Ordering::SeqCst);
+    HELD_ON.store(SITES_ON.load(Ordering::SeqCst), Ordering::SeqCst);
     for index in 0..WINDOWS {
         seen.push(window(open, round, index));
     }
     let after = LIVE_ALLOCATIONS.load(Ordering::SeqCst);
+    if SITES_ON.load(Ordering::SeqCst) {
+        end_held(place);
+    }
     (
         seen,
         u64::try_from(after.saturating_sub(before)).unwrap_or(0),
@@ -8805,6 +8906,13 @@ fn allocations_after_open_are_counted_per_operation_family() {
         for line in site_lines(records) {
             println!("{line}");
         }
+        let held = std::mem::take(&mut *HELD_SITES.lock().unwrap_or_else(PoisonError::into_inner));
+        let records = held
+            .into_iter()
+            .map(|(round, stack)| (round, site_of(&stack.to_string())));
+        for line in held_lines(records) {
+            println!("{line}");
+        }
         return;
     }
 
@@ -8872,6 +8980,32 @@ fn a_site_that_allocates_once_a_window_reads_as_its_family_does() {
             format!(
                 "{SITE_PREFIX} MatchingListener per_round=0.00 allocs=2 windows=1/{WINDOWS} one"
             ),
+        ]
+    );
+}
+
+/// The held lines name each round and site once, with the blocks held there. Turned red by a line a
+/// block, or by one site of two rounds told as one.
+#[test]
+fn blocks_held_at_one_site_are_one_line_a_round() {
+    let place = |round: Round| {
+        Round::ALL
+            .iter()
+            .position(|of| *of == round)
+            .expect("the round is counted")
+    };
+    let records = [
+        (place(Round::PutSmall), String::from("one")),
+        (place(Round::MatchingListener), String::from("one")),
+        (place(Round::PutSmall), String::from("one")),
+    ];
+    let mut lines = held_lines(records);
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            format!("{SITE_PREFIX} MatchingListener held=1 one"),
+            format!("{SITE_PREFIX} PutSmall held=2 one"),
         ]
     );
 }
