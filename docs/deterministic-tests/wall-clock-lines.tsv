@@ -130,7 +130,6 @@ crates/wz-runtime-tokio/src/lib.rs::udp_multicast_config_tests	1
 crates/wz-runtime-tokio/src/link_pipeline.rs::tests	1
 crates/wz-runtime-tokio/src/multicast_pipeline.rs::tests	7
 crates/wz-runtime-tokio/src/router_forward/fanout_io_tests.rs	3
-crates/wz-runtime-tokio/src/session/offload.rs::detached_tests	3
 crates/wz-runtime-tokio/src/session/tests.rs	6
 crates/wz-runtime-tokio/src/session_glue.rs::link_congestion_tests	3
 crates/wz-runtime-tokio/src/startup_phase.rs::tests	9
