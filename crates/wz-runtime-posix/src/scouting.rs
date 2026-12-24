@@ -407,17 +407,16 @@ impl<S: ReadableAmong> ScoutMembers<S> {
     }
 }
 
-/// What a window's group socket, alone in its window, read of two datagrams sent to its port from
-/// a socket of this host: one to the loopback address of the group's family (`.0`), one to the
-/// group (`.1`), read for `window_ms`. A socket bound to its group is never handed the first; one
-/// bound to the wildcard is, and keeps the second alone by where each was sent.
+/// Whether a window's group socket, alone in its window, read a datagram sent to the loopback
+/// address of the group's family on its port, by a socket of this host that then sent one to the
+/// group, which the window hears behind it and which ends the read. A socket bound to its group is
+/// never handed the first; one bound to the wildcard is, and keeps the second alone by where each
+/// was sent.
 #[cfg(all(test, windows, feature = "scout-group-socket"))]
 pub(crate) fn group_socket_reads<S: MulticastSocket + ReadableAmong>(
     group: IpAddr,
     port: u16,
-    window_ms: u64,
-) -> (bool, bool) {
-    use std::time::{Duration, Instant};
+) -> bool {
     let mut members = ScoutMembers::<S>::open(group, port, core::iter::empty(), true);
     assert_eq!(members.askers(), 1, "the group's socket, alone, which asks");
     let (any, host) = match group {
@@ -437,17 +436,17 @@ pub(crate) fn group_socket_reads<S: MulticastSocket + ReadableAmong>(
             .send_to(SocketAddr::new(to, port), payload)
             .unwrap_or_else(|_| panic!("sent to {to}"));
     }
-    let mut read = (false, false);
+    let (mut to_host, mut to_group) = (false, false);
     let mut buffer = [0u8; 64];
-    let deadline = Instant::now() + Duration::from_millis(window_ms);
-    while Instant::now() < deadline {
-        members.wait(5);
+    wz_host_test_support::stall::until("the datagram to the group", || {
+        members.wait(0);
         while members.drain(&mut buffer, |datagram| {
-            read.0 |= datagram == b"to-host";
-            read.1 |= datagram == b"to-group";
+            to_host |= datagram == b"to-host";
+            to_group |= datagram == b"to-group";
         }) {}
-    }
-    read
+        to_group
+    });
+    to_host
 }
 
 #[cfg(all(test, unix))]
