@@ -13,6 +13,8 @@ The wake that rings the driver is kept and the 10 s bound is as it was: neither 
 The change rests on one owner of each socket's right to read. A read of a shared stream or datagram socket now takes that right as a value which cannot be copied, so two reads beside each other by one right do not compile, and whoever makes the right states in an unsafe block that it is the socket's only one. A caller that holds the socket alone reads through its mutable reference, which is the same right. On Windows a receive under way is told apart from a socket let go of.
 
 No formal model of this repository was found to cover the order of these locks; the overview and the models of entity lifecycles and of connection events were read for it, not every model. The model checker that runs the code covers the hand-over: a close beside a reader standing up, a read that left a row, and a close beside a close, each under every schedule of one preemption and a drawn sample of deeper ones.
+
+A walk that took nothing asks its session nothing after the take, and a receive's end asks one question of a batch left in its place. S2Q-10 and S2Q-11 had cost every receive 4 instructions and every read that found nothing more, which recovery and the links' coming up showed.
 '''
 changes = '''
 - wz-runtime-coop src/faces.rs: the end of the links is told first, drained turn by turn (`close_turn`, `drain_closes`) with nothing held between two turns, and finished last (`finish_end`)
@@ -30,6 +32,9 @@ changes = '''
 - wz-runtime-posix src/windows/posted.rs: the guard that refuses a second reach of a socket's receive no longer counts, and has a test of its own
 - wz-capi-coop tests: the wait of a close for room, a close in an owner's callback, a read that left a row, and a close beside a close
 - docs/design/windows-receive-owner.md: the owner of a socket's receive on Windows, and how it is built
+- wz-session-core: the walk of a face's read decides what it turned by whether its session stood, and a take that took nothing goes to the serve at one branch
+- wz-runtime-coop: a pooled buffer whose batch was left keeps its spent places until let_go_lent puts them to 0 and gives it back, and the receive's end reads what its lend came to once
+- size steps: the row S2Q-12, S2Q-11's row with its instructions, and the design note's section 9.8
 '''
 verification = '''
 - on 5e50eb8553b, which has main 1c4cd2d0555 in it: wz-capi-coop with every feature, the tests named close, owned_faces, driven, seat, let_go, looks_again, redial_step, world_group, faces::searches and router_role::steps_inside_a_call, 253 passed and one left to its own lane; wz-runtime-coop without the session-slot feature, the tests named stream_link, ws_link, locator_text, app_link, a_closed_link and faces, 473 passed; the program's own test of the defect, a_close_inside_a_read_teams_callback of the zenoh crate, 1 passed in 0.09 s. That test was reported at 10.6 s and red on main by the lane that wrote it
@@ -49,6 +54,12 @@ verification = '''
 - the search of a close beside a close first held the second to the links let go of and turned red under one schedule: the first may still let its rows go as the second returns, as on main, whose second close waited for the lock alone. The test holds the contract: the session is released, its links' closes written
 - sizes on 5e50eb8553b against its merge base 1c4cd2d0555, not taken again after the merge of 705ac2c67ac: the client without threads or a listener, flash +152; the API image, flash +928; the default pico image, flash +880; static memory 0 in all three. The largest growth is the turn of the drain that lets go of the locks (602) and the two halves of a link's close that the drain and the reader share (363, 406 less in the body they came from)
 - not run: whole suites, the two Windows tests on a Windows host, the shipped Windows library's size, formal models
+- the tip is 6c4383280a5 on S2Q-11 (77414e1b52a), with main d930f3885dd merged once
+- wz-session-core with tx-lend-only, face_read by name: 27 passed at 80db3a04197, before the walk's last form; wz-runtime-coop with every feature, stream_link, udp_link, session_drive, app_link: 228 passed at 07bca26338e; wz-capi-coop with app-transport, push and listen by name: 620 passed at 07bca26338e
+- clippy, warnings denied, rc 0: both crates with every feature, wz-runtime-coop with placed-reads and wz-runtime-coop with session-slot and no default
+- images over d930f3885dd at 07bca26338e, S2Q-11 included: nostd -64, pdef +192, api +192, static RAM 0; ship not read
+- the static gates rc 0
+- On main 4eaeb3c1b3b, with the scouting test world reading by the right: clippy with warnings denied exits 0 for wz-capi-pico with task-deadlines, wz-capi-coop with all features and by default, wz-runtime-posix with host-multicast and scout-group-socket
 '''
 carry = '''
 - The comments of Layer C1mc in scripts/run-ci.sh still call the hub's close search most of an hour; it took 854 s once the scene gave the room back.
@@ -56,4 +67,5 @@ carry = '''
 - A row whose slot a callback of the program holds is let go of when that callback's turn ends, as before.
 - No test sets a close beside a reader on a Windows socket any more: the order is held over a scripted stream. Nothing of this item was run on a Windows host, whose runs are held after a crash; the Windows form was checked by the linter for that target alone.
 - No formal model states that no holder of the session's lock waits for a peer; the model checker's tests hold it for the orders they build.
+- The instructions of a put received, of recovery and of the links' coming up are to be read at this tip: the machine code says they fall under S2Q-11's, no reading does yet.
 '''
