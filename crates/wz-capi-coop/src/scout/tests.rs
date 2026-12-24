@@ -1081,11 +1081,9 @@ fn a_plans_ask_sockets_are_its_own_and_its_sessions() {
     use wz_open_plan::zenoh_config::ZenohNodeConfig;
     use wz_session_core::policy::SessionPolicy;
 
-    let node = ZenohNodeConfig {
-        scout_multicast_interface: Some(String::from("lo")),
-        scout_multicast_ttl: Some(4),
-        ..ZenohNodeConfig::default()
-    };
+    let mut node = ZenohNodeConfig::default();
+    node.scout_multicast_interface = Some(String::from("lo"));
+    node.scout_multicast_ttl = Some(4);
     let plan = ScoutingPlan::for_scout(&node, WHAT).expect("a plan");
     for value in [MulticastLoopback::On, MulticastLoopback::Off] {
         let mut policy = SessionPolicy::defaults();

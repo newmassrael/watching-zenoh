@@ -3718,17 +3718,17 @@ mod tests {
     wz_runtime_coop::with_heap_link_seams! {
         /// A socket of no host, which keeps each membership it is asked for and the interface it is
         /// told to leave by, and refuses a membership on [`Self::GONE`].
-        struct Kept {
+        struct NoHost {
             joins: core::cell::RefCell<Vec<(IpAddr, GroupInterface)>>,
             egress: core::cell::Cell<Option<GroupInterface>>,
         }
 
-        impl Kept {
+        impl NoHost {
             /// The address of an interface gone since it was listed.
             const GONE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 66);
         }
 
-        impl DatagramSocket for Kept {
+        impl DatagramSocket for NoHost {
             type Error = PosixNetError;
             type Carried = wz_runtime_coop::erased_socket::Present;
             type Waits = wz_runtime_coop::session_drive::NoWaits;
@@ -3761,7 +3761,7 @@ mod tests {
             }
         }
 
-        impl MulticastSocket for Kept {
+        impl MulticastSocket for NoHost {
             fn bind_shared(_at: SocketAddr) -> Result<Self, PosixNetError> {
                 Ok(Self {
                     joins: core::cell::RefCell::default(),
@@ -3833,7 +3833,7 @@ mod tests {
         fn a_scout_answer_is_heard_on_each_interface_and_an_ipv6_group_on_the_systems() {
             let (first, second) = (Ipv4Addr::new(192, 0, 2, 7), Ipv4Addr::new(198, 51, 100, 9));
             let heard = |group: IpAddr, on: AnswerOn<'_>| {
-                let socket = bind_scout_answer::<Kept>(group, 7446, on, None)
+                let socket = bind_scout_answer::<NoHost>(group, 7446, on, None)
                     .expect("no refusal ends the open")
                     .socket;
                 (socket.joins.take(), socket.egress.get())
@@ -3843,7 +3843,7 @@ mod tests {
                     .map(|on| (IpAddr::V4(GROUP), GroupInterface::V4(*on)))
                     .collect()
             };
-            let named = [first, Kept::GONE, second];
+            let named = [first, NoHost::GONE, second];
             assert_eq!(
                 heard(IpAddr::V4(GROUP), AnswerOn::Named(&named)),
                 (v4(&named), Some(GroupInterface::V4(first)))
@@ -3860,7 +3860,7 @@ mod tests {
             for on in [AnswerOn::Named(&[first]), AnswerOn::Every(&[first])] {
                 assert_eq!(
                     heard(IpAddr::V6(GROUP_V6), on),
-                    (vec![(IpAddr::V6(GROUP_V6), GroupInterface::Index(0))], None),
+                    (Vec::from([(IpAddr::V6(GROUP_V6), GroupInterface::Index(0))]), None),
                     "{on:?}"
                 );
             }
