@@ -321,6 +321,9 @@ mod face_stats;
 // A build without a read task, or whose read task reaches each value under a lock of its own
 // (`build.rs`): the read steps each face's link session itself (`direct`).
 mod direct;
+// The leave to write on a face's link through the handle its read keeps apart from the place.
+#[cfg(feature = "interest-answer")]
+mod link_writer;
 // The face's row's acts that a module beside `direct` takes: a group's and the router's, and a
 // send's wait that reads the one its link states.
 #[cfg(any(
@@ -5522,12 +5525,15 @@ pub(crate) struct Again {
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 impl Again {
     /// What a pass made for the faces `faces` alone is handed, standing in no line, as a send
-    /// whose wait is spent stands in none.
-    #[cfg(feature = "link-times")]
+    /// whose wait is spent stands in none, and one that has not begun to wait.
+    #[cfg(any(feature = "link-times", all(feature = "gossip", not(wz_told_at_once))))]
     const fn outside_the_lines(faces: DroppedOn) -> Self {
+        #[cfg(not(any(wz_send_legs, feature = "link-times")))]
+        let _ = faces;
         Self {
+            #[cfg(any(wz_send_legs, feature = "link-times"))]
             faces,
-            #[cfg(wz_plans)]
+            #[cfg(all(feature = "link-times", wz_plans))]
             alone: true,
             #[cfg(wz_behind_waiters)]
             line: Line {
