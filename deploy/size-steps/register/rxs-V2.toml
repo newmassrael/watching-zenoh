@@ -1,0 +1,15 @@
+title = "a repeat reads its own attachment, a deletion is one, and a link that keeps no Push looks for none"
+design = "docs/size/steps/rx-session.md"
+section = "2.23"
+status = "branch"
+branch = "rxs-v-1224"
+change = "I0d9f74645392a383fdc3fec962dbdbe0a0e3e611"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on the cells rxs-F1 and rxs-F1s left lost: an attachment and all options with threads, 4,969 (5,897)
+# and 5,407 (6,541); in one thread an attachment 5,812 (5,563), all options 6,325 (6,001) and a batch of
+# deletes with options 53,515 (52,768), the reference in brackets. And on what a message that is no repeat pays
+# in one thread: a query 190 and a delete 293. Not measured yet.
+deletes = ["the header of a kept Push found by counting back from its end", "the refusal to keep a deletion, an attachment or an empty payload", "the call of a run held by the sink of a frame"]
+after = ["rxs-F1s"]

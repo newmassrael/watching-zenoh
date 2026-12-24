@@ -204,11 +204,10 @@ const REQUIRED: &[Required] = &[
                   release binary the hook runs is cargo's incremental build, cold once per \
                   change of tools/wz-verify",
         why: "a unit test reaches no wall clock, host socket, thread of its own, host entropy, \
-              process or shared state unless its row of the system-layer table declares it, and \
-              the table is held to the code; Layer C0 alone read it, after the landing, and a \
-              change of the gate's needles landed a table with 62 stale sources that no landing \
-              was refused for; this refuses a landing to main whose test modules are outside \
-              the layer their table says",
+              process or shared state; a test whose subject is the host lives in its crate's \
+              tests/system; Layer C0 reads it only after the landing, when the module that \
+              reaches one is on main; this refuses a landing with a module that reaches the host \
+              elsewhere and did not at the commit it stands on",
         judges: true,
     },
     Required {
@@ -240,6 +239,17 @@ const REQUIRED: &[Required] = &[
         why: "a non-default feature a package adds with no probe and no row in the feature-gate \
               tables was read only in a lane after the landing, and two landings each left main \
               red on one; this refuses a landing to main whose features the tables do not decide",
+        judges: true,
+    },
+    Required {
+        needles: &["scripts/wz-verify.sh", "host_test_rule_gate"],
+        seconds: "29 (its --check counts this tree and main's, in the test profile, 2026-12-23, on a \
+                  build host of the fleet; one tree took 16), on the binary the test layer's check \
+                  beside it runs",
+        why: "a host test's deadline, sleep, written port or log line read as readiness is a red \
+              that comes with the load of its host and not with the change that wrote it, so no run \
+              before or after a landing names it; this refuses a landing to main whose tests hold \
+              more of them than main's",
         judges: true,
     },
     Required {
@@ -1090,10 +1100,16 @@ mod tests {
                 "wz.land-integrator"
             )
         );
+        // Counted from the lines it prints: a number written here is one two changes that each add a
+        // row merge without a conflict and leave wrong.
+        let runs = lines.iter().filter(|l| l.starts_with("  RUNS ")).count();
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 18 check(s) run on every push through .githooks/pre-push, \
-             10 deferral(s) are still deferred, 12 check(s) left to hosted lanes run there"
+            format!(
+                "hook-default-region: OK -- {runs} check(s) run on every push through \
+                 .githooks/pre-push, 10 deferral(s) are still deferred, 12 check(s) left to hosted \
+                 lanes run there"
+            )
         );
         let refused = check(
             &fixture_hook(&every_required(), None),

@@ -165,8 +165,6 @@ fn = "layer_c1det_simulated_world_seeds"
 class = "D"
 tier = "postsubmit"
 cadence = "change"
-# It picks the world's test modules and draws its seeds from the table, which no command names.
-decl = ["docs/deterministic-tests/system-layer.tsv"]
 packages = [".:wz-capi-coop"]
 
 [[lane]]

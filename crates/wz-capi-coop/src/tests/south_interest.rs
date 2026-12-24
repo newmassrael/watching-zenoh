@@ -24,14 +24,14 @@ use crate::CoopConfig;
 const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
 
 /// The client that dials the peer: its host and its zid.
-const CLIENT: (IpAddr, u8, WhatAmI) = (
+pub(super) const CLIENT: (IpAddr, u8, WhatAmI) = (
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
     0xc1,
     WhatAmI::Client,
 );
 
 /// The router that dials the peer: its host and its zid.
-const ROUTER: (IpAddr, u8, WhatAmI) = (
+pub(super) const ROUTER: (IpAddr, u8, WhatAmI) = (
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)),
     0xb1,
     WhatAmI::Router,
@@ -39,7 +39,10 @@ const ROUTER: (IpAddr, u8, WhatAmI) = (
 
 /// A peer listening at [`LISTENER_AT`] and a stand-in of each node of `dialling` that dialled
 /// it, once the peer holds a face of each and the world rests.
-fn dialled_by(sim: &Sim, dialling: &[(IpAddr, u8, WhatAmI)]) -> (HandedSession, Vec<StandIn>) {
+pub(super) fn dialled_by(
+    sim: &Sim,
+    dialling: &[(IpAddr, u8, WhatAmI)],
+) -> (HandedSession, Vec<StandIn>) {
     dialled_by_told(sim, dialling, None)
 }
 
@@ -326,6 +329,61 @@ fn a_session_told_of_keys_hands_a_snapshot_each_key_its_tables_hold_once() {
             assert_eq!(issued, Ok(usize::from(to_self)), "to_self {to_self}");
             assert_eq!(keys(&leg), expected, "to_self {to_self}");
             assert!(leg.lock().unwrap().ended, "to_self {to_self}: over");
+        }
+    });
+}
+
+/// A session closed from the callback of the first token its tables answer a snapshot with, no
+/// link asked, answers the snapshot as closed, as it answers a query, hands no token after the one
+/// that closed it and lets the callback go. The CONTROL is the same snapshot with no close, which
+/// is handed both tokens and asked nobody. Turned red by an issue that answers with the legs it
+/// issued without holding the session again (the round after `Session::hand_known_tokens`), or by
+/// a walk that hands on past the close.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_snapshot_whose_token_closes_the_session_is_answered_closed() {
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{Refusal, ReplyCallback, SessionDrive};
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+
+    use super::Command;
+    use crate::EngineHold;
+
+    each_seed(|seed| {
+        for (closes, answer, handed) in [(false, Ok(0), 2), (true, Err(Refusal::Closed), 1)] {
+            let sim = Sim::new(seed);
+            let (listener, clients) = dialled_by(&sim, &[CLIENT]);
+            clients[0].send(Command::DeclareToken(1, "lab/alive/a"));
+            clients[0].send(Command::DeclareToken(2, "lab/alive/b"));
+            sim.turns_to_rest();
+            let keys = Arc::new(Mutex::new(Vec::<String>::new()));
+            let session = EngineHold::downgrade(listener.holder());
+            let into = keys.clone();
+            let issued = listener.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "lab/alive/**",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Tokens {
+                        timeout_ms: 0,
+                        told: DeadlineTold::Reply,
+                    },
+                ),
+                None,
+                ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    into.lock().unwrap().push(reply.keyexpr.to_owned());
+                    if let Some(engine) = session.upgrade().filter(|_| closes) {
+                        SessionDrive::close(&*engine);
+                    }
+                }),
+            );
+            assert_eq!(issued, answer, "closes {closes}");
+            assert_eq!(keys.lock().unwrap().len(), handed, "closes {closes}");
+            assert_eq!(
+                Arc::strong_count(&keys),
+                1,
+                "closes {closes}: the callback let go of with the call"
+            );
         }
     });
 }
