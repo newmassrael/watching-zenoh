@@ -8,5 +8,9 @@ families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "rx-session-1223"
 # Judged on instructions (note 2.16). Not measured yet.
+# The images of rxs-K, rxs-Q, rxs-F, rxs-M, rxs-E and this step together, from main 9abbb284680, flash
+# bytes: nostd 182,803 to 182,819 (+16), pdef 364,143 to 365,103 (+960), api 442,688 to 443,488 (+800),
+# ship 543,270 to 544,090 (+820); ram the same in all four. The wait's bodies are what grew (seat_wait 635
+# in pdef and 734 in api, SiteFacts::wait 79, poll_on 76, placed_wait 84 in api). Owed by the replacement.
 deletes = ["the pair of a sample and its plan, and the two maps that made and unmade it"]
 after = ["rxs-E"]
