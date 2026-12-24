@@ -174,6 +174,7 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-6 | the session's answer about a unit goes back to the link by the call's return, and whether the link keeps its input goes with the unit (section 9.2, A) | `SessionDatagramLink::keep`, `read_on` and `keeps_input` for a link of one peer; the asks of `Asked` between them | 2 to 3 lines **E** | made |
 | ST-RX3-7 | the receive answers what it leaves in the link (section 9.2, B) | the two calls of `input_held` and the one of `waits_for_buffer` in a turn | 5 to 6 lines **E** | open |
 | ST-RX3-8 | the turn answers whether its row rests and when it is due (section 9.2, C) | `SiteFacts::turned_to_rest`; the second reading of the row's dues in `turn_marked` | 4 lines **E** | open |
+| ST-RX3-9 | the arms no common turn takes are said cold, so they lie behind the bodies (section 9.3) | the arms between the turn's lines | not estimated: the count of the full lines is in 9.3 | made |
 | `CHAINS` | row 17 as a bit | | the build of one thread pays nothing for 17 as it is | open: made only if a count in the build of threads shows it pays |
 
 The figures above are the design's estimates, and the 80 B is the frame of `read_direct` as painted at `69c8dff1743`.
@@ -360,9 +361,16 @@ Together A to C are 11 to 13 lines **E**: 6 to 7 in the five bodies and 5 to 6 i
 loss is that the lines are not full. `turn_marked` passes 50 B a line; the other four pass 34 to 42, because arms that no
 such turn takes lie between those it takes. Were the four as full as `turn_marked`, they would pass about 18 lines less
 **E**. The arms in `receive` are a handshake read through the buffer, a unit too long, the framing's end and its refusal, and
-the move of a part of a batch; in `row_turn` they are the debts, the group's row and the facts of a link that moved. Each is
-a body out of line, called from one branch. A call adds bytes to an image where the arm was small, so each is measured by
-itself, and only an arm whose going leaves the images no larger is kept.
+the move of a part of a batch; in `row_turn` they are the debts, the group's row and the facts of a link that moved.
+
+One received Put passes 326 lines and runs 12,458 B of code in them, 60 % of what the lines hold: full, they would be 195.
+Counted by instruction **M** on the program of `22299b8a538`, which holds no step of ST-RX3.
+
+**The arms are said cold where they stand (ST-RX3-9, made).** `core::hint::cold_path()` as an arm's first statement has the
+compiler lay the arm behind the body it is in. No body and no call is added, which is what taking an arm out of line costs
+where the arm is small. The arms of a datagram and of a placed read are left as they are, being another link's common way.
+A body that only answers which arm is taken (`front`) says none of its answers cold: with the hint in it the build for size
+made the answer first and went to the arm by a table, twice in the loop, 237 B more in `receive` **M**.
 
 A layout chosen for one order of the objects is no gain: a line counts only where it is outside the range of the twenty
 orders.

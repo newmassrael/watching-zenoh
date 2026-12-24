@@ -1,0 +1,16 @@
+title = "the arms no common turn takes lie behind the turn's bodies"
+design = "docs/size/steps/turn-work.md"
+section = "9.3"
+status = "branch"
+branch = "st-rx-opts-1225"
+change = "Ib3c1269b8478397eb7bbe820edcf3e7f3c8b809c"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Judged on the L1 misses of a received message: the code is what it was, and only its order changes.
+# The lines the turn's bodies pass were 60 % full of the code they run (note, section 9.3).
+estimate = [-100, 100]
+deletes = [
+    "the arms between the lines of a common turn: a refusal, an end, a posted read's failure, a served debt",
+]
+after = ["ST-RX3-6"]
