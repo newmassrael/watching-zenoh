@@ -1,0 +1,7 @@
+value = "404df62b5f22d10b28bbb7bde709c5a110f8b4e9"
+at = 1798107225
+
+[[prefixes]]
+items = [3747, 3748, 3749, 3750, 3751, 3752, 3753, 3754, 3756, 3757, 3758, 3759, 3760, 3761, 3763, 3764, 3765, 3766, 3767, 3768]
+verdict = "fail"
+said = 'form:wz-capi-pico.9e861ccd: ng_tests.rs:158: all(test, feature = "publication-options", feature = "link-peer", feature = "connectivity", feature = "peer", feature = "config-policy", feature = "config-limits", feature = "app-transport", feat...'
