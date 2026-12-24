@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+S2Q-7 and S2Q-6b of the replacement S2 land. A queryable was called from inside the read of its Request, with the whole view of it on the stack. The walk now leaves what the Request asks, values and slices of the frame, and hands it once the read has returned; a publication sent as a Request, and a key that is a group member's literal, are handed as their view as before. A lent Request leaves the bytes that follow it instead of a count the walk sliced by again, and the walk of its records ends one way.
+'''
+changes = '''
+- wz-session-core: RequestAsk and RecordView::Asked; EventSink::takes_asks says a host takes a Query so; lend_request leaves the ask and report_asked hands it after the read
+- wz-session-core: lend_request leaves what follows the Request, and walk_lending_requests has one exit (S2Q-6b)
+- wz-capi-coop and wz-session-mcu: their sinks take asks
+- size steps: the rows S2Q-7 and S2Q-6b with the four images, and the design note's sections 9.2 to 9.4
+'''
+verification = '''
+- the branch is nine commits on main a7f89afbc80 with no merge; its tree is the one a merge of a0a073e3c2a with that main gives, byte for byte (git diff empty), and a0a073e3c2a is 0af39a43f93 with main 1edd67eafbb merged with no conflict
+- tests by name at 0af39a43f93, 0 failed: wz-session-core with all features ran 935, in the tx-lend-only form 641; wz-capi-coop in the router and advanced form with group join retry ran 447; wz-session-mcu with client-slot ran 83
+- clippy, all targets, warnings denied, rc 0: wz-session-core with all features and wz-capi-coop in that form at 0af39a43f93; wz-session-mcu with client-slot at aebf0ccccb0
+- the tests and clippy were not run again on main a7f89afbc80
+- the static gates rc 0 at the tip, 1353706b82f; fact_owner_gate --entities rc 1 as at the step before; the added lines' vocabulary scan rc 0
+- the four images at ba48229aba9 against main cbb475cae40: nostd +1040, pdef +1648, api +1648, ship +1616, static RAM 0 in each; not read again on the later mains
+- the stack at aebf0ccccb0 against main cbb475cae40, one thread: session 2's peak 7,320 to 6,648 B, session 1's and every other phase as they were
+- the whole suites, wz-runtime-coop's tests and the zephyr-admin-loopback build were not run
+'''
+carry = '''
+- The images grow by 1,040 to 1,648 B over main, which S2 owes before it is judged at 0 or less in the four. The next steps of S2 take the ask's shareable forms and its drop glue out, and call the queryable once the link's receive has returned.
+'''

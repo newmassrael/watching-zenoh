@@ -1556,6 +1556,10 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.record(record)
     }
 
+    fn takes_asks(&self) -> bool {
+        self.sink.takes_asks()
+    }
+
     fn fragment(&mut self, fragment: crate::driver_loop::InPlaceFragment<'_>) {
         self.sink.fragment(fragment)
     }
