@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test behind a non-default feature runs only where a leg turns the feature on. The night's census named one that no leg runs, after it had landed, and only among the tests a build with every feature on lists: a test that asks for a build without some feature was in no list at all. Nothing refused such a test at its landing. The reader of the legs' filters now also reads the other direction from the sources, building nothing: each test only a feature build compiles is selected by a leg whose build has it. A landing that adds one with no leg is refused before the push. What main already held is a list of names that may only shrink, and goes away with its last row.
+'''
+changes = '''
+- leg_filter_gate names each test only a feature build compiles that no leg of the non-default table selects, and refuses it unless it is owed
+- A cfg of the target is read as the legs' hosts answer it, and a feature a build is to be without is told apart, so a test the census cannot list is named too; a lane that spells its features may run such a test instead of a leg
+- deploy/test-legs-owed.toml holds the 225 tests main still has with no leg, 55 of them in no build the census lists; no commit adds a row, and a row whose test has a leg is refused
+- Ten legs run 45 tests that none ran: the chunks of wz-heap under the model checker, the named threads of wz-host-sync, the links of wz-link-lwip, the netlink and group sockets of wz-runtime-posix, and the on-use places of wz-capi-pico
+- Pre-push gate 1n and the landing preflight judge a landing's own packages, read from its commits (--range)
+'''
+verification = '''
+- leg_filter_gate --selftest: 24 cases, among them a landing judged from its two trees, rc 0; --check over the tree: 14456 tests only a feature build compiles, 225 with no leg, 225 owed, rc 0
+- The new legs by name on a build machine, every one rc 0: wz-heap 6 passed, wz-host-sync 90, wz-link-lwip 72 and 1, wz-runtime-posix 207 with 1 ignored, wz-capi-pico 3
+- land_preflight --selftest and the static gates, rc 0
+- Not run: the pre-push hook itself, the --range mode over this repository's own commits, and the build and tests of the hook-region gate, whose table gains a row
+'''
+carry = '''
+- The 225 owed tests are given legs next, package by package; the four that open a vsock socket need a host with the kernel loopback transport
+- The gate takes a feature a leg may turn on through a dependency as on and does not hold a leg to the features it must be without; the census still judges what a leg lists
+'''
