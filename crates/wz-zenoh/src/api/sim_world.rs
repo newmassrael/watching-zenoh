@@ -62,6 +62,7 @@ use wz_workload::mutation::splitmix64;
 use zenoh_core::Wait;
 use zenoh_result::ZResult;
 
+use crate::api::builders::session::OpenBuilder;
 use crate::api::config::Config;
 use crate::config::{AppLinkKind, AppPort, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend};
 use crate::config::{InboundRefusal, ProgramTime, ProgramTransport, TimeBase, TimeBaseStorage};
@@ -115,7 +116,7 @@ fn drawing_from<T>(stream: u64, open: impl FnOnce() -> T) -> T {
 /// the world's seed, and any other the host's source. Either way it is drawn from through a shared
 /// reference, as the host's source alone is, so a session of the world holds its source as a
 /// program's session does.
-pub(crate) enum Entropy {
+pub enum Entropy {
     /// The host's source.
     Host,
     /// A splitmix64 stream, by its state.
@@ -239,6 +240,8 @@ struct State {
     over: BTreeSet<usize>,
     /// The keys of the sessions whose run may end ([`Node::may_end`]).
     may_end: BTreeSet<usize>,
+    /// The transports of the sessions the world turns no more, whose unread bytes no turn is owed.
+    unturned: BTreeSet<usize>,
 }
 
 impl State {
@@ -319,6 +322,20 @@ impl Node {
     /// Whether a turn of this session found its run over.
     pub fn is_over(&self) -> bool {
         self.world.state().over.contains(&self.key)
+    }
+
+    /// Take the driver of this session, which the world turns no more: what is sent to it stays
+    /// unread, and what its driver does for it is not done. The driver is dropped before the node.
+    #[cfg(test)]
+    pub(crate) fn turned_no_more(&self) -> SessionDriver {
+        let mut state = self.world.state();
+        let at = state
+            .turned
+            .iter()
+            .position(|turned| turned.key == self.key)
+            .expect("a session the world turns");
+        state.unturned.insert(self.transport);
+        state.turned.remove(at).driver
     }
 }
 
@@ -486,7 +503,16 @@ impl World {
     /// its links come up in the turns that follow. The configuration scouts nothing, which the
     /// program's transport refuses. One that states no `id` is given one the world's seed draws, and
     /// what the session draws is drawn from a stream of that seed's of its own.
-    pub fn open(self: &Arc<Self>, mut config: Config) -> ZResult<Node> {
+    pub fn open(self: &Arc<Self>, config: Config) -> ZResult<Node> {
+        self.open_by(config, |open| open)
+    }
+
+    /// [`Self::open`], with what `state` states on the open beside the configuration.
+    pub(crate) fn open_by(
+        self: &Arc<Self>,
+        mut config: Config,
+        state: impl FnOnce(OpenBuilder<Config>) -> OpenBuilder<Config>,
+    ) -> ZResult<Node> {
         config
             .insert_json5("scouting/multicast/enabled", "false")
             .expect("the configuration takes the key");
@@ -500,7 +526,8 @@ impl World {
         let (transport, program) = self.transport();
         config.set_transport(program);
         config.set_time_base(self.time_base.clone());
-        let (session, driver) = drawing_from(stream, || crate::open(config).for_driver().wait())?;
+        let open = state(crate::open(config));
+        let (session, driver) = drawing_from(stream, || open.for_driver().wait())?;
         let run = driver.run();
         let mut state = self.state();
         let key = state.next_key;
@@ -808,7 +835,9 @@ impl World {
         state
             .transports
             .iter()
-            .all(|transport| transport.shared().with(|table| table.rests()))
+            .enumerate()
+            .filter(|(index, _)| !state.unturned.contains(index))
+            .all(|(_, transport)| transport.shared().with(|table| table.rests()))
             && state.turned.iter().all(|turned| !turned.again)
     }
 
@@ -826,7 +855,7 @@ impl World {
     }
 
     /// The world's time, in nanoseconds.
-    fn now_ns(&self) -> u64 {
+    pub(crate) fn now_ns(&self) -> u64 {
         self.now_ns.load(Ordering::Acquire)
     }
 
@@ -1074,7 +1103,9 @@ mod tests {
     fn a_run_of_one_seed_carries_the_same_bytes_and_another_seed_others() {
         let run = |seed: u64| {
             let world = World::seeded(seed);
-            let [listening, dialling] = world.two_peers(["", ""]);
+            // The segment a session offers its peers shared memory by is the host's to name.
+            let no_shm = "transport: { shared_memory: { enabled: false } }";
+            let [listening, dialling] = world.two_peers([no_shm, no_shm]);
             let _subscriber = listening
                 .declare_subscriber("lab/world/run")
                 .callback(|_| {})

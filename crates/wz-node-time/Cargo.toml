@@ -115,8 +115,10 @@ uhlc = { version = "0.8", default-features = false }
 # test build alone.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection"] }
 # Each release of a hold of the host's lock told to the test (`count-takes`): the time base's
-# tests count the holds a word takes.
-wz-host-sync = { path = "../wz-host-sync", features = ["count-takes"] }
+# tests count the holds a word takes. The model checker (`model`): the event log's and the clock
+# registry's locks are its in a test, which runs a caller beside the one that holds them under
+# every schedule of the two.
+wz-host-sync = { path = "../wz-host-sync", features = ["count-takes", "model"] }
 
 [lints]
 workspace = true

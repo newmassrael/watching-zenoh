@@ -1391,6 +1391,22 @@ fn panicked(me: Member, payload: Box<dyn core::any::Any + Send>) {
     TURN.notify_all();
 }
 
+/// Have a panic of a run's thread said as the run's, and by no hook that was there before: the run
+/// fails with what it said ([`panicked`]), whichever test asked for the search.
+fn say_panics_of_runs() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if run_or_left().is_some() {
+                std::eprintln!("a thread of a model's run {info}");
+            } else {
+                before(info);
+            }
+        }));
+    });
+}
+
 /// Start the host thread of `me`, named `name` where one is given, which waits for its turn, runs
 /// `body` and ends: the thread, or `None` where the host gave none.
 fn start(
@@ -1398,6 +1414,7 @@ fn start(
     name: Option<String>,
     body: impl FnOnce() + Send + 'static,
 ) -> Option<std::thread::JoinHandle<()>> {
+    say_panics_of_runs();
     let builder = std::thread::Builder::new().stack_size(STACK_BYTES);
     let builder = match name {
         Some(name) => builder.name(name),

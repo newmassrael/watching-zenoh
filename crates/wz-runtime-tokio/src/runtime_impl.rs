@@ -270,6 +270,7 @@ impl SessionRuntime for TokioRuntime {
     where
         T: Send + 'static;
 
+    #[cfg_attr(debug_assertions, track_caller)]
     fn new_local<T>(value: T) -> Self::Local<T>
     where
         T: Send + 'static,
@@ -292,6 +293,9 @@ impl SessionRuntime for TokioRuntime {
     where
         T: OwnLocked;
 
+    // Its class to the lock-order check is where the session core keeps the value, so the partition
+    // counted under a conduit is not taken for the cache a conduit is waited for under.
+    #[cfg_attr(debug_assertions, track_caller)]
     fn own_lock<T: OwnLocked>(value: T) -> Self::OwnLock<T> {
         Self::new_mutex_held_across_waits(value)
     }
