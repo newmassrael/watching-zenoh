@@ -809,7 +809,7 @@ def unit(form: Form, tree: GitTree) -> dict:
     cannot be said is keyed by the whole tree, as bx keys a unit that declares none."""
     import preflight_shapes  # noqa: PLC0415 -- the planner is read only where units are printed
 
-    argv = ["python3", preflight_shapes.RUNNER, "--cwd", "."]
+    argv = [*preflight_shapes.RUN, "--cwd", "."]
     for word in form.env:
         argv += ["--env", word]
     out = {"name": form.unit_id(), "argv": argv + ["--", "cargo", *form.cargo()],
@@ -1406,8 +1406,8 @@ def selftest() -> None:
     # A tree whose builds are not read gives no inputs, and says so: bx keys the unit by the whole tree.
     assert "inputs" not in locked_unit and f"{locked.unit_id()} is keyed by the whole tree: " in why.getvalue()
     assert re.fullmatch(r"form:engine\.[0-9a-f]{8}", locked.unit_id()) and locked_unit["name"] == locked.unit_id()
-    assert locked_unit["argv"][:6] == ["python3", "scripts/lib/shape_runner.py", "--cwd", ".", "--env", "ENGINE_LOCKS=off"]
-    assert locked_unit["argv"][6:] == ["--", "cargo", *locked.cargo()] and locked_unit["exclusive"], locked_unit
+    assert locked_unit["argv"][:7] == ["python3", "-I", "scripts/lib/shape_runner.py", "--cwd", ".", "--env", "ENGINE_LOCKS=off"]
+    assert locked_unit["argv"][7:] == ["--", "cargo", *locked.cargo()] and locked_unit["exclusive"], locked_unit
     assert locked.unit_id() != Form("w", "", "engine", ("team",)).unit_id()
     assert first_error("warning: x\nerror: could not compile `engine`\n") == "error: could not compile `engine`"
     assert first_error("PASS\n") == "" and plan_units([json.dumps(locked_unit)]) == [locked_unit]
