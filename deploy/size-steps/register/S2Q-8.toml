@@ -16,7 +16,7 @@ owner = "s2stack-1222"
 # Read at ece50d03909 against main 4551322e15f: 0 in each of the four images, flash and RAM. None of
 # them holds the program's transport, so they say nothing of this step's own bytes.
 estimate = [0, 0]
-measured = ["nostd=0", "pdef=0", "api=0", "ship=0"]
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
 deletes = [
     "the answer of an application link's open in the frame its row is taken under",
     "the link, its buffers and its address handed apart to begin_initiator_for, and the dial made there",
