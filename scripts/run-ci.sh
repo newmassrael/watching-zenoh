@@ -907,10 +907,13 @@ _RUNCI_LEGS_HELD_ERR=()
 # printed again and again.
 _RUNCI_LEGS_DEFAULT_BUDGET=16777216
 _RUNCI_LEGS_BUDGET="$_RUNCI_LEGS_DEFAULT_BUDGET"
-# The ledger's own streams as it was opened, held so that a leg's stream can be told from one its
-# call sent elsewhere (`_runci_leg_read`), and how the last leg's output was read.
-_RUNCI_LEGS_TO_OUT=""
-_RUNCI_LEGS_TO_ERR=""
+# Whether the ledger holds its own streams as it was opened, stdout on descriptor 8 and stderr on 9,
+# so that a leg's stream can be told from one its call sent elsewhere (`_runci_leg_read`), and how
+# the last leg's output was read. The numbers are written out where they are used so that a leg's
+# command is run without them (`8>&- 9>&-`), which a descriptor a variable names cannot say of one
+# command: they are the run's log, and a process a leg leaves behind that was given them keeps the
+# log's tee, and so the run, waiting for it.
+_RUNCI_LEGS_SEES=""
 _RUNCI_LEG_READ=""
 
 _runci_legs_member() {
@@ -956,7 +959,8 @@ _runci_legs_open() {
         return 1
     fi
     _runci_legs_unsee
-    if ! exec {_RUNCI_LEGS_TO_OUT}>&1 {_RUNCI_LEGS_TO_ERR}>&2; then
+    _RUNCI_LEGS_SEES=1
+    if ! exec 8>&1 9>&2; then
         echo "  $1 FAIL: its streams cannot be held for what its legs write" >&2
         _RUNCI_LEGS_STRAY+=("$1: its streams cannot be held")
         _runci_legs_unsee
@@ -1109,14 +1113,10 @@ _runci_legs_budget() {
 
 # Let go of the streams `_runci_legs_open` held.
 _runci_legs_unsee() {
-    if [[ -n "$_RUNCI_LEGS_TO_OUT" ]]; then
-        exec {_RUNCI_LEGS_TO_OUT}>&-
+    if [[ -n "$_RUNCI_LEGS_SEES" ]]; then
+        exec 8>&- 9>&-
     fi
-    if [[ -n "$_RUNCI_LEGS_TO_ERR" ]]; then
-        exec {_RUNCI_LEGS_TO_ERR}>&-
-    fi
-    _RUNCI_LEGS_TO_OUT=""
-    _RUNCI_LEGS_TO_ERR=""
+    _RUNCI_LEGS_SEES=""
 }
 
 _runci_leg() {
@@ -1204,10 +1204,10 @@ _runci_leg() {
         return 0
     fi
     local _rl_o=0 _rl_e=0
-    if [[ -n "$_RUNCI_LEGS_TO_OUT" && /dev/fd/1 -ef "/dev/fd/${_RUNCI_LEGS_TO_OUT}" ]]; then
+    if [[ -n "$_RUNCI_LEGS_SEES" && /dev/fd/1 -ef /dev/fd/8 ]]; then
         _rl_o=1
     fi
-    if [[ -n "$_RUNCI_LEGS_TO_ERR" && /dev/fd/2 -ef "/dev/fd/${_RUNCI_LEGS_TO_ERR}" ]]; then
+    if [[ -n "$_RUNCI_LEGS_SEES" && /dev/fd/2 -ef /dev/fd/9 ]]; then
         _rl_e=1
     fi
     _RUNCI_LEGS_MARK="$_RUNCI_LEGS_MARKS/$_rl_leg"
@@ -1234,7 +1234,8 @@ _runci_leg() {
 # leg's call sent elsewhere (a `>/dev/null` written on the leg) is the call's and is not read. A
 # read stream goes into a file the reader follows, not a pipe: a process the leg leaves behind
 # with it open neither keeps the leg waiting nor dies writing to a pipe nobody reads; where both
-# streams go to one place they share one file, so their order is the order written. Returns the
+# streams go to one place they share one file, so their order is the order written. The command is
+# given none of the descriptors the ledger holds its own streams on. Returns the
 # command's status, and sets `_RUNCI_LEG_READ` to `over` for a leg past its budget (the reader's
 # status 3, `leg_output.OVER`), `unread` for one whose output the reader did not pass, else empty.
 #   _runci_leg_read <lane> <leg> <stdout read: 0|1> <stderr read: 0|1> <command...>
@@ -1245,7 +1246,7 @@ _runci_leg_read() {
     shift 4
     _RUNCI_LEG_READ=""
     if (( ! _rl_ro && ! _rl_re )); then
-        "$@"
+        "$@" 8>&- 9>&-
         return
     fi
     if [[ -n "$_RUNCI_LANE_TMP" ]]; then
@@ -1255,7 +1256,7 @@ _runci_leg_read() {
     fi
     if [[ -z "$_rl_rdir" ]]; then
         echo "  ${_rl_rlane} leg ${_rl_rleg}: no directory to read its output through" >&2
-        "$@"
+        "$@" 8>&- 9>&-
         _rl_rrc=$?
         _RUNCI_LEG_READ=unread
         return "$_rl_rrc"
@@ -1281,7 +1282,7 @@ _runci_leg_read() {
     fi
     python3 -I "$repo_root/scripts/lib/leg_output.py" "${_rl_rhow[@]}" </dev/null &
     _rl_rpid=$!
-    "$@" 1>&"$_rl_rw1" 2>&"$_rl_rw2"
+    "$@" 1>&"$_rl_rw1" 2>&"$_rl_rw2" 8>&- 9>&-
     _rl_rrc=$?
     if (( _rl_rw1 != 1 )); then
         exec {_rl_rw1}>&-
@@ -1432,6 +1433,13 @@ _runci_legs_run_held() {
                 else
                     exec 2>>"$_rl_dir/$_rl_i.out"
                 fi
+                # The leg has its streams; the ledger's, and those held for the other legs, are
+                # none of its.
+                for _rl_p in ${_RUNCI_LEGS_HELD_OUT[@]+"${_RUNCI_LEGS_HELD_OUT[@]}"} \
+                             ${_RUNCI_LEGS_HELD_ERR[@]+"${_RUNCI_LEGS_HELD_ERR[@]}"} \
+                             "$_RUNCI_LEGS_OUT" "$_RUNCI_LEGS_ERR"; do
+                    [[ -z "$_rl_p" ]] || exec {_rl_p}>&-
+                done
                 _RUNCI_LEGS_MARK="$_RUNCI_LEGS_MARKS/${_RUNCI_LEGS_HELD[_rl_i]}"
                 # What a stream its own call did not send elsewhere carries is read as at a
                 # width of one, into the file the close shows.
@@ -1659,7 +1667,7 @@ _runci_legs_settle() {
 # subshells, so the ledger of the lane that runs this is untouched. A leg of
 # Layer C0; `runci_leg_ledger_gate` holds the same rules on the text.
 _runci_legs_selftest() {
-    local _rl_bad=0 _rl_out _rl_n=0
+    local _rl_bad=0 _rl_out _rl_n=0 _rl_left _rl_width
     # The fixture legs' readers (scripts/lib/leg_output.py) reserve in a ledger of their own: in the
     # machine's, one that waits for another tool says so among the words this holds to their order.
     local -x WZ_TOOL_MEMORY_LEDGER WZ_TOOL_MEMORY_SHARE_MB=65536
@@ -2177,6 +2185,31 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
         _rl_expect "at a width of ${_rl_width} a part whose every leg is declared closes green" \
             "close=0 verdict=" "$_rl_out"
     done
+
+    # A process a leg leaves behind keeps no stream of the run's: what reads the run to its end is
+    # done while that process still runs, at either width, and where the leg died with no word.
+    _rl_left="$(mktemp)" || return 1
+    _rl_leaves() {
+        bash -c 'sleep 60 </dev/null >/dev/null 2>&1 & echo "$!" >"$1"; kill -KILL "$$"' _ "$_rl_left"
+    }
+    for _rl_width in 1 2; do
+        _rl_out="$( {
+            _RUNCI_LEGS_LANE=""
+            _runci_legs_open FX || exit 9
+            _runci_legs_at_once "$_rl_width" || exit 9
+            _runci_leg leaves -- _rl_leaves
+            _runci_legs_close
+            echo "close=$? verdict=${_RUNCI_LEGS_VERDICT}"
+        } 2>&1 )"
+        _rl_expect "at a width of ${_rl_width} a leg that died is red" "close=1 verdict=failed legs leaves" "$_rl_out"
+        if kill "$(<"$_rl_left")" 2>/dev/null; then
+            _rl_expect "the run ended before what the leg left" ended ended
+        else
+            _rl_expect "at a width of ${_rl_width} the run ends while what the leg left still runs" ended \
+                "it waited for that process"
+        fi
+    done
+    rm -f "$_rl_left"
 
     rm -rf "$WZ_TOOL_MEMORY_LEDGER"
     if (( _rl_bad )); then
@@ -4326,6 +4359,9 @@ layer_c0_test_discipline() {
     # What a leg writes, read on its way to the run's log (scripts/lib/leg_output.py): its budget
     # and the diagnostics the lane counts, on synthetic output.
     _runci_leg leg_output.selftest -- python3 scripts/lib/leg_output.py --selftest
+    # A test binary run so that what it started ends with it (scripts/lib/leg_tree.py), on processes
+    # it starts, leaves and ends.
+    _runci_leg leg_tree.selftest -- python3 scripts/lib/leg_tree.py --selftest
     # The row tables of the notes (scripts/lib/doc_rows.py): the driver's fixtures and the replay of
     # the merges that met in them, then every row id closed or a name and the driver declared.
     _runci_leg doc_rows.selftest -- python3 scripts/lib/doc_rows.py --selftest
