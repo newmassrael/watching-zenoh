@@ -4626,7 +4626,7 @@ mod put_options_tests {
         let chain = || {
             let mut chain = crate::bytes::ChainWriter::of(ByteBuf::copy_of(b"ab").expect("room"));
             chain
-                .append(&ByteBuf::copy_of(b"cd").expect("room"))
+                .append(ByteBuf::copy_of(b"cd").expect("room"))
                 .expect("room");
             let mut owned = z_owned_bytes_t::null_value();
             // SAFETY: a value the caller moves once.
@@ -4664,32 +4664,31 @@ mod put_options_tests {
         }
     }
 
-    /// A payload a writer was handed whole, in a table of one piece, is sent as that piece's bytes,
-    /// the caller's and a borrow alike. Turned red by a writer that hands on its table, which
-    /// starts at no bytes.
+    /// A payload a writer was handed whole is sent as its bytes, the caller's and a borrow alike.
+    /// Turned red by a writer that hands on a table of one piece, which starts at no bytes.
     #[test]
-    fn a_table_of_one_piece_is_sent_as_its_piece() {
+    fn a_payload_a_writer_was_handed_whole_is_sent_as_its_piece() {
         use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
         use crate::bytes::{take_moved_bytes, ByteBuf, ChainWriter};
-        let table = || {
+        let whole = || {
             let mut writer = ChainWriter::new();
             writer
-                .append(&ByteBuf::copy_of(b"whole").expect("room"))
-                .expect("room for its table");
+                .append(ByteBuf::copy_of(b"whole").expect("room"))
+                .expect("no table to make");
             writer.finish()
         };
         // SAFETY: every pointer handed over points at a live value of its type that outlives the
         // call, and `held` outlives the borrow read of it.
         unsafe {
             let mut owned = z_owned_bytes_t::null_value();
-            let stored = crate::bytes::store_owned_bytes(&mut owned, Ok(table()));
+            let stored = crate::bytes::store_owned_bytes(&mut owned, Ok(whole()));
             assert_eq!(stored, crate::result::Z_OK);
             let mut moved = z_moved_bytes_t { _this: owned };
             let sent = take_moved_bytes(&mut moved).expect("nothing to join");
             let sent = sent.expect("an owned payload is taken");
             assert_eq!(sent.as_slice(), b"whole");
 
-            let held = table();
+            let held = whole();
             let mut lent = z_moved_bytes_t {
                 _this: z_owned_bytes_t::borrowed(&held),
             };

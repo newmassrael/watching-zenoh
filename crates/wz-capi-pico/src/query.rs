@@ -2073,7 +2073,7 @@ pub(crate) mod tests {
             let mut chain =
                 crate::bytes::ChainWriter::of(crate::bytes::ByteBuf::copy_of(b"ab").expect("room"));
             chain
-                .append(&crate::bytes::ByteBuf::copy_of(b"cd").expect("room"))
+                .append(crate::bytes::ByteBuf::copy_of(b"cd").expect("room"))
                 .expect("room");
             let mut owned = crate::abi::z_owned_bytes_t::null_value();
             // SAFETY: `owned` is a live, writable struct.
