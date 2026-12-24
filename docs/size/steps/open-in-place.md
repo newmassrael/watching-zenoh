@@ -197,11 +197,10 @@ sinks, each a loop over `next`, so every judgement is made by the one body:
 
 Why this form: it is the textbook's measure-then-build (a serializer's sizing pass and writing
 pass are one walk over the value), and it keeps nothing it can compute again. The two other forms
-each cost memory for the session's life: the image taken in two parts of one reservation needs
-the arena's bytes before they are known, so a reservation that grows, which a memory of fixed
-blocks (`StaticBlocks`) does not give; a plan kept in the image costs its bytes (`OpenPlan`,
-448 B **M**) in every session of a build that lays its plans out at the open. The cost of this
-form is the second walk, run once at the open, cold.
+each cost memory for the session's life: the image taken in two parts, its head before the arena is
+counted (section 4.3 takes it all the same, where a memory keeps its line); a plan kept in the image
+costs its bytes (`OpenPlan`, 448 B **M**) in every session of a build that lays its plans out at
+the open. The cost of this form is the second walk, run once at the open, cold.
 
 The walk is not generic over a sink trait: a `const fn` cannot call a trait's method on a type
 parameter on stable Rust. A sink is a loop over the cursor, and the cursor is the one body.
@@ -211,6 +210,7 @@ parameter on stable Rust. A sink is a loop over the cursor, and the cursor is th
 | chain | now **M** | after **E** | pico **M** | compared **M** |
 |---|---:|---:|---:|---:|
 | the open (program thread) | 7,176 | 2,400 | 4,456 | 2,952 (program thread) |
+| the open of s1, single-threaded package form (section 4.3) | 6,240 | under 3,224 | | 3,224 (its whole session) |
 | a link's session (`row_turn` down) | about 6,600 | 2,600 | 2,680 | |
 | s1 (the run's peak, one thread) | 7,016 | at most 4,400 | 8,544 (program and executor) | 6,624 |
 | s2, a query read and answered (section 8) | 11,720 | at most 6,800 | 8,960 (program and executor) | 9,776 |
@@ -232,7 +232,11 @@ same run, and s2 under the compared library's 9,776 B in the same run (section 8
 | ST-8c | the lend writes every part at the engine's place | `Lent`, `LentBeside`, `OpenPlaces`, `TransportTables` as returned values, `EngineParts`, `engine_of`'s parts | the open -1,400 |
 | ST-8d | the session's parameters made once at the open; a link's kernel written from them in place | `link_params`'s per-link value, `build_wire`'s struct updates, `HalvesMaking`, `init_core`'s copy of the 1,072 B `SessionInitParams` from the stack to the link's heap place | a link -1,100; the receive thread's handshake, 9,448 B over 3 pages, from 3 pages to 2 (its deepest point is that copy, under `begin_handshake` 768 > `place_link_session` 1,824 > `place_actions` 1,216) |
 | ST-8e | `place_wire` writes the records and the halves in the row | `WireMaking`, `WireBuilt`, `PlacedWire`, `FaceRecords` moved | a link -2,000 |
+| ST-8j | the session's head taken before its config is read (section 4.3) | the config, the limits and the policy held in the open's frame and moved into the session after | the open's own body 3,136 to 1,900 |
 | ST-8f | `place_session` as the driver of stages in turn | what is left of its frame beyond its stage's words | the open to 2,400 |
+
+The open's steps in order: ST-8c, ST-8a1, ST-8a2, ST-8j, ST-8f (2026-12-24), owned by the lane
+`one-owner`. ST-8a1 keeps its order with the allocation's lane, whose `ArenaPlan::put` it walks.
 
 Each step lands as it is ready and is measured by d9 at its tip; its tests are those of
 `open-stages.md` section 5 (each ABI's `open`, `region` and `on_use` refusals giving back
@@ -528,6 +532,78 @@ of its length twice: `judge` 48 B, its walk's closure 34 and `admit` 161, less t
 which stays. The length of every endpoint is judged by `endpoint::checked`, a text of no scheme refused
 by its form as pico's reading refuses it, so the assembly's judgement finds nothing the open's reading
 left. `endpoint_refusal_order_tests` holds each refusal's code and their order.
+
+### 4.3 The head first, and the open's chain in the single-threaded form
+
+The single-threaded package form lays its plan out at the open, so its open is the chain these
+steps are for. s1's open is 6,240 B at cbb475cae40 and 6,072 at 10b58cbeeeb **M**; the reference's
+whole session peaks at 3,224 in that run, and that is the target. **The open's chain does not win
+s1's cell alone**: its telling and its receive stand at 3,816 to 3,960 beside it, other steps'.
+
+With ST-8c s1's open is 5,472 and s2's 5,824 **M** (78e6abb20fb). The assembly's body is 1,664, 104
+more than its count below, and its chain is no longer the deepest: the config's reading is, the
+open's own body 3,168, `read_open` 912 and `resolve_session_tls` 1,312, which a session that
+states nothing of TLS passes through too. A stage shortened in the table lessens the peak only down
+to the reading's chain, so ST-8j takes that one first.
+
+**ST-8j1.** The TLS material is read only where a session states any: a key of the twelve, or an
+endpoint of a link that reads one. Any other session is answered the material no key gives, and its
+deepest chain is the assembly's, 5,408 by the count of the same build's frames: the open's own body
+3,104 under the paint, the assembly 1,664, `Session::from_config` and what it calls 640.
+
+| frame | 10b58cbeeeb **M** | ST-8c **E** | ST-8a1, ST-8a2 **E** | ST-8j **E** | ST-8f **E** |
+|---|---:|---:|---:|---:|---:|
+| the open's own body | 3,136 | 3,136 | 3,136 | 1,900 | 1,040 |
+| the assembly | 2,336 | 1,560 | 1,240 | 1,240 | - |
+| the deepest stage | - | - | - | - | 1,450 |
+| what it calls | 600 | 600 | 600 | 600 | 576 |
+| **sum** | **6,072** | **5,296** | **4,976** | **3,740** | **3,066** |
+
+A stage lessens a chain only where it has returned before the next is called, and it can return only
+where what it found has a place that is not a frame. A stage of its own under the open's reading,
+its values still in frames, was built and measured and is not taken: both stood, and the chain was
+6,312, 240 more **M**. That place is the session's head.
+
+**The lend's values, each by what makes it** (the assembly's 2,336 B, offsets off its machine code
+**M**; ST-8c takes the rows marked so):
+
+| B **M** | value | after |
+|---:|---|---|
+| 416 | the room of the calls' answers and arguments | stays; one stage's under ST-8f |
+| 440 | the transport's tables: the links' records, the chains, the endpoints' rows, the groups' buffers | ST-8c: each made at the write that keeps it, `TransportRows::laid` deleted |
+| 272 | the links' waits | ST-8c: made in the rooms, where the reader's wait lies |
+| 64 | the ABI's places | ST-8c: written in the state's holds as they are laid |
+| 72 | the look's place | ST-8c: made at the write of the engine's field |
+| 56 | the wire's zid and the admission's row | the admission ST-8c: written in its place over its rows |
+| 56 | the ports | handed to the links as they are made |
+| 48 | the rows of a program's queues | ST-8c: made at the write that keeps them |
+| 64 | the arena as it is laid | stays |
+| about 320 **E** | the plan | ST-8a1, ST-8a2 |
+
+**ST-8j.** The open takes the head of its session before it reads anything, as zenoh-pico's does
+(`vendor/zenoh-pico/src/api/api.c` @ `z_result_t ret = _z_session_rc_init(zs, &zid);`), and what is
+read is written there: the limits and the policy stated (632), the engine's config (584), the rest of
+the open's input (232), all **M**. The build knows the head's size: the count, the state, the
+engine's place and the application's rows.
+
+This form was refused before for the sake of one reservation: the image is one block, sized once the
+arena is counted. **That reason does not hold for a fixed block**, whose size is the build's and not
+the count's: the head is the front of the block it has already, and the arena what follows. Each
+memory has its own line, and one that cannot keep it stays as it is:
+
+| memory | how the head comes first | what must hold |
+|---|---|---|
+| a fixed block, a static region | it is whole already: the head is its front | one block as today, RAM 0 |
+| the allocator | two blocks, the head and the arena | the sum of the heap and a session's private pages no larger; both given back at the close |
+| the host's pages | one span, its surplus given back once the arena is counted | one mapping, a session's private pages no more |
+
+Memory is taken inside the open call alone, and a config refused is refused to the caller as today:
+the same error, with nothing left taken. One hold with a mark of how far the open got lets go of what
+stands; where the tables take their memory on use that hold exists (`OpenHold`).
+
+**ST-8f** then calls the stages one after another from one thin body, no stage under another: read
+the config (its chain 2,830 **E**), count the arena (1,890), lend the tables (3,070), write the engine
+(2,320), what they hand on lying in the head.
 
 ## 5. What the replacement deletes
 

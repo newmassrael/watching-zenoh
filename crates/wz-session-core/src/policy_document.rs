@@ -70,9 +70,7 @@ use core::fmt;
 use core::ops::ControlFlow;
 
 use crate::keyexpr_canon::KeyexprRefusal;
-use crate::limit_binding::{
-    order_by_id, write_outside, LimitEntry, LimitIds, LimitValue, Outside, UNBOUNDED,
-};
+use crate::limit_binding::{write_outside, LimitEntry, LimitIds, LimitValue, Outside, UNBOUNDED};
 use crate::limits::{
     RuntimeLimits, SessionLimits, BUILD_CONSTANT_LIMITS, CAPACITY_LIMITS, RUNTIME_LIMITS,
     RUNTIME_LIMIT_COUNT, SESSION_LIMITS, SESSION_LIMIT_COUNT,
@@ -281,14 +279,14 @@ impl PolicySet {
 
     /// The build's policy whose id is `policy`, and the byte the set holds its value in.
     fn row_of(&mut self, policy: &str) -> Option<(&'static PolicyEntry, &mut u8)> {
-        let place = PolicyEntry::place_in(&POLICIES, policy)?;
+        let place = BUILD_POLICIES.place(policy)?;
         Some((POLICIES.get(place)?, self.values.get_mut(place)?))
     }
 
     /// The id of the value the set states for the policy whose id is `policy`, which is the
     /// build's own; `None` when it states none.
     pub fn value_of(&self, policy: &str) -> Option<&'static str> {
-        let row = PolicyEntry::place_in(&POLICIES, policy)?;
+        let row = BUILD_POLICIES.place(policy)?;
         let place = usize::from(*self.values.get(row)?).checked_sub(1)?;
         POLICIES.get(row)?.values().get(place)
     }
@@ -445,8 +443,32 @@ pub struct LimitSet {
     integers: [usize; SESSION_LIMIT_COUNT],
 }
 
+/// Policies and the places of their rows in the order of their ids: what a statement's policy is
+/// found in. The build's is [`BUILD_POLICIES`], and a test makes one of a policy no build has.
+struct PolicyTable<'t> {
+    rows: &'t [PolicyEntry; POLICY_COUNT],
+    by_id: [u8; POLICY_COUNT],
+}
+
+/// [`POLICIES`] with their order.
+static BUILD_POLICIES: PolicyTable<'static> = PolicyTable::of(&POLICIES);
+
+impl<'t> PolicyTable<'t> {
+    const fn of(rows: &'t [PolicyEntry; POLICY_COUNT]) -> Self {
+        Self {
+            rows,
+            by_id: PolicyEntry::order_by_id(rows),
+        }
+    }
+
+    /// The place of the policy whose id is `id`.
+    fn place(&self, id: &str) -> Option<usize> {
+        PolicyEntry::place_by(&self.by_id, self.rows, id)
+    }
+}
+
 /// The places of [`SESSION_LIMITS`] in the order of their ids.
-static SESSION_LIMITS_BY_ID: [u8; SESSION_LIMIT_COUNT] = order_by_id(&SESSION_LIMITS);
+static SESSION_LIMITS_BY_ID: [u8; SESSION_LIMIT_COUNT] = LimitEntry::order_by_id(&SESSION_LIMITS);
 
 /// The place in [`SESSION_LIMITS`] of the limit whose id is `id`.
 fn session_limit(id: &str) -> Option<usize> {
@@ -773,7 +795,7 @@ impl Provenance {
     /// Where the value of the policy whose id is `policy` came from, or `None` for an id that
     /// names no policy.
     pub fn origin(&self, policy: &str) -> Option<Origin> {
-        let place = PolicyEntry::place_in(&POLICIES, policy)?;
+        let place = BUILD_POLICIES.place(policy)?;
         self.origins.get(place).copied()
     }
 
@@ -1527,7 +1549,7 @@ pub fn resolve<'a>(
     layers: &[Layer<'_, 'a>],
 ) -> Result<Resolved, Refusals<'a>> {
     let mut refusals = Refusals::new();
-    let resolved = compose(&POLICIES, base, layers, &mut refusals);
+    let resolved = compose(&BUILD_POLICIES, base, layers, &mut refusals);
     if refusals.is_empty() {
         Ok(resolved)
     } else {
@@ -1538,7 +1560,7 @@ pub fn resolve<'a>(
 /// `layers` over `base` by the policies of `table`, each refusal pushed onto `refusals`. What it
 /// returns is the caller's to drop when a refusal was pushed.
 fn compose<'a>(
-    table: &[PolicyEntry; POLICY_COUNT],
+    table: &PolicyTable<'_>,
     base: SessionPolicy,
     layers: &[Layer<'_, 'a>],
     refusals: &mut Refusals<'a>,
@@ -1574,7 +1596,7 @@ fn compose<'a>(
 /// `table` by its ids and a statement of a set is there already, so a set is read only by
 /// [`POLICIES`], the table it was stated by.
 fn select_each<'a>(
-    table: &[PolicyEntry; POLICY_COUNT],
+    table: &PolicyTable<'_>,
     snapshot: &mut SessionPolicy,
     stated: Stated<'_, 'a>,
     mut outcome: impl FnMut(Result<usize, Reason<'a>>) -> ControlFlow<()>,
@@ -1587,7 +1609,7 @@ fn select_each<'a>(
             }
         }
         Stated::Set(set) => {
-            for (index, entry, place) in placed(table, set) {
+            for (index, entry, place) in placed(table.rows, set) {
                 outcome(
                     select_policy_place(entry, snapshot, place)
                         .map(|()| index)
@@ -1646,14 +1668,15 @@ fn select_policy_place<'t>(
 /// `statement`, which its layer states after `earlier`, found in `table` by its ids and selected
 /// in `snapshot`, which a refusal leaves as it was: the place of the policy in `table`.
 fn select_policy<'a>(
-    table: &[PolicyEntry; POLICY_COUNT],
+    table: &PolicyTable<'_>,
     snapshot: &mut SessionPolicy,
     earlier: &[Statement<'a>],
     statement: &Statement<'a>,
 ) -> Result<usize, Reason<'a>> {
     let (policy, value) = (statement.policy, statement.value);
-    let Some((index, entry)) =
-        PolicyEntry::place_in(table, policy).and_then(|index| Some((index, table.get(index)?)))
+    let Some((index, entry)) = table
+        .place(policy)
+        .and_then(|index| Some((index, table.rows.get(index)?)))
     else {
         return Err(Reason::UnknownPolicy { policy, value });
     };
@@ -2079,12 +2102,12 @@ pub fn resolve_under<'a>(
     };
     let mut resolved = match stated {
         Some(profile) => compose(
-            &POLICIES,
+            &BUILD_POLICIES,
             base.policy,
             &[profile.layer(), api],
             &mut refusals,
         ),
-        None => compose(&POLICIES, base.policy, &[api], &mut refusals),
+        None => compose(&BUILD_POLICIES, base.policy, &[api], &mut refusals),
     };
     #[cfg(wz_profile_limits)]
     let limit_layers = [profile_limits(stated), (LimitOrigin::Api, overrides.limits)];
@@ -2126,7 +2149,13 @@ pub fn resolve_layers_under<'a>(
     overrides: Overrides<'_, 'a>,
 ) -> Result<Resolved, Refusals<'a>> {
     let mut refusals = Refusals::new();
-    let resolved = compose_document(&POLICIES, base.into(), document, overrides, &mut refusals);
+    let resolved = compose_document(
+        &BUILD_POLICIES,
+        base.into(),
+        document,
+        overrides,
+        &mut refusals,
+    );
     if refusals.is_empty() {
         Ok(resolved)
     } else {
@@ -2137,7 +2166,7 @@ pub fn resolve_layers_under<'a>(
 /// `document` and then `overrides` over `base` by the policies of `table`, each refusal pushed
 /// onto `refusals`.
 fn compose_document<'a>(
-    table: &[PolicyEntry; POLICY_COUNT],
+    table: &PolicyTable<'_>,
     base: Base,
     document: DocumentLayers<'_, 'a>,
     overrides: Overrides<'_, 'a>,
@@ -2199,7 +2228,7 @@ pub fn resolve_layers_into<'a>(
 ) -> Result<(), Refusal<'a>> {
     let chosen = overrides.profile.or(document.profile);
     if let Some(profile) = chosen {
-        write_layer(&POLICIES, policy, &profile.layer())?;
+        write_layer(&BUILD_POLICIES, policy, &profile.layer())?;
     }
     for layer in [
         Layer {
@@ -2211,7 +2240,7 @@ pub fn resolve_layers_into<'a>(
             statements: overrides.statements,
         },
     ] {
-        write_layer(&POLICIES, policy, &layer)?;
+        write_layer(&BUILD_POLICIES, policy, &layer)?;
     }
     #[cfg(wz_profile_limits)]
     if let Some(profile) = chosen {
@@ -2361,7 +2390,7 @@ fn write_placed_limits(
 // The refusal is held inline because the core has no heap to box it in.
 #[allow(clippy::result_large_err)]
 fn write_layer<'a>(
-    table: &[PolicyEntry; POLICY_COUNT],
+    table: &PolicyTable<'_>,
     snapshot: &mut SessionPolicy,
     layer: &Layer<'_, 'a>,
 ) -> Result<(), Refusal<'a>> {
@@ -2395,13 +2424,11 @@ mod from_json5 {
     use super::KeyIdsReason;
     use super::{
         compose_document, profile_named, Base, DocumentLayers, DocumentTransport, LimitStatement,
-        Origin, Overrides, Reason, Refusal, Refusals, Resolved, Stated, StatedLimits, Statement,
-        DOCUMENT_VERSION, EXT_MEMBER,
+        Origin, Overrides, PolicyTable, Reason, Refusal, Refusals, Resolved, Stated, StatedLimits,
+        Statement, BUILD_POLICIES, DOCUMENT_VERSION, EXT_MEMBER,
     };
     use crate::json5::{number_as_u64, Json5Value};
     use crate::limit_binding::{LimitValue, UNBOUNDED};
-    use crate::policy::{POLICIES, POLICY_COUNT};
-    use crate::policy_binding::PolicyEntry;
 
     /// What the `zext` member of a document states: the profile it names, the statements of its
     /// `zext/policies` and of its `zext/limits`, each in the document's order, the key ids of its
@@ -2464,7 +2491,7 @@ mod from_json5 {
         base: impl Into<Base>,
         tree: &Json5Value,
     ) -> Result<Resolved, Refusals<'_>> {
-        resolve_document_in(&POLICIES, base.into(), tree, Overrides::default())
+        resolve_document_in(&BUILD_POLICIES, base.into(), tree, Overrides::default())
     }
 
     /// [`resolve_document`] with what the open's caller states over the document: the profile
@@ -2479,13 +2506,13 @@ mod from_json5 {
         tree: &'a Json5Value,
         overrides: Overrides<'_, 'a>,
     ) -> Result<Resolved, Refusals<'a>> {
-        resolve_document_in(&POLICIES, base.into(), tree, overrides)
+        resolve_document_in(&BUILD_POLICIES, base.into(), tree, overrides)
     }
 
     // The policies are a parameter so a test can resolve with a policy the build does not have.
     #[allow(clippy::result_large_err)]
     pub(super) fn resolve_document_in<'a>(
-        table: &[PolicyEntry; POLICY_COUNT],
+        table: &PolicyTable<'_>,
         base: Base,
         tree: &'a Json5Value,
         overrides: Overrides<'_, 'a>,
@@ -3268,7 +3295,8 @@ mod tests {
     /// `OutsideDomain` is carried with the policy's id.
     #[test]
     fn a_value_outside_a_one_value_domain_is_refused_naming_the_domain() {
-        let table = table_with(PolicyEntry::of::<Pinned>());
+        let rows = table_with(PolicyEntry::of::<Pinned>());
+        let table = PolicyTable::of(&rows);
         let mut refusals = Refusals::new();
         let stated = [Statement::new("test-pinned", "off")];
         compose(
@@ -3342,7 +3370,8 @@ mod tests {
 
     #[test]
     fn a_policy_only_the_build_decides_is_refused() {
-        let table = table_with(PolicyEntry::of::<BuildOnly>());
+        let rows = table_with(PolicyEntry::of::<BuildOnly>());
+        let table = PolicyTable::of(&rows);
         let mut refusals = Refusals::new();
         let stated = [Statement::new("test-build-only", "on")];
         compose(
@@ -5738,7 +5767,8 @@ mod tests {
         /// decides is refused from the document as from any layer.
         #[test]
         fn a_document_that_states_a_policy_only_the_build_decides_is_refused() {
-            let table = table_with(PolicyEntry::of::<BuildOnly>());
+            let rows = table_with(PolicyEntry::of::<BuildOnly>());
+            let table = PolicyTable::of(&rows);
             let tree = parse(r#"{ zext: { policies: { "test-build-only": "on" } } }"#).unwrap();
             let refusals = from_json5::resolve_document_in(
                 &table,

@@ -84,7 +84,7 @@ belong in the integrator's pre-push hook:
 - The integrator's clone does not share the submitter's receipt store (two-tier section 10), so a
   hook row would run again what the branch's presubmit run already judged, and a red found there
   returns an item after it waited its turn in the queue.
-- The queue lands one item at a time (`[land] window_max = 1`), so what a hook row costs every
+- Every item of a batch waits for the batch's one judgment, so what a hook row costs every
   later item waits for. Each `bx` call costs 40 s to 300 s before cargo starts (2026-12-04); at
   08:30Z on 2026-12-08 every fleet host had no free core, the integrator's host 1 GB of its 5 GB
   free with a run of this repository waiting there for 2 GB. The landing's five minutes

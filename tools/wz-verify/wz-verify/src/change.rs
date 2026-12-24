@@ -640,6 +640,18 @@ mod tests {
         assert!(report.stderr.is_empty());
     }
 
+    /// The descriptor of a round, alone in its commit and in a folder nothing else is tracked in.
+    #[test]
+    fn change_asks_no_count_of_the_tree_of_a_round_not_filed() {
+        let (fx, first) = repository();
+        let cited = ["io", "zenoh-link", "src", "lib.rs"].join("/") + ":1\n";
+        let second = fx.commit(&[("docs/rounds/pending/a.toml", Some(&cited))], &[]);
+        let report = judged(&fx, &second, &[&first]);
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        // Red when the citation, or the folder that is new with the file, has the whole tree counted.
+        assert_eq!(untimed(&report.stdout), ["change: prose_feature_gate: OK"]);
+    }
+
     #[test]
     fn change_names_what_it_cannot_judge() {
         let (fx, first) = repository();

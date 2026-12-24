@@ -37,11 +37,9 @@ use crate::locality::Locality;
 use crate::network_message::NetworkMessage;
 use crate::registry_error::RegisterError;
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
-use crate::wireexpr_resolve::resolve_wireexpr_into;
+use crate::wireexpr_resolve::{resolve_wireexpr_into, KeyexprBuf};
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use crate::wireexpr_resolve::resolve_wireexpr_viewed;
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use crate::wireexpr_resolve::{KeyexprBuf, MappingSpaces};
+use crate::wireexpr_resolve::{resolve_wireexpr_viewed, KeyexprOut, MappingSpaces};
 
 #[cfg(feature = "storage-profile")]
 use super::queryable::QuerierCriterion;
@@ -1515,8 +1513,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
 
     /// `Self::dispatch_declare_with_local` for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same arms, refusals and fan-out over the declaration as
-    /// it is decoded where its frame lies. Only the reading differs.
+    /// it is decoded where its frame lies. Only the reading differs: a key that has to be composed
+    /// is composed in `out`.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         kind: DeclKind,
@@ -1525,6 +1525,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         body: &DeclareVariant<'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         reads: Reads<'_>,
+        out: KeyexprOut<'_>,
     ) -> Told {
         let (id, wire, complete) = match (kind, body) {
             (DeclKind::Subscriber, DeclareVariant::CodecZenohDeclSubscriber(decl)) => {
@@ -1547,11 +1548,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             _ => return Told::Elsewhere,
         };
         let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
-        let mut composed = KeyexprBuf::new();
         let Some(resolved) = peer.resolved(
             keys,
             kind,
-            resolve_wireexpr_viewed(wire, peer_keyexpr_table, (&mut composed).into()),
+            resolve_wireexpr_viewed(wire, peer_keyexpr_table, out),
         ) else {
             return Told::of(self.missed(kind, peer, keys, reads.local));
         };
@@ -1764,6 +1764,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     // of that kind from one place (`SlotObserverOf::declarations_of_record`).
     #[inline]
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         kind: DeclKind,
@@ -1772,6 +1773,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         reads: Reads<'_>,
+        out: KeyexprOut<'_>,
     ) -> Told {
         let sender = declare.sender();
         let declare = declare.view();
@@ -1785,6 +1787,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             &declare.body,
             MappingSpaces::from_sender(peer_keyexpr_table.into(), sender),
             reads,
+            out,
         );
         if kind == DeclKind::Subscriber {
             peer.final_arrived(ends_first_declarations(
@@ -2115,6 +2118,7 @@ mod tests {
                 local: LocalMatch::new(&|_| false),
                 watches: Watches::new(KeyMeets::new(&meets), at),
             },
+            (&mut KeyexprBuf::new()).into(),
         )
     }
 
@@ -2330,6 +2334,7 @@ mod tests {
                 local: LocalMatch::new(&|_| false),
                 watches: Watches::new(KeyMeets::new(&|_| false), FilterMoves::UNCOUNTED),
             },
+            (&mut KeyexprBuf::new()).into(),
         )
     }
 
@@ -2561,6 +2566,7 @@ mod tests {
                 &body,
                 spaces,
                 Reads::every(LocalMatch::new(&|_| false)),
+                (&mut KeyexprBuf::new()).into(),
             );
         } else {
             let body = match kind {
