@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session goes on trying a host whose name nothing resolves yet. A port to listen on whose host the resolver answered with no address was refused as a text that names none, and no retry follows that refusal: the listen timeout of a config was passed over, though a dial of the same host was tried again. The port is now refused as a link the network did not take, which the open's retry and a port listened on in the background both go on from. zenoh-pico answers such a host with a code its open and its reopen give up on, while its document says a client tries its locators until one succeeds or the timeout expires, so the difference is judged in the table of differences, as the cell z_open 0 scene-unresolved-host.
+'''
+changes = '''
+- transport/state: listen_row refuses a host of no address as LinkOpenError::Refused, as a dial of one is refused; a text that names no address, or a name where no resolver is, is refused as before.
+- deploy/capi-pico-differential/cells.toml: the row z_open 0 scene-unresolved-host, a pico-defect against docs/config.rst.
+- pico_open_failure_on_wz_capi: an_unresolved_host_is_a_failed_open_a_later_try_may_change holds both libraries' codes, to dial and to listen.
+- listen_names: a port and a dial whose host is answered from the second asking open within the retry; the world's resolver answers late where a test says so (Sim::name_host_after).
+- listen_names: a port whose host resolves later is bound behind the open under listen-in-background.
+- nondefault_test_legs.toml: a leg runs listen_names with listen-host-names and listen-in-background, and the leg of either_links turns on listen-host-names; no leg had run either.
+'''
+verification = '''
+- With the refusal as it was, three tests of listen_names fail: the port under the open's retry, the port behind the open, and the refusal's own.
+- With a refused dial made to end the open's retry, a_host_resolved_later_is_dialled_by_the_opens_retry fails.
+- Against the real library: zenoh-pico answers -128 and wz -102, to dial and to listen; the three tests of pico_open_failure_on_wz_capi pass.
+- The two legs in the form they declare: listen_names 5 passed, either_links 38 passed.
+- Measured with the listen by name it stands on, against main 5743602ac00: nostd is the same size to the byte, api grows by 80 bytes of flash and pdef by 64, neither by static RAM.
+'''
+carry = '''
+- zenoh-pico's document calls the errors it tries again retryable and does not say whether a host nothing resolves is one; the row reads the client's sentence, which names no exception.
+'''
