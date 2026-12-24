@@ -257,7 +257,7 @@ fn ask(
 
 /// The queries a queryable keeps, each unanswered and so under way until it is let go of.
 #[cfg(feature = "query")]
-type Kept = std::sync::Mutex<Vec<crate::abi::z_owned_query_t>>;
+type Kept = wz_host_sync::Mutex<Vec<crate::abi::z_owned_query_t>>;
 
 #[cfg(feature = "query")]
 unsafe extern "C" fn keep(
@@ -269,7 +269,7 @@ unsafe extern "C" fn keep(
     unsafe {
         let mut kept: crate::abi::z_owned_query_t = std::mem::zeroed();
         crate::query::z_query_clone(&mut kept, query);
-        (*context.cast::<Kept>()).lock().unwrap().push(kept);
+        (*context.cast::<Kept>()).lock().push(kept);
     }
 }
 
@@ -311,9 +311,9 @@ fn with_a_query_kept(
         world.turns_to_rest();
         run(asking, querier, &|asked| {
             assert_eq!(asked, Z_OK);
-            world.turns_until("the query is kept", || kept.lock().unwrap().len() == 1);
+            world.turns_until("the query is kept", || kept.lock().len() == 1);
         });
-        for mut query in kept.lock().unwrap().drain(..) {
+        for mut query in kept.lock().drain(..) {
             // SAFETY: a query the callback kept, let go of once.
             unsafe {
                 crate::query::z_query_drop(
@@ -389,7 +389,7 @@ mod inside_its_own_reply {
     /// A reply's call that undeclares the querier whose get it answers.
     #[derive(Default)]
     struct Undeclares {
-        querier: std::sync::Mutex<Option<crate::abi::z_owned_querier_t>>,
+        querier: wz_host_sync::Mutex<Option<crate::abi::z_owned_querier_t>>,
         returned: std::sync::atomic::AtomicUsize,
         ended: std::sync::atomic::AtomicUsize,
     }
@@ -400,7 +400,7 @@ mod inside_its_own_reply {
     ) {
         // SAFETY: the context is a leaked `Undeclares` of the test's.
         let own = unsafe { &*context.cast::<Undeclares>() };
-        let querier = own.querier.lock().unwrap().take();
+        let querier = own.querier.lock().take();
         undeclare_querier(querier.expect("the get is answered once"));
         own.returned.fetch_add(1, SeqCst);
     }
@@ -441,7 +441,7 @@ mod inside_its_own_reply {
                     closure
                 };
                 assert_eq!(ask(&querier, closure), Z_OK);
-                *own.querier.lock().unwrap() = Some(querier);
+                *own.querier.lock() = Some(querier);
                 world.turns_until("the get ends", || own.ended.load(SeqCst) == 1);
                 assert_eq!(own.returned.load(SeqCst), 1);
                 undeclare_queryable(queryable);
