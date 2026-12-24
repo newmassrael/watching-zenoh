@@ -1577,7 +1577,10 @@ impl StreamSocket for AppStreamSocket {
     const HOLDS_INPUT: bool = true;
 
     #[cfg(feature = "app-link-lend")]
-    fn hold_input(&self, _right: ReadRight<'_>) -> Result<Option<HeldInput>, AppLinkError> {
+    fn hold_input(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+    ) -> Result<Option<HeldInput>, AppLinkError> {
         let handle = self.held.handle;
         let (hold, end) = self.held.transport.with(|table| {
             let hold = table.hold_stream(handle, None);
@@ -5346,7 +5349,7 @@ mod tests {
     #[test]
     fn the_waits_tell_what_a_link_holds_by_its_mark() {
         let (_script, transport) = bindable();
-        let (stream, waits) = (dialled(&transport), AppWaits::new(transport.clone()));
+        let (mut stream, waits) = (dialled(&transport), AppWaits::new(transport.clone()));
         let on = WaitOn::AppLink(stream.held.handle);
         let mut buf = [0u8; 8];
         assert!(matches!(stream.try_read(&mut buf), Ok(None)));
