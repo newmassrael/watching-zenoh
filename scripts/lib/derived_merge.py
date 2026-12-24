@@ -264,6 +264,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import functools
 import hashlib
 import importlib
 import io
@@ -1773,6 +1774,18 @@ def hook_scripts(root: pathlib.Path) -> list[str]:
                    if not line.lstrip().startswith("#") for m in re.findall(r"\bscripts/lib/(\w+)\.py\b", line)})
 
 
+@functools.lru_cache(maxsize=None)
+def _imported(text: str) -> tuple[str, ...]:
+    """The modules the python source `text` imports, by the first part of their names."""
+    out: list[str] = []
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Import):
+            out += [a.name.partition(".")[0] for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            out.append(node.module.partition(".")[0])
+    return tuple(out)
+
+
 def import_closure(root: pathlib.Path, names: list[str]) -> tuple[set[str], set[str]]:
     """The scripts of scripts/lib the scripts `names` import, at any depth, they among them, and the
     names they import that are no script there. An import inside a function counts: a run may take
@@ -1789,11 +1802,7 @@ def import_closure(root: pathlib.Path, names: list[str]) -> tuple[set[str], set[
             outside.add(name)
             continue
         inside.add(name)
-        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Import):
-                todo += [a.name.partition(".")[0] for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-                todo.append(node.module.partition(".")[0])
+        todo += _imported(source.read_text(encoding="utf-8"))
     return inside, outside
 
 

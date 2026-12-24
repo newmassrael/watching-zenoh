@@ -226,6 +226,8 @@ WZ_VERIFY = "scripts/wz-verify.sh"
 ASK_IN = "WZ_VERIFY_ASK_IN"
 #: How it makes a binary that is not kept.
 TOOL_BUILD = "WZ_TOOL_BUILD"
+#: How many git processes ask what the items ahead change at a time.
+GITS_AT_ONCE = 8
 #: The hook the integrator judges a candidate by, its sections, and the line by which one says it is not asked
 #: by itself here: a gate that sets up what the others read, or one with the reason it cannot be.
 HOOK = ".githooks/pre-push"
@@ -708,6 +710,11 @@ def _keeping(root: Path, land: LandMerges, kept: Path) -> LandMerges:
     return out
 
 
+def _kept_merges(root: Path, land: LandMerges) -> LandMerges:
+    """`_keeping` in the machine's store of merges."""
+    return _keeping(root, land, plan_store.store(MERGES_STORE, checkout=root))
+
+
 def _changed(root: Path, before: str, after: str) -> list[str]:
     """The paths whose entries differ between a commit and a tree made on it, sorted, the round descriptors
     aside and the inventory edits the commit's history applied (`_applied`)."""
@@ -837,14 +844,16 @@ def candidate(root: Path, base: str, head: str, at: Path, within: float = ENDS_S
 def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
               land: LandMerges | None = None, new_round: bool = False,
               ledger_only: bool = False, stages: Stages | None = None,
-              within: float = ENDS_SECS, sized: SizeJudge | None = None, name: str = "") -> Report:
+              within: float = ENDS_SECS, sized: SizeJudge | None = None, name: str = "",
+              keeping: Callable[[], LandMerges] | None = None) -> Report:
     """What the integrator's merge will say of `head` landed onto `base` after the open items
     `queue` (in the queue's order; None where the queue was not read), with the merge drivers
     `land` (the checkout's bx.toml's where it is None), and what of it is the item's own, a round to
     be written on it (`new_round`) or the ledger alone landed (`ledger_only`), and what `sized`
     (`size_at` where None) says of the size register at the last merge it makes. The merges are
     given `within` seconds in all; what they did not reach is not judged. The report calls the base `name`, or
-    as it was asked by. GitError where git fails."""
+    as it was asked by. `keeping` gives `land` as `_kept_merges` makes it, where a caller had that begun.
+    GitError where git fails."""
     stages = Stages(still) if stages is None else stages
     asked = name or base
     base = _text(root, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
@@ -862,7 +871,8 @@ def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
     if land is None:
         land = checkout_land_merges(root)
     kept = plan_store.store(MERGES_STORE, checkout=root)
-    merge = merging(root, base, _keeping(root, land, kept), stages.clock() + within, stages.clock, report.rows)
+    merge = merging(root, base, keeping() if keeping is not None else _kept_merges(root, land),
+                    stages.clock() + within, stages.clock, report.rows)
     with scratch_objects(root):
         _preflight_merges(root, report, asked, queue, ledger_only, stages, within, merge)
         if kept.is_dir():
@@ -967,17 +977,21 @@ def _stack(root: Path, report: Report, queue: list[Queued], left: list[str], led
     of the tip; one that changes the register moves what the register judges of the item."""
     base, head = report.base, report.head
     ancestors: dict[tuple[str, ...], tuple[str, set[str]]] = {}
-    mine = _touched(root, base, head, ancestors)
+    here = {item.commit for item in queue if _has_commit(root, item.commit)}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=GITS_AT_ONCE) as pool:
+        asked = {commit: pool.submit(_touched, root, base, commit, ancestors) for commit in {head, *here}}
+    touched = {commit: one.result() for commit, one in asked.items()}
+    mine = touched[head]
     tips: list[tuple[Queued, str]] = []
     tip = base
     for item in queue:
-        if not _has_commit(root, item.commit):
+        if item.commit not in here:
             report.notes.append(f"{item.name()} not judged: its commit {item.commit[:12]} is not in "
                                 "this clone")
             continue
         if _is_ancestor(root, item.commit, tip):
             continue
-        theirs = _touched(root, base, item.commit, ancestors)
+        theirs = touched[item.commit]
         if not mine & theirs and not any(p.startswith(SIZE_PATHS) for p in theirs):
             report.apart.append(item)
             continue
@@ -1455,17 +1469,18 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
     started: Gates | None = None
     # Its cleanup takes what bx placed too, whose directories are read-only.
     with (tempfile.TemporaryDirectory(prefix="wz-landing-", ignore_cleanup_errors=True) as held,
-          concurrent.futures.ThreadPoolExecutor(max_workers=1) as aside):
-        # The network is waited for beside the checkout, which needs none of it.
+          concurrent.futures.ThreadPoolExecutor(max_workers=2) as aside):
+        # The network is waited for beside the checkout, which needs none of it, and what the drivers import is read.
         ahead = aside.submit(_ahead_of, root, bx, stages) if bx is not None and not alone else None
         try:
             tip, item = (_text(root, "rev-parse", "--verify", f"{rev}^{{commit}}").strip() for rev in (base, head))
-            at, merged, land = root, "", None
+            at, merged, land, keeping = root, "", None, None
             if not _is_ancestor(root, item, tip):
                 with stages.of("candidate"):
                     at = Path(held, "tree")
                     merged = candidate(root, tip, item, at, within)
                     land = checkout_land_merges(at)
+                    keeping = aside.submit(_kept_merges, at, land).result
             if merged:
                 # Beside everything below, which waits on the network and on git's merges.
                 with stages.of("start"):
@@ -1477,7 +1492,8 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
                     notes.append(f"the queue was not read: {why}")
             elif not alone:
                 notes.append("the queue was not read: no bx on PATH or at ~/.local/bin/bx")
-            report = preflight(at, tip, item, queue, land, new_round, ledger_only, stages, within, name=base)
+            report = preflight(at, tip, item, queue, land, new_round, ledger_only, stages, within, name=base,
+                               keeping=keeping)
             report.alone = alone
             if new_round:
                 report.rounds = [p for p in uncarried_rounds(root, tip, item, queue) if p not in left]
