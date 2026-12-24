@@ -1220,6 +1220,10 @@ where = "local"
 mem_mb = 512
 where = "local"
 
+[tool."oracle_store.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."out_source_hash_gate.py"]
 mem_mb = 512
 where = "local"
@@ -2086,6 +2090,14 @@ where = "local"
 
 [tool."zenoh_stats_golden.py"]
 mem_mb = 512
+where = "local"
+
+[tool."zenohd_recipe.py"]
+mem_mb = 512
+where = "local"
+
+[tool."zenohd_recipe.py --selftest"]
+mem_mb = 128
 where = "local"
 
 [tool."zephyr_board_table_gate.py"]
