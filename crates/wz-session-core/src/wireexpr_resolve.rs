@@ -1535,7 +1535,7 @@ impl<'f> ViewedParts<'f> {
     pub fn resolve<'k, P: Storage, O: Storage>(
         &self,
         spaces: MappingSpaces<'k, P, O>,
-        out: &'k mut dyn KeyexprOut,
+        out: KeyexprOut<'k>,
     ) -> Result<Option<&'k str>, KeyexprPastBound>
     where
         'f: 'k,

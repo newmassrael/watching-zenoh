@@ -394,7 +394,7 @@ impl QueryPeer {
         if ask.query.as_ref().is_some_and(|query| query.sliced) {
             return lent_form_refused(ask.qos, arrival);
         }
-        let keyexpr = match ask.key.resolve(spaces, &mut composed) {
+        let keyexpr = match ask.key.resolve(spaces, (&mut composed).into()) {
             Ok(Some(keyexpr)) => Some(keyexpr),
             // The empty keyexpr, or an id the space does not hold: the query never reaches the
             // table, as on the owned path.
@@ -494,7 +494,7 @@ impl QueryPeer {
             return lent_form_refused(qos, arrival).map(|()| None);
         }
         let spaces = MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender());
-        let resolved = ask.key.resolve(spaces, room);
+        let resolved = ask.key.resolve(spaces, room.into());
         let (query, keyexpr) = match (ask.query, resolved) {
             (_, Ok(None)) => {
                 if DispatchOutcome::UNRESOLVED.owes_final(self.owes_unresolved_final(&spaces)) {
