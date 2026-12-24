@@ -86,13 +86,13 @@ impl DatagramSocket for Queue {
         Ok(None)
     }
 
-    fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, ()> {
+    fn lend_recv(&self, mut f: OnDatagram<'_>) -> Result<bool, ()> {
         let done = {
             let queue = self.inbound.borrow();
             let Some((bytes, from)) = queue.front() else {
                 return Ok(false);
             };
-            f(bytes, *from)
+            f.call(bytes, *from)
         };
         if done {
             self.inbound.borrow_mut().pop_front();
@@ -117,10 +117,10 @@ fn port<const N: usize>() -> &'static SharedPort<Queue, [PortLane; N]> {
 fn taken(socket: &LaneSocket<Queue>) -> Option<(Vec<u8>, SocketAddr)> {
     let mut got = None;
     let lent = socket
-        .lend_recv(&mut |bytes, from| {
+        .lend_recv(OnDatagram::new(&mut |bytes: &[u8], from: SocketAddr| {
             got = Some((bytes.to_vec(), from));
             true
-        })
+        }))
         .expect("the queue does not fail");
     assert_eq!(lent, got.is_some());
     got

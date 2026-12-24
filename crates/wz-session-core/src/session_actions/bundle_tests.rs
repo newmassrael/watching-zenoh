@@ -2401,7 +2401,11 @@ fn a_link_compresses_from_its_establishment_what_its_session_negotiated() {
 #[cfg(any(
     all(feature = "codec-push", not(feature = "tx-lend-only")),
     all(feature = "reply-egress-gate", feature = "codec-response"),
-    all(feature = "codec-response", not(feature = "tx-lend-only")),
+    all(
+        feature = "codec-response",
+        any(feature = "pubsub-encoding", feature = "transport-stats"),
+        not(feature = "tx-lend-only")
+    ),
     all(
         feature = "transport-stats",
         feature = "request-query",
@@ -4720,31 +4724,56 @@ mod lent_handshake {
         assert_eq!(again[2], sent[1], "as the very bytes that went out");
     }
 
-    /// The lend-only Close is handed to its link as its two bytes, header and reason, which the
-    /// link keeps as its last write: it asks no slot, so a link whose slot is too short for it
-    /// still takes it, and nothing is refused. Turned red by a Close written into a lent slot
-    /// (`send_control_lent`), which the short slot refuses.
+    /// Whether the build writes a link's Close in its ring's record, as every frame of it is
+    /// (`TxRoute::send_unframed`), and not as bytes the link takes as its last write.
+    #[cfg(feature = "codec-close")]
+    const CLOSE_IN_RECORD: bool = cfg!(all(
+        wz_ring_place,
+        not(feature = "fragment-pacing"),
+        not(feature = "carries-close-tells-peers")
+    ));
+
+    /// The slots a Close asks its link for: one of its two bytes where it is written in the
+    /// ring's record, and none where the link takes its bytes.
+    #[cfg(feature = "codec-close")]
+    fn asks_of_a_close() -> &'static [usize] {
+        if CLOSE_IN_RECORD {
+            &[2]
+        } else {
+            &[]
+        }
+    }
+
+    /// The lend-only Close leaves as its two bytes, header and reason, by the door its build
+    /// writes a link's own messages by ([`CLOSE_IN_RECORD`]). A link whose slot is too short for it
+    /// still takes the bytes handed to it, and is sent nothing where the Close is written in the
+    /// slot. Turned red by a Close that takes the other door of the two.
     #[cfg(feature = "codec-close")]
     #[test]
-    fn a_lent_close_carries_its_reason_and_asks_no_slot() {
+    fn a_lent_close_carries_its_reason_by_its_builds_door() {
         for width in [512, 1] {
             let link = LendingLink::of_width(width);
             let (actions, _binding) = opener(&link);
             actions.write_close_on_this_link(0x02);
+            assert_eq!(
+                *link.asked.lock().expect("the asks"),
+                asks_of_a_close(),
+                "slot of {width}"
+            );
+            assert_eq!(actions.tx_refusals().no_slot, 0);
             let sent = link.sent.lock().expect("the sends");
+            if CLOSE_IN_RECORD && width < 2 {
+                assert!(sent.is_empty(), "a record too short is sent with nothing");
+                continue;
+            }
             assert_eq!(sent.len(), 1, "slot of {width}");
             assert_eq!(sent[0][0] & 0x1F, wz_codecs::wire_const::T_MID_CLOSE);
             assert_eq!(&sent[0][1..], &[0x02], "the reason, and nothing after it");
-            assert!(
-                link.asked.lock().expect("the asks").is_empty(),
-                "no slot asked"
-            );
-            assert_eq!(actions.tx_refusals().no_slot, 0);
         }
     }
 
     /// A lend-only session taken down at once (`close_for_capacity`) tells the peer why, as every
-    /// profile does: the Close's two bytes go to the link as its last write, no slot asked.
+    /// profile does: the Close's two bytes leave by the door of its build ([`CLOSE_IN_RECORD`]).
     /// Turned red by a lend-only build that sends no Close there.
     #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
     #[test]
@@ -4760,10 +4789,7 @@ mod lent_handshake {
             &[crate::close_reason::CloseReason::Unresponsive as u8],
             "the reason the node gives a session it cannot serve"
         );
-        assert!(
-            link.asked.lock().expect("the asks").is_empty(),
-            "no slot asked"
-        );
+        assert_eq!(*link.asked.lock().expect("the asks"), asks_of_a_close());
     }
 }
 
@@ -4996,10 +5022,10 @@ mod lent_frame_refusal {
 
     /// A put written from the head its publisher's plain way made leaves as the frame its parts
     /// make, for a QoS byte that rides and the one that does not, and its parts' writer does not
-    /// run; a head that does not name the key (another declaration) is not written, so the frame
-    /// is still the key's own, written from its parts. Turned red by a head written for a key it
-    /// does not name, by a head whose bytes differ from the writer's, or by a head the send is
-    /// handed and does not write.
+    /// run but for a put shorter than the head's word; a head that does not name the key (another
+    /// declaration) is not written, so the frame is still the key's own, written from its parts.
+    /// Turned red by a head written for a key it does not name, by a head whose bytes differ from
+    /// the writer's, or by a head the send is handed and does not write.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_put_written_from_its_head_is_the_frame_its_parts_make() {
@@ -5014,23 +5040,29 @@ mod lent_frame_refusal {
             crate::named_key::Prefix::of(id, "home/head"),
         )
         .expect("a key under its declaration");
+        // A put shorter than its head's word is the direct writer's, and a longer one its head's
+        // one run: each payload with how often that writer runs.
+        const PAYLOADS: [(&[u8], usize); 2] = [(b"v", 1), (b"a payload", 0)];
         let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
-        for qos in [
+        for (qos, (payload, direct)) in [
             crate::sample::QosLevel::DEFAULT,
             crate::sample::QosLevel::from_raw(0x1a),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|qos| PAYLOADS.map(|of| (qos, of)))
+        {
             let meta = crate::metadata::PushMetadata {
                 qos: Some(qos),
                 ..Default::default()
             };
             let with_head = |head| super::super::PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: crate::byte_run::RunRef::of(b"v"),
+                value: crate::byte_run::RunRef::of(payload),
                 meta: &meta,
                 head,
             };
             let parts =
-                one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+                one_frame(&|actions| actions.send_plain_put_qos(key, payload, Some(qos), send));
             let own = crate::lent_push::PutHead::new(7, qos).expect("a declared id");
             assert!(with_head(Some(own)).takes_head(key), "qos {:#04x}", qos.raw);
             let before = runs();
@@ -5045,7 +5077,12 @@ mod lent_frame_refusal {
                 "the head of the key, qos {:#04x}",
                 qos.raw
             );
-            assert_eq!(runs(), before, "the head is written, not the parts");
+            assert_eq!(
+                runs() - before,
+                direct,
+                "the head's writer, {} payload bytes",
+                payload.len()
+            );
             let other = crate::lent_push::PutHead::new(8, qos).expect("a declared id");
             assert!(
                 !with_head(Some(other)).takes_head(key),
@@ -5128,9 +5165,9 @@ mod lent_frame_refusal {
     }
 
     /// A Put sent from the head its link kept leaves as the frame its parts make, for a QoS byte
-    /// that rides and the one that does not, and its parts' writer does not run. Turned red by a
-    /// kept send whose tail writes another byte than the one send of its parts, or one that
-    /// writes the parts.
+    /// that rides and the one that does not, and its parts' writer does not run but for a put
+    /// shorter than the head's word. Turned red by a kept send whose tail writes another byte than
+    /// the one send of its parts, or one that writes the parts.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_the_frame_its_parts_make() {
@@ -5146,23 +5183,29 @@ mod lent_frame_refusal {
             crate::named_key::Prefix::of(id, "home/head"),
         )
         .expect("a key under its declaration");
+        // A put shorter than its head's word is the direct writer's, and a longer one its head's
+        // one run: each payload with how often that writer runs.
+        const PAYLOADS: [(&[u8], usize); 2] = [(b"v", 1), (b"a payload", 0)];
         let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
-        for qos in [
+        for (qos, (payload, direct)) in [
             crate::sample::QosLevel::DEFAULT,
             crate::sample::QosLevel::from_raw(0x1a),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|qos| PAYLOADS.map(|of| (qos, of)))
+        {
             let meta = crate::metadata::PushMetadata {
                 qos: Some(qos),
                 ..Default::default()
             };
             let parts = super::super::PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: crate::byte_run::RunRef::of(b"v"),
+                value: crate::byte_run::RunRef::of(payload),
                 meta: &meta,
                 head: crate::lent_push::PutHead::new(7, qos),
             };
             let plain =
-                one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+                one_frame(&|actions| actions.send_plain_put_qos(key, payload, Some(qos), send));
             let before = runs();
             assert_eq!(
                 one_frame(&|actions| {
@@ -5171,7 +5214,7 @@ mod lent_frame_refusal {
                         .send_kept(
                             key,
                             &kept,
-                            crate::byte_run::RunRef::of(b"v"),
+                            crate::byte_run::RunRef::of(payload),
                             send,
                             PushAsk::Send(EgressAsk::Admission),
                         )
@@ -5181,7 +5224,12 @@ mod lent_frame_refusal {
                 "qos {:#04x}",
                 qos.raw
             );
-            assert_eq!(runs(), before, "the kept head is written, not the parts");
+            assert_eq!(
+                runs() - before,
+                direct,
+                "the head's writer, {} payload bytes",
+                payload.len()
+            );
         }
     }
 
@@ -5271,6 +5319,65 @@ mod lent_frame_refusal {
             }
             assert_eq!(frames(windowed, &headed), parts, "in a window {windowed}");
         }
+    }
+
+    /// Puts too long to share a batch are each laid once in a stream of them: the batch a put does
+    /// not fit is told so by the put's length, and the put is laid in the next one. Turned red by a
+    /// full batch that lays the put out to find it does not fit, which leaves the same frames.
+    #[cfg(all(feature = "transport-batching", not(feature = "transport-stats")))]
+    #[test]
+    fn a_stream_of_long_puts_lays_each_of_them_once() {
+        let id = crate::wire_key::MappedId::new(7).expect("not zero");
+        let key = crate::named_key::NamedKey::under(
+            "home/head",
+            crate::named_key::Prefix::of(id, "home/head"),
+        )
+        .expect("a key under its declaration");
+        let meta = crate::metadata::PushMetadata::default();
+        let link = DryLink::of_width(4096, true);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        let laid = || {
+            (
+                crate::lent_push::HEAD_RUNS.with(core::cell::Cell::get),
+                crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get),
+            )
+        };
+        const PUTS: usize = 8;
+        // Within the batch `params` negotiates, which would leave a longer put in fragments, and
+        // past what a batch holding another of it has left.
+        const LONG: &[u8] = &[0x5a; 900];
+        let before = laid();
+        actions.batch_start().expect("a window");
+        for _ in 0..PUTS {
+            let parts = super::super::PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: crate::byte_run::RunRef::of(LONG),
+                meta: &meta,
+                head: crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT),
+            };
+            assert!(parts.takes_head(key), "written from its head");
+            assert_eq!(
+                actions.send_push_qos(
+                    key,
+                    parts,
+                    super::super::SendAs {
+                        reliable: true,
+                        express: false,
+                        priority: Priority::DEFAULT,
+                    },
+                    crate::session_actions::EgressAsk::Admission
+                ),
+                Some(Ok(()))
+            );
+        }
+        actions.batch_stop().expect("the window's end");
+        let frames = link.sent.lock().expect("the sends").len();
+        assert_eq!(frames, PUTS, "CONTROL: no two puts share a batch");
+        assert_eq!(laid(), (before.0 + PUTS, before.1), "{frames} frames");
     }
 
     /// A head whose QoS byte is not the put's is not written: the put leaves with its own QoS, as
@@ -6032,10 +6139,9 @@ mod chain_cut_without_a_stop_fragment {
     }
 
     /// A Request rejoined from its fragments is lent apart from the walk of its message, as a
-    /// `Frame`'s is, once, and the `Frame` after its chain is walked after it: a sink that hands
-    /// Requests apart is handed the query with no walk of records under the hand and the put
-    /// within the walk of its `Frame`. The CONTROL is a sink that hands none apart, handed the
-    /// query within the walk of the rejoined message. Turned red by a rejoined message walked with
+    /// `Frame`'s is, once, and the `Frame` after its chain is walked after it: a sink is handed the
+    /// query with no walk of records under the hand and the put, the CONTROL, within the walk of
+    /// its `Frame`. Turned red by a rejoined message walked with
     /// its Request handed in the walk, by a Request lent twice or not at all, and by a lend that
     /// loses the `Frame` after the chain.
     #[cfg(all(
@@ -6058,10 +6164,9 @@ mod chain_cut_without_a_stop_fragment {
 
         const CAP: usize = 1 << 13;
 
-        /// A host that hands Requests apart while `apart`, and notes each record it is handed
-        /// with whether a walk of records was under the hand.
+        /// A host that notes each record it is handed with whether a walk of records was under the
+        /// hand.
         struct Rejoined {
-            apart: bool,
             walking: bool,
             handed: Vec<(RecordKind, bool)>,
         }
@@ -6073,13 +6178,9 @@ mod chain_cut_without_a_stop_fragment {
                 self.handed.push((record.kind(), self.walking));
             }
 
-            fn hands_requests_apart(&self) -> bool {
-                self.apart
-            }
-
             fn walk_lent(
                 &mut self,
-                walk: crate::driver_loop::LentWalk<'_>,
+                walk: &mut crate::driver_loop::LentWalk<'_>,
             ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
                 self.walking = true;
                 let walked = crate::driver_loop::walk_lent_payload(walk, self);
@@ -6113,7 +6214,7 @@ mod chain_cut_without_a_stop_fragment {
         let sent = link.sent.lock().expect("the sends").clone();
         assert!(sent.len() > 2, "CONTROL: the query is of two fragments");
 
-        let read = |apart: bool| {
+        let read = || {
             let (peer, mut engine) = open_peer(&actions);
             let cells =
                 crate::byte_cells::HeapByteCells::try_new(CAP, 2).expect("the peer's buffers");
@@ -6122,7 +6223,6 @@ mod chain_cut_without_a_stop_fragment {
             );
             let mut reader = crate::drive::DatagramReader::new();
             let mut host = Rejoined {
-                apart,
                 walking: false,
                 handed: Vec::new(),
             };
@@ -6140,14 +6240,9 @@ mod chain_cut_without_a_stop_fragment {
             host.handed
         };
         assert_eq!(
-            read(true),
+            read(),
             [(RecordKind::Request, false), (RecordKind::Push, true)],
             "the query lent apart from the walk, once, then the put"
-        );
-        assert_eq!(
-            read(false),
-            [(RecordKind::Request, true), (RecordKind::Push, true)],
-            "CONTROL: a host that hands none apart is handed the query in the walk"
         );
     }
 
@@ -6235,31 +6330,6 @@ mod chain_cut_without_a_stop_fragment {
         let (handed, paths) = read(&whole, false);
         assert!(handed.is_empty(), "nothing is read with no stage lent");
         assert!(paths.iter().all(|path| *path == DatagramPath::RouterHeld));
-    }
-
-    /// A chain past the reassembly cap leaves nothing, and the number the message's frame took
-    /// is given back: the cap is asked once the first fragment's write has measured the message,
-    /// before that fragment leaves. Turned red by the cap taken out of the chain (the chain
-    /// leaves), or by a number minted for the first fragment before the cap is asked (the next
-    /// frame on SN 1).
-    #[test]
-    fn a_chain_past_the_reassembly_cap_leaves_nothing_and_gives_its_number_back() {
-        let link = CuttingLink::new(usize::MAX, usize::MAX);
-        let actions = session(&link);
-        let long = chain_len(&actions);
-        actions.set_max_reassembly_bytes(long / 2);
-        assert_eq!(
-            put(&actions, long),
-            Some(Err(SendWireError::ExceedsReassemblyCap))
-        );
-        assert_eq!(link.held(), 0, "nothing of the chain left");
-        assert_eq!(put(&actions, 1), Some(Ok(())));
-        let sent = link.sent.lock().expect("the sends");
-        assert_eq!(sent.len(), 1, "only the next put reached the link");
-        assert_eq!(
-            sent[0][1], 0,
-            "the next frame carries the number the chain gave back"
-        );
     }
 }
 
@@ -7143,9 +7213,14 @@ fn a_plain_put_past_its_key_bound_is_refused_and_not_sent() {
 /// Turned red by a `send_reply_parts` that sends a reply the writer refuses as an owned one.
 #[cfg(all(feature = "codec-response", not(feature = "tx-lend-only")))]
 mod staged_replies {
+    use alloc::sync::Arc;
     use core::sync::atomic::Ordering;
 
+    #[cfg(feature = "pubsub-encoding")]
     use super::established_bundle;
+    use crate::policy::UnwritableReply;
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    use crate::query_sink::ReplyError;
     use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
     use crate::response_sink::ResponseSink as _;
     use crate::sample::QosLevel;
@@ -7173,43 +7248,72 @@ mod staged_replies {
         }
     }
 
+    /// [`established_bundle`] under each value of `unwritable-reply` the build's domain holds, each
+    /// beside its value.
+    fn under_each_value() -> impl Iterator<
+        Item = (
+            UnwritableReply,
+            Arc<super::SessionLinkActions<super::PlainRuntime, super::StillClock>>,
+            Arc<super::CountingLink>,
+        ),
+    > {
+        use crate::policy_binding::PolicyValue as _;
+        UnwritableReply::ALL
+            .iter()
+            .copied()
+            .filter(|value| UnwritableReply::DOMAIN.contains(*value))
+            .map(|value| {
+                let link = Arc::new(super::CountingLink::default());
+                let mut params = super::params();
+                params
+                    .policy
+                    .select_unwritable_reply(value)
+                    .expect("inside the domain");
+                let actions = super::SessionLinkActions::<
+                    super::PlainRuntime,
+                    super::StillClock,
+                >::new_generic(
+                    super::sink_of(&link), params, super::StillClock
+                )
+                .expect("the heap has room");
+                actions.enter_established();
+                (value, actions, link)
+            })
+    }
+
     #[test]
     fn a_staged_reply_the_writer_refuses_is_skipped_and_one_it_takes_is_written() {
-        let (actions, link) = established_bundle();
-        actions.send_reply_parts(staged("demo/asked", Some((&[], 1))));
-        assert_eq!(
-            link.written.load(Ordering::SeqCst),
-            0,
-            "nothing of a refused reply reaches the link, nor an Err of the identity it names"
-        );
-        assert_eq!(actions.unwritable_replies(), 1, "counted once");
-        actions.send_reply_parts(staged("", None));
-        // An Err alone goes with no key, so the reply that names none is answered by one.
-        #[cfg(feature = "query-reply-err")]
-        assert_eq!(
-            link.written.load(Ordering::SeqCst),
-            1,
-            "an Err of no key stands in the place of the reply of none"
-        );
-        #[cfg(not(feature = "query-reply-err"))]
-        assert_eq!(
-            link.written.load(Ordering::SeqCst),
-            0,
-            "nothing of a refused reply reaches the link"
-        );
-        assert_eq!(actions.unwritable_replies(), 2, "each counted once");
-        let before = link.written.load(Ordering::SeqCst);
-        actions.send_reply_parts(staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
-        assert_ne!(
-            link.written.load(Ordering::SeqCst),
-            before,
-            "CONTROL: a reply the writer takes is written"
-        );
-        assert_eq!(
-            actions.unwritable_replies(),
-            2,
-            "CONTROL: and is not counted"
-        );
+        for (unwritable, actions, link) in under_each_value() {
+            actions.send_reply_parts(staged("demo/asked", Some((&[], 1))));
+            assert_eq!(
+                link.written.load(Ordering::SeqCst),
+                0,
+                "nothing of a refused reply reaches the link, nor an Err of the identity it names"
+            );
+            assert_eq!(actions.unwritable_replies(), 1, "counted once");
+            actions.send_reply_parts(staged("", None));
+            // An Err alone goes with no key, so the reply that names none can be answered by one.
+            let answered =
+                cfg!(feature = "query-reply-err") && unwritable == UnwritableReply::AnswerErr;
+            assert_eq!(
+                link.written.load(Ordering::SeqCst),
+                usize::from(answered),
+                "{unwritable:?}: what stands in the place of the reply of no key"
+            );
+            assert_eq!(actions.unwritable_replies(), 2, "each counted once");
+            let before = link.written.load(Ordering::SeqCst);
+            actions.send_reply_parts(staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
+            assert_ne!(
+                link.written.load(Ordering::SeqCst),
+                before,
+                "CONTROL: a reply the writer takes is written"
+            );
+            assert_eq!(
+                actions.unwritable_replies(),
+                2,
+                "CONTROL: and is not counted"
+            );
+        }
     }
 
     /// A reply whose encoding names a schema past the protocol's `u8` length: one whose own bytes
@@ -7233,33 +7337,32 @@ mod staged_replies {
         }
     }
 
-    /// A reply whose own bytes the codec refuses is counted once and its query is answered by an
-    /// Err in its place, written as the Err of the same envelope is: the requester's get ends with
-    /// a failure it reads, not as if nothing had matched.
-    ///
-    /// Turned red by a `send_reply_parts` that drops such a reply with nothing sent, or that sends
-    /// it on without counting it.
+    /// The Err a session answers the reply of `refused` by in its place: of the same envelope.
     #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
-    #[test]
-    fn a_reply_the_codec_refuses_is_counted_and_answered_by_an_err() {
-        let schema = [b's'; 300];
-        let refused = past_its_schema(&schema);
-        let (actions, link) = established_bundle();
-        actions.send_reply_parts(refused);
-        assert_eq!(
-            actions.unwritable_replies(),
-            1,
-            "the refused reply is counted"
-        );
-        let sent = link.frames.lock().expect("no write panicked").clone();
-        let (control, control_link) = established_bundle();
-        control.send_reply_parts(ReplyParts {
+    fn err_of(refused: ReplyParts<'_>) -> ReplyParts<'_> {
+        ReplyParts {
             kind: PartsKind::Err {
                 encoding: None,
                 payload: ReplyParts::UNWRITABLE_PAYLOAD,
             },
             ..refused
-        });
+        }
+    }
+
+    /// A reply whose own bytes the codec refuses is counted once and answered as the session's
+    /// `unwritable-reply` says: under `answer-err` by an Err in its place, written as the Err of the
+    /// same envelope is, so the requester's get ends with a failure it reads; under `refuse` by
+    /// nothing on the link.
+    ///
+    /// Turned red by a `send_reply_parts` that sends nothing under `answer-err` or an Err under
+    /// `refuse`, or that sends on without counting the reply.
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    #[test]
+    fn a_reply_the_codec_refuses_is_counted_and_answered_as_the_policy_says() {
+        let schema = [b's'; 300];
+        let refused = past_its_schema(&schema);
+        let (control, control_link) = established_bundle();
+        control.send_reply_parts(err_of(refused));
         assert_eq!(
             control.unwritable_replies(),
             0,
@@ -7271,48 +7374,60 @@ mod staged_replies {
             .expect("no write panicked")
             .clone();
         assert_eq!(err.len(), 1, "CONTROL: the Err is one frame");
-        assert_eq!(sent, err, "the refused reply's place holds its Err");
+        for (unwritable, actions, link) in under_each_value() {
+            actions.send_reply_parts(refused);
+            assert_eq!(
+                actions.unwritable_replies(),
+                1,
+                "{unwritable:?}: the refused reply is counted"
+            );
+            let sent = link.frames.lock().expect("no write panicked").clone();
+            if unwritable == UnwritableReply::AnswerErr {
+                assert_eq!(sent, err, "the refused reply's place holds its Err");
+            } else {
+                assert!(sent.is_empty(), "nothing stands in its place");
+            }
+        }
     }
 
-    /// The writer of a reply held for its link writes the Err in the place of a reply whose own bytes
-    /// it cannot write, counted once as the send counts it, in the bytes the Err of the same
-    /// envelope is written as; a reply that does not fit the bytes it is handed is none and counted
-    /// nowhere, as it may be held again where there is room.
+    /// The writer of a reply held for its link answers a reply whose own bytes it cannot write as the
+    /// session's `unwritable-reply` says, counted once as the send counts it: under `answer-err` it
+    /// writes the Err in its place, in the bytes the Err of the same envelope is written as; under
+    /// `refuse` it refuses the reply as unwritable. A reply that does not fit the bytes it is handed
+    /// is refused for room and counted nowhere, as it may be held again where there is room.
     ///
-    /// Turned red by a `write_reply_parts` that answers `None` for such a reply, as a refusal for
-    /// room, or that counts a reply refused for room.
+    /// Turned red by a `write_reply_parts` that refuses an unwritable reply for room, that writes
+    /// its Err under `refuse`, or that counts a reply refused for room.
     #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
     #[test]
-    fn a_held_reply_the_codec_refuses_is_written_as_its_err() {
+    fn a_held_reply_the_codec_refuses_is_answered_as_the_policy_says() {
         let schema = [b's'; 300];
         let refused = past_its_schema(&schema);
-        let (actions, _link) = established_bundle();
-        let mut out = [0u8; 512];
-        let written = actions
-            .write_reply_parts(&refused, SentReply::Own, &mut out)
-            .expect("the Err in its place is written");
-        assert_eq!(
-            actions.unwritable_replies(),
-            1,
-            "the refused reply is counted"
-        );
         let (control, _control_link) = established_bundle();
         let mut control_out = [0u8; 512];
         let err = control
-            .write_reply_parts(
-                &refused
-                    .err_in_place()
-                    .expect("an Err stands in a reply's place"),
-                SentReply::Own,
-                &mut control_out,
-            )
+            .write_reply_parts(&err_of(refused), SentReply::Own, &mut control_out)
             .expect("CONTROL: the Err is written");
         assert_eq!(control.unwritable_replies(), 0, "CONTROL: and not counted");
-        assert_eq!(
-            out[..written.len],
-            control_out[..err.len],
-            "the refused reply's place holds its Err"
-        );
+        for (unwritable, actions, _link) in under_each_value() {
+            let mut out = [0u8; 512];
+            let written = actions.write_reply_parts(&refused, SentReply::Own, &mut out);
+            assert_eq!(
+                actions.unwritable_replies(),
+                1,
+                "{unwritable:?}: the refused reply is counted"
+            );
+            if unwritable == UnwritableReply::AnswerErr {
+                let written = written.expect("the Err in its place is written");
+                assert_eq!(
+                    out[..written.len],
+                    control_out[..err.len],
+                    "the refused reply's place holds its Err"
+                );
+            } else {
+                assert_eq!(written, Err(ReplyError::Unwritable));
+            }
+        }
         let mut small = [0u8; 4];
         assert_eq!(
             control.write_reply_parts(
@@ -7320,7 +7435,7 @@ mod staged_replies {
                 SentReply::Own,
                 &mut small
             ),
-            None,
+            Err(ReplyError::NoRoom),
             "a reply past the bytes it is handed"
         );
         assert_eq!(control.unwritable_replies(), 0, "is not counted");
@@ -7336,52 +7451,114 @@ mod staged_replies {
     fn a_held_err_in_place_is_written_and_not_counted_again() {
         let schema = [b's'; 300];
         let refused = past_its_schema(&schema);
-        let err = refused
-            .err_in_place()
-            .expect("an Err stands in a reply's place");
-        let (actions, _link) = established_bundle();
-        let (mut out, mut control_out) = ([0u8; 512], [0u8; 512]);
-        let written = actions
-            .write_reply_parts(&refused, SentReply::ErrInPlace, &mut out)
-            .expect("the Err in its place is written");
-        let control = actions
-            .write_reply_parts(&err, SentReply::Own, &mut control_out)
-            .expect("CONTROL: the Err is written");
-        assert_eq!(
-            out[..written.len],
-            control_out[..control.len],
-            "the Err of the reply's envelope"
-        );
-        assert_eq!(actions.unwritable_replies(), 0, "and nothing is counted");
+        for (unwritable, actions, _link) in under_each_value() {
+            let (mut out, mut control_out) = ([0u8; 512], [0u8; 512]);
+            let written = actions.write_reply_parts(&refused, SentReply::ErrInPlace, &mut out);
+            let control = actions
+                .write_reply_parts(&err_of(refused), SentReply::Own, &mut control_out)
+                .expect("CONTROL: the Err is written");
+            // No send names an Err in place under `refuse`, so its writer has none to write.
+            if unwritable == UnwritableReply::AnswerErr {
+                let written = written.expect("the Err in its place is written");
+                assert_eq!(
+                    out[..written.len],
+                    control_out[..control.len],
+                    "the Err of the reply's envelope"
+                );
+            } else {
+                assert_eq!(written, Err(ReplyError::Unwritable));
+            }
+            assert_eq!(actions.unwritable_replies(), 0, "and nothing is counted");
+        }
     }
 
-    /// A send names what went to the link: the reply's own parts, the Err in the place of a
-    /// reply whose own bytes it could not write, or none where the Err could not be written either,
-    /// that reply counted once. What a caller holding a reply for its link holds.
+    /// A send names what went to the link: the reply's own parts, or for a reply whose own bytes it
+    /// could not write the Err in its place under `answer-err`, and the refusal where that Err could
+    /// not be written either or under `refuse`. Such a reply is counted once. What a caller holding a
+    /// reply for its link holds.
     ///
-    /// Turned red by a `send_reply_or_err` that names the refused reply's own parts, or counts a
-    /// reply and its Err twice.
+    /// Turned red by a `send_reply_or_err` that names the refused reply's own parts, that sends an
+    /// Err under `refuse`, or that counts a reply and its Err twice.
     #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
     #[test]
     fn a_send_names_what_went_to_the_link() {
         let schema = [b's'; 300];
-        let (actions, _link) = established_bundle();
-        assert_eq!(
-            actions.send_reply_or_err(&staged("demo/asked", Some((&[1, 2, 3, 4], 5)))),
-            Some(SentReply::Own),
-            "a reply it writes goes as its own"
-        );
-        assert_eq!(
-            actions.send_reply_or_err(&past_its_schema(&schema)),
-            Some(SentReply::ErrInPlace),
-            "the Err goes in the place of a reply it cannot write"
-        );
-        assert_eq!(
-            actions.send_reply_or_err(&staged("demo/asked", Some((&[], 1)))),
-            None,
-            "neither the reply of no identity nor its Err"
-        );
-        assert_eq!(actions.unwritable_replies(), 2, "each counted once");
+        for (unwritable, actions, _link) in under_each_value() {
+            assert_eq!(
+                actions.send_reply_or_err(&staged("demo/asked", Some((&[1, 2, 3, 4], 5)))),
+                Ok(SentReply::Own),
+                "a reply it writes goes as its own"
+            );
+            assert_eq!(
+                actions.send_reply_or_err(&past_its_schema(&schema)),
+                if unwritable == UnwritableReply::AnswerErr {
+                    Ok(SentReply::ErrInPlace)
+                } else {
+                    Err(ReplyError::Unwritable)
+                },
+                "what answers a reply it cannot write"
+            );
+            assert_eq!(
+                actions.send_reply_or_err(&staged("demo/asked", Some((&[], 1)))),
+                Err(ReplyError::Unwritable),
+                "neither the reply of no identity nor its Err"
+            );
+            assert_eq!(actions.unwritable_replies(), 2, "each counted once");
+        }
+    }
+
+    /// A reply of a buffer of shared memory that names no key, on a link that takes the buffer as its
+    /// descriptor, cannot be built, so it is answered as any reply the session cannot write: counted
+    /// once, and the Err in its place or the refusal, the reference taken for its receiver given
+    /// back. The CONTROL is the same reply under a key, which leaves and keeps its reference. Turned
+    /// red by a `send_reply_as_descriptor` that tells a reply it could not build as sent.
+    #[cfg(all(
+        feature = "session-extshm",
+        feature = "query-queryable",
+        feature = "codec-frame",
+        feature = "query-reply-err",
+        feature = "pubsub-encoding"
+    ))]
+    #[test]
+    fn a_shared_memory_reply_that_cannot_be_built_is_answered_as_the_policy_says() {
+        use crate::extshm::send_test_support::FakeSendBuffer;
+        use crate::extshm::ShmSendHandle;
+        let (buffer, reservations) = FakeSendBuffer::new(b"hello shm!!");
+        let handle = ShmSendHandle::new(buffer);
+        let shared = |keyexpr| ReplyParts {
+            kind: PartsKind::Reply {
+                body: PartsBody::Shared(&handle),
+                encoding: None,
+                timestamp: None,
+                attachment: None,
+                source_info: None,
+            },
+            ..staged(keyexpr, None)
+        };
+        for (at, (unwritable, actions, _link)) in under_each_value().enumerate() {
+            actions.set_shm_offer(true);
+            actions.negotiate_shm_against_peer(true);
+            assert_eq!(
+                actions.send_reply_or_err(&shared("demo/asked")),
+                Ok(SentReply::Own),
+                "CONTROL: {unwritable:?}: a reply that can be built"
+            );
+            assert_eq!(
+                actions.send_reply_or_err(&shared("")),
+                if unwritable == UnwritableReply::AnswerErr {
+                    Ok(SentReply::ErrInPlace)
+                } else {
+                    Err(ReplyError::Unwritable)
+                },
+                "what answers a reply of no key"
+            );
+            assert_eq!(actions.unwritable_replies(), 1, "counted once");
+            assert_eq!(
+                reservations.counts(),
+                (2 * (at + 1), at + 1, at + 1),
+                "one reference kept by the reply that left, one given back"
+            );
+        }
     }
 
     /// A build that writes no Err counts a reply whose own bytes the codec refuses and sends
@@ -7414,7 +7591,6 @@ mod staged_replies {
     #[test]
     fn an_err_leaves_with_the_key_the_sessions_policy_names() {
         use crate::policy::ReplyErrKey;
-        use alloc::sync::Arc;
         let key = "demo/asked/err";
         let frame_for = |value: ReplyErrKey| {
             let link = Arc::new(super::CountingLink::default());
@@ -7464,7 +7640,6 @@ mod staged_replies {
         use crate::policy::ReplyErrQos;
         use crate::policy_binding::PolicyValue as _;
         use crate::qos::{CongestionControl, Priority};
-        use alloc::sync::Arc;
         let asked = QosLevel::from_parts(Priority::RealTime, CongestionControl::Drop, true);
         let err = ReplyParts {
             qos: asked,
@@ -11107,27 +11282,15 @@ mod keep_alive_pace {
         (actions, link, interval)
     }
 
-    /// A clock that reads one instant, for a send the test stamps at it.
-    #[cfg(feature = "carries-keep-alive-after-send")]
-    struct SentAt(u64);
-
-    #[cfg(feature = "carries-keep-alive-after-send")]
-    impl crate::transport_tx::SendClock for SentAt {
-        fn now_ms(&self) -> u64 {
-            self.0
-        }
-    }
-
     /// A frame handed to the bundle's link by the session's route, its clock read as `at`.
     #[cfg(feature = "carries-keep-alive-after-send")]
     fn send_at(
         actions: &super::SessionLinkActions<super::PlainRuntime, super::StillClock>,
         at: u64,
     ) {
-        let clock = SentAt(at);
         let mut route = actions.route();
         if route.clock.is_some() {
-            route.clock = Some(&clock);
+            route.clock = Some(crate::transport_tx::SendClock::over(&at, |at| *at));
         }
         super::hand_frame(
             &route,
@@ -12646,8 +12809,8 @@ mod unicast_transport {
         );
     }
 
-    /// A Request of a link's `Frame` whose sink hands Requests apart is lent once the walk of its
-    /// frame has returned, and the walk goes on after it. The walk's stop before a Request does not
+    /// A Request of a link's `Frame` is lent once the walk of its frame has returned, and the walk
+    /// goes on after it. The walk's stop before a Request does not
     /// end the frame's records: they end (`EventSink::end_records`) once the Request is lent, as
     /// after a walk, so the Request ends a run of Pushes before it as a record of its frame does.
     /// Of a Frame of a Push, a Request and a Push, the three are handed in wire order, the Request
@@ -12655,8 +12818,7 @@ mod unicast_transport {
     /// its Frame is followed by the datagram's next Frame, admitted and walked. A datagram the link
     /// keeps whose sink leaves Requests (`EventSink::leaves_request`) ends its records before the
     /// Request and lends it on the step that takes it; one the link lets go of is lent whatever
-    /// the sink leaves. The CONTROL is a sink that hands none apart, handed the three within one
-    /// walk. Turned red by a walk that hands a Request itself (no end right after it), by a walk
+    /// the sink leaves. Turned red by a walk that hands a Request itself (no end right after it), by a walk
     /// that ends its records at the stop before a Request, by a lend that reads past its Request
     /// or loses what follows it, by a walk that does not go on after the lent Request, or by a
     /// Request lent that its sink left in a kept datagram.
@@ -12683,10 +12845,9 @@ mod unicast_transport {
         }
         use Told::{End, Record};
 
-        /// A host that hands Requests apart while `apart`, leaves them while `leaves`, and notes
-        /// what it is told and the bytes of each Request it is handed.
+        /// A host that leaves Requests while `leaves`, and notes what it is told and the bytes of
+        /// each Request it is handed.
         struct Apart {
-            apart: bool,
             leaves: bool,
             told: Vec<Told>,
             requests: Vec<Vec<u8>>,
@@ -12710,10 +12871,6 @@ mod unicast_transport {
                 self.leaves
             }
 
-            fn hands_requests_apart(&self) -> bool {
-                self.apart
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -12727,9 +12884,9 @@ mod unicast_transport {
         let between = [&head(1)[..], &push, &seven, &push].concat();
         let two = [&head(1)[..], &seven, &eight].concat();
         let last = [&head(1)[..], &seven, &head(2)[..], &push].concat();
-        // Each lend of `datagram` over one transport to a host of `(apart, leaves)`: what the
+        // Each lend of `datagram` over one transport to a host that leaves Requests or not: what the
         // host was told, the Requests it was handed, and whether the link is to keep the datagram.
-        let lends = |datagram: &[u8], kept: bool, hosts: &[(bool, bool)]| {
+        let lends = |datagram: &[u8], kept: bool, hosts: &[bool]| {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions, OPEN);
             let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
@@ -12740,9 +12897,8 @@ mod unicast_transport {
                 .expect("built");
             hosts
                 .iter()
-                .map(|&(apart, leaves)| {
+                .map(|&leaves| {
                     let mut host = Apart {
-                        apart,
                         leaves,
                         told: Vec::new(),
                         requests: Vec::new(),
@@ -12761,7 +12917,7 @@ mod unicast_transport {
         };
         for kept in [true, false] {
             assert_eq!(
-                lends(&between, kept, &[(true, false)]),
+                lends(&between, kept, &[false]),
                 [(
                     alloc::vec![
                         Record(RecordKind::Push),
@@ -12777,7 +12933,7 @@ mod unicast_transport {
             );
         }
         assert_eq!(
-            lends(&two, true, &[(true, false)]),
+            lends(&two, true, &[false]),
             [(
                 alloc::vec![
                     Record(RecordKind::Request),
@@ -12791,7 +12947,7 @@ mod unicast_transport {
             "two Requests in a row are each lent, in order"
         );
         assert_eq!(
-            lends(&last, true, &[(true, false)]),
+            lends(&last, true, &[false]),
             [(
                 alloc::vec![
                     Record(RecordKind::Request),
@@ -12805,7 +12961,7 @@ mod unicast_transport {
             "the Frame after a lent Request is admitted and walked"
         );
         assert_eq!(
-            lends(&between, true, &[(true, true), (true, false)]),
+            lends(&between, true, &[true, false]),
             [
                 (
                     alloc::vec![Record(RecordKind::Push), End],
@@ -12826,7 +12982,7 @@ mod unicast_transport {
             "a Request left in a kept datagram is lent on the step that takes it"
         );
         assert_eq!(
-            lends(&between, false, &[(true, true)]),
+            lends(&between, false, &[true]),
             [(
                 alloc::vec![
                     Record(RecordKind::Push),
@@ -12839,20 +12995,6 @@ mod unicast_transport {
                 false
             )],
             "a Request of a datagram the link lets go of is lent whatever the host leaves"
-        );
-        assert_eq!(
-            lends(&between, true, &[(false, false)]),
-            [(
-                alloc::vec![
-                    Record(RecordKind::Push),
-                    Record(RecordKind::Request),
-                    Record(RecordKind::Push),
-                    End
-                ],
-                alloc::vec![seven.clone()],
-                false
-            )],
-            "CONTROL: a host that hands none apart is handed the three within one walk"
         );
     }
 
@@ -13142,7 +13284,6 @@ mod group_tx_tests {
         GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         }
@@ -13159,7 +13300,7 @@ mod group_tx_tests {
     /// A group's limits are read off its parameters: the frame budget its batch leaves past the
     /// compression header, the ring its resolution names, its conduits and its compression, and
     /// no bound on a chain. Turned red by a field of
-    /// `GroupTxLimits::of_group` read off another parameter, or by a bound set on a chain.
+    /// `GroupTxLimits::of_group` read off another parameter.
     #[test]
     fn a_groups_limits_are_read_off_its_parameters() {
         let params = crate::multicast_params::MulticastParams {
@@ -13184,7 +13325,6 @@ mod group_tx_tests {
             "the batch less the compression header"
         );
         assert_eq!(limits.sn_mask, crate::sn::mask_from_res(0x01));
-        assert_eq!(limits.max_reassembly_bytes, usize::MAX);
         assert!(limits.qos, "the group runs a conduit per priority");
         assert!(limits.compresses, "the group compresses its batches");
     }
@@ -14647,11 +14787,11 @@ mod room_ask {
         let (link, actions) = untaken(true);
         let reply =
             || actions.send_reply_or_err(&super::staged_replies::staged("demo/asked", None));
-        assert_eq!(reply(), None);
+        assert_eq!(reply(), Err(crate::query_sink::ReplyError::NoRoom));
         assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
         assert_eq!(actions.unwritable_replies(), 0);
         link.untaken.store(false, Ordering::SeqCst);
-        assert_eq!(reply(), Some(SentReply::Own));
+        assert_eq!(reply(), Ok(SentReply::Own));
         assert_eq!(link.sent().len(), 1);
     }
 
@@ -16720,7 +16860,6 @@ mod link_place {
         let limits = GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         };
@@ -18303,7 +18442,6 @@ mod sent_whole_lend {
         let limits = GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         };
@@ -18530,7 +18668,6 @@ mod ring_lend {
         let limits = GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         };

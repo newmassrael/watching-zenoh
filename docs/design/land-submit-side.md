@@ -44,17 +44,20 @@ A judgment runs where its inputs are, once.
 
 ## 3. The submit side after this design
 
-Steps 1, 2, 3, 5, 6 and 7. Step 3 also refuses an impact id with white space in it (no section
-id of the store holds any; such an id is a phrase, not an id). Step 4 leaves
-`land.sh`: nothing on the submit side reads the store, builds a tool or reads the upstream
-checkout. `file-round.sh --check` stays, unchanged, as the whole dry run an author may ask for
-before landing; it needs `mnemosyne-cli` and tools/wz-verify, so it is run through bx
-(`bx -- bash scripts/file-round.sh --check <descriptor>`), where bx places it.
+Every step of section 1. Step 3 also refuses an impact id with white space in it (no section
+id of the store holds any; such an id is a phrase, not an id).
 
-What an author loses: an impact id that names no section, or a citation that does not resolve,
-is returned by the integrator (`derive-failed`, the derive's own words) after the item's turn,
-not refused before submission. That is the integrator's verdict on the tree the round is filed
-on, where the local check judged another tree and could pass a round the integrator refuses.
+Step 4 was taken out of `land.sh` on 2026-12-10, for the tool it built on the session's machine and
+because the integrator judges the same round again, and it is back. Items are judged many at a time
+now, and a derive that fails on one item's round ends the turn of all: on 2026-12-24 a hard-wrapped
+bullet of one item failed a turn of 25. The build is gone too: bx makes a gate binary the machine has not
+kept (section 4). `land.sh` runs `file-round.sh --check` with no file, so the round being submitted and every
+descriptor the commit already carries are asked by the script that files them, and there is no
+second list of the checks. The step that must not be made twice is a build; this one reads prose for
+seconds.
+
+The integrator's verdict, on the tree the round is filed on, still decides: a section or a cited
+line that main removed since is returned there (`derive-failed`, the derive's own words).
 
 ## 4. Tool binaries are made once for their sources
 
@@ -68,6 +71,12 @@ cargo configuration, the flags cargo reads and the C library it links, so it is 
 - the key is the content of the inputs as the checkout holds them, staged into a scratch index, so
   a checkout with changes of its own has a key too and is built once for that content, not once per
   call; the machine's C library is a part of the key;
+- what is keyed is what is built: a call takes the inputs out of the checkout once, and the key and the
+  build are of that copy (bx is given a commit of it), wherever the checkout moves while the build
+  waits. On 2026-12-24 a checkout that lands one item after another left a binary of the next item under
+  the key of the one before, and every tip of those sources was judged by it;
+- a binary says the digest of the sources it was built from, and one that does not say the key's is
+  neither kept nor run;
 - one key is made once at a time: a lock of the key, and a second caller waits for the first. An
   entry is written under a name of its writer's own and renamed in, so no caller reads half of one;
 - the slots of a build machine share the store (`[view] shared` in bx.toml), so a run in a fresh
@@ -77,9 +86,8 @@ cargo configuration, the flags cargo reads and the C library it links, so it is 
 
 Making a missing entry is a placement, so it is bx's (owner rule: heavy builds go to bx):
 `[actions.wz-verify]` in bx.toml is a product action (bx RFC 0105), keyed by the same inputs, whose
-product is the binary at `products/wz-verify` (ignored by git); `bx --action wz-verify` makes it
-once in the fleet and places it in the checkout, and `wz-verify.sh` keeps it in the store under
-its key. `WZ_TOOL_BUILD` says how a missing entry is made: `bx` or `local`; unset, it is `bx`
+product is the binary at `products/wz-verify`; `bx --product wz-verify --at <commit>` makes it
+once in the fleet, and `wz-verify.sh` keeps it in the store under its key. `WZ_TOOL_BUILD` says how a missing entry is made: `bx` or `local`; unset, it is `bx`
 where bx is on the machine and the call is not inside a run bx placed (`BX_RUN_SLICE`) or the
 action itself (`BX_ACTION`), else `local` (a hosted runner, a fleet run, the action). A product
 that does not run here (another C library) is refused by name, never run. The declaration needs
@@ -96,7 +104,7 @@ waits for nothing, and the next submission finds it.
 The steps left on the submit side are python tools of scripts/lib and git. Each takes a row of
 the budget table of the tool-memory lane (`scripts/lib/tool_budgets.toml`,
 docs/design/tool-memory-budgets.md) when that table lands: `land_preflight.py --check`,
-`round_descriptor.py write`, `opcount_lowered.py --pend`, `land_flow_stats.py submit`, `where = "local"`, each measured on its
+`round_descriptor.py write`, `opcount_lowered.py --pend`, `test_sets.py --carry`, `land_flow_stats.py submit`, `where = "local"`, each measured on its
 selftest. This design adds no row before the table exists.
 
 ## 6. Measured before and after
@@ -104,7 +112,8 @@ selftest. This design adds no row before the table exists.
 `land.sh` records each submit-side step it runs, its seconds and its exit status, as one JSON line
 to `<git common dir>/wz-land-steps.jsonl` (every worktree of a clone writes the one file):
 `fetch`, `preflight`, `descriptor`, `readings` (what main's lanes read of the instructions per operation below
-their rows, carried in the descriptor's commit: docs/pico-perf-matrix.md section 3.3), `descriptor-commit` (its
+their rows, carried in the descriptor's commit: docs/pico-perf-matrix.md section 3.3), `tests` (the tests main's
+hosted runs ran that its records lack, carried there too: `scripts/lib/test_sets.py`, `--carry`), `descriptor-commit` (its
 hooks), `submit` (the handover), `wait` (the queue's time, section 7) and `settle`. A submission prints its own steps' seconds in one line, and the
 preflight the seconds of each of its parts. `land_flow_stats.py submit` prints each step's count, p50,
 p90 and max per window (`--split`), and the submit side's own time without the queue's wait. The

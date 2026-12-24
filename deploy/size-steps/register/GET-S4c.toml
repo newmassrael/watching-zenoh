@@ -17,7 +17,12 @@ after = ["GET-S4"]
 # (faces_reached 158.0 to 246.0); the kept set came back in a commit of its own after it landed.
 # The first form's images against its merge base 8a91d32cad9: nostd -16, pdef -688, api -608, ship
 # -608, RAM 0; faces_reached itself pdef -623, api -605, ship -611. Its Ir against main bd712704361:
-# a get asks 11,117.6 to 11,103.6 (get.md 10.9). The second form's images and Ir are not here yet.
+# a get asks 11,117.6 to 11,103.6 (get.md 10.9). The second form,
+# 8973c7d13ee against main 4b5e47a8740: nostd +16, pdef +432, api +352, ship +320 B of flash, RAM 0, all
+# of it faces_reached; with the first form's the step stands at 0, -256, -256 and -288. Its Ir, asking
+# and answering: a get 11,124 to 11,128 and unchanged, one with extensions 13,283 to 13,291 and +4, one
+# with extensions on a set of links 13,789 to 13,741 and +4. Of the about 88 a set of links was to get
+# back it got 48. Whether the 352 B can be fewer is read at the next step of DEC.
 deletes = [
   "FacesUp::at and the walk that refilled the kept set in it",
   "FaceWires::faces_up",

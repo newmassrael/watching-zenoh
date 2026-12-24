@@ -310,22 +310,31 @@ Between `z_open` returning (the dial begun, no link up) and the handshake comple
   or a key expression declared then answers `Z_OK` and exists in the session's tables; when the
   link comes up it is declared to the peer by the path a link that comes up again already takes
   (the replay of the session's declarations), once. Nothing new is written for it.
-- **A write is refused at once and counted.** A put, a delete or a get made while the session
-  holds no transport (no link up, no port that listens, no group joined: the judgment the batch
-  doors make too, `SessionEngine::has_transport`) is not sent and not held: it answers `Z_ERR_TRANSPORT_NOT_AVAILABLE`, the code
-  zenoh-pico answers a write with no transport
-  (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_TRANSPORT_NOT_AVAILABLE = -103,`),
-  and it is counted: the engine keeps the
-  count (`CoopEngine::write_unlinked`, `CoopEngine::take_writes_not_sent`, set for a session
-  opened with `OpenUntil::DialBegun`), and the step report hands it out beside `sends_not_made`
-  (`writes_not_sent`, 6.2). The doors that check it: `z_put` and `z_delete` (`session_write`),
-  a publisher's put and delete (`PlainPublisher::publish`), and `z_get` and a querier's get
-  (`get_door`). A reply answers a query a link brought, so a reply with no link up has no one to
-  go to and is not counted apart.
+- **A write is not held, and one that goes nowhere is counted.** A session holds no transport while
+  no link is up, no port listens and no group is joined, the judgment the batch doors make too
+  (`Session::has_transport`). A put or a delete made then, a publisher's among them, is answered
+  by the session's `send-without-link` policy, whoever drives the session: under `refuse` with
+  `Z_ERR_TRANSPORT_TX_FAILED`, as zenoh-pico answers a put its transport did not send
+  (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), and under
+  `accept` as one it sent, to no link.
+- **A get asks the session's own queryables, link or no link.** Which of them it asks is decided by
+  its destination and the session's `local-queryable` policy alone, in one body for both drives
+  (`Session::issue_get`), as zenoh's get hands its query to the session's own queryables whatever
+  its links (`zenoh/src/api/session.rs` @ `if destination != Locality::Remote {`) and as
+  zenoh-pico's does where it is built with them (`vendor/zenoh-pico/src/net/primitives.c` @
+  `if (ret == _Z_RES_OK && allow_local) {`). A get that asks none of them and has no transport asks
+  nobody: it answers `Z_OK` and its closure is dropped within the call, as zenoh-pico's get with no
+  one to ask ends.
+- **The count.** In a session opened with `OpenUntil::DialBegun` the engine counts each put and
+  delete refused so, and each get that asked nobody so (`Session::take_writes_not_sent`), and the
+  step report hands the count out beside `sends_not_made` (`writes_not_sent`, 6.2). A reply answers
+  a query a link brought, so a reply with no link up has no one to go to and is not counted apart.
 
 Tests: `what_is_done_while_opening_is_declared_once_or_refused_and_counted`
 (`crates/wz-capi-coop/src/tests/step.rs`: a subscriber declared before the first step reaches
-the stand-in once, a write before it is refused and counted and never sent) and
+the stand-in once, a write before it is refused and counted and never sent),
+`a_get_with_no_transport_is_answered_by_the_sessions_own_queryables_whoever_drives_it`
+(`crates/wz-capi-coop/src/tests/local_query.rs`: under both drives) and
 `an_application_driven_session_refuses_writes_until_its_steps_bring_the_link_up`
 (`crates/wz-capi-pico/src/drive_mode.rs`: through `z_put`).
 
