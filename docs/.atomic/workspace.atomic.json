@@ -7025,6 +7025,73 @@
       "carry_forward_bullets": [
         "LC-8 (register row) carries what a put still costs: the puts' lock, the sender's name minted for every put, and the records made again on the way down. It is judged on pc5 by the 18-cell verdict at 8 B and 64 B. The one-lock form WZ_COOP_VALUE_LOCKS=off was not run on this tip."
       ]
+    },
+    "Round 7108": {
+      "decision_summary": "A peer asks a liveliness snapshot of the nodes its links carry an Interest to, and a client on its south is none of them, as upstream's peer asks no client. Upstream's peer then answers the snapshot from its own tables, where the tokens its clients declared stand. This engine's peer answered with its own tokens alone, so a token a client held was in the history of a liveliness subscriber and missing from a snapshot of the same session. The faces a snapshot's message passed over now keep their leg until the session's tables have answered for them, and the walk that answers is the one a history reads. A face whose link refused the snapshot is not answered for, and a snapshot refused as a whole is handed nothing.",
+      "changes_bullets": [
+        "A snapshot owes a leg for each face its message passed over, and the session hands the tokens it holds of those faces' peers, then its own, before the leg ends; no client is sent an Interest",
+        "One walk of the tokens a session knows (next_known_token) is read by a subscriber's history, the keys a session is told of, the router's first hearing and a snapshot; the four readers it replaces are gone (next_history_token, next_own_token, next_history_or_own_token, and the pair that admitted and ended the session's own tokens)",
+        "A session told of keys hands each key once whoever holds it, found by reading the tables again, with nothing kept of what was handed; a session told of each token hands each",
+        "The walk of one peer's tokens takes the key to meet, not a subscriber's id"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, the liveliness, snapshot and interest tests in four forms, each rc 0: 84 passed in the zenoh-shaped form, 74 without the default features (Finals counted), 40 in the one-lock form, 95 with the router. The last two ran on the same change before it was moved onto the present main",
+        "wz-session-core, the liveliness subscriber's tests: 56 passed with the wide feature set, 6 with the defaults, rc 0",
+        "Broken once by a walk that leaves every face out: the two new engine tests and the C ABI's test of a peer asking its client's token fail, that one with no reply where it wants one",
+        "Clippy with warnings denied: wz-capi-coop in the default form, with every feature and in the zenoh-shaped form; wz-session-core in the default form and with every feature; rc 0",
+        "The static gates, rc 0, but fact_owner_gate --entities, whose names held twice are main's",
+        "The size of the images is being measured and is not stated here"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The size of the four images against main",
+        "The C ABI's test of a peer that asks for its client's token, left out while this stood, comes back in a change of its own once the branch that holds the test lands",
+        "A key held both by a client and by a peer that was asked can still be answered twice, once by the tables and once by the peer",
+        "The tokio engine's liveliness get answers with the session's own tokens alone, as this one did"
+      ]
+    },
+    "Round 7109": {
+      "decision_summary": "A bare put that a plan stands for is judged once, by what the plan kept. The step before this one made a changed publisher's bare puts go by their plan again, and paid for it on every ordinary put: the put read its entity's levels at its door and again under the kept puts' lock, one call and 21 simulated instructions a put, 336 for sixteen in one batch. A change forgets the kept put under that lock before it stores the new levels, so the kept put itself says how it rides: where each face has a place of its own the put is judged from it and reads no level at its door. Where every face shares the send lock the door still judges, as that decides whether the lock is waited for or tried, and a plan kept by other levels leaves the put to a take.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/push/put.rs: a kept put is judged by drops_plain from the parameters it was kept with; drops_as_kept, its second judgement, is deleted, and the door judges none where each face has a place of its own",
+        "crates/wz-capi-coop/src/engine/push/put.rs: the levels of a plain put and of a bare one are each read in one inline body, which PutBy::rides and the kept way share; a put sent by a take is judged again from the entity's word alone",
+        "crates/wz-capi-coop/src/tests: a kept put waits for room as the put kept says, whatever its door read; a put judged by other levels than its plan's is left to a take, in place of the test of the same on a second thread",
+        "docs/deterministic-tests/system-layer.tsv: the row of plain_put.rs names the one test left that needs a second thread"
+      ],
+      "verification_bullets": [
+        "At 3fc1c575a6, named tests, all passed: wz-capi-coop with a place per face 41, with the send lock 46, with one lock 28, with one link 26, in place 25, by default 26; wz-capi-pico with publisher settings and metadata 7",
+        "Each new test seen red on code broken for it, and no other test of its run with it: a kept put judged by its door waited 2,000,000 us of the session's clock where it was kept to be dropped; a plan sent whatever its put was judged by",
+        "Size of 3fc1c575a6 against its merge base 673a74dc84: +0 flash and +0 RAM in each of the four images, the size verdict exits 0; the build that changes a live publisher's settings is none of them and was not measured",
+        "Clippy of wz-capi-coop, all targets, warnings denied: exit 0 by default, with a place per face and with the send lock; with all features red on ROWS_BESIDE of arena.rs alone, which main allows since",
+        "14 static gates and four of tools/wz-verify exit 0 at 3fc1c575a6; the entity-holders verdict of fact_owner_gate exits 1 on names held twice; the step adds no type",
+        "Not run: the whole suites; the simulator's count of a put at this step"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions of an ordinary bare put and of sixteen in one batch are to be counted on the simulator against 673a74dc84, whose values this step is to meet; the call is gone from the code, the count is not taken",
+        "Where every face shares the send lock an ordinary put compares its judgement with the kept put's once more than at 673a74dc84; no build counted so far has that form"
+      ]
+    },
+    "Round 7110": {
+      "decision_summary": "The landing queue judges the whole batch and the half of it at once, and a red batch is narrowed by halves. The owner approved it on 2026-12-24.",
+      "changes_bullets": [
+        "`[land]` in `bx.toml` states `window_max = 2`, and `[land.batch]` states `units = 1`, `minutes = 1` and `bisect = true`.",
+        "`docs/design/hosted-verdict-flow.md` states the new width."
+      ],
+      "verification_bullets": [
+        "The integrator runs the bx release that judges candidates in batches; the release was installed before this item was submitted.",
+        "No throughput is claimed. The median round of `bx --land-queue --stats` is read half a day after the landing, and the width goes back to 1 if it is not better."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The width is judged half a day after the landing by the landed items per hour and the median round."
+      ]
     }
   },
   "inventory_entries": {
