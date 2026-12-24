@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Four static gates were red on main because the code they read had moved under them, and each is repaired where the fact stands. The discard table names the acts that let a row or a plaintext piece go now, and the two places that dropped bytes beside the release door go through it. The dissect name census reads a field name handed to the cursor as a schema constant. A value's whole size is written as the count of held bytes it is. The C consumer states revision 4 of the memory document.
+'''
+changes = '''
+- passive_messages.rs: Index::release_unit_bytes takes what holds the unit's bytes, a copy, a skeleton or the unit log, and both callers that removed a skeleton by hand call it; Joins::forget says what each half held and asserts that a chain completes in one row. field_values.rs: push_value writes whole_bytes as a bare number, the same bytes as before for every size a host can hold. c_abi_consumer.c: the memory document at revision 4, payload_room. wz-verify: six discard rows name the function and line that stand today, none is added; dissect_name_census claims a constant handed to a cursor call, with its case in the self test.
+'''
+verification = '''
+- The four gates over the repository: 4 failed on the base, 4 passed on the tip. wz-session-core passive_messages 25 passed and wz-capture field_values 11 passed, the three gates' own modules 31 passed, clippy of wz-session-core (plain; dissect with reassembly), wz-capture (dissect with transfer-endpoint) and wz-verify clean. The static gates pass. The C consumer was not compiled here; its lane judges the pin.
+'''
+carry = '''
+- None.
+'''
