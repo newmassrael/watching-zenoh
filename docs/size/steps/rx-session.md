@@ -851,6 +851,33 @@ name a time sooner than the session needs, which costs one empty step.
 **What goes**: the look of one word in `step_asks` (2.13 c), and the look after the turn (2.13 b), which this
 step replaces. One full look stays, for the first step after a change and for a stack that marks nothing.
 
+### 2.15 The build of one thread: what 2.14 cost a step that finds nothing
+
+Measured by d9, the build of one thread, the second session's recover: main `23e56125455` against `3277bf771a9`.
+Both make 1,121 steps, nearly all of which find nothing. Own instructions:
+
+| body | main | with 2.14 | a step |
+|---|---:|---:|---:|
+| `read_direct` | 0, no symbol of its own | 47,082 | +42.0 |
+| `pump` | 110,672 | 140,802 | +26.9 |
+| `seat_wait` | 281,642 | 243,714 | -33.8 |
+| `zp_spin_once` | 48,203 | 40,356 | -7.0 |
+| the rest | | | -0.4 |
+| the whole recover | 925,634 | 956,573 | +27.6 |
+
+The second session's stack rose with it, 8,152 to 8,408 bytes. A receive of 8 B fell 6,123 to 5,910.
+
+Read off the source, not off a listing:
+
+| where | what a step that finds nothing does that main did not | the change |
+|---|---|---|
+| `read_direct` | the turn of marked rows lies in its body, which the compiler no longer folds into `zp_spin_once`, whose reads are told no marks | the turn is a body of its own |
+| `pump` | it empties the set of ready rows, the ports' and the scouting group's marks after every wait; main ended the read first | a read that ends at its wait marks nothing |
+| `pump` | it clears the kept due, one store | stays: a look kept by another step must fall |
+
+Whether these two give back all of the 27.6 and the 256 bytes is to be measured. A step that finds nothing must
+cost no more than on main before the replacement is done.
+
 ## 3. Axis 1: the read of the link
 
 ### 3.1 What the simulator's wz reads through

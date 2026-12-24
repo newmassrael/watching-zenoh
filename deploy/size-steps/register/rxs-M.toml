@@ -12,6 +12,11 @@ owner = "rx-session-1223"
 # Its L1 misses 261.6, 265 and 282.4 to 233.3, 239 and 254.4, one layout. A put 4,341 to 3,641, the
 # second session's stack 9,272 to 9,160 bytes. The cell is 156, 178 and 432 short: rxs-L1, the decode's
 # steps and rxs-R are counted on for it.
+# Owed before one-read is done, in the build of one thread, from main 23e56125455 to 3277bf771a9: the
+# second session's stack 8,152 to 8,408 bytes (+256, target 5,272), and its recover 925,634 to 956,573,
+# +27.6 a step over the same 1,121 steps, nearly all of which find nothing. A step that finds nothing
+# must cost no more than on that main. rxs-E is the first of it. A receive there fell 213, not 516: the
+# door is not on zp_spin_once's way, which is ST-8's.
 # A step that finds anything but marks gathers its look as before, and so does every step of a build with
 # QUIC, whose stack marks nothing.
 deletes = ["the look a step made after it turned a row by its mark", "the look a step made before it", "the walk of every row where the marks name the rows", "the one-word look of a step's links beside the whole one"]
