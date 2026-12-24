@@ -1833,6 +1833,16 @@ jobs:
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
 
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` of ci.yml saves, as `pico-upstream-linux` reads it: the
+        # router a test here asks for is then the tree's own, and is built only where none is kept.
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
+
       # ThreadSanitizer maps its shadow at fixed addresses, which the runner kernel's
       # high-entropy mmap randomisation can collide with; 28 bits is the value its runtime
       # documents as compatible.
@@ -1921,6 +1931,16 @@ jobs:
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
+
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` of ci.yml saves, as `pico-upstream-linux` reads it: the
+        # router a test here asks for is then the tree's own, and is built only where none is kept.
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
 
       - name: Prerequisites ready
         id: ready
@@ -2388,6 +2408,25 @@ jobs:
           workspaces: |
             . -> target
             vendor/sce -> target
+
+      - name: Install the Rust toolchain the pinned zenoh release declares
+        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
+        # read from the release record, as the interop job reads it.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
+
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` of ci.yml saves, as `pico-upstream-linux` reads it: the
+        # router a test here asks for is then the tree's own, and is built only where none is kept.
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
 
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
