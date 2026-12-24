@@ -21194,18 +21194,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && (!reach.addresses_a_node() || reach.fallback_node().is_some())
                     && link_sets::may_reach_a_group(links)
                     && groups_of(&core.faces).placed().next().is_some();
-                // The walk reads one face ahead, so the end of a session's one face is what tells
-                // that the query has no other to choose from.
-                #[cfg(wz_request_after_take)]
-                let asked = &mut after;
-                #[cfg(wz_request_after_take)]
-                let next = |asked: &DroppedOn, from| asked.next_from(from);
-                #[cfg(not(wz_request_after_take))]
-                let asked = &mut reached;
-                #[cfg(not(wz_request_after_take))]
-                let next = |asked: &registry::LinkLegs, from| asked.next_owed(from);
-                let mut here = next(asked, 0);
-                let mut past = here.and_then(|at| next(asked, at.saturating_add(1)));
                 // A query is asked of the faces its target names (`narrow_to_target`): one that states
                 // none goes to the one peer that covers its key, where the session knows of one and
                 // has another to ask, and to nobody more where that peer goes before it answers.
@@ -21214,24 +21202,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(any(feature = "listen", feature = "group"))]
                 if let Some(query) = query {
                     let stated = query.parts.target;
-                    let another = past.is_some();
+                    #[cfg(wz_request_after_take)]
+                    let asked = &mut after;
+                    #[cfg(not(wz_request_after_take))]
+                    let asked = &mut reached;
+                    let another = asked.names_several();
                     #[cfg(feature = "group")]
                     let another = another || (beside && !reach.addresses_a_node());
                     if another || stated.is_some() {
                         #[cfg(test)]
                         self.takes.get_choices.fetch_add(1, Ordering::Relaxed);
                         chosen = narrow_to_target(core, keyexpr, stated, asked);
-                        here = next(asked, 0);
-                        past = here.and_then(|at| next(asked, at.saturating_add(1)));
                     }
                 }
                 #[cfg(all(feature = "listen", not(feature = "group")))]
                 let _ = chosen;
                 #[cfg(not(wz_request_after_take))]
                 let mut entry = None;
-                while let Some(at) = here {
-                    here = past;
-                    past = past.and_then(|at| next(asked, at.saturating_add(1)));
+                #[cfg(wz_request_after_take)]
+                let next = |from| after.next_from(from);
+                #[cfg(not(wz_request_after_take))]
+                let next = |from| reached.next_owed(from);
+                let mut from = 0;
+                while let Some(at) = next(from) {
+                    from = at.saturating_add(1);
                     // A face whose link was not told the declaration the key is named by is sent
                     // the key whole (`GetSend::to_face`).
                     if !core.names_on(at, send.abi.get().0) {
