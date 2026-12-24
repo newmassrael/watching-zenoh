@@ -81,7 +81,8 @@ fn a_client_finds_a_peer_that_answers_its_scouting_group() {
 /// A peer that scouts connects to the peer that answers it, and its open, which states nothing to
 /// dial, returns once that node is reached and not after `scouting/delay`. The answering peer scouts
 /// for nobody, so the link is the finding one's dial. Turned red by a peer that connects to nothing
-/// it finds, whose open is held the whole delay.
+/// it finds, whose open is held the whole delay, or by one told to connect to nobody
+/// (`scouting/multicast/autoconnect`) that scouts all the same: its open is held as long.
 #[cfg(feature = "peer-scouting")]
 #[test]
 fn a_peer_that_scouts_connects_to_the_peer_that_answers() {
@@ -90,9 +91,9 @@ fn a_peer_that_scouts_connects_to_the_peer_that_answers() {
     let group = Group::new();
     let listens = ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]");
     let nobody = ("scouting/multicast/autoconnect", "[]");
-    let (code, found) = open(&group.scouted("peer", &[listens, nobody]));
-    assert_eq!(code, Z_OK, "the answering peer opens");
     let waits = ("scouting/delay", FOR_AN_EVENT);
+    let (code, found) = open(&group.scouted("peer", &[listens, nobody, waits]));
+    assert_eq!(code, Z_OK, "the answering peer opens");
     let (code, finding) = open(&group.scouted("peer", &[listens, waits]));
     assert_eq!(code, Z_OK, "the finding peer opens");
     a_put_crosses(&found, &finding, "wz/groups/scouted", 9);
