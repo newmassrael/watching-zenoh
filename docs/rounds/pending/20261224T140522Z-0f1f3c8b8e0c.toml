@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A multicast group with compression on (`transport/multicast/compression/enabled`) carried nothing over the cooperative engine. Its JOINs and frames left without the batch header, and every member that read them as the group's parameters say took the first byte for the header and dropped the datagram.
+
+A link's compression is settled where the link is established, from what its handshake negotiated. A group has no handshake, so its links settled on none once a group was sent through a link's own actions (3ca98f0f3a7, 2026-12-20). The JOIN that establishes a group's link settles it from the group's parameters now, before that JOIN is written: upstream writes every transport message of a group, its JOIN among them, through a batch of the group's configuration (`io/zenoh-transport/src/multicast/link.rs` @ `let mut batch = WBatch::new(self.inner.config.batch);`).
+
+Three tests of the engine said so from that change on, in a leg that ran every night. The shard that ran it was ended by its time limit in the three nights that followed, so the job read as cancelled and not as failed, and the failure in its log had no owner.
+'''
+changes = '''
+- wz-session-core src/session_actions.rs: SessionLinkActions::send_join settles the link's compression from the group's parameters while the link is not established; the establishment that follows and a rejoin read it from there
+'''
+verification = '''
+- wz-capi-coop with app-transport, group and transport-compression, tests::group: 112 passed on 0f1f3c8b8e0; its three tests of a compressing group failed before the change
+- clippy, all targets and warnings denied, exit 0: wz-session-core with transport-compression, wz-capi-coop with the features of the leg
+- the leg is wz-capi-coop:tests::group:::273be786 of the non-default test table: nightly run 50507374258 (2026-12-19) passed it, runs 50800927446, 51231186432 and 51365505985 failed it in shard 9 of 12
+- the static gates and the ported gates a lane may run: exit 0, but for the entity-holders census, which exits 1 as before
+- not run: the whole suites, sizes (the changed lines are compiled only with transport-compression, which wz-capi-pico does not name), an exchange with an upstream node over a compressing group
+'''
+carry = '''
+- A shard of Layer C1bnl that its time limit ends reads as cancelled though a leg in it failed.
+- An exchange with a stock zenoh node over a compressing group is held by no test.
+'''
