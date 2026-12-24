@@ -24,6 +24,9 @@
 //! ([`World::run_ms`]). A period or a timeout therefore passes in a number of passes, never in the
 //! host's time. A build without the door times its sessions by the host's clock.
 //!
+//! What the world allocates to carry the streams is its own and left out of a count of its sessions'
+//! (`wz_host_test_support::heap_count`).
+//!
 //! A world listens on as many locators as its sessions state, each a stream listener of the
 //! session that opened it; a dial of a locator no session listens on is refused at once.
 
@@ -33,6 +36,7 @@ use std::ffi::CString;
 use std::sync::Arc;
 
 use wz_host_sync::{Mutex, MutexGuard};
+use wz_host_test_support::heap_count::uncounted;
 #[cfg(feature = "time-base")]
 use wz_host_test_support::still_clock::StillClock;
 
@@ -647,14 +651,16 @@ impl World {
         };
         match taken {
             Z_OK => {}
-            WZ_CAPI_C_E_LINK_FULL if wide => self.state().in_flight.push((to, bytes.to_vec())),
+            WZ_CAPI_C_E_LINK_FULL if wide => {
+                uncounted(|| self.state().in_flight.push((to, bytes.to_vec())));
+            }
             // Nothing was taken: the sender waits until the other end is read down (`drained`).
             WZ_CAPI_C_E_LINK_FULL => return Some(WZ_CAPI_C_LINK_WOULD_BLOCK),
             _ => return None,
         }
         if let Some((transport, wrote)) = self.state().tap.as_mut() {
             if *transport == from.transport {
-                wrote.extend_from_slice(bytes);
+                uncounted(|| wrote.extend_from_slice(bytes));
             }
         }
         Some(WZ_CAPI_C_LINK_OK)
@@ -681,8 +687,10 @@ impl World {
         let mut full: Vec<End> = Vec::new();
         for (to, bytes) in held {
             if full.contains(&to) || self.hand(to, &bytes) == WZ_CAPI_C_E_LINK_FULL {
-                full.push(to);
-                self.state().in_flight.push((to, bytes));
+                uncounted(|| {
+                    full.push(to);
+                    self.state().in_flight.push((to, bytes));
+                });
             }
         }
     }
@@ -731,7 +739,7 @@ impl World {
         self.time.clock.turned();
         self.hand_on();
         let mut soonest = u32::MAX;
-        let stepped = self.state().stepped.clone();
+        let stepped = uncounted(|| self.state().stepped.clone());
         for session in stepped {
             let mut report = wz_capi_c_session_step_report_t::default();
             // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`),
@@ -771,7 +779,7 @@ impl World {
             if !state.in_flight.is_empty() {
                 return false;
             }
-            (state.transports.len(), state.stepped.clone())
+            (state.transports.len(), uncounted(|| state.stepped.clone()))
         };
         (0..count).all(|index| self.transport_rests(index))
             && stepped.into_iter().all(|session| !holds_input(session))

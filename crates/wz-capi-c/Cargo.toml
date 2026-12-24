@@ -1165,3 +1165,9 @@ says = "are what a TLS link provides"
 [[test]]
 name = "wz_capi_c_it"
 path = "tests/it/main.rs"
+
+# The tests whose subject is the host itself, the links and the threads of a session, as one
+# executable named after the crate (docs/design/system-test-place.md).
+[[test]]
+name = "wz_capi_c_system"
+path = "tests/system/main.rs"
