@@ -2493,6 +2493,14 @@ handed the same samples in the same order as before, for less time per message. 
 value a program uses changes.
 '''
 
+[[revision]]
+revision = 138
+major = 1
+records = ["app-transport-lend"]
+summary = '''
+A program whose stack receives into a buffer given ahead receives a stream's bytes where the session reads them: zext_transport_receive_lend lends the place (zext_receive_place_t) and zext_transport_receive_commit ends the loan, says how many bytes came and hands back the next place, or none, when the program's drained follows once one is free. A place holds a reference of the transport, so it outlives the link, the session and the program's own reference, and a commit of no bytes answers Z_OK on a link that is gone. Neither function calls the program's open, send, close or drained; the commit that lets go of the last reference calls its drop. zext_transport_received is as it was, and is refused while a place of the link is lent. In builds with the app-transport-lend capability (ZEXT_FEATURE_APP_TRANSPORT_LEND), off unless named
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -4186,3 +4194,8 @@ since = 129
 id = 190
 name = "listen-set"
 since = 133
+
+[[capability]]
+id = 191
+name = "app-transport-lend"
+since = 138

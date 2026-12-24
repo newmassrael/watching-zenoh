@@ -73,9 +73,31 @@ ends with one line for each refusal, `<descriptor>:<line> (<key> line <n>): <why
 because the queue shows an item's author the last lines of the action that failed (bx RFC 0024,
 4.5g). Which item goes back is bx's to find: today by judging shorter prefixes of the queue, and with bx RFC
 0134, 4.3 by running this one action over fewer of the items that change what it reads. Both need the
-answer for a descriptor not to depend on the others beside it, and it does not: the questions are
-asked of each prose file by itself. The path that begins each line is one item's, the one that added
+answer for a round not to depend on the others beside it, and it does not: the questions are
+asked of each prose file by itself. An inventory edit does depend on those filed before it, below: it
+is the later file that is refused, by its own path, and the shorter prefix without it is filed. The path that begins each line is one item's, the one that added
 the descriptor, so an integrator that read it would need no second run.
+
+**A change of the store's inventory is carried the same way.** No commit of an item writes the store, and
+a lane's change can make an entry untrue (the debt it repays, a line an entry cites that it deletes) or owe
+a new one. The lane commits the change as `docs/rounds/pending/<slug>.inventory.toml`, whose form
+`scripts/lib/inventory_edits.py` states, and the filing applies it after the rounds with the store's
+`set-inventory-status` and `add-inventory-entry`. The frozen ledger is not touched: it holds the rounds, and
+an entry of the inventory may change as often as it is wrong.
+
+| two items change | what the filing does |
+|---|---|
+| different parts of one entry's reason | applies both |
+| the same part | applies the first; the second no longer finds its `reason_old` and is refused |
+| one status, or one new id | applies the first; the second is refused by its `status_old`, or since the id is there |
+
+An edit names a part of the reason that stands there once, and not a whole new reason, because a whole one
+would write over what the item before it said. Everything is judged before the first write, and where the
+store does not take what was judged, a round or an edit, its files are put back. `land.sh` asks the same
+before it submits, and `reason_citation_gate.py` with it, which reads the reasons as the filing will leave
+them, on the lane's own tree too. The other gates that read a reason (its grade, the lanes it names, its
+upstream citations) read the store as it is until the filing: a landing is judged after it, so they judge the
+new text there, and a change of an atom's grade can look inconsistent to them on the branch before.
 
 ## 4. Tool binaries are made once for their sources
 
@@ -317,15 +339,25 @@ the push after the hook had ended. What a gate prints goes to a file and is said
   integrator (no fleet action and no hooked commit per item in the serial section) stands, and its
   bx request (`[land] stamp`) serves it equally when the stamp runs the filing, with its gates, in
   the integrator's own worktree.
-- The descriptor's own commit (step 5) pays `validate_once`'s miss because its key is the whole
-  checkout (13 s on this workstation for this design's own commits). Two ways remove that cost,
-  each with an owner other than this lane: key `validate_once` by what the validator reads, which
-  is wider than its scan paths (its exclusion check reads files of any language across the tree,
-  4007 of them on this tree) and so has to be learned from mnemosyne's walk or traced, not
-  listed by hand; or carry the descriptor with the submission instead of in a commit of the
-  branch, which is a change of `bx --land`. Until one lands, `land.sh` writes the descriptor
-  before the preflight and validates, beside it, the state the commit will make (an index of its
-  own), so the commit's hook replays that pass; the step's time is in the records of section 6.
+- The descriptor's own commit (step 5) paid `validate_once`'s miss while its key was the whole
+  checkout (13 s on this workstation for this design's own commits). Since 2026-12-24 the key is what
+  the validator reads: the files under the scan's paths and its exclusions, the name of every other
+  Rust source, and what it asks git, read in the source of the pinned build and held to a trace of a
+  run (24,700 files opened, none beside them). A descriptor is none of these, so its commit replays
+  the pass of the commit it stands on. `land.sh` still validates, beside the preflight, the state
+  the commit will make: a branch that has just merged a ledger round has no pass of its own yet.
+- What the hook asks of a commit that holds one new descriptor and nothing else (342 of the 370 such
+  commits of 2026-12-23 and 24; the others carry test records of main's runs too, and are judged for
+  them). Each check decides by the paths or the content it reads; none is passed over by an option:
+
+  | check | a descriptor is its input | what it does then |
+  |---|---|---|
+  | 1, 2, 7, 8, 10, 12, 13, 14, 16, 17 | no: a manifest, a lock, Rust, shell, a module, a test record, a generated file, a package header, a merge | nothing: the staged paths name none |
+  | 3 schema pin, 9 removed modules, 11 planner | no | reads the index and ends, 0.1 s each |
+  | 5 identity | the commit, whatever it holds | the author's and the committer's address |
+  | 6 home paths | yes | the staged text |
+  | 15 what Layer C0 refuses | yes, by `prose_feature_gate`: a cargo command in the prose | that gate alone; `upstream_citation_anchor_gate` counted the whole tree for the folder that is new with the file, and leaves the pending rounds to `--prose` now |
+  | 4 the store | no: the validator opens no such file | replays the pass |
 - docs/design/bx-request-flow-tracing.md gives land.sh's steps spans of a trace. The records of
   section 6 are the measure asked for now, in a file a session reads with one command; when the
   spans land, a step's line and its span name the same boundaries.

@@ -1531,7 +1531,7 @@ impl PayloadCensus {
         // this plane can say WHERE a record was and not only that it was.
         let envelope = crate::field_path::envelope_for(filter, frame, ctx);
         for (record, (message, span)) in batch.records().enumerate() {
-            let at = crate::field_path::RecordAt::new(span, envelope.as_ref());
+            let at = crate::field_path::RecordAt::new(frame, record, span, envelope.as_ref());
             let seen = Seen {
                 at,
                 record,
@@ -1597,7 +1597,7 @@ impl PayloadCensus {
         // that arrived inside a `Response` answers `kind == reply` here exactly
         // as it does there; deriving it locally is the second spelling that
         // would let the two planes disagree about one record.
-        let Some((keyexpr_body, counts, kind)) = crate::agg::classify(message) else {
+        let Some((keyexpr_body, counts, kind)) = crate::agg::classify(message, at.unread) else {
             return;
         };
         let payload = carried_payload(message);
@@ -1647,7 +1647,7 @@ impl PayloadCensus {
                         .is_none()
                         .then(|| (u64::from(id), suffix.filter(|s| !s.is_empty()))),
                     payload: bytes,
-                    slot: Slot::of(frame, bytes, shm),
+                    slot: Slot::of(frame, bytes.len() + at.unread, shm),
                     sender: ctx.zid(direction),
                     observed_at_ns: frame.observed_at_ns,
                     round_trip_ns: ctx.round_trip_ns(direction),
@@ -1673,7 +1673,7 @@ impl PayloadCensus {
             payload_bytes,
             // The bytes the `bytes` term counted, from the same classifier
             // module, so the two terms cannot disagree about a record.
-            value: crate::agg::payload_content(frame, message),
+            value: crate::agg::payload_content(frame, message, at.unread),
             // R2757 (open debt 790) — the node plane's answer, asked with the
             // same `direction` this record already carries.
             zid: ctx.zid(direction),
@@ -1745,7 +1745,8 @@ impl PayloadCensus {
                 from_low: crate::agg::dir_index(direction) == 0,
                 declared: encoding,
                 bytes,
-                slot: Slot::of(frame, bytes, shm),
+                unread: at.unread,
+                slot: Slot::of(frame, bytes.len() + at.unread, shm),
                 observed_at_ns: frame.observed_at_ns,
                 carrier,
             }));
@@ -1756,18 +1757,21 @@ impl PayloadCensus {
         // against the declaration and manufacture a finding against a publisher
         // that did nothing wrong.
         let declared = encoding.name().unwrap_or("zenoh/bytes");
-        let verdict = match Slot::of(frame, bytes, shm) {
+        let whole = bytes.len() + at.unread;
+        let verdict = match Slot::of(frame, whole, shm) {
             Slot::Elsewhere => Verdict::NotOnTheWire {
                 declared,
-                descriptor_bytes: bytes.len(),
+                descriptor_bytes: whole,
             },
             Slot::Retired => Verdict::Retired {
                 declared,
-                bytes: bytes.len(),
+                bytes: whole,
             },
+            // The whole payload: this census asks for its rows whole
+            // ([`PayloadFold`]'s `reading`).
             Slot::Here => inspect(encoding, bytes),
         };
-        self.record(encoding, keyexpr, bytes.len() as u64, verdict);
+        self.record(encoding, keyexpr, whole as u64, verdict);
     }
 
     fn record(
@@ -1845,14 +1849,14 @@ pub(crate) enum Slot {
 
 #[cfg(feature = "network-codecs")]
 impl Slot {
-    /// Of the `bytes` in the payload slot of a record of `frame`, which carry a
-    /// descriptor when `shm`.
-    fn of(frame: &wz_session_core::passive::PassiveFrame, bytes: &[u8], shm: bool) -> Self {
+    /// Of the `len` bytes in the payload slot of a record of `frame`, which carry
+    /// a descriptor when `shm`.
+    fn of(frame: &wz_session_core::passive::PassiveFrame, len: usize, shm: bool) -> Self {
         // A descriptor first: whether its own bytes stand changes nothing of
         // where the payload is.
         if shm {
             Self::Elsewhere
-        } else if frame.payload_let_go(bytes.len()) {
+        } else if frame.payload_let_go(len) {
             Self::Retired
         } else {
             Self::Here
@@ -1889,8 +1893,10 @@ pub(crate) struct SelectedPayload<'a> {
     /// The encoding the sample declared.
     pub(crate) declared: Encoding<'a>,
     /// The bytes of the payload's slot, which are the payload where `slot` says
-    /// they are.
+    /// they are: its first bytes, where the row was read by its front.
     pub(crate) bytes: &'a [u8],
+    /// How many bytes of the slot follow them.
+    pub(crate) unread: usize,
     /// Whether the payload is in its slot.
     pub(crate) slot: Slot,
     /// The capture's instant for the row, where it has one.
@@ -2284,6 +2290,14 @@ impl PayloadFold {
         self.census.clone()
     }
 
+    /// The most bytes this fold's selector reads of a payload
+    /// ([`crate::filter::Filter::payload_bytes_read`]): what a plane that takes
+    /// the payloads itself ([`Self::feed_selecting`]) has to be fed at least.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn judged_payload_bytes(&self) -> usize {
+        self.filter.payload_bytes_read()
+    }
+
     /// The census as it stands, read in place by a caller that asks it for rows
     /// and needs no copy to keep.
     #[cfg(feature = "dissect")]
@@ -2356,6 +2370,13 @@ impl crate::ordered_fold::OrderedFold for PayloadFold {
 
     fn reads_tree(&self) -> bool {
         self.filter.reads_tree()
+    }
+
+    /// A payload is read against the encoding it declares, from end to end. A
+    /// plane that feeds this one through [`Self::feed_selecting`] says for itself
+    /// how much of one it takes.
+    fn payload_bytes_read(&self) -> usize {
+        usize::MAX
     }
 
     fn feed(
@@ -2832,6 +2853,7 @@ pub mod formats {
     use alloc::string::String;
     use alloc::vec::Vec;
 
+    use crate::payload_run::PayloadRun;
     use crate::rule_list::RuleList;
     use crate::value_limit::{ValueLimit, ValueSize};
 
@@ -2927,6 +2949,9 @@ pub mod formats {
         /// These bytes are not this format at all. Distinct from a malformed
         /// field: it means the MAPPING is wrong, not the traffic.
         NotThisFormat,
+        /// The payload could not be read again from where it stood: a fact about
+        /// what the capture holds, and none about these bytes.
+        NotHeld,
     }
 
     impl core::fmt::Display for PayloadFormatError {
@@ -2937,6 +2962,7 @@ pub mod formats {
                 Self::NotThisFormat => {
                     write!(f, "these bytes are not this format -- check the mapping")
                 }
+                Self::NotHeld => write!(f, "the capture no longer holds all of the payload"),
             }
         }
     }
@@ -3019,6 +3045,22 @@ pub mod formats {
         ) -> Result<Vec<PayloadField>, PayloadFormatError> {
             let _ = limit;
             self.decode_declared(payload, messages)
+        }
+
+        /// [`Self::decode_within`] of a payload read where it stands
+        /// ([`PayloadRun`]), which a format that steps over a value reads no
+        /// further than it goes.
+        ///
+        /// By default the payload is put together and read whole, which is what a
+        /// format has to do whose reading goes over every byte.
+        fn decode_run(
+            &self,
+            payload: &PayloadRun<'_>,
+            messages: &MessagePaths<'_>,
+            limit: ValueLimit,
+        ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+            let whole = payload.whole().ok_or(PayloadFormatError::NotHeld)?;
+            self.decode_within(&whole, messages, limit)
         }
 
         /// R311y873 — the ENCODINGS this format is for, by their table name in

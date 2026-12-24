@@ -99,13 +99,36 @@ FETCH_COMMAND = re.compile(
 
 
 #: What `--check` reads of the tree, so a landing that moves one of them runs it first
-#: (scripts/lib/changed_gate_selftests.py): a test's door is judged wherever the test is.
+#: (scripts/lib/changed_gate_selftests.py): a test's door is judged wherever the test is. Of the
+#: scripts it opens the recipes' inputs and the network program, by name: the others say nothing to it.
 ARM_READS = {
     "--check": (
         "**/*.rs",
         "scripts/lib/fixtures.toml",
-        "scripts/**/*.sh",
-        "scripts/**/*.py",
+        "scripts/build-sce.sh",
+        "scripts/build-wz-fixture.sh",
+        "scripts/build-zenoh-pico-cli.sh",
+        "scripts/build-zenohd.sh",
+        "scripts/install-mbedtls.sh",
+        "scripts/install-rust-toolchain.sh",
+        "scripts/install-zenoh-c-arm.sh",
+        "scripts/install-zenoh-c.sh",
+        "scripts/lib/artifact-root.sh",
+        "scripts/lib/ensure_zenohd_at_pin.py",
+        "scripts/lib/lane-forms.sh",
+        "scripts/lib/netns-topology.sh",
+        "scripts/lib/oracle_pin_gate.py",
+        "scripts/lib/oracle_store.py",
+        "scripts/lib/row_table.py",
+        "scripts/lib/sce-codegen-oracle.sh",
+        "scripts/lib/upstream_release_distance.py",
+        "scripts/lib/vendored-oracle.sh",
+        "scripts/lib/wz-builds.sh",
+        "scripts/lib/wz_config.py",
+        "scripts/lib/wz_package.py",
+        "scripts/lib/zenoh-c-oracle-arm.sh",
+        "scripts/pico-additional-forms.sh",
+        "scripts/zenoh-c-opaque-tables.sh",
         ".gitmodules",
     ),
 }
@@ -814,6 +837,11 @@ def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out, 
     return entry
 
 
+def script_inputs(fx: Fixture) -> list[str]:
+    """The inputs of a fixture whose text `check` reads: its recipe and the scripts that one runs."""
+    return [path for path in fx.inputs if path.endswith((".sh", ".py"))]
+
+
 def check(host: Host, decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]:
     """What is wrong with the declaration against the tree; reads no store and builds nothing."""
     try:
@@ -844,8 +872,7 @@ def check(host: Host, decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]
         if script and script not in fx.inputs:
             problems.append(f"{fx.name}: its recipe runs {script}, which is not one of its inputs")
         fetch = fetch_problem(fx, {path: (checkout / path).read_text(encoding="utf-8")
-                                   for path in fx.inputs if path.endswith((".sh", ".py"))
-                                   and (checkout / path).is_file()})
+                                   for path in script_inputs(fx) if (checkout / path).is_file()})
         if fetch:
             problems.append(fetch)
         for read in sorted({m for w in fx.locate for m in re.findall(r"scripts/[\w./-]+\.(?:sh|py)", w)}):
@@ -1419,6 +1446,13 @@ def selftest() -> int:
             expect(False, "a fetches that is not true or false was accepted")
         except FixtureError as e:
             expect("fetches" in str(e), f"the bad fetches is not named: {e}")
+
+        # The scripts the check declares it reads are the ones it opens. Turned red by a glob over
+        # every script, which runs the check where a script no fixture names changes, or by an
+        # input of a fixture left out of the table.
+        opened = {path for fx in load().values() for path in script_inputs(fx)} | {NETWORK_PROGRAM}
+        said = {glob for glob in ARM_READS["--check"] if glob.endswith((".sh", ".py"))}
+        expect(said == opened, f"ARM_READS and the scripts the check opens differ: {sorted(said ^ opened)}")
 
         # An unknown fixture is refused by name.
         try:

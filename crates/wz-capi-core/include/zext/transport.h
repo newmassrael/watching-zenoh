@@ -153,7 +153,8 @@ typedef uint8_t zext_link_address_family_t;
  * names it in every call it makes, so it can hand in bytes while z_open is
  * still running the handshake of a dial. A config given the transport holds
  * a reference, and so does a session opened from it, for as long as it has a
- * link; the program's own reference goes with zext_transport_drop. The
+ * link; so does each place lent of it (WHAT A LOAN KEEPS, below); the
+ * program's own reference goes with zext_transport_drop. The
  * program's drop(context), when it is not NULL, runs once, after the last
  * call of open, send and close, when the last reference goes.
  *
@@ -190,8 +191,10 @@ typedef uint8_t zext_link_address_family_t;
  *
  * BUFFERS. The bytes of send are valid only during the call: the program
  * copies what it keeps. The bytes of zext_transport_received are copied
- * before it returns: the buffer is the program's again at once. Every string
- * either side passes is NUL-terminated and valid only during the call.
+ * before it returns: the buffer is the program's again at once; a stack that
+ * receives into the session's own place pays no such copy (RECEIVING INTO THE
+ * SESSION'S PLACE, below). Every string either side passes is NUL-terminated
+ * and valid only during the call.
  *
  * WHAT THE PROGRAM'S ANSWERS DO.
  *   open  OK           the link is up now
@@ -235,6 +238,12 @@ typedef uint8_t zext_link_address_family_t;
  * and wakes the session's tasks after letting go of it. open, send and close
  * must not block for long: a send that cannot take the bytes now answers
  * WOULD_BLOCK.
+ * A library built for one thread (single-thread) keeps no second thread out:
+ * there the program makes these calls, and the commit of a receive place,
+ * from any of its threads but only while no other thread is in the library.
+ * In every build the last commit gives back, on the thread that calls it,
+ * what the place kept: the transport, and the memory of a session dropped
+ * before it (WHAT A LOAN KEEPS, below).
  */
 
 /* The handle the session names a link of the program's transport by
@@ -433,6 +442,115 @@ ZEXT_API bool ZEXT_CALL
 zext_internal_transport_check(const zext_owned_transport_t *this_);
 #endif /* ZEXT_FEATURE_APP_TRANSPORT */
 
+/* ================================================ receiving into the session's place
+ *
+ * RECEIVING INTO THE SESSION'S PLACE. A program whose stack receives into a
+ * buffer it is given ahead (an overlapped receive, a receive posted early)
+ * may receive a stream's bytes where the session reads them, with no copy
+ * between. zext_transport_receive_lend lends the place, and
+ * zext_transport_receive_commit says how many bytes came and hands back the
+ * next place, so a receive costs one call: lend is for the first receive,
+ * and for the one after drained. A link no place of which is lent takes
+ * zext_transport_received as before.
+ *
+ * THE PLACE. The stack may write len bytes at data, whichever thread it runs
+ * on. len is at least a quarter of APP_LINK_QUEUE_BYTES, rounded down; it
+ * differs from one place to the next, and data has no alignment. The library
+ * reads none of what the stack wrote past the count committed. One place of a
+ * link is lent at a time; a listener, a datagram link and a group lend none.
+ *
+ * WHEN NONE IS FREE. A link that holds as many bytes unread as it may lends
+ * no place: lend answers ZEXT_ERR_LINK_FULL, or commit answers Z_OK with data
+ * NULL. The program posts no receive then, and lends again when the transport
+ * calls its drained for the link, which it does once, from a session thread,
+ * when a place is free. That call is the only signal the program needs: that
+ * none is free, and that drained is owed for it, are settled at once, so no
+ * place goes free unseen between the two. It may come before the call that
+ * found no place has returned. A program that gives no drained lends again on
+ * its own.
+ *
+ * HOW A LOAN ENDS. By its commit, whatever that answers, and by nothing else:
+ * not by the link's close, a CLOSED event, zext_transport_failed, or the
+ * session's close or drop. None of these waits for the commit, and the stack
+ * may write the whole place until then. A commit of len 0 gives the place
+ * back, for a receive that was cancelled, that found the stream's end (which
+ * zext_transport_event tells, as without a place), or whose completion will
+ * not come because the program closed its socket. It answers Z_OK with data
+ * NULL, and no drained follows it, whether the link is up, closing or gone
+ * and whether its session still stands; on a link that is up the program
+ * lends again when it wants to. A commit of bytes that came for a link that
+ * has ended says so (ZEXT_ERR_LINK_CLOSED, ZEXT_ERR_LINK_UNKNOWN), and the
+ * bytes are not taken. A program that tells a link's end itself commits the
+ * link's place then, or when its receive ends: no close of that link need
+ * come to do it in (HANDLES).
+ *
+ * WHAT A LOAN KEEPS. A place holds a reference of the transport, which each
+ * commit passes on to the next place and the one that hands back none lets go
+ * of. The program may let its own reference go with a receive still out: the
+ * transport and the memory the place lies in stay until the last commit. A
+ * loan that is never committed keeps both for good, and drop is never called.
+ *
+ * WHAT A COMMIT CALLS. Neither function calls the program's open, send, close
+ * or drained, so both may be called where any call of the program's may come
+ * from: a completion of its stack, and inside open, send, close and drained.
+ * A commit that lets go of the transport's last reference calls the program's
+ * drop. It does so as its last act, with place written, and reads nothing of
+ * the session's or the transport's after it. A program holds no lock its drop
+ * takes while it commits, as with any call that may let the last reference
+ * go. Where the program provided the session's memory (zext_memory_provide)
+ * and dropped the session with the loan out, the same commit calls that
+ * memory's release, before drop.
+ *
+ * Requires: app-transport-lend. Since revision
+ * @abi-revision(app-transport-lend). Experimental. */
+
+/* A place of the session's that the program's stack receives into.
+ * struct_size is set by the program and says what lend and commit may read
+ * and write. link is the link the bytes are for, written as the one the place
+ * was lent on; a program leaves it so, and may write it before a commit: in
+ * this version a commit that names any other link is refused. It stays when a
+ * commit hands back no place, for the lend that follows drained. A program
+ * copies a place as it likes and commits one copy of it. */
+typedef struct zext_receive_place_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  uint8_t *data;      /* where the stack receives; NULL: no place is lent */
+  size_t len;         /* the most bytes it may write there */
+  void *_transport;   /* the library's */
+  zext_link_t link;   /* the link the bytes are for */
+  uint64_t _loan;     /* the library's */
+} zext_receive_place_t;
+
+/* Lend the place the next bytes of link are received into; place names no
+ * loan that is out. Z_OK; ZEXT_ERR_NULL for a NULL transport or place;
+ * Z_EINVAL for a struct_size short of the struct, or while a place of the link
+ * is lent, which stays so; ZEXT_ERR_LINK_FULL when none is free (WHEN NONE IS
+ * FREE); ZEXT_ERR_LINK_UNKNOWN, _NOT_OPEN or _CLOSED as
+ * zext_transport_received answers them; ZEXT_ERR_LINK_KIND for a link that is
+ * no stream. Nothing is written on an error. While the place is lent,
+ * zext_transport_received on the link is refused with Z_EINVAL: its bytes
+ * would pass those the stack is receiving.
+ * Requires: app-transport-lend. Since revision
+ * @abi-revision(app-transport-lend). Experimental. */
+#if defined(ZEXT_FEATURE_APP_TRANSPORT_LEND) && ZEXT_FEATURE_APP_TRANSPORT_LEND == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_transport_receive_lend(const zext_loaned_transport_t *transport,
+                            zext_link_t link, zext_receive_place_t *place);
+
+/* The stack received len bytes from the start of place and writes there no
+ * more: the loan ends, and place is the next place of the link, or names none
+ * (data NULL). Z_OK: the bytes are taken, or len was 0; ZEXT_ERR_NULL for a
+ * NULL place, or one that names none; Z_EINVAL for a struct_size short of the
+ * struct or a loan that ended before, nothing changed; Z_EINVAL for a link the
+ * place was not lent on, and for a len past the place's, which fails the link
+ * as the stack wrote past it; ZEXT_ERR_LINK_CLOSED for a link closing or
+ * closed, and ZEXT_ERR_LINK_UNKNOWN once its close returned. Each of the last
+ * four takes nothing, ends the loan and hands back no place.
+ * Requires: app-transport-lend. Since revision
+ * @abi-revision(app-transport-lend). Experimental. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_transport_receive_commit(zext_receive_place_t *place, size_t len);
+#endif /* ZEXT_FEATURE_APP_TRANSPORT_LEND */
+
 /* The local binding of a group link, read for the program's stack. The
  * program's open of a ZEXT_LINK_GROUP is handed the group's locator, whose
  * keys state where the link binds (bind=, the sending side's address) and on
@@ -506,6 +624,11 @@ typedef void (ZEXT_CALL *zext_pfn_internal_transport_null_t)(
     zext_owned_transport_t *this_);
 typedef bool (ZEXT_CALL *zext_pfn_internal_transport_check_t)(
     const zext_owned_transport_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transport_receive_lend_t)(
+    const zext_loaned_transport_t *transport, zext_link_t link,
+    zext_receive_place_t *place);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transport_receive_commit_t)(
+    zext_receive_place_t *place, size_t len);
 typedef z_result_t (ZEXT_CALL *zext_pfn_group_binding_from_locator_t)(
     zext_group_binding_t *out, const char *locator);
 
