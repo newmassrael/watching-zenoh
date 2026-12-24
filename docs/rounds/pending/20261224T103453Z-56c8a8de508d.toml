@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A landing compiles the forms its change reaches, and a form is not compiled again where the files it was given are the same. Cargo asks the status of files it never opens: what decides the targets of every package of the workspace, and every file of a package whose build script runs for the first time. The forms were given those files whole, so an edit of one compiled forms that read nothing of it. They are now given by name, with the mark that says they are only looked at: the run sees an empty file of one time in their place, so what they hold cannot reach the verdict, and a run that opens one is not measured and is made again over the whole tree. The trees the four size images are built from are laid as repositories of one commit, which their builds write in and date themselves by; until now each run committed the tree itself and wrote its objects again.
+'''
+changes = '''
+- scripts/lib/lane_graph.py: what cargo touches of the packages it loads is said in three, read, looked at and listed
+- scripts/lib/leg_forms.py: a directory looked at is a pattern of its own among a form's inputs, folded where all below it is looked at
+- bx.toml: the measured source of size-nostd, size-pdef, size-api and size-ship is a repository
+- scripts/lib/size_image.py: its account of what it is given
+'''
+verification = '''
+- The default forms of all 135 packages, read against 150 steps of main: 7878 pairs of a step and a form whose key moves became 7404, and none moves that did not
+- The files a form now only looks at in a package it builds with a build script, in 12 packages, were listed and read against that script and the crates it calls: none opens one
+- The selftests of the three modules; five hand mutations red; the declaration is valid
+- No form was compiled in a copy that holds the new inputs, and no size image was built: the first landing and the first size verdict do both
+'''
+carry = '''
+- wz-config-write looks at the same files and is keyed by them still: an action's inputs take no such mark in bx yet
+- size_image.py commits a tree that came with no repository, for a bx that does not know the declaration; it goes when none is left
+- The two perf arms copy their source to write in it (scripts/pico-compare.sh) and could be laid the same way
+'''
