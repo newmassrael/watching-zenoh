@@ -266,8 +266,8 @@ not win it: they bring it to 42,825 **E**. In the multi-threaded form the call i
 
 | stage | single-threaded **M** | multi-threaded **M** | the reference **M** | OE-1 | the returning open **E** |
 |---|---:|---:|---:|---:|---:|
-| the config's document read | 9,511 | 5,600 | 0 | 0 | 9,511 |
-| the config's defaults and its inserts | 1,461 | 1,474 | 0 | 0 | 1,461 |
+| the config: its document read | 9,511 | 5,600 | 0 | 0 | 9,511 |
+| the config: its defaults and its inserts | 1,461 | 1,474 | 0 | 0 | 1,461 |
 | the pools laid | 17,576 | 18,340 | 9,611 | 0 | 17,576 |
 | the link dialled | 3,912 | 3,350 | 3,356 | 0 | 3,912 |
 | the handshake begun | 3,807 | 0 | 0 | 0 | moves |
@@ -285,24 +285,30 @@ not win it: they bring it to 42,825 **E**. In the multi-threaded form the call i
 - The dial is counted in the call, where the reference has its own. Under `Started` it is begun by
   the first step instead (4.3), which would read 3,912 less; the cell is not to be won by that, and
   completion is judged with the dial added back.
+- **The call is read as two values, the config and the rest**, as the scene reads its config inside
+  the open's phase and the reference reads its own table there too: single-threaded 76,219 is 10,972
+  and 65,247, multi-threaded 40,130 is 7,074 and 33,056, the returning open's 42,825 is 10,972 and
+  31,853 **E**. The document is read by a door the program calls, not by `z_open`.
 - The document's 9,511 holds one line only the single-threaded profile states, a limit, for 3,911:
   `LimitEntry::id` is asked 67 times a session, each name compared from its start.
 
 ### 7.2 What has to go for the returning open to win
 
-42,825 less 27,042 is 15,783, and two stages hold it, neither of them this lane's:
+42,825 less 27,042 is 15,783, and two values hold it, neither of them this lane's:
 
-| stage | from | to | less **E** | owner |
+| value | from **E** | to **E** | less | owner |
 |---|---:|---:|---:|---|
-| the config's document read | 9,511 | 0 | 9,511 | RL-8's data lane: a config handed as values reads no text |
-| the pools laid: the config fixed (`read_open` 4,669), the rows counted (`ArenaPlan::put`, `lay_out_judged`) | 17,576 | 9,611 | 7,965 | the allocation's lane |
-| **the call after both** | | | **25,349** | |
+| the config: its document, defaults and inserts | 10,972 | 3,500, the floor counted by its lane | 7,472 | RL-8's data lane |
+| the rest: of it the pools laid, 17,576 (`read_open` 4,669, `ArenaPlan::put`, `lay_out_judged`) | 31,853 | 23,888, the pools at the reference's 9,611 | 7,965 | the allocation's lane |
+| **the call** | **42,825** | **27,388** | 15,437 | |
 
-**Neither alone wins it**: the document gone leaves 33,314 and the pools at the reference's leave
-34,860. The two stages together have to read below 11,304. What the lanes have designed so far is less
-than that (the documents' names, blanks, limits and place composed once, 2,950; the plan's first rows,
-2,300; the config's keys in one walk, 700, all **E** of the readings at d2cae01c119), so **the cell
-is not proven won by any design yet**.
+**With both at those values the call is still 346 over.** The config at its floor leaves the rest
+23,542 to win, 8,311 less than the 31,853 it is, so the pools have to come below the reference's own by
+about 350, or that much has to go from the 14,277 of the rest that is no pool: the dial 3,912, the
+tables' writes 6,711, the rest of the open 2,798 and 856. Neither value alone wins it. What is
+designed so far is less (the plan's first rows, 2,300; the document's names, blanks, limits and place,
+2,950; the config's keys in one walk, 700, all **E** of the readings at d2cae01c119), so **the
+cell is not proven won by any design yet**.
 
 ## 8. The steps
 
@@ -323,8 +329,9 @@ The default call no dearer than before OE-1; no image larger than before the red
 one dial for the first open and the redial; RAM 0; none of the bodies of
 section 3 left beside the new ones; the open of a session, its start, its held links and its driver's
 open through one `start` and one wait; the two promises of section 7 measured, each against its own,
-and written here whatever they read. The cell `open/call` is won only where, with the switch on, the
-document's reading is at 0 and the pools at 9,611, or the two together below 11,304.
+and written here whatever they read, each call as two values, the config and the rest. The cell
+`open/call` is won only where, with the switch on, the two are below 27,042 together: the config at
+its floor of about 3,500 and the rest below 23,542, from 31,853.
 
 ## 10. Decided (2026-12-24)
 

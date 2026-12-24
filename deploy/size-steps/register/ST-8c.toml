@@ -13,8 +13,12 @@ owner = "one-owner"
 # and the program's queues (48) as values of its frame and answered with them; the open that called
 # it wrote each where the engine keeps it. Each is now made at that write, the admission and the
 # rooms among them. Lent, LentBeside and OpenPlaces stay, lesser: what is left in them is read once
-# more after the lend. EngineParts stays for ST-8f.
+# more after the lend. EngineParts stays for ST-8f. Images at 2b4260cc5a4 against 673a74dc849 with
+# RL-10l, RL-10t and RL-10e under it: nostd -128, api -560, pdef -720, RAM 0; those three were 0, -272
+# and -320 of it at their own tips, so this step is -128, -288 and -400 by the difference. The frames
+# are not measured yet.
 estimate = [-100, 100]
+measured = ["nostd=-128", "api=-288", "pdef=-400"]
 deletes = [
     "TransportRows::laid and the value of all the transport's tables where the arena holds them",
     "session_waits, the waits returned by value to the open that writes them",
