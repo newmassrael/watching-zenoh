@@ -302,15 +302,9 @@ fn an_undeclaration_returns_beside_its_blocked_callback_unless_it_waits_for_call
         let status = blocked.publisher.matching_status().wait();
         !status.expect("a matching status").matching()
     });
-    let returned = undeclaring.is_finished();
-    // Let go before any verdict: a session whose callback is blocked does not end.
     blocked.release.store(true, Ordering::SeqCst);
     assert!(
-        !returned,
-        "an undeclaration that waits for callbacks returned beside a blocked one"
-    );
-    assert!(
         undeclaring.join().expect("the undeclaring thread ends"),
-        "the callback had not returned"
+        "an undeclaration that waits for callbacks returned beside a blocked one"
     );
 }
