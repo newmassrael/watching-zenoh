@@ -1051,9 +1051,9 @@ it already takes once to gather its kept set; no second table is made.
 (`threads`): a running group with its input and due, one with nothing due, one waiting to be
 joined again and one joined no more stay; a seat owed, an ask owed, input left, a due now or at
 once, and a stack that gives no wait are refused (red if `run_entry` keeps any of them).
-`tests::host_group`'s `a_quiet_read_reads_a_face_and_a_group_in_one_run` (`group-host`,
-`listen`, `query`, `queryable`, `threads`; ignored where the host has no multicast route, as
-every test of the host's group sockets is): a session that listens and joins a group finds its
+`tests::quiet_read`'s `a_quiet_read_reads_a_face_and_a_group_in_one_run` (`group`,
+`multicast-beside-unicast`, `listen`, `query`, `queryable`, `threads`; in the simulated world,
+whose network carries the group): a session that listens and joins a group finds its
 client face quiet beside the group (the CONTROL: red while `quiet_until` refuses a joined group),
 and puts from its client and from another member in turn cost the face fewer than one turn in
 four batches (red if the run refuses the group or `run_waits` leaves its input out).
@@ -1177,8 +1177,8 @@ interface, so that firewall drops it as it drops a peer's, and no member hears a
 datagram test reads no code of this lane: `host_group.rs`, `wz_runtime_posix::multicast` and
 `wz_runtime_coop::group_transport` are main's byte for byte, and it opens no engine, so the host
 decides it, not the lane. Nothing is changed for it. The tests stay ignored where the host gives its
-own sockets no multicast route, and run where one is given (Layer M); `a_quiet_read` is read on
-such a host before it is taken as held.
+own sockets no multicast route, and run where one is given (Layer M); `a_quiet_read` was the third
+beside them and is the simulated world's since, where the network it is read over is no host's.
 
 ### 7.14 Merge of integration j: main's typed sink, carried life and on-use tables over the table
 

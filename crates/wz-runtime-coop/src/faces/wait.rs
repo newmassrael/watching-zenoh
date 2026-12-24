@@ -716,7 +716,11 @@ impl<
         let stack_us = u64::MAX;
         #[cfg(not(all(feature = "listen", any(feature = "quic", feature = "serial"))))]
         let _ = wakes;
-        self.dial_answers(dials, |on| look_again |= !waits.put(on));
+        // In a table of the dial role's face alone, an entry put by now is that face's own input: its
+        // link is placed, and it dials nothing.
+        if P::TAKES || waits.is_empty() {
+            self.dial_answers(dials, |on| look_again |= !waits.put(on));
+        }
         // Asked at each wait: a listener whose own work is under way (a WebSocket handshake) or
         // that takes no connection now gives no wait on its port until that changes. Held ports
         // give none either, nor a look again: what waits on them is taken once they are let go.
@@ -858,17 +862,23 @@ impl<
             return;
         }
         let WaitedFaces { table, lent } = dials;
-        for (at, place) in table.placed() {
+        let mut look = |(at, place): (usize, &PeerLocked<K>)| {
             if lent.holds(at) || place.link.wire().is_some() {
-                continue;
+                return;
             }
-            if let Some(on) = place
+            if let Some(answer) = place
                 .dial
                 .as_ref()
-                .and_then(|dial| dial.pending.answer_wait())
+                .and_then(|dial| dial.begun.pending.as_ref()?.answer_wait())
             {
-                each(LinkWait::room(on).of_face(at));
+                each(answer.for_dial(at));
             }
+        };
+        // Known when compiled: a table of the dial role's face alone is one look, not a walk.
+        if P::TAKES {
+            table.placed().for_each(look);
+        } else if let Some(face) = table.face(0) {
+            look((0, face));
         }
     }
 }

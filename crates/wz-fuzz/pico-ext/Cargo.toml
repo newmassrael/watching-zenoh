@@ -76,7 +76,6 @@ default = [
     "tx-expiry-run",
     "tx-fragment-credit",
     "tx-held-wait",
-    "dial-in-flight",
     "dial-address-reader",
     "listen-in-background",
     "accept-pending-close",
@@ -229,7 +228,6 @@ time-base = ["wz-capi-pico/time-base"]
 tx-expiry-run = ["wz-capi-pico/tx-expiry-run"]
 tx-fragment-credit = ["wz-capi-pico/tx-fragment-credit"]
 tx-held-wait = ["wz-capi-pico/tx-held-wait"]
-dial-in-flight = ["wz-capi-pico/dial-in-flight"]
 dial-address-reader = ["wz-capi-pico/dial-address-reader"]
 listen-in-background = ["wz-capi-pico/listen-in-background"]
 accept-pending-close = ["wz-capi-pico/accept-pending-close"]

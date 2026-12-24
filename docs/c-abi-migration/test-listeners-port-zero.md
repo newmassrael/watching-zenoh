@@ -3,8 +3,9 @@
 Status: in progress, 2026-12-22.
 
 How a test's listener binds port 0 and its dialler is told where it bound, so that no port number
-exists before the bind (P1 landed for the `interceptors` files of `wz-capi-c`; section 4 is the
-open order for the other users of `free_port`). The fact of where a listener bound is
+exists before the bind (section 4 is the open order for the other users of `free_port`). A test whose
+subject is not the socket has no port at all: it moves to the simulated world, as the
+`interceptors` files of `wz-capi-c`, the first users of this structure (P1), since did. The fact of where a listener bound is
 `wz-capi-core`'s (section 2).
 
 The reason: the hook's whole-crate leg of `wz-capi-c` (`--features
@@ -61,12 +62,9 @@ this through `SessionInfo::locators`.
   (`scripts/lib/capi_c_abi_pin.py`), the header and the size budget behind it: a decision
   about the exported surface, not taken here. The function exports nothing, so the cdylib's dynamic symbol table
   and the zenoh-pico preset's libraries are unchanged; the receive path is not touched.
-- `crates/wz-capi-c/tests/it/listening.rs` is the test side: `LOOPBACK_ANY_PORT` is the
-  listener's `listen/endpoints`, and `dial_endpoints(&listener)` the dialler's
-  `connect/endpoints`, the one tcp locator the listener lists. The module is gated as the files
-  that use it are (`all(feature = "interceptors", feature = "peer")`); a file that moves to it
-  widens the gate to the union of the users' gates, so no build compiles a helper it does not
-  call.
+- The test side is a listener stated at `tcp/127.0.0.1:0` and a dialler told the one tcp locator
+  the listener lists. No file of `tests/it` holds it now that the first four left for the simulated
+  world; the next that keeps its sockets brings the helper with it.
 
 ## 3. Landed
 

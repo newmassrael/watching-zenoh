@@ -668,7 +668,7 @@ that the stack claims, and none of them is the engine's to choose:
   table, copied into the stack's `LinkShape` at `lend_cells`), and `SessionLinks::begin_initiator`
   (`to: Locator`) names no place, so no caller can hand it the row's;
 - the pump reads the link through `PumpFields::link` and the gates' `gated_link`, a
-  `CellRc<K::Link, N>` (`crates/wz-runtime-coop/src/transport/state.rs` @ `struct WireBuilt`);
+  `CellRc<K::Link, N>` (`crates/wz-runtime-coop/src/transport/state.rs` @ `pub fn place_wire<`);
 - the send reaches it through the gate since TL1bc, and `RowCell` keeps the cell for that.
 
 So TL3 is twin-areas 9.5's TL1a and TL1b (the handles of `OpenedLink`, `SharedPump`, `PumpFields`,

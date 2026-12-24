@@ -195,6 +195,10 @@ the pipe's `PipeShape::link`, the app's `place_stream` and the WebSocket's link 
 
 ## 7. Step W2: a dial that does not hold the session, as a capability
 
+Retired: the switch's off form held a step that dialled again for the connect's whole time, past the
+bound the step's caller gave, so every build has the on form (`docs/design/coop-dial-paths.md`), and
+the two tests of the off form went with it. What follows is the step as it landed.
+
 `dial-in-flight` is `wz-runtime-coop`'s second default, forwarded by `wz-capi-coop`'s and named
 by the pico and core ABI manifests and `deploy/wz-config.toml` (`WZ_CAP_DIAL_IN_FLIGHT`, off in the
 zenoh-pico preset, on in the host profiles; the core ABI's tokio engine connects on its own tasks

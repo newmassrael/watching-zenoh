@@ -190,7 +190,6 @@ carries-zenoh-session-rules = []
 carries-scouting-ext-read-past = []
 carries-tx-fragment-credit = []
 carries-tx-held-wait = []
-carries-dial-in-flight = []
 carries-dial-address-reader = []
 carries-handshake-sieve = []
 # The pacing of a lost link's dials past its mode's (`link_life::Reconnect`): the wait before the
