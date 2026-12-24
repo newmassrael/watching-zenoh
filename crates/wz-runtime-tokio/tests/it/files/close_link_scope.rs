@@ -68,7 +68,7 @@
 //! `session: false` stands alone and the pre-Established byte was decidable
 //! after all. It is derived from the phase now — `close_scope_is_session` asks
 //! `is_established()` before it asks the link set — and the witnesses are in
-//! `session_fsm_driver_loop.rs`.
+//! `wz-session-core`'s `session_fsm_driver_loop.rs`.
 //!
 //! Note which citation made that reachable: `unicast/link.rs:103-113` is
 //! already named a few lines above, as the RECEIVE half's evidence that a stock

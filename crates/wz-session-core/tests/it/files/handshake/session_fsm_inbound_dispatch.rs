@@ -25,14 +25,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_runtime_core::TimeSource;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_fsm_unicast::{SessionFsmUnicastEvent, SessionFsmUnicastState};
-use wz_runtime_tokio::session_glue::{
-    inbound_to_fsm_event, new_session_actions, new_session_engine, BoxedLinkDriver, LinkSendOutcome,
+use super::world::{
+    fixture_session_init_params, new_session_actions, new_session_engine, SetClock,
 };
-use wz_runtime_tokio::Reliability;
-use wz_runtime_tokio_test_support::fixture_session_init_params;
+use wz_session_core::inbound::inbound_to_fsm_event;
+use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
+use wz_session_core::reliability::Reliability;
+use wz_session_core::session_fsm_unicast::{SessionFsmUnicastEvent, SessionFsmUnicastState};
 // R311it — craft_initack_wire comes from the shared no_std SSOT (was
 // copy-pasted here and in session_fsm_driver_loop.rs). The r86 tests below
 // hand-roll their own one-off InitSyn/InitAck wires with literal bytes
@@ -55,7 +54,7 @@ impl BoxedLinkDriver for NoopDriver {
 #[test]
 fn inbound_initack_routes_through_parser_to_fsm_advancing_state() {
     let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver::default());
-    let actions = new_session_actions(driver, fixture_session_init_params(), TokioTime::new())
+    let actions = new_session_actions(driver, fixture_session_init_params(), SetClock::new())
         .expect("the heap has room");
 
     let mut engine = new_session_engine(&actions);
@@ -123,7 +122,7 @@ fn r311kb_initack_capture_tightens_negotiated_sn_mask() {
     let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver::default());
     let mut params = fixture_session_init_params();
     params.seq_num_res = wz_session_core::policy::SnResolution::Bits32; // own advertisement: 28-bit ring
-    let actions = new_session_actions(driver, params, TokioTime::new()).expect("the heap has room");
+    let actions = new_session_actions(driver, params, SetClock::new()).expect("the heap has room");
 
     assert_eq!(
         actions.negotiated_sn_mask(),
@@ -153,7 +152,7 @@ fn inbound_to_fsm_event_covers_every_inbound_variant() {
     use wz_codecs::close::Close;
     use wz_codecs::init_body::InitBody;
     use wz_codecs::open_body::OpenBody;
-    use wz_runtime_tokio::session_glue::InboundFrame;
+    use wz_session_core::inbound::InboundFrame;
     use wz_session_core::transport_profile::HandshakeStorage;
 
     let init_syn = InboundFrame::Init {
@@ -242,7 +241,7 @@ fn inbound_to_fsm_event_covers_every_inbound_variant() {
         payload: Vec::new().into(),
         has_ext: false,
         extensions: Vec::new(),
-        priority: wz_runtime_tokio::session_glue::Priority::DEFAULT,
+        priority: wz_session_core::qos::Priority::DEFAULT,
     };
     assert_eq!(
         inbound_to_fsm_event(&frame),
@@ -259,7 +258,8 @@ fn inbound_to_fsm_event_covers_every_inbound_variant() {
 
 #[test]
 fn parse_inbound_decodes_frame_with_sn_and_payload() {
-    use wz_runtime_tokio::session_glue::{parse_inbound, InboundFrame};
+    use wz_session_core::inbound::parse_inbound;
+    use wz_session_core::inbound::InboundFrame;
 
     // MID=0x05 (T_MID_FRAME) | R flag (0x20) = 0x25.
     // sn=1 (VLE single byte: 0x01), payload=[0xCA, 0xFE].
@@ -286,7 +286,8 @@ fn parse_inbound_decodes_frame_with_sn_and_payload() {
 
 #[test]
 fn parse_inbound_decodes_best_effort_frame_with_large_sn() {
-    use wz_runtime_tokio::session_glue::{parse_inbound, InboundFrame};
+    use wz_session_core::inbound::parse_inbound;
+    use wz_session_core::inbound::InboundFrame;
 
     // MID=0x05, no R flag → best-effort. sn=128 (VLE 2 bytes:
     // 0x80, 0x01), payload empty.
@@ -309,7 +310,8 @@ fn parse_inbound_decodes_best_effort_frame_with_large_sn() {
 
 #[test]
 fn parse_inbound_decodes_keep_alive_frame() {
-    use wz_runtime_tokio::session_glue::{parse_inbound, InboundFrame};
+    use wz_session_core::inbound::parse_inbound;
+    use wz_session_core::inbound::InboundFrame;
 
     // MID=0x04 (T_MID_KEEP_ALIVE), no flags set, body is zero bytes.
     let wire = [0x04u8];
@@ -326,10 +328,14 @@ fn parse_inbound_decodes_keep_alive_frame() {
     }
 }
 
+/// When the session's clock reads the receipt in the two tests of its stamp: no time a session
+/// starts at, so a stamp left from the start is told from the receipt's.
+const RECEIVED_AT: u64 = 1_234;
+
 #[test]
 fn handle_inbound_keepalive_updates_last_inbound_at() {
     let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver::default());
-    let actions = new_session_actions(driver, fixture_session_init_params(), TokioTime::new())
+    let actions = new_session_actions(driver, fixture_session_init_params(), SetClock::new())
         .expect("the heap has room");
 
     assert!(
@@ -337,61 +343,31 @@ fn handle_inbound_keepalive_updates_last_inbound_at() {
         "slot starts empty"
     );
 
-    // R294 — keepalive stamp is now `u64` ms since the actions'
-    // shared monotonic clock; sample the clock either side of the
-    // call so the stamp must lie within the window.
-    let pre = actions.clock.now_monotonic_ms();
+    actions.clock.set(RECEIVED_AT);
     let _ = actions
         .handle_inbound(&[0x04])
         .expect("KeepAlive wire parses");
-    let post = actions.clock.now_monotonic_ms();
 
     let stamp = actions
         .link
         .fact_last_inbound_at(|slot| *slot)
         .expect("KeepAlive must populate the timestamp slot");
-    assert!(
-        stamp >= pre && stamp <= post,
-        "captured timestamp must lie within the handle_inbound call window"
+    assert_eq!(
+        stamp, RECEIVED_AT,
+        "the stamp is the session's clock at the receipt"
     );
 }
 
-/// R311y545 — this test used to be
-/// `handle_inbound_non_keepalive_does_not_touch_keepalive_slot`, and it
-/// asserted a property the code has not had since R311la.
-///
-/// ## It was both WRONG and VACUOUS, and the two are the same fact
-///
-/// R311la moved the RX-activity stamp out of the KeepAlive arm and onto EVERY
-/// successfully decoded transport message, for zenoh-pico `_received` parity
-/// (`unicast/rx.c:88` sets the flag per decoded message, and the lease expires
-/// only when nothing arrived in the window). The reason is live: R311kx's TX
-/// suppression guarantees a busy peer sends no KeepAlives, so a data-only peer
-/// was being expired after one lease window. `session_actions.rs:3270` is the
-/// unconditional stamp.
-///
-/// The old test seeded the slot with `now_monotonic_ms()` and asserted the slot
-/// still held that value afterwards. The production code overwrites it with
-/// `now_monotonic_ms()` — so the assertion held whenever the clock had not
-/// ticked between the two calls, which is almost always, and failed when a
-/// millisecond happened to elapse. It read GREEN for the same reason it was
-/// WRONG: the two values it compared were the same number by coincidence, not
-/// by the property it named. Measured at 0/20 in isolation and 0/20 for the
-/// whole binary; it surfaced once inside a full Layer C1 run.
-///
-/// The replacement seeds a SENTINEL the monotonic clock cannot produce, so the
-/// assertion discriminates whether or not the clock ticks, and asserts the
-/// stamp lands inside the call window — the same shape the KeepAlive sibling
-/// above uses.
+/// Every transport message that decodes stamps the session's last receipt, and not a KeepAlive
+/// alone, as zenoh-pico sets `_received` (`unicast/rx.c:88`): a busy peer sends no KeepAlives, so
+/// one that sends data alone would else be let go of after one lease window. The slot is seeded
+/// with a time no clock reads, so a stamp left as it was is told from the receipt's.
 #[test]
 fn handle_inbound_stamps_rx_activity_for_a_non_keepalive_frame() {
     let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver::default());
-    let actions = new_session_actions(driver, fixture_session_init_params(), TokioTime::new())
+    let actions = new_session_actions(driver, fixture_session_init_params(), SetClock::new())
         .expect("the heap has room");
 
-    // A value the monotonic clock cannot return, so "unchanged" and "restamped
-    // with an equal value" are distinguishable. The old seed was the clock's
-    // own reading, which made them the same number.
     const SENTINEL: u64 = u64::MAX;
     actions
         .link
@@ -400,29 +376,21 @@ fn handle_inbound_stamps_rx_activity_for_a_non_keepalive_frame() {
     // Drive an InitAck wire through handle_inbound (R68a path).
     let cookie = vec![0xAB, 0xCD];
     let wire = craft_initack_wire(&cookie);
-    let pre = actions.clock.now_monotonic_ms();
+    actions.clock.set(RECEIVED_AT);
     actions.admit_init(
         &actions
             .handle_inbound(&wire)
             .expect("InitAck parses")
             .control_facts(),
     );
-    let post = actions.clock.now_monotonic_ms();
 
     let after = actions
         .link
         .fact_last_inbound_at(|slot| *slot)
         .expect("the slot stays populated");
-    assert_ne!(
-        after, SENTINEL,
-        "R311la: a non-KeepAlive frame must ALSO stamp the RX-activity slot \
-         (zenoh-pico `_received` parity), or a data-only peer is expired after \
-         one lease window"
-    );
-    assert!(
-        after >= pre && after <= post,
-        "the restamp must lie within the handle_inbound call window: \
-         got {after}, window {pre}..={post}"
+    assert_eq!(
+        after, RECEIVED_AT,
+        "an InitAck stamps the last receipt as a KeepAlive does"
     );
 }
 
@@ -430,7 +398,7 @@ fn handle_inbound_stamps_rx_activity_for_a_non_keepalive_frame() {
 
 #[test]
 fn parse_frame_payload_empty_returns_empty_batch() {
-    use wz_runtime_tokio::session_glue::parse_frame_payload;
+    use wz_session_core::network_message::parse_frame_payload;
 
     let parsed = parse_frame_payload(&[]).expect("empty payload parses");
     assert!(
@@ -439,16 +407,10 @@ fn parse_frame_payload_empty_returns_empty_batch() {
     );
 }
 
-#[cfg(all(
-    feature = "codec-request",
-    feature = "codec-push",
-    feature = "codec-response-final",
-    feature = "codec-response",
-    feature = "codec-declare"
-))]
 #[test]
 fn parse_frame_payload_unknown_mid_absorbs_remainder() {
-    use wz_runtime_tokio::session_glue::{parse_frame_payload, NetworkMessage};
+    use wz_session_core::network_message::parse_frame_payload;
+    use wz_session_core::network_message::NetworkMessage;
 
     // 0x00 = synthetic network MID outside the {0x19..0x1F} typed set
     // (post-R115 the authored catalog covers all 7 wz-spec network
@@ -481,11 +443,11 @@ fn parse_frame_payload_unknown_mid_absorbs_remainder() {
     }
 }
 
-#[cfg(feature = "codec-request")]
 #[test]
 fn parse_frame_payload_dispatches_request_mid_to_request_decoder() {
     use wz_codecs::lent::Request;
-    use wz_runtime_tokio::session_glue::{parse_frame_payload, NetworkMessage};
+    use wz_session_core::network_message::parse_frame_payload;
+    use wz_session_core::network_message::NetworkMessage;
 
     // R88 — exact byte-count round-trip Request envelope using plain
     // `Request::default()`. Pre-R88 this test required explicit
@@ -523,17 +485,11 @@ fn parse_frame_payload_dispatches_request_mid_to_request_decoder() {
     );
 }
 
-#[cfg(all(
-    feature = "codec-request",
-    feature = "codec-push",
-    feature = "codec-response-final",
-    feature = "codec-response",
-    feature = "codec-declare"
-))]
 #[test]
 fn parse_frame_payload_decodes_request_then_unknown_chain() {
     use wz_codecs::lent::Request;
-    use wz_runtime_tokio::session_glue::{parse_frame_payload, NetworkMessage};
+    use wz_session_core::network_message::parse_frame_payload;
+    use wz_session_core::network_message::NetworkMessage;
 
     // R88 — chain test simplified alongside the Request roundtrip.
     // The default-state mismatch that previously polluted this test's
@@ -578,11 +534,11 @@ fn parse_frame_payload_decodes_request_then_unknown_chain() {
     }
 }
 
-#[cfg(feature = "codec-push")]
 #[test]
 fn parse_frame_payload_dispatches_push_mid_to_push_decoder() {
     use wz_codecs::lent::Push;
-    use wz_runtime_tokio::session_glue::{parse_frame_payload, NetworkMessage};
+    use wz_session_core::network_message::parse_frame_payload;
+    use wz_session_core::network_message::NetworkMessage;
 
     // R90 — round-trip-safe Push using plain `Push::default()`.
     // After R88 variant-default-uniformity + R90 push.scxml's
@@ -609,12 +565,12 @@ fn parse_frame_payload_dispatches_push_mid_to_push_decoder() {
     );
 }
 
-#[cfg(all(feature = "codec-push", feature = "codec-request"))]
 #[test]
 fn parse_frame_payload_decodes_push_then_request_chain() {
     use wz_codecs::lent::Push;
     use wz_codecs::lent::Request;
-    use wz_runtime_tokio::session_glue::{parse_frame_payload, NetworkMessage};
+    use wz_session_core::network_message::parse_frame_payload;
+    use wz_session_core::network_message::NetworkMessage;
 
     // R90 — multi-codec batch: PUSH + REQUEST in one Frame.payload.
     // Both round-trip-safe constructions via R88's Default-uniformity.
@@ -635,11 +591,11 @@ fn parse_frame_payload_decodes_push_then_request_chain() {
     assert!(matches!(parsed[1], NetworkMessage::Request(_)));
 }
 
-#[cfg(feature = "codec-response-final")]
 #[test]
 fn parse_frame_payload_dispatches_response_final_mid_to_response_final_decoder() {
     use wz_codecs::lent::ResponseFinal;
-    use wz_runtime_tokio::session_glue::{parse_frame_payload, NetworkMessage};
+    use wz_session_core::network_message::parse_frame_payload;
+    use wz_session_core::network_message::NetworkMessage;
 
     // R91 — round-trip-safe ResponseFinal using plain
     // `ResponseFinal::default()`. After R88 variant-default-uniformity
@@ -671,7 +627,8 @@ fn parse_frame_payload_dispatches_response_final_mid_to_response_final_decoder()
 #[test]
 fn parse_frame_payload_dispatches_oam_mid_to_oam_decoder() {
     use wz_codecs::lent::Oam;
-    use wz_runtime_tokio::session_glue::{parse_frame_payload, NetworkMessage};
+    use wz_session_core::network_message::parse_frame_payload;
+    use wz_session_core::network_message::NetworkMessage;
 
     // R92 — round-trip-safe OAM with default header.enc=00 (UNIT)
     // selecting the empty ext_unit body via the declared default arm.
@@ -696,7 +653,8 @@ fn parse_frame_payload_dispatches_oam_mid_to_oam_decoder() {
 #[test]
 fn parse_frame_payload_dispatches_interest_mid_to_interest_decoder() {
     use wz_codecs::lent::Interest;
-    use wz_runtime_tokio::session_glue::{parse_frame_payload, NetworkMessage};
+    use wz_session_core::network_message::parse_frame_payload;
+    use wz_session_core::network_message::NetworkMessage;
 
     // R93 — round-trip-safe Interest envelope with default header
     // (mid=0x19, C/F/Z bits clear): wire form is header byte + VLE id (1
@@ -727,11 +685,11 @@ fn parse_frame_payload_dispatches_interest_mid_to_interest_decoder() {
     );
 }
 
-#[cfg(feature = "codec-response")]
 #[test]
 fn parse_frame_payload_dispatches_response_mid_to_response_decoder() {
     use wz_codecs::lent::Response;
-    use wz_runtime_tokio::session_glue::{parse_frame_payload, NetworkMessage};
+    use wz_session_core::network_message::parse_frame_payload;
+    use wz_session_core::network_message::NetworkMessage;
 
     // R97 — round-trip-safe Response envelope with declared-default
     // arms across the chain: Response.header bakes MID 0x1B; its
@@ -765,7 +723,8 @@ fn parse_frame_payload_dispatches_response_mid_to_response_decoder() {
 fn parse_frame_payload_dispatches_non_final_interest_with_body_byte() {
     use wz_codecs::interest::InterestHeaderCOrF;
     use wz_codecs::lent::{Interest, InterestBody};
-    use wz_runtime_tokio::session_glue::{parse_frame_payload, NetworkMessage};
+    use wz_session_core::network_message::parse_frame_payload;
+    use wz_session_core::network_message::NetworkMessage;
 
     // R94 — non-final Interest exercises the
     // `header.C || header.F` disjunction present-if landing the inner
@@ -820,10 +779,9 @@ fn parse_frame_payload_dispatches_non_final_interest_with_body_byte() {
 
 // R311fr — expects parse_frame_payload to reject a truncated Request
 // body; that rejection only happens when the Request codec is present.
-#[cfg(feature = "codec-request")]
 #[test]
 fn parse_frame_payload_truncated_request_returns_codec_error() {
-    use wz_runtime_tokio::session_glue::parse_frame_payload;
+    use wz_session_core::network_message::parse_frame_payload;
 
     // Header only — Request::decode consumes 1 byte and then tries to
     // read the rid VLE, hitting NeedMoreBytes.
@@ -835,10 +793,10 @@ fn parse_frame_payload_truncated_request_returns_codec_error() {
 
 #[test]
 fn r86_handle_inbound_initsyn_captures_peer_zid() {
-    use wz_runtime_tokio::session_glue::InboundFrame;
+    use wz_session_core::inbound::InboundFrame;
 
     let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver::default());
-    let actions = new_session_actions(driver, fixture_session_init_params(), TokioTime::new())
+    let actions = new_session_actions(driver, fixture_session_init_params(), SetClock::new())
         .expect("the heap has room");
     assert!(
         actions.fact_remote_peer_zid(|slot| slot.is_none()),
@@ -883,11 +841,11 @@ fn r86_handle_inbound_initsyn_captures_peer_zid() {
 /// the remote peer's zid from BOTH handshake directions.
 #[test]
 fn r311qh_peer_zid_captures_the_remote_zid_both_directions() {
-    use wz_runtime_tokio::session_glue::InboundFrame;
+    use wz_session_core::inbound::InboundFrame;
 
     // ── Accepting side: InitSyn (zid 0xB0..0xB3) ──
     let acc_driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver::default());
-    let acc = new_session_actions(acc_driver, fixture_session_init_params(), TokioTime::new())
+    let acc = new_session_actions(acc_driver, fixture_session_init_params(), SetClock::new())
         .expect("the heap has room");
     assert!(acc.peer_zid().is_none(), "routing zid starts empty");
     let initsyn = vec![
@@ -913,7 +871,7 @@ fn r311qh_peer_zid_captures_the_remote_zid_both_directions() {
 
     // ── Initiating side: InitAck (zid 0xC0..0xC3), which must learn its peer's identity too ──
     let ini_driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver::default());
-    let ini = new_session_actions(ini_driver, fixture_session_init_params(), TokioTime::new())
+    let ini = new_session_actions(ini_driver, fixture_session_init_params(), SetClock::new())
         .expect("the heap has room");
     let initack = vec![
         0x40 | 0x20 | 0x01, // FLAG_T_INIT_S | FLAG_T_INIT_A | T_MID_INIT
@@ -951,11 +909,11 @@ fn r311qh_peer_zid_captures_the_remote_zid_both_directions() {
 /// the cbyte's whatami bits, so the frames parse identically.
 #[test]
 fn r311td_peer_whatami_captures_the_remote_role_both_directions() {
-    use wz_runtime_tokio::session_glue::InboundFrame;
+    use wz_session_core::inbound::InboundFrame;
 
     // ── Accepting side: InitSyn, cbyte 0x30 = whatami Router (wire 0), zid_len 4 ──
     let acc_driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver::default());
-    let acc = new_session_actions(acc_driver, fixture_session_init_params(), TokioTime::new())
+    let acc = new_session_actions(acc_driver, fixture_session_init_params(), SetClock::new())
         .expect("the heap has room");
     assert!(acc.peer_whatami_wire().is_none(), "role starts empty");
     let initsyn = vec![
@@ -981,7 +939,7 @@ fn r311td_peer_whatami_captures_the_remote_role_both_directions() {
 
     // ── Initiating side: InitAck, cbyte 0x32 = whatami Client (wire 2), zid_len 4 ──
     let ini_driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver::default());
-    let ini = new_session_actions(ini_driver, fixture_session_init_params(), TokioTime::new())
+    let ini = new_session_actions(ini_driver, fixture_session_init_params(), SetClock::new())
         .expect("the heap has room");
     let initack = vec![
         0x40 | 0x20 | 0x01, // FLAG_T_INIT_S | FLAG_T_INIT_A | T_MID_INIT
@@ -1021,15 +979,15 @@ fn r311td_peer_whatami_captures_the_remote_role_both_directions() {
 /// ADMITTED OpenAck's, and an OpenAck is admitted only while one is awaited:
 /// a parse alone takes nothing, which is what stops a replayed OpenAck after
 /// `Established` from rewriting the lease.
-#[cfg(all(feature = "session-unicast-open", feature = "codec-open-body"))]
-#[tokio::test]
-async fn inbound_openack_captures_peer_advertised_lease_ms() {
-    use wz_runtime_tokio::session_glue::poll_and_dispatch_one;
-    use wz_runtime_tokio::{LinkEvent, RxFrame};
-    use wz_runtime_tokio_test_support::QueueDriver;
+#[test]
+fn inbound_openack_captures_peer_advertised_lease_ms() {
+    use super::world::poll_and_dispatch_one;
+    use super::world::QueueDriver;
+    use wz_session_core::link::LinkEvent;
+    use wz_session_core::link::RxFrame;
 
     let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver::default());
-    let actions = new_session_actions(driver, fixture_session_init_params(), TokioTime::new())
+    let actions = new_session_actions(driver, fixture_session_init_params(), SetClock::new())
         .expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
@@ -1044,7 +1002,7 @@ async fn inbound_openack_captures_peer_advertised_lease_ms() {
 
     for wire in [craft_initack_wire(&[0x11; 8]), open_ack] {
         let mut queue = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
-        let _ = poll_and_dispatch_one(&mut queue, &actions, &mut engine).await;
+        let _ = poll_and_dispatch_one(&mut queue, &actions, &mut engine);
     }
     assert_eq!(
         engine.get_current_state(),

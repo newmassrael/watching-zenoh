@@ -1,14 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-#![cfg(all(
-    feature = "transport-qos",
-    feature = "transport-lowlatency",
-    feature = "session-extcompression",
-    feature = "transport-batching",
-    feature = "transport-unicast",
-    feature = "transport-link-tcp"
-))]
-
 //! R311y435 — the two transport-mode PAIRS that R311y434's carry named as never
 //! having been read against zenoh's composed data path, and which no test
 //! covered at all.
@@ -60,9 +51,8 @@
 
 use std::sync::Arc;
 
+use super::world::{establish_capability_pair, LifecycleRecordingDriver, SessionLinkActions};
 use wz_codecs::wire_const;
-use wz_runtime_tokio::session_glue::SessionLinkActions;
-use wz_runtime_tokio_test_support::{establish_capability_pair, LifecycleRecordingDriver};
 use wz_session_core::compression::{decompress_batch, BATCH_HEADER_COMPRESSION};
 use wz_session_core::qos::Priority;
 
@@ -107,13 +97,12 @@ fn publish_at_priority(
 /// the `ext_qos`-bearing Frame is INSIDE it — the upstream layering, where the
 /// per-priority queue and the batch compression sit at different levels
 /// (`common/pipeline.rs:719`).
-#[tokio::test]
-async fn compression_wraps_the_prioritized_frame_when_qos_is_also_negotiated() {
-    let pair = establish_capability_pair(true, true, |a| {
+#[test]
+fn compression_wraps_the_prioritized_frame_when_qos_is_also_negotiated() {
+    let pair = establish_capability_pair(|a| {
         a.set_qos_offer(true);
         a.set_compression_offer(true);
-    })
-    .await;
+    });
 
     for (who, actions) in [
         ("initiator", &pair.init_actions),
@@ -164,12 +153,11 @@ async fn compression_wraps_the_prioritized_frame_when_qos_is_also_negotiated() {
 /// A2 — the option-atom TWIN: the SAME offers MINUS compression. The Frame and
 /// its `ext_qos` are unchanged and now lead the wire directly, so A1's header
 /// byte is attributable to compression rather than to qos having changed shape.
-#[tokio::test]
-async fn the_prioritized_frame_leads_the_wire_when_compression_is_not_negotiated() {
-    let pair = establish_capability_pair(true, true, |a| {
+#[test]
+fn the_prioritized_frame_leads_the_wire_when_compression_is_not_negotiated() {
+    let pair = establish_capability_pair(|a| {
         a.set_qos_offer(true);
-    })
-    .await;
+    });
 
     for (who, actions) in [
         ("initiator", &pair.init_actions),
@@ -221,12 +209,11 @@ fn inner_z_flag(wire: &[u8]) -> u8 {
 /// (`unicast/lowlatency/tx.rs:30-51`), and wz's lean early-return in
 /// `dispatch_network_message` precedes the batching arm. Move that return below
 /// the batching arm and this leg reds.
-#[tokio::test]
-async fn a_batching_window_accumulates_nothing_on_a_lean_session() {
-    let pair = establish_capability_pair(true, true, |a| {
+#[test]
+fn a_batching_window_accumulates_nothing_on_a_lean_session() {
+    let pair = establish_capability_pair(|a| {
         a.set_lowlatency_offer(true);
-    })
-    .await;
+    });
 
     assert!(
         pair.init_actions.is_lowlatency(),
@@ -276,9 +263,9 @@ async fn a_batching_window_accumulates_nothing_on_a_lean_session() {
 /// offer. Now the three Puts accumulate into ONE Frame that only the flush
 /// releases, which is what makes B1's three-datagram count attributable to
 /// lowlatency rather than to batching being broken outright.
-#[tokio::test]
-async fn the_same_batching_window_accumulates_one_frame_without_lowlatency() {
-    let pair = establish_capability_pair(true, true, |_a| {}).await;
+#[test]
+fn the_same_batching_window_accumulates_one_frame_without_lowlatency() {
+    let pair = establish_capability_pair(|_a| {});
 
     assert!(
         !pair.init_actions.is_lowlatency(),

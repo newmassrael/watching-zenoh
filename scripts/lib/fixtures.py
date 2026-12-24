@@ -35,7 +35,6 @@ same program, so a lane and a single test see one product under one key.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import hashlib
 import json
 import os
@@ -56,11 +55,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_root  # noqa: E402
 import oracle_store  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
-
-try:
-    import fcntl
-except ImportError:  # Windows, whose lock is msvcrt's (`_msvcrt_locked`)
-    fcntl = None  # type: ignore[assignment]
 
 #: The checkout this file belongs to.
 CHECKOUT = Path(__file__).resolve().parents[2]
@@ -415,26 +409,17 @@ class Host(Protocol):
         """Lets `seconds` pass, between two tries of a lock another process holds."""
 
 
-def native_argv(argv: list[str], system: str, which) -> list[str]:
-    """`argv` with its program found on PATH. Windows starts a program named without a path from its
-    system directory before PATH, and `bash` there is the launcher of a Linux machine the host
-    may not have, which no recipe is written for. A name PATH lacks is left to be refused."""
-    if system != "nt":
-        return list(argv)
-    return [which(argv[0]) or argv[0], *argv[1:]]
-
-
 class SystemHost:
     """The machine's programs and clock."""
 
     def run(self, argv: list[str], cwd: Path, env: dict[str, str], out) -> int:
-        return subprocess.run(native_argv(argv, os.name, shutil.which), cwd=cwd, env=env,
+        return subprocess.run(oracle_store.native_argv(argv, os.name, shutil.which), cwd=cwd, env=env,
                               stdin=subprocess.DEVNULL, stdout=out, stderr=out).returncode
 
     def capture(self, argv: list[str], cwd: Path | None = None, env: dict[str, str] | None = None,
                 timeout: float | None = None) -> Captured:
         try:
-            run = subprocess.run(native_argv(argv, os.name, shutil.which), cwd=cwd, env=env,
+            run = subprocess.run(oracle_store.native_argv(argv, os.name, shutil.which), cwd=cwd, env=env,
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                  timeout=timeout)
         except subprocess.TimeoutExpired as e:
@@ -548,54 +533,10 @@ def _rmtree(path: Path) -> None:
     shutil.rmtree(path, onerror=writable)
 
 
-#: How long a Windows waiter sleeps between two tries of a lock another process holds, whose
-#: own waiting call gives up after ten.
-LOCK_RETRY = 0.5
-
-
-def _msvcrt_lock(handle, msvcrt, pause) -> bool:
-    """Takes `handle`'s lock the way Windows gives one, on its first byte, trying again after each
-    `pause` until it is free; whether another process held it. `msvcrt` is the module."""
-    waited = False
-    while True:
-        handle.seek(0)
-        try:
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            return waited
-        except PermissionError:
-            pause(waited)
-            waited = True
-
-
-@contextlib.contextmanager
 def locked(path: Path, log, host: Host):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    said = f"fixtures: another process holds {path.name}; waiting for its build"
-    with open(path, "a+", encoding="utf-8") as handle:
-        if fcntl is None:
-            import msvcrt
-
-            def pause(waited: bool) -> None:
-                if not waited:
-                    log(said)
-                host.wait(LOCK_RETRY)
-
-            _msvcrt_lock(handle, msvcrt, pause)
-            try:
-                yield
-            finally:
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            return
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            log(said)
-            fcntl.flock(handle, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+    """Holds the lock of `path` (`oracle_store.locked`), the one build at a time of what it names."""
+    return oracle_store.locked(
+        path, f"fixtures: another process holds {path.name}; waiting for its build", log, host.wait)
 
 
 def stage_requirements(fx: Fixture, fixtures: dict[str, Fixture], manifest: dict, entry: Path,
@@ -920,20 +861,6 @@ products = ["target/fx-out", "target/fx-made"]
 """
 
 
-def _lock_held(path: Path) -> bool:
-    """Whether another open of `path` holds its lock: flock's locks belong to an open file, so a
-    second open in this process is refused while `locked` holds the first."""
-    if not path.exists():
-        return False
-    with open(path, "a+", encoding="utf-8") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        fcntl.flock(handle, fcntl.LOCK_UN)
-        return False
-
-
 class _SelftestHost:
     """The machine the selftest hands the store: its programs are the selftest's functions and its
     clock stands still. `bash <script>` runs the recipe or answers the locate command registered
@@ -1004,7 +931,7 @@ def selftest() -> int:
 
     def fx_recipe(cwd: Path, env: dict[str, str]) -> int:
         entry = Path(env["WZ_ARTIFACT_ROOT"])
-        under_lock.append(_lock_held(entry.parent / f"{entry.name}.lock"))
+        under_lock.append(oracle_store.lock_held(entry.parent / f"{entry.name}.lock"))
         if env.get("FX_FAIL"):
             return 7
         (entry / "target" / "fx-out").mkdir(parents=True, exist_ok=True)
@@ -1028,7 +955,7 @@ def selftest() -> int:
         return 0
 
     def turns_recipe(cwd: Path, env: dict[str, str]) -> int:
-        under_lock.append(_lock_held(artifact_root.artifact("target/fixture-locks/tn.lock", env, cwd)))
+        under_lock.append(oracle_store.lock_held(artifact_root.artifact("target/fixture-locks/tn.lock", env, cwd)))
         (cwd / "target" / "tn").mkdir(parents=True, exist_ok=True)
         (cwd / "target" / "tn" / "bin").write_text("t\n")
         return 0
@@ -1091,7 +1018,7 @@ def selftest() -> int:
         expect(n_runs() == 1, f"a miss ran the recipe {n_runs()} time(s), not once")
         expect(under_lock == [True], "a recipe ran while the lock of its key was free, so two "
                "ensures of one key could both build it")
-        expect(not _lock_held(entry.parent / f"{entry.name}.lock"), "an ensure left its key locked")
+        expect(not oracle_store.lock_held(entry.parent / f"{entry.name}.lock"), "an ensure left its key locked")
         expect(_read(entry / COMPLETE) == entry.name, "a built entry is not marked complete")
         made = tree / "target" / "fx-made"
         expect(made.is_symlink() and made.read_text() == "one\n",
@@ -1468,40 +1395,6 @@ def selftest() -> int:
             expect(False, "a fetches that is not true or false was accepted")
         except FixtureError as e:
             expect("fetches" in str(e), f"the bad fetches is not named: {e}")
-
-        # The lock of a host without flock: taken at once when it is free, and tried again after a
-        # pause each time another process holds it, on the file's first byte.
-        class Msvcrt:
-            LK_NBLCK, LK_UNLCK = 2, 0
-
-            def __init__(self, refusals: int) -> None:
-                self.refusals = refusals
-                self.asked: list[tuple[int, int]] = []
-
-            def locking(self, fd: int, mode: int, nbytes: int) -> None:
-                self.asked.append((mode, nbytes))
-                expect(os.lseek(fd, 0, os.SEEK_CUR) == 0, "a lock was asked of another byte than the first")
-                if self.refusals:
-                    self.refusals -= 1
-                    raise PermissionError(13, "held")
-
-        with open(base / "windows.lock", "a+", encoding="utf-8") as handle:
-            for refusals, pauses in ((0, []), (2, [False, True])):
-                asked = Msvcrt(refusals)
-                paused: list[bool] = []
-                waited = _msvcrt_lock(handle, asked, paused.append)
-                expect(waited == bool(refusals) and paused == pauses
-                       and asked.asked == [(Msvcrt.LK_NBLCK, 1)] * (refusals + 1),
-                       f"a lock held {refusals} time(s) was taken after {asked.asked}, pausing {paused}")
-
-        # A program named without a path is the one on PATH where the host would start another.
-        found = {"bash": "C:/Git/usr/bin/bash.exe"}.get
-        expect(native_argv(["bash", "r.sh"], "nt", found) == ["C:/Git/usr/bin/bash.exe", "r.sh"],
-               "Windows was left to find bash in its system directory")
-        expect(native_argv(["absent", "x"], "nt", found) == ["absent", "x"],
-               "a program PATH lacks was not left to be refused")
-        expect(native_argv(["bash", "r.sh"], "posix", found) == ["bash", "r.sh"],
-               "a POSIX host's program was renamed")
 
         # An unknown fixture is refused by name.
         try:

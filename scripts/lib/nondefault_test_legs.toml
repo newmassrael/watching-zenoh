@@ -8343,6 +8343,37 @@
 "wz-session-core:face_listener_rows::tests:::ee502be6" = "wz-session-core|hook|face_listener_rows::tests::|"
 "wz-session-core:face_listener_rows::tests:::ee502be6 face-listener-rows" = ""
 
+# The unicast handshake driven through the session's own receive over the tests' runtime, clock and
+# link (`tests/it/files/handshake`), whose module asks for this whole form: both roles, the codecs of
+# the handshake and of what an established session reads, zenoh's sealed cookie, a node's south
+# partition and every extension two sessions negotiate. The default features beside them hold every
+# value of the policies the tests select.
+"wz-session-core:files::handshake:::0e26ada1" = "wz-session-core|hook|files::handshake::|"
+"wz-session-core:files::handshake:::0e26ada1 accept-cookie" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-close" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-declare" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-frame" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-init-body" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-keep-alive" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-open-body" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-push" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-request" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-response" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-response-final" = ""
+"wz-session-core:files::handshake:::0e26ada1 session-extcompression" = ""
+"wz-session-core:files::handshake:::0e26ada1 session-extqos" = ""
+"wz-session-core:files::handshake:::0e26ada1 session-extshm" = ""
+"wz-session-core:files::handshake:::0e26ada1 session-unicast" = ""
+"wz-session-core:files::handshake:::0e26ada1 session-unicast-accept" = ""
+"wz-session-core:files::handshake:::0e26ada1 session-unicast-open" = ""
+"wz-session-core:files::handshake:::0e26ada1 south-subregions" = ""
+"wz-session-core:files::handshake:::0e26ada1 transport-batching" = ""
+"wz-session-core:files::handshake:::0e26ada1 transport-fragmentation" = ""
+"wz-session-core:files::handshake:::0e26ada1 transport-keepalive" = ""
+"wz-session-core:files::handshake:::0e26ada1 transport-lowlatency" = ""
+"wz-session-core:files::handshake:::0e26ada1 transport-multilink" = ""
+"wz-session-core:files::handshake:::0e26ada1 transport-qos" = ""
+
 # A group endpoint's keys zenoh-pico's multicast link does not read left out
 # (`multicast-locator-keys`, a default of the crate), as the zenoh-pico preset builds the session
 # core: the crate's defaults without it, spelled out. The filter is the endpoint reader's own
