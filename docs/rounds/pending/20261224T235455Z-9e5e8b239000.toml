@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The passive stream reader takes a zero-length batch for a batch of no message, as every zenoh receiver does, and the chain-drop witness judges two recorded wires in place of a live router held by the host's clock.
+'''
+changes = '''
+- Fixed: the passive reader called a zero-length batch a lost boundary. zenoh sends one where it gives up a chain of fragments, so the reader lost its framing there and did not count the chain start behind it. It passes over the batch and reads on.
+- Fixed: a batch header alone ended the read of a compressed stream until more bytes came. The read goes on in the same call.
+- A zero-length body is still a lost boundary at a stream's first unit and where batches carry a header, which upstream refuses too.
+- wz_chain_drop_zenohd_interop.rs and its Layer Z leg are gone. Two unignored tests judge captures/upstream/zenoh-1-10-2-chain-abandoned.pcap and chain-waited-out.pcap, recorded from a genuine zenohd by the example record_stalled_chains.
+- The passive window test expects a chain to wait its whole window, as a3afc794036 made it.
+'''
+verification = '''
+- Tip 2e738eb6f8271f5093c362e1c84376e9ed40e48c: both recorded tests passed, and the tree gates upstream_citation_anchor, host_test_rule, lane_reach and crossimpl_corpus passed as over_this_repository. Before the fix the abandoned capture read begun 1, superseded 0; with it begun 2, superseded 1.
+- wz-session-core passive:: 125 passed at 2085d7469da, before main was merged. A headed stream that passes over a body of nothing, and a reader that stops at a batch of no message, each turned their tests red.
+- Clippy rc 0: wz-session-core default, all features and the passive form; wz-integration-tests default. The static gates of the lane passed. No lane was run.
+'''
+carry = '''
+- A resync scan still refutes a zero-length batch, so a scan that starts just before one resumes after it.
+'''
