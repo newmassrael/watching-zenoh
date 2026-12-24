@@ -872,10 +872,7 @@ fn each_lent_record_looks_its_face_up_once() {
             &wz_capi_port::GetOrder::plain(
                 "demo/snap/**",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Tokens {
-                    timeout_ms: 0,
-                    told: DeadlineTold::Reply,
-                },
+                wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
             ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {

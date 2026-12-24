@@ -49,6 +49,7 @@ use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, compile_pico_program, graceful_terminate,
     spawn_on_ephemeral_port, wz_ap_demo_binary, zenoh_pico_library_dir, PicoHeaderArm,
 };
+use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
 /// The multi-threaded driver. `argv[1]` is the demo's endpoint.
 const MT_DRIVER_SRC: &str = r#"
@@ -416,8 +417,20 @@ fn a_closed_sessions_doors_answer_as_zenoh_pico_does() {
             .map(|write| format!("{write}-unnamed-congestion rc={code}"))
             .collect()
     };
-    assert_eq!(reference_unnamed, each("0"), "CONTROL: zenoh-pico's");
-    assert_eq!(wz_unnamed, each("-75"), "wz's");
+    each_its_own(
+        &[
+            JudgedCell::named("z_put 0 scene-unnamed-congestion"),
+            JudgedCell::named("z_delete 0 scene-unnamed-congestion"),
+        ],
+        Answer {
+            said: reference_unnamed,
+            own: each("0"),
+        },
+        Answer {
+            said: wz_unnamed,
+            own: each("-75"),
+        },
+    );
     assert_arms_agree(&wz, &reference, "a closed session's doors");
 }
 

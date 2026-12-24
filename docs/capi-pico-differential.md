@@ -200,7 +200,7 @@ libraries.
   the library reserves. A value with no row is a line of `not-compared.toml`, under the same ratchet as
   a function (5.2). The first is `Z_CONSOLIDATION_MODE_MONOTONIC`, four replies of mixed times.
 - A function has as many as its tests hold differences no class reaches, `"<function> 0 scene-<name>"`,
-  beside the cells of its parameters. They compare no function whole: one with scenes alone stays in
+  beside the cells of its parameters; the test names the row (5.2). They compare no function whole: one with scenes alone stays in
   `not-compared.toml`.
 
 ## 4. Oracle and verdict
@@ -348,6 +348,16 @@ and wz differ and names no cell is counted, and `--added` refuses a range that e
 over the sources it changes, than it began with; what it adds is then named line by line. The number
 is stored nowhere: `--check` prints it, and it only falls. A comment that judged for itself is how two
 sources came to say the opposite of one MONOTONIC get, and the wrong one was read.
+
+A test decides no more than a comment does. One that holds the two libraries to answers of their own
+does it through a door that asks for the cell (`each_its_own` of
+`crates/wz-integration-tests/src/two_libraries.rs`, whose `JudgedCell` is spelled as a literal), and
+`--check` reads the names: one no row has is red, so is one whose row does not judge two answers, and
+so is a scene whose row judges two that its evidence holds under no such name. The door itself fails
+where either library moves to the other's answer, so a row is read again when either does. What the
+gate cannot read is a test that compares by hand and holds two answers without the door. A source
+whose test runs both libraries through neither the doors nor `--compare` is therefore counted,
+`--check` prints the number, and `--added` refuses a range that raises it.
 
 The figure joins `docs/completeness-scoreboard.md` as a fifth criterion when the cell runner
 lands (step 4 of 9.3): `e.pico-functions.not-compared` read from the gate, locked at 0 when it
