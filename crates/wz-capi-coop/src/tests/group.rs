@@ -2315,20 +2315,22 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
 #[cfg(all(feature = "std", not(wz_told_at_once)))]
 #[test]
 fn a_declaration_is_read_for_a_group_only_where_one_is_joined() {
-    use super::{open, CatchAll, Command, Router};
+    use super::{sim::Sim, CatchAll};
     use crate::engine::rows_read_for_groups;
 
-    let router = Router::start(CatchAll::None);
-    let linked = open(&router);
-    let before = rows_read_for_groups();
-    let _heard = subscribe(&linked, "demo/group/none");
-    assert_eq!(
-        rows_read_for_groups(),
-        before,
-        "a session of no group reads no row for one"
-    );
-    router.send(Command::Close);
-    SessionDrive::close(&*linked);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let linked = sim.open(sim.config());
+        sim.rest(&linked);
+        let before = rows_read_for_groups();
+        let _heard = subscribe(&linked, "demo/group/none");
+        assert_eq!(
+            rows_read_for_groups(),
+            before,
+            "a session of no group reads no row for one"
+        );
+    });
 
     let network = Arc::new(Network::default());
     let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
