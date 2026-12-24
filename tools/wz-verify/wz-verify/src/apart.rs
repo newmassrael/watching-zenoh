@@ -10,9 +10,10 @@
 //! gate says over such a tree what it said over the repository, or it read something it did not
 //! declare.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use wz_corpus::git::git_line;
 use wz_corpus::scratch::TempDir;
 use wz_corpus::{cargo_answers, Corpus, Entry, Read};
 
@@ -98,10 +99,23 @@ fn parted(whole: &Report, apart: &Report) -> Option<String> {
     }
 }
 
-/// The tree of `corpus`, whose top level is `root`, made in `into`: a file `reads` covers, and where
+/// The tree of `corpus`, the checkout whose top level is `root`, made a checkout in `into` with the
+/// same index, so a gate lists the same paths and submodules: a file `reads` covers, and where
 /// it declares the graph one cargo reads, as it is; every other with [`ANOTHER`] in it; a submodule
 /// only for cargo, whose path dependencies lead into one.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the tree is made before the gate's run, in no run's record"
+)]
 fn replace(corpus: &Corpus, root: &Path, reads: &Reads, into: &Path) -> std::io::Result<()> {
+    let asked = |dir: &Path, args: &[&str]| {
+        git_line(dir, args).map_err(|e| std::io::Error::other(e.to_string()))
+    };
+    asked(into, &["init", "-q"])?;
+    let index = |dir: &Path| -> std::io::Result<PathBuf> {
+        Ok(dir.join(asked(dir, &["rev-parse", "--git-path", "index"])?))
+    };
+    std::fs::copy(index(root)?, index(into)?)?;
     let another = TempDir::within(into.parent().unwrap_or(into), "wz-verify-another-")?;
     let another = another.path.join("file");
     std::fs::write(&another, ANOTHER)?;
@@ -111,10 +125,13 @@ fn replace(corpus: &Corpus, root: &Path, reads: &Reads, into: &Path) -> std::io:
             std::fs::create_dir_all(dir)?;
         }
         if matches!(entry, Entry::Gitlink { .. }) {
+            // Its directory is there, or git would list it as deleted.
             #[cfg(unix)]
             if reads.graph {
                 std::os::unix::fs::symlink(&from, &to)?;
+                continue;
             }
+            std::fs::create_dir_all(&to)?;
             continue;
         }
         let its = reads.covers(&Read::Path(path.clone()))
