@@ -317,72 +317,82 @@ fn a_query_is_called_for_once_the_receive_has_returned() {
 }
 
 /// A query that ends its datagram has it taken once: its link passes over the datagram, which
-/// lies where it was lent until the query is handed, and no second lend of it finds nothing left. A
-/// link that keeps the datagram is lent it again and asked to read on from it, once a query. The
-/// CONTROL is a sample, whose datagram is read on from. Turned red by a take that keeps a datagram
-/// it read to its end (`SessionDatagramLink::leaves_lent`, `InputTurn::ends_datagram`).
+/// lies where it was lent until the query is handed, and no second lend of it finds nothing left.
+/// So a query costs one receive beside the one each read ends with, which finds nothing. The
+/// CONTROL is the same world over links that do not say the datagram lies on: each query costs a
+/// second receive. Turned red by a take that keeps a datagram it read to its end
+/// (`SessionDatagramLink::leaves_lent`, `InputTurn::ends_datagram`).
 #[cfg(all(feature = "push", feature = "queryable"))]
 #[test]
 fn a_query_that_ends_its_datagram_has_it_taken_once() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        let samples = Arc::new(AtomicUsize::new(0));
-        let sampled = samples.clone();
-        let declares_before = router.seen(|s| s.declares);
-        engine
-            .declare_entity_on_wire(
-                "demo/s",
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::subscriber(
-                    Locality::Any,
-                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                        sampled.fetch_add(1, Ordering::Relaxed);
-                    }),
-                ),
-            )
-            .expect("the session declares the subscriber");
-        engine
-            .declare_entity_on_wire(
-                "demo/a",
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::queryable(
-                    Locality::Remote,
-                    false,
-                    false,
-                    crate::tests::answering(&engine, move |query, out| {
-                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                            query.keyexpr,
-                            b"q",
-                        ))
-                        .expect("a reply on the query's own key");
-                    }),
-                ),
-            )
-            .expect("the engine has queryables in this build");
-        sim.reads_until(&engine, "the router to see the declarations", || {
-            router.seen(|s| s.declares) >= declares_before + 2
-        });
-        let before = sim.read_ons();
-        for id in 0..3 {
-            router.send(Command::Query(id, "demo/a"));
-        }
-        sim.reads_until(&engine, "the answers", || {
-            router.seen(|s| s.answers.len()) >= 6
-        });
-        assert_eq!(sim.read_ons(), before, "no datagram was lent again");
-        router.send(Command::Push("demo/s", b"p"));
-        sim.reads_until(&engine, "the sample", || {
-            samples.load(Ordering::Relaxed) == 1
-        });
-        assert!(
-            sim.read_ons() > before,
-            "CONTROL: a sample's is read on from"
-        );
+        assert_eq!(receives_beside_the_reads(seed, false), 3, "one a query");
+        assert_eq!(receives_beside_the_reads(seed, true), 6, "CONTROL");
     });
+}
+
+/// How many receives three queries, each a datagram of its own, cost beside the one every read ends
+/// with, over links that lend a datagram they passed over again (`lend_again`) or not. A sample
+/// after them is still delivered.
+#[cfg(all(feature = "push", feature = "queryable"))]
+fn receives_beside_the_reads(seed: u64, lend_again: bool) -> usize {
+    let sim = Sim::new(seed);
+    if lend_again {
+        sim.links_lend_again();
+    }
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let samples = Arc::new(AtomicUsize::new(0));
+    let sampled = samples.clone();
+    let declares_before = router.seen(|s| s.declares);
+    engine
+        .declare_entity_on_wire(
+            "demo/s",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    sampled.fetch_add(1, Ordering::Relaxed);
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    engine
+        .declare_entity_on_wire(
+            "demo/a",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::queryable(
+                Locality::Remote,
+                false,
+                false,
+                crate::tests::answering(&engine, move |query, out| {
+                    out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                        query.keyexpr,
+                        b"q",
+                    ))
+                    .expect("a reply on the query's own key");
+                }),
+            ),
+        )
+        .expect("the engine has queryables in this build");
+    sim.reads_until(&engine, "the router to see the declarations", || {
+        router.seen(|s| s.declares) >= declares_before + 2
+    });
+    let before = sim.receives();
+    for id in 0..3 {
+        router.send(Command::Query(id, "demo/a"));
+    }
+    let reads = sim.reads_until(&engine, "the answers", || {
+        router.seen(|s| s.answers.len()) >= 6
+    });
+    let receives = sim.receives() - before;
+    router.send(Command::Push("demo/s", b"p"));
+    sim.reads_until(&engine, "the sample", || {
+        samples.load(Ordering::Relaxed) == 1
+    });
+    receives - reads
 }
 
 /// One hand-out makes the calls of every kind one pin of the one table of entities began: a

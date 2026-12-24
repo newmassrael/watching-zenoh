@@ -1462,6 +1462,7 @@ impl SessionDatagramLink for SimEnd {
         let Ok(mut rx) = self.rx.try_borrow_mut() else {
             return false;
         };
+        WORLD.with(|world| world.receives.set(world.receives.get() + 1));
         if !self.kept.replace(false) {
             let Some(datagram) = self.next_admitted() else {
                 return false;
@@ -1500,9 +1501,10 @@ impl SessionDatagramLink for SimEnd {
         WORLD.with(|world| world.read_ons.set(world.read_ons.get() + 1));
     }
 
-    // The buffer is the end's own, written by a receive alone.
+    // The buffer is the end's own, written by a receive alone; unless the test has the world's
+    // links say nothing of it (`Sim::links_lend_again`), as a link of a pool's buffers does.
     fn leaves_lent(&self) -> bool {
-        self.keeps_input()
+        self.keeps_input() && !WORLD.with(|world| world.lends_again.get())
     }
 
     // The buffer is written by a receive alone, so what a receive lent lies there until the next.
@@ -2926,6 +2928,11 @@ struct World {
     blocks: Cell<bool>,
     /// Whether the world's links keep no datagram (`Sim::links_keep_nothing`).
     keeps_nothing: Cell<bool>,
+    /// Whether the world's links leave unsaid that a datagram passed over lies on
+    /// (`Sim::links_lend_again`).
+    lends_again: Cell<bool>,
+    /// How often the world's links were asked to receive (`Sim::receives`).
+    receives: Cell<usize>,
     /// Whether a link of the world is lending a datagram now (`link_lends`).
     lending: Cell<bool>,
     /// How many datagrams the world's links were asked to read on from (`Sim::read_ons`).
@@ -3369,6 +3376,8 @@ impl Sim {
             world.spends_idle.set(false);
             world.blocks.set(false);
             world.keeps_nothing.set(false);
+            world.lends_again.set(false);
+            world.receives.set(0);
             world.lending.set(false);
             world.read_ons.set(0);
             #[cfg(all(feature = "router", debug_assertions))]
@@ -4894,6 +4903,21 @@ impl Sim {
     ))]
     pub(super) fn links_keep_nothing(&self) {
         WORLD.with(|world| world.keeps_nothing.set(true));
+    }
+
+    /// Have the world's links not say that a datagram passed over lies on
+    /// (`SessionDatagramLink::leaves_lent`), as a link does whose buffer another link may read
+    /// into, so a session has them keep one it left a query of and lend it again.
+    #[cfg(all(feature = "push", feature = "queryable"))]
+    pub(super) fn links_lend_again(&self) {
+        WORLD.with(|world| world.lends_again.set(true));
+    }
+
+    /// How often the world's links were asked to receive (`SessionDatagramLink::recv_with`),
+    /// whether or not anything was there.
+    #[cfg(all(feature = "push", feature = "queryable"))]
+    pub(super) fn receives(&self) -> usize {
+        WORLD.with(|world| world.receives.get())
     }
 
     /// How many datagrams the world's links were asked to read on from
