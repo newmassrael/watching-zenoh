@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests that open a session in the cooperative engine's simulated world stand behind a cfg the demo's build script sets where that engine runs, and no longer behind the name of the preset, which some hosts do not serve.
+'''
+changes = '''
+- crates/wz-ap-demo/build.rs sets coop_sessions: engine-coop is on and preset-ap-full, which asks the zenoh crate for its default engine on every host, is not.
+- Six places of the demo's tests read it in place of the preset, and the test of the engine a build runs holds it to zenoh::FEATURES.
+'''
+verification = '''
+- Tip 5100e72b82375b4992484dc0b4f71570349f05b9, over 42bd280ca7e: the demo's coop_demo, sessions_coop and sessions_driver tests with advanced and engine-coop, 116 and 5 passed; the test of the engine with all features, 1 passed.
+- Clippy with -D warnings, all targets, rc 0: default, all features, and advanced with engine-coop.
+- Static gates rc 0; fact_owner_gate --entities rc 1. platform_surface_matrix, the preflight and the lanes were not run.
+'''
+carry = '''
+- none
+'''
