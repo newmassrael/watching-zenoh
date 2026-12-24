@@ -75,6 +75,8 @@ docs/deterministic-tests/python-nondeterministic.tsv merge=wz-row-table
 docs/deterministic-tests/python-system-layer.tsv merge=wz-row-table
 docs/deterministic-tests/system-layer.tsv merge=wz-row-table
 docs/deterministic-tests/wall-clock-lines.tsv merge=wz-row-table
+# A pending file of test names is named by its rows, so the copies two items carry differ in no row.
+deploy/test-sets/pending/** merge=wz-row-table
 tools/wz-verify/retired-scripts.tsv merge=wz-row-table
 
 # A derived file is a function of other files: a Cargo.lock of its workspace's manifests, and each

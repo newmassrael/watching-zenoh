@@ -82,6 +82,10 @@ row before it on its side. A person decides what a refused row says: a digest of
 says its port was read against that text, and no program writes it. `doc_rows.py` merges the rows
 of the notes' Markdown tables with `merge_lines` too.
 
+A pending file of test names (`PENDING_ROWS`) is named by its rows, so the copies two items carry
+under one name hold the same rows: `merge_pending` compares them without the comment lines, which
+once named the run each came from, and keeps the copy that says less.
+
 ## Interface
 
     LINE_TABLES                          the tables of one line a row
@@ -176,6 +180,8 @@ LINE_TABLES = (
     "docs/deterministic-tests/wall-clock-lines.tsv",
     "tools/wz-verify/retired-scripts.tsv",
 )
+#: Where the files of rows a landing is owed lie, each named by its rows (test_sets.py, `pending_name`).
+PENDING_ROWS = "deploy/test-sets/pending/"
 #: The header line of a table no person writes: a row of it is set right where it is derived from.
 GENERATED_MARK = "GENERATED"
 # A feature of the package, or of a dependency through it (`<dependency>/<feature>`).
@@ -747,8 +753,20 @@ def merge_line_tables(base_text: str, ours_text: str, theirs_text: str) -> str:
     return "\n".join([*head, *merge_lines(*(side[1] for side in sides), line_key)]) + "\n"
 
 
+def merge_pending(ours_text: str, theirs_text: str) -> str:
+    """The pending file of one name two sides hold. Its name is made of its rows, so the rows are the
+    same and only what was said above them may differ: the side that says less is kept, whichever it
+    is. Rows that differ are `Refused`."""
+    rows = [[line for line in text.splitlines() if line and not line.startswith("#")] for text in (ours_text, theirs_text)]
+    if rows[0] != rows[1]:
+        raise Refused("the two sides hold other rows under one name, which is made of the rows")
+    return min(ours_text, theirs_text, key=lambda text: (len(text), text))
+
+
 def merge_tables(base_text: str, ours_text: str, theirs_text: str, path: str | None = None) -> str:
     """The table three copies merge to, in the form `render` writes; `Refused` when they do not."""
+    if path is not None and path.startswith(PENDING_ROWS):
+        return merge_pending(ours_text, theirs_text)
     if path in LINE_TABLES:
         return merge_line_tables(base_text, ours_text, theirs_text)
     sides = []
@@ -1132,6 +1150,13 @@ def selftest() -> int:
     refused_merge("a line table with a key twice", "twice", tsv(one), tsv(one, "a.rs\t5"), tsv(one), path=lines)
     refused_merge("a line that is no row", "no row", tsv(one), tsv(one, "# note"), tsv(one), path=lines)
     refused_merge("a file with no columns", "no table", tsv(one), "# h\n", tsv(one), path=lines)
+    pend = f"{PENDING_ROWS}C1z.0123456789ab.txt"
+    # Red if a file two items carry under one name is a conflict for what was written above its rows, or
+    # the merge says other than that by which side it is asked from.
+    plain, noted = "# h\na :: p|t|x\n", "# h\n# Carried from a run\na :: p|t|x\n"
+    expect("one pending file of two items merges to the one that says its rows alone",
+           merge_tables("", plain, noted, pend) == plain and merge_tables("", noted, plain, pend) == plain)
+    refused_merge("a pending file of other rows under one name", "other rows", "", plain, plain + "b :: p|t|y\n", path=pend)
     lane = parse('# forms\n\n"base b" = "x,y"\n"forms s" = "a set"\n"forms s m" = "z"\n"forms s n" = ""\n')
     expect("a set's forms on a base are the base's features and each member's",
            forms(lane, "s", "b") == [("m", "x,y,z"), ("n", "x,y")], forms(lane, "s", "b"))

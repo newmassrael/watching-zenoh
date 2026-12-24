@@ -2125,6 +2125,11 @@ local = "never"
 # integrator's hook runs once to judge and once for the landing push, and the second reads the
 # first's verdicts, as a prefix of a batch and a reading after the landing read those of every form
 # whose inputs are the same. A unit whose inputs cannot be said names none and is keyed by the tree.
+#
+# A form builds into one of a few target directories of its checkout (`shape_runner.py`, "A target
+# directory of a few"), so the units exclude nothing and run side by side as far as a machine's cores
+# and memory go. The two variables each unit names (`env`) move the directories and their number for a
+# measurement; a caller that sets neither, as the integrator does, puts nothing of them in a key.
 [checks.land-forms]
 plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
@@ -2303,7 +2308,8 @@ paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_
           "docs/crossimpl/links.toml", "deploy/neutral-basis-owed.toml",
           "docs/deterministic-tests/python-nondeterministic.tsv", "docs/deterministic-tests/python-system-layer.tsv",
           "docs/deterministic-tests/system-layer.tsv",
-          "docs/deterministic-tests/wall-clock-lines.tsv", "tools/wz-verify/retired-scripts.tsv"]
+          "docs/deterministic-tests/wall-clock-lines.tsv", "tools/wz-verify/retired-scripts.tsv",
+          "deploy/test-sets/pending"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
 # THE ROW TABLES OF THE LOGIC CENSUS AND OF THE TOKIO EXIT'S NOTE ARE MERGED BY THEIR ROWS. Lanes

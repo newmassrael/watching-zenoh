@@ -114,7 +114,7 @@ import tempfile
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Iterable, Iterator, NamedTuple
+from typing import Iterable, Iterator, Mapping, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_graph  # noqa: E402 -- after the path insert
@@ -131,6 +131,14 @@ WHOLE = frozenset({"struct", "enum", "union", "trait", "macro_rules!"})
 BLOCK = re.compile(r"\b((?:impl\b|trait\s)[^{};]*)\{")
 IMPL_FOR = re.compile(r"\bfor\s+(?!<)")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+#: What the caller says a slot of its forms holds in memory, in GiB, where the slots are no disk's
+#: (`shape_runner.PLACE_ENV` names a tmpfs): bytes written there are the run's own, so each form asks
+#: for its slot's beside the compiler's. For a measurement alone: a unit that names its memory is one bx
+#: reads none of its measurements of, so no other caller sets it.
+SLOT_GB_ENV = "WZ_FORM_SLOT_GB"
+#: The compiler's part of that request: nine in ten of the forms of six hours' landings held less
+#: (486 units, 2026-12-24: the median 1,148 MB, nine in ten below 1,562).
+FORM_MEM_GB = 1.6
 #: How many forms of a candidate the landing queue compiles before it lands it; the rest compile
 #: right after the landing. Measured 2026-12-19: changes asked for 1, 5, 92 and 233 forms.
 LAND_FIRST = 30
@@ -1009,19 +1017,41 @@ def inputs(form: Form, tree: GitTree) -> list[str]:
     return patterns(tree.entries, files, {row[0] for row in record["inputs"]["gitlinks"]}, listed | {place})
 
 
+def form_mem_gb(env: Mapping[str, str]) -> float | None:
+    """The memory a form's unit asks for by name: the compiler's and its slot's where `SLOT_GB_ENV` says
+    one, else None. bx learns each form's own from its runs, and they differ sevenfold (1.1 GB the
+    median, 8 GB the most, one crate's), so a number written here is too small for one or too large for
+    the rest."""
+    said = env.get(SLOT_GB_ENV)
+    if not said:
+        return None
+    try:
+        slot = float(said)
+    except ValueError:
+        slot = -1.0
+    if not 0 <= slot < float("inf"):
+        raise ValueError(f"{SLOT_GB_ENV} takes a number of GiB, and was given {said!r}")
+    return FORM_MEM_GB + slot
+
+
 def unit(form: Form, tree: GitTree) -> dict:
     """The form as a unit of `LAND_SET` at `tree`: run by the runner of `[checks.preflight]`, which
-    prints the compiler's first error of a failed build, holding its workspace's target directory as
-    a unit of that set does (`preflight_shapes.unit`), and keyed by its `inputs`. One whose inputs
-    cannot be said is keyed by the whole tree, as bx keys a unit that declares none."""
+    prints the compiler's first error of a failed build, and keyed by its `inputs`. It builds into a slot
+    named by its package (`shape_runner.slot`), so it excludes no other form, and how many run at once is
+    the machine's memory and cores to say. One whose inputs cannot be said is keyed by the whole tree, as
+    bx keys a unit that declares none."""
     import preflight_shapes  # noqa: PLC0415 -- the planner is read only where units are printed
+    import shape_runner  # noqa: PLC0415
 
-    argv = [*preflight_shapes.RUN, "--cwd", "."]
+    argv = [*preflight_shapes.RUN, "--slot", form.package, "--cwd", "."]
     for word in form.env:
         argv += ["--env", word]
     out = {"name": form.unit_id(), "argv": argv + ["--", "cargo", *form.cargo()],
-           "exclusive": [preflight_shapes.target_key(form.root or ".")],
+           "env": [shape_runner.PLACE_ENV, shape_runner.SLOTS_ENV],
            "unmeasured_status": list(preflight_shapes.UNMEASURED_STATUSES)}
+    asked = form_mem_gb(os.environ)
+    if asked is not None:
+        out["mem_gb"] = asked
     try:
         out["inputs"] = inputs(form, tree)
     except Unread as err:
@@ -1716,6 +1746,8 @@ def selftest() -> None:
     assert not any("# CUT " in x for x in short.lines(first=2) + short.lines()), short.lines(first=2)
     assert cut.part(after=3) == [] and cut.lines(after=3)[0].endswith(", none past the cut"), cut.lines(after=3)
     assert cut.lines(first=2)[0].endswith(", ranks 1 to 2 shown") and cut.lines()[0].endswith("3 of 9 form(s)")
+    import shape_runner  # noqa: PLC0415 -- read only where units are printed
+
     # A form's unit: its id is a row's unit of deploy/red-lanes.json, its argv the runner's around the
     # form's cargo words, and a form's environment words reach the runner.
     with contextlib.redirect_stderr(io.StringIO()) as why, Fixture() as bare:
@@ -1724,8 +1756,22 @@ def selftest() -> None:
     # A tree whose builds are not read gives no inputs, and says so: bx keys the unit by the whole tree.
     assert "inputs" not in locked_unit and f"{locked.unit_id()} is keyed by the whole tree: " in why.getvalue()
     assert re.fullmatch(r"form:engine\.[0-9a-f]{8}", locked.unit_id()) and locked_unit["name"] == locked.unit_id()
-    assert locked_unit["argv"][:7] == ["python3", "-I", "scripts/lib/shape_runner.py", "--cwd", ".", "--env", "ENGINE_LOCKS=off"]
-    assert locked_unit["argv"][7:] == ["--", "cargo", *locked.cargo()] and locked_unit["exclusive"], locked_unit
+    assert locked_unit["argv"][:9] == ["python3", "-I", "scripts/lib/shape_runner.py", "--slot", "engine", "--cwd", ".",
+                                       "--env", "ENGINE_LOCKS=off"]
+    assert locked_unit["argv"][9:] == ["--", "cargo", *locked.cargo()], locked_unit
+    # Red if a form excludes the others while it has a target directory to itself, or shares one with them
+    # and excludes none: they would wait for cargo's lock on machines given to them.
+    assert "exclusive" not in locked_unit and shape_runner.parse(locked_unit["argv"][3:])[4] == "engine", locked_unit
+    # Red if a form names its memory where bx has measured it, the bytes of a slot in memory are asked of
+    # no one, or a word that is no number is read as none.
+    assert SLOT_GB_ENV in os.environ or "mem_gb" not in locked_unit, locked_unit
+    assert (form_mem_gb({}), form_mem_gb({SLOT_GB_ENV: "2.5"})) == (None, FORM_MEM_GB + 2.5)
+    for word in ("much", "-1", "inf", "nan"):
+        try:
+            form_mem_gb({SLOT_GB_ENV: word})
+            raise AssertionError(word)
+        except ValueError as err:
+            assert SLOT_GB_ENV in str(err)
     assert locked.unit_id() != Form("w", "", "engine", ("team",)).unit_id()
     assert first_error("warning: x\nerror: could not compile `engine`\n") == "error: could not compile `engine`"
     assert first_error("PASS\n") == "" and plan_units([json.dumps(locked_unit)]) == [locked_unit]
