@@ -875,12 +875,7 @@ fn a_put_judged_by_other_levels_than_its_plans_is_left_to_a_take() {
             engine.keep_write_filter_plain(filter, Some((levels_under(kept), wire.declared())));
             let put = |congestion| {
                 let facts = crate::tests::facts_of(levels_under(congestion));
-                engine.publish_kept(
-                    filter,
-                    &b"v".into(),
-                    facts,
-                    wz_session_core::publish_options::WriteOwn::NONE,
-                )
+                engine.publish_kept(filter, b"v", facts)
             };
             assert_eq!(put(kept), None, "no plan is kept yet");
             assert_eq!(
@@ -1304,14 +1299,7 @@ fn a_plan_is_read_at_the_puts_door_alone() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        let kept = || {
-            engine.publish_kept(
-                filter,
-                &b"v".into(),
-                super::bare_facts(),
-                wz_session_core::publish_options::WriteOwn::NONE,
-            )
-        };
+        let kept = || engine.publish_kept(filter, b"v", super::bare_facts());
         let taken_bare = || engine.publish_filtered(filter, b"v", super::bare());
         let moved =
             |taken: usize, ready: usize| (takes(&engine) - taken, prepared(&engine) - ready);
@@ -1379,7 +1367,7 @@ fn a_write_that_brings_a_body_is_sent_from_its_plan() {
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         let kept = |payload: RunRef<'_>, own: WriteOwn<'_>| {
-            engine.publish_kept(filter, &payload, super::bare_facts(), own)
+            engine.publish_kept_own(filter, &payload, super::bare_facts(), &own)
         };
         assert_eq!(
             kept(b"v".into(), super::brings(&put)),

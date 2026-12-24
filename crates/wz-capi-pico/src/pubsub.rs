@@ -1953,19 +1953,6 @@ pub struct z_publisher_put_options_t {
     pub source_info: *mut z_source_info_t,
 }
 
-impl z_publisher_put_options_t {
-    /// Whether the options hand the put anything ([`SendParts::carry`]), read with nothing they
-    /// move in taken.
-    fn carry(&self) -> bool {
-        #[cfg(feature = "unstable-api")]
-        let sourced = self.source_info as usize;
-        #[cfg(not(feature = "unstable-api"))]
-        let sourced = 0;
-        // One word tested where every put of a publisher passes: null is the address nought.
-        (self.encoding as usize | self.timestamp as usize | self.attachment as usize | sourced) != 0
-    }
-}
-
 /// What `z_publisher_put_options_t` sends beside a publisher's put ([`SendFacts`]): no levels,
 /// which the publisher was declared with.
 static PUBLISHER_PUT_SEND: SendFacts = SendFacts {
@@ -5358,10 +5345,13 @@ pub(crate) unsafe fn write_family(
         // taken after them whatever that was.
         let parts = SendParts::of(write.options, write.facts);
         // A write that states no more than its levels beside what it carries is sent from its
-        // publisher's plan where one stands. A put with NULL options asked it at its door
-        // (`publisher_put`).
+        // publisher's plan where one stands. A put that states nothing at all, of one piece, asked it
+        // at its door (`bare_put`).
         if let WriteSource::Publisher(publisher) = source {
-            let asked = write.kind == SampleKind::Put && write.options.is_null();
+            let asked = write.kind == SampleKind::Put
+                && write.options.is_null()
+                && stated.is_none()
+                && held_payload(payload).is_none_or(|held| held.flat().is_some());
             if !asked
                 && retry == DoorRetry::NONE
                 && stated.is_none_or(WriteStatements::goes_by_plan)
@@ -5437,8 +5427,12 @@ pub(crate) unsafe fn write_family(
 
 /// A write of the publisher at `publisher` with the options that made `parts`, sent from the plan a
 /// take of its filter kept, as a bare put is ([`bare_put`]), with what the parts carry after its
-/// key. `None`, with nothing sent and the payload not spent, for what the family answers: no plan,
-/// no payload for a put, an attachment refused its join, or levels the options state.
+/// key and riding by the levels `stated` lays over the publisher's where it states any. The payload
+/// is read where the program holds it, in however many pieces, and spent once the write is
+/// answered. `stated`, where a door states anything, states its levels alone
+/// ([`WriteStatements::states_levels_alone`]) and is told what became of the write. `None`, with
+/// nothing sent and the payload not spent, for what the family answers: no plan, no payload for a
+/// put, an attachment refused its join, or levels the options state.
 ///
 /// # Safety
 /// As [`bare_put`]'s, `payload` read only for a put.
@@ -5453,22 +5447,42 @@ unsafe fn kept_write(
         return None;
     }
     let body = (kind == SampleKind::Del || parts.carry()).then(|| parts.body(kind));
-    // SAFETY: the caller's.
-    unsafe {
-        if kind == SampleKind::Put {
-            bare_put(publisher, payload, body.as_ref(), stated)
-        } else {
-            publisher_kept(publisher, &RunRef::EMPTY, body.as_ref(), stated)
+    let send = |run: &RunRef<'_>| {
+        // SAFETY: the caller's.
+        unsafe {
+            on_plan(publisher, |engine, filter, facts| {
+                let own = WriteOwn {
+                    levels: stated
+                        .map_or(OwnLevels::NONE, |stated| stated.own_levels(facts.levels())),
+                    body: body.as_ref(),
+                };
+                engine.publish_kept_own(filter, run, facts, &own)
+            })
         }
+    };
+    let sent = if kind == SampleKind::Put {
+        // SAFETY: the caller's.
+        let sent = unsafe { held_payload(payload) }?.lend_run(send)?;
+        // SAFETY: the caller's payload, let go of once: its bytes were read above and not kept.
+        unsafe { crate::bytes::z_bytes_drop(payload) };
+        sent
+    } else {
+        send(&RunRef::EMPTY)?
+    };
+    #[cfg(test)]
+    send_rows::keep();
+    if let Some(stated) = stated {
+        stated.sent(&sent);
     }
+    Some(publish_code(sent))
 }
 
-/// A put of `payload` on the publisher at `publisher`, one that brings nothing of its own but
-/// `body` and the levels `stated` rides it by, sent from the plan a take of its filter kept
-/// (`publisher_kept`): the plan stands for every answer the family's judgements
-/// ([`write_family`]) give such a put. The payload is read where the program holds it, in however
-/// many pieces, and spent once the put is answered. `None`, with nothing sent and nothing spent,
-/// for what the family answers: no plan, or no payload.
+/// A bare put of `payload` on the publisher at `publisher`, one that brings nothing of its own, sent
+/// from the plan a take of its filter kept (`SessionApi::publish_kept`), before the write is made
+/// the family's ([`write_family`]) and in the door's own frame: the plan stands for every answer the
+/// family's judgements give such a put. The payload is read where the program holds it and spent
+/// once the put is answered. `None`, with nothing sent and nothing spent, for what the family
+/// answers: no plan, no payload, or one of several pieces.
 ///
 /// # Safety
 /// `publisher` is null or a live loan; `payload` as [`write_family`] requires a put's.
@@ -5476,30 +5490,41 @@ unsafe fn kept_write(
 unsafe fn bare_put(
     publisher: *const z_loaned_publisher_t,
     payload: *mut z_moved_bytes_t,
-    body: Option<&WriteBody<'_>>,
-    stated: Option<&WriteStatements>,
 ) -> Option<ZResult> {
+    // SAFETY: the caller's.
+    let run = unsafe { held_payload(payload) }?.flat()?;
+    // SAFETY: the caller's.
+    let sent = unsafe {
+        on_plan(publisher, |engine, filter, facts| {
+            engine.publish_kept(filter, run, facts)
+        })
+    }?;
+    #[cfg(test)]
+    send_rows::keep();
+    // SAFETY: the caller's payload, let go of once: its bytes were read above and not kept.
+    unsafe { crate::bytes::z_bytes_drop(payload) };
+    Some(publish_code(sent))
+}
+
+/// The payload a put moves in, read where the program holds it; `None` for a null place or one that
+/// holds none.
+///
+/// # Safety
+/// `payload` is null or a live place of a payload, which nothing else reads or takes for `'a`.
+#[inline(always)]
+unsafe fn held_payload<'a>(payload: *mut z_moved_bytes_t) -> Option<&'a ByteBuf> {
     if payload.is_null() {
         return None;
     }
-    // SAFETY: the caller's: a live place of a payload, which nothing else reads or takes until the
-    // put is answered.
-    let held = unsafe { crate::bytes::bytes_ref(core::ptr::addr_of!((*payload)._this).cast()) }?;
     // SAFETY: the caller's.
-    let answer = held.lend_run(|run| unsafe { publisher_kept(publisher, run, body, stated) })?;
-    // SAFETY: the caller's payload, let go of once: its bytes were read above and not kept.
-    unsafe { crate::bytes::z_bytes_drop(payload) };
-    Some(answer)
+    unsafe { crate::bytes::bytes_ref(core::ptr::addr_of!((*payload)._this).cast()) }
 }
 
-/// A write of the publisher at `publisher` that brings `payload` and `body` alone, riding by the
-/// levels `stated` lays over the publisher's where it states any, sent from the plan a take of its
-/// filter kept (`SessionApi::publish_kept`). `stated`, where a door states anything, states its
-/// levels and what it asks of the faces alone ([`WriteStatements::goes_by_plan`]) and is told what
-/// became of the write. `None` where no plan stands, nothing sent, as for a publisher addressed to
-/// one node, for a write that names nodes on a session that lets none be addressed, and for a
-/// publisher whose session is gone or protects its samples, which the general path answers. A plan
-/// stands only for a put no door judgement would turn from the plain way: a session closed or not
+/// Have `send` send a write of the publisher at `publisher` from the plan a take of its filter kept,
+/// handed the publisher's engine, its filter and its row's facts; `None` where none stands, nothing
+/// sent, and for a publisher whose session is gone or protects its samples, which the general path
+/// answers. A plan stands
+/// only for a put no door judgement would turn from the plain way: a session closed or not
 /// started keeps none (the take keeps one only of an open, started session, and the engine reads
 /// none once its close began), and a publisher's word comes to say more than its row's facts
 /// only by a change that withdraws the row's plain way first (`WriteFilter::change_held`,
@@ -5507,12 +5532,15 @@ unsafe fn bare_put(
 ///
 /// # Safety
 /// `publisher` is null or a live loan.
-unsafe fn publisher_kept(
+#[inline(always)]
+unsafe fn on_plan(
     publisher: *const z_loaned_publisher_t,
-    payload: &RunRef<'_>,
-    body: Option<&WriteBody<'_>>,
-    stated: Option<&WriteStatements>,
-) -> Option<ZResult> {
+    send: impl FnOnce(
+        &crate::session::EngineHold,
+        wz_capi_port::FilterId,
+        &FilterFacts,
+    ) -> Option<Result<usize, FanoutError>>,
+) -> Option<Result<usize, FanoutError>> {
     // SAFETY: the caller's.
     let handle = unsafe { filtered_at(publisher.cast()) }?.reach()?;
     // A put a sample judge protects is sent as the judge frames it, never from a plan.
@@ -5521,28 +5549,7 @@ unsafe fn publisher_kept(
         return None;
     }
     let facts = handle.publisher.facts(&handle.engine)?;
-    // A write that names nodes is refused by the family where its session lets none be addressed.
-    #[cfg(feature = "publication-targets")]
-    if stated.is_some_and(WriteStatements::names_nodes)
-        && !PublisherBits(facts.word().load(Ordering::Relaxed)).admits_targets()
-    {
-        return None;
-    }
-    let asks = stated.and_then(WriteStatements::asks);
-    let own = WriteOwn {
-        levels: stated.map_or(OwnLevels::NONE, |stated| stated.own_levels(facts.levels())),
-        body,
-        asks: asks.as_ref(),
-    };
-    let sent = handle
-        .engine
-        .publish_kept(handle.publisher.id(), payload, facts, own)?;
-    #[cfg(test)]
-    send_rows::keep();
-    if let Some(stated) = stated {
-        stated.sent(&sent);
-    }
-    Some(publish_code(sent))
+    send(&handle.engine, handle.publisher.id(), facts)
 }
 
 /// Send a write on a session's key, [`write_family`]'s for a session. The text the key holds is
@@ -6007,31 +6014,8 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
 ) -> ZResult {
-    publisher_put(publisher, payload, options, None)
-}
-
-/// A put on the publisher at `publisher` that states no retry, `stated` what a door of
-/// `crate::publication` states beside its options: from its publisher's plan where it brings
-/// nothing but the levels it rides by ([`bare_put`]), the write family's ([`write_family`]) where
-/// it brings more or no plan stands.
-///
-/// # Safety
-/// As `z_publisher_put`'s.
-// One body where two doors put through it, so the plan's put is written once in the image.
-#[cfg_attr(
-    any(feature = "publication-options", feature = "publish-retry"),
-    inline(never)
-)]
-pub(crate) unsafe fn publisher_put(
-    publisher: *const z_loaned_publisher_t,
-    payload: *mut z_moved_bytes_t,
-    options: *const z_publisher_put_options_t,
-    stated: Option<&WriteStatements>,
-) -> ZResult {
-    // SAFETY: the caller's: null or a live struct.
-    let carries = unsafe { options.as_ref() }.is_some_and(z_publisher_put_options_t::carry);
-    if !carries && stated.is_none_or(WriteStatements::goes_by_plan) {
-        if let Some(answer) = bare_put(publisher, payload, None, stated) {
+    if options.is_null() {
+        if let Some(answer) = bare_put(publisher, payload) {
             return answer;
         }
     }
@@ -6040,7 +6024,7 @@ pub(crate) unsafe fn publisher_put(
         payload,
         WriteOf::publisher_put(options),
         DoorRetry::NONE,
-        stated,
+        None,
     )
 }
 

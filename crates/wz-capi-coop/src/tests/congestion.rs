@@ -2640,11 +2640,11 @@ mod stalled_link {
                 };
                 let facts = crate::tests::facts_of(levels(read));
                 let started = sim.clock().now_us();
-                let answer = publisher.publish_kept(
+                let answer = publisher.publish_kept_own(
                     filter,
                     &b"second".into(),
                     facts,
-                    wz_session_core::publish_options::WriteOwn::riding(
+                    &wz_session_core::publish_options::WriteOwn::riding(
                         wz_session_core::qos::OwnLevels::of(own.map(levels)),
                     ),
                 );

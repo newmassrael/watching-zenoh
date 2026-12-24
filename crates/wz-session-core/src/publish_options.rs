@@ -1066,7 +1066,8 @@ impl<'a> WriteBody<'a> {
             source_info: gated_source_info(self.source_info.clone()),
             attachment: gated_attachment(self.attachment),
             qos,
-            ..PushMetadata::default()
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
         }
     }
 

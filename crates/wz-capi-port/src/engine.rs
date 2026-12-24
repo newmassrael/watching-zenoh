@@ -823,16 +823,31 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// stands for everything a bare put's door would judge (the session open and started, the
     /// entity's word saying nothing more than its row's `facts`), so a door asks for it before it
     /// judges the write, and sends one that finds none through [`Self::publish_filtered`]. The
-    /// payload is read where it lies, in however many pieces. `own` is what the write brings of its
-    /// own ([`crate::FilteredWrite::Bare`]): it goes from the same plan, which stays as the
-    /// entity's levels made it. The provided answer is `None`: an engine that keeps no plan.
+    /// provided answer is `None`: an engine that keeps no plan.
+    ///
+    /// The put of a payload alone has this call of its own, apart from [`Self::publish_kept_own`],
+    /// so that it is asked nothing of what a write may bring.
     #[cfg(feature = "push")]
     fn publish_kept(
         &self,
         filter: FilterId,
+        payload: &[u8],
+        facts: &wz_session_core::session_tables::FilterFacts,
+    ) -> Option<Result<usize, crate::FanoutError>> {
+        let _ = (filter, payload, facts);
+        None
+    }
+
+    /// [`Self::publish_kept`] for a write that brings `own` ([`crate::FilteredWrite::Bare`]): it
+    /// goes from the same plan, which stays as the entity's levels made it. The payload is read
+    /// where it lies, in however many pieces.
+    #[cfg(feature = "push")]
+    fn publish_kept_own(
+        &self,
+        filter: FilterId,
         payload: &wz_session_core::byte_run::RunRef<'_>,
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: wz_session_core::publish_options::WriteOwn<'_>,
+        own: &wz_session_core::publish_options::WriteOwn<'_>,
     ) -> Option<Result<usize, crate::FanoutError>> {
         let _ = (filter, payload, facts, own);
         None

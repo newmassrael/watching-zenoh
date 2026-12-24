@@ -2409,7 +2409,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_prepared_puts)]
     #[inline(always)]
     unsafe fn lend_kept<R>(
-        (payload, body): (&RunRef<'_>, Option<&WriteBody<'_>>),
+        (payload, body): (RunRef<'_>, Option<&WriteBody<'_>>),
         kept: Kept,
         way: Option<PlainPutParams>,
         send: impl FnOnce(Leg<'_, '_>) -> R,
@@ -2421,7 +2421,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => (head, kept.send()),
             Some(way) => (head.riding(way.qos)?, way.send()),
         };
-        Some(KeptPut::lend(named, head, *payload, body, rides, |put| {
+        Some(KeptPut::lend(named, head, payload, body, rides, |put| {
             send(Leg::Kept(
                 put,
                 #[cfg(wz_write_reports)]
@@ -2445,7 +2445,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn put_prepared(
         &self,
         filter: FilterId,
-        payload: &RunRef<'_>,
+        payload: RunRef<'_>,
         own: WriteOwn<'_>,
         #[cfg(wz_kept_asks)] asked: Option<&direct::KeptAsks<'_>>,
     ) -> Option<Result<usize, FanoutError>> {
@@ -2557,7 +2557,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn put_prepared(
         &self,
         filter: FilterId,
-        payload: &RunRef<'_>,
+        payload: RunRef<'_>,
         own: WriteOwn<'_>,
         droppable: bool,
         #[cfg(wz_kept_asks)] asked: Option<&direct::KeptAsks<'_>>,
@@ -2648,7 +2648,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn put_prepared_group(
         &self,
         filter: FilterId,
-        payload: &RunRef<'_>,
+        payload: RunRef<'_>,
         own: WriteOwn<'_>,
         #[cfg(wz_send_lock)] _send: &SendHeld<'_>,
     ) -> Option<Result<usize, FanoutError>> {
@@ -5500,21 +5500,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::publish_kept`]: a bare put of `filter`'s entity sent from the
-    /// plan a take of the filter kept, under each face's own place alone or under the send lock
-    /// every face shares (`Self::put_prepared`), riding as `facts` say, or by its `own` levels
-    /// where it states them, on the head the plan keeps laid for those; `None` where none stands
-    /// (one its filter holds back, or that is not plain, has none), nothing taken. The one read of
-    /// a bare put's plan: a door asks it first, and sends a put it finds none for by a take
-    /// (`Self::publish_filtered`), which reads none.
-    ///
-    /// A write that asks something of the faces it goes to (`WriteOwn::asks`) is sent from the same
-    /// plan, narrowed to the faces it names and noted in its report first (`Self::ask_of_kept`);
-    /// `None` in a build whose faces tell no node, and for a set sent to all of its nodes or none.
-    #[inline(always)]
+    /// plan a take of the filter kept (`Self::put_from_plan`), one of `payload` alone that rides by
+    /// the entity's levels: what a write may bring of its own is a constant here, so this body asks
+    /// nothing of it.
+    // Out of line: the body of every bare put a plan stands for, whatever door it came by.
+    #[inline(never)]
     pub fn publish_kept(
         &self,
         filter: FilterId,
+        payload: &[u8],
+        facts: &wz_session_core::session_tables::FilterFacts,
+    ) -> Option<Result<usize, FanoutError>> {
+        self.put_from_plan(filter, RunRef::of(payload), facts, WriteOwn::NONE)
+    }
+
+    /// The session's [`SessionApi::publish_kept_own`]: [`Self::publish_kept`] for a write that
+    /// brings `own`, by the same steps.
+    #[inline(never)]
+    pub fn publish_kept_own(
+        &self,
+        filter: FilterId,
         payload: &RunRef<'_>,
+        facts: &wz_session_core::session_tables::FilterFacts,
+        own: &WriteOwn<'_>,
+    ) -> Option<Result<usize, FanoutError>> {
+        self.put_from_plan(filter, *payload, facts, *own)
+    }
+
+    /// A write of `filter`'s entity sent from the plan a take of the filter kept, under each face's
+    /// own place alone or under the send lock every face shares (`Self::put_prepared`), riding as
+    /// `facts` say, or by its `own` levels where it states them, on the head the plan keeps laid for
+    /// those; `None` where none stands (one its filter holds back, or that is not plain, has none),
+    /// nothing taken. The one read of a plan: a door asks it first, and sends a write it finds none
+    /// for by a take (`Self::publish_filtered`), which reads none.
+    #[inline(always)]
+    fn put_from_plan(
+        &self,
+        filter: FilterId,
+        payload: RunRef<'_>,
         facts: &wz_session_core::session_tables::FilterFacts,
         own: WriteOwn<'_>,
     ) -> Option<Result<usize, FanoutError>> {
@@ -5523,28 +5546,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The kept put says how it rides where each face keeps its own place.
             #[cfg(wz_face_places)]
             let _ = facts;
-            match own.asks {
-                None => self.put_kept(
-                    filter,
-                    payload,
-                    #[cfg(wz_send_lock)]
-                    facts,
-                    (own.levels, own.body),
-                    #[cfg(wz_kept_asks)]
-                    None,
-                ),
+            self.put_prepared(
+                filter,
+                payload,
+                own,
+                #[cfg(wz_send_lock)]
+                self.drops_put(&PutBy::Bare(facts, own)),
                 #[cfg(wz_kept_asks)]
-                Some(asks) => self.put_kept_asking(
-                    filter,
-                    payload,
-                    #[cfg(wz_send_lock)]
-                    facts,
-                    (own.levels, own.body),
-                    asks,
-                ),
-                #[cfg(not(wz_kept_asks))]
-                Some(_) => None,
-            }
+                asked,
+            )
         }
         #[cfg(not(wz_prepared_puts))]
         {

@@ -2817,7 +2817,12 @@ trait DoorPut: SessionApi {
         write: wz_capi_port::FilteredWrite<'_>,
     ) -> FilteredPut {
         if let wz_capi_port::FilteredWrite::Bare(facts, own) = write {
-            if let Some(sent) = self.publish_kept(filter, &payload.into(), facts, own) {
+            let kept = if own.is_none() {
+                self.publish_kept(filter, payload, facts)
+            } else {
+                self.publish_kept_own(filter, &payload.into(), facts, &own)
+            };
+            if let Some(sent) = kept {
                 return FilteredPut::Sent(sent);
             }
         }
@@ -2848,12 +2853,7 @@ pub(crate) fn put_by_door(
     let facts = facts_of(wz_session_core::publish_options::QosLevels::of_options(
         opts,
     ));
-    if let Some(sent) = session.publish_kept(
-        filter,
-        &payload.into(),
-        facts,
-        wz_session_core::publish_options::WriteOwn::NONE,
-    ) {
+    if let Some(sent) = session.publish_kept(filter, payload, facts) {
         return (FilteredPut::Sent(sent), false);
     }
     match session.put_as_door(
