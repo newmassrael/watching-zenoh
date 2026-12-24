@@ -173,7 +173,6 @@ use wz_session_core::bounded::{Arena, At, LendRefused, ARENA_ALIGN};
 use wz_session_core::bounded::{CellsAt, Laid};
 #[cfg(any(wz_on_use, feature = "grow-with-peers"))]
 use wz_session_core::byte_cells::HeapByteCells;
-#[cfg(not(wz_on_use))]
 use wz_session_core::byte_cells::LentByteCells;
 
 #[cfg(feature = "commit-rows")]
@@ -2458,6 +2457,10 @@ impl PlaceRows {
 /// A sum of a plan's spans past the 32 bits an offset of the arena is counted in: off
 /// [`ARENA_ALIGN`], so no sum of spans is it.
 const PAST: u32 = u32::MAX;
+/// What a sum is rounded up to [`ARENA_ALIGN`] by.
+const ROUND_UP: u32 = ARENA_ALIGN as u32 - 1;
+/// The most bytes a section of the arena takes: the last sum of spans below [`PAST`].
+const LAST_SUM: usize = (PAST & !ROUND_UP) as usize;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArenaPlan<const ROWS: usize = ARENA_ROWS> {
@@ -2469,7 +2472,8 @@ pub struct ArenaPlan<const ROWS: usize = ARENA_ROWS> {
     /// rows.
     #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
     rows: ListedRows<ROWS>,
-    /// How many rows were laid out.
+    /// How many rows were laid out, where the plan lists them.
+    #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
     len: usize,
     /// The bytes the rows laid out in the arena's head take together, each row's span added as it
     /// is laid out ([`ArenaPart::in_body`]); [`PAST`] past the 32 bits an offset of the arena is
@@ -2500,6 +2504,7 @@ impl ArenaPlan {
         Self {
             #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
             rows: ListedRows::UNLAID,
+            #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
             len: 0,
             head: 0,
             body: 0,
@@ -3132,54 +3137,87 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         )
     }
 
-    /// Add a row, and answer where it lies in the arena: the bytes the rows before it take
-    /// ([`Self::next_at`]). A plan has room for every row of the build with every feature
-    /// (`ARENA_ROWS`); a row past them is refused as an arena past what the plan can lay out,
-    /// which the plan keeps as its refusal unless it holds an earlier one ([`Self::settled`]).
-    #[inline(never)]
+    /// Add a row of no links, and answer where it lies in the arena ([`Self::put_span`]).
+    // Always inlined, so the section of a row named where it is put is read by the compiler.
+    #[inline(always)]
     const fn put(&mut self, name: ArenaPart, count: usize, entry_bytes: usize) -> At {
-        let body = name.in_body();
-        let at = self.next_at(body);
+        self.put_span(
+            #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
+            name,
+            count,
+            entry_bytes,
+            0,
+            name.in_body(),
+        )
+    }
+
+    /// Add a row of `count` entries of `entry_bytes` behind `links` bytes to the head, or to the
+    /// `body`, and answer where it lies in the arena: the bytes the rows of its section before it
+    /// take, a sum of their spans, so on [`ARENA_ALIGN`] with nothing to judge. A row that takes its
+    /// section past the 32 bits an offset of the arena is counted in ([`At`]) leaves the sum at
+    /// [`PAST`], which no row after it brings back, and is kept as the plan's refusal unless it holds
+    /// an earlier one ([`Self::settled`]); it is answered at the arena's start, which no open of a
+    /// refused plan reads. So a row costs its sum, and the plan is judged once. The two sections
+    /// together are held to those bits as the plan is settled ([`Self::reserved_bytes`]). One body
+    /// of every row, so the walk is calls.
+    #[inline(never)]
+    const fn put_span(
+        &mut self,
+        #[cfg(any(feature = "runtime-plan", wz_rows_held, test))] name: ArenaPart,
+        count: usize,
+        entry_bytes: usize,
+        links: usize,
+        body: bool,
+    ) -> At {
+        #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
+        if !self.keep_row(name, count, entry_bytes) {
+            self.refuse(ArenaRefused::TooLarge);
+            return At::START;
+        }
+        let sum = if body { &mut self.body } else { &mut self.head };
+        let at = *sum;
+        let end = count
+            .saturating_mul(entry_bytes)
+            .saturating_add(links)
+            .saturating_add(at as usize);
+        if end > LAST_SUM {
+            *sum = PAST;
+            self.refuse(ArenaRefused::TooLarge);
+            return At::START;
+        }
+        // At most `LAST_SUM`, which is on the alignment, so the sum passes no bit.
+        *sum = (end as u32).saturating_add(ROUND_UP) & !ROUND_UP;
+        At::after(at, body)
+    }
+
+    /// Keep the row in the plan's list, and answer whether it holds it: a plan has room for every
+    /// row of the build with every feature (`ARENA_ROWS`), and a row past them adds nothing; one the
+    /// list cannot state ([`ListedRows::list`]) is past what the plan can lay out, and its section
+    /// with it. A plan that lists none holds each.
+    #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
+    const fn keep_row(&mut self, name: ArenaPart, count: usize, entry_bytes: usize) -> bool {
+        if ROWS == 0 {
+            return true;
+        }
         let row = ArenaRow {
             name,
             count,
             entry_bytes,
         };
         if self.len >= ARENA_ROWS {
-            self.refuse(ArenaRefused::TooLarge);
-            return at;
+            return false;
         }
-        let span = row.span();
-        // A row the list cannot state is past what the plan can lay out, as one past the address
-        // space is.
-        #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
-        let span = if self.rows.list(self.len, &row) {
-            span
-        } else {
-            None
-        };
+        if !self.rows.list(self.len, &row) {
+            if name.in_body() {
+                self.body = PAST;
+            } else {
+                self.head = PAST;
+            }
+            return false;
+        }
         // Below `ARENA_ROWS`, checked above.
         self.len = self.len.saturating_add(1);
-        self.reserve(body, span);
-        at
-    }
-
-    /// Where the next row of the head, or of the `body`, lies: the bytes the rows of that section
-    /// before it take, on [`ARENA_ALIGN`] as every row's span is and within 32 bits as the sum
-    /// is ([`Self::reserve`]), so each row lies after every row before it in its section and
-    /// inside the bytes reserved once it is added. A sum past those, or off the alignment, is kept
-    /// as the plan's refusal, the arena one the plan cannot lay out, and the row answered at the
-    /// arena's start, which no open of a refused plan reads.
-    const fn next_at(&mut self, body: bool) -> At {
-        let sum = if body { self.body } else { self.head };
-        match At::laid(sum as usize) {
-            Some(at) if body => at.in_body(),
-            Some(at) => at,
-            None => {
-                self.refuse(ArenaRefused::TooLarge);
-                At::START
-            }
-        }
+        true
     }
 
     /// The bytes the plan laid out from `at` on in its section: the rows laid out there since that
@@ -3193,25 +3231,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
-    /// Add `span` to the bytes the head, or the `body`, takes, `None` for one past the address
-    /// space or past the 32 bits an offset of the arena is counted in ([`At`]); the two together
-    /// are held to those bits as the plan is settled ([`Self::reserved_bytes`]).
-    const fn reserve(&mut self, body: bool, span: Option<usize>) {
-        let sum = if body { self.body } else { self.head };
-        let sum = match (sum, span) {
-            (PAST, _) | (_, None) => PAST,
-            (sum, Some(span)) => match (sum as usize).checked_add(span) {
-                Some(sum) if sum < PAST as usize => sum as u32,
-                _ => PAST,
-            },
-        };
-        if body {
-            self.body = sum;
-        } else {
-            self.head = sum;
-        }
-    }
-
     /// Add a table of `count` entries of `entry_bytes`, its entries the part `entries`: its
     /// entries' links and its entries in the body, which the open does not write, one row
     /// ([`ArenaRow::span`]); its record lies in a slot of the head's records
@@ -3219,12 +3238,22 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// Answers where its links and its entries lie.
     #[inline(never)]
     const fn put_table(&mut self, entries: ArenaPart, count: usize, entry_bytes: usize) -> At {
-        // What a table of cells is made without (`Laid`): a count its record's links hold and a
-        // size its record's word holds, refused here, once, as the plan is laid out.
-        if count > wz_session_core::byte_cells::MOST_CELLS || entry_bytes > u32::MAX as usize {
-            self.refuse(ArenaRefused::TooLarge);
-        }
-        self.put(entries, count, entry_bytes)
+        // What a table of cells is made without (`Laid`): a count its record's links hold, which
+        // their bytes are none of past it, and a size its record's word holds, refused here, once,
+        // as the plan is laid out.
+        let links = if entry_bytes > u32::MAX as usize {
+            usize::MAX
+        } else {
+            LentByteCells::links_bytes(count)
+        };
+        self.put_span(
+            #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
+            entries,
+            count,
+            entry_bytes,
+            links,
+            entries.in_body(),
+        )
     }
 
     /// Keep `refused` as the plan's refusal unless it holds an earlier one.
@@ -3439,7 +3468,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// out first (`crate::engine::lay_out_open`).
     #[cfg(not(wz_on_use))]
     pub(crate) const fn lay_table_records(&mut self) {
-        debug_assert!(self.len == 0, "the records' slots are the head's first row");
+        debug_assert!(
+            self.head == 0,
+            "the records' slots are the head's first row"
+        );
         self.put(ArenaPart::TableRecords, TABLE_RECORDS, RECORD_SLOT);
     }
 
@@ -5883,6 +5915,20 @@ mod tests {
         assert_eq!(full, summed(&plan));
         plan.put(ArenaPart::FaceRows, 1, 4096);
         assert_eq!(plan.reserved_bytes(), full, "a refused row adds nothing");
+        // A table's links are counted with its entries, and a row past the address space is the
+        // plan's refusal as it is put, answered at the arena's start.
+        let mut table = empty_plan();
+        assert_eq!(
+            table.put_table(ArenaPart::ReassemblyBuffers, 3, 40),
+            At::BODY
+        );
+        assert_eq!(table.reserved_bytes(), summed(&table));
+        assert!(
+            table.reserved_bytes() > Some(3 * 40),
+            "its links are counted"
+        );
+        assert_eq!(table.put(ArenaPart::FaceRows, 1, usize::MAX), At::START);
+        assert_eq!(table.refused, Some(ArenaRefused::TooLarge));
         let mut past = empty_plan();
         past.put(ArenaPart::FaceRows, 2, usize::MAX);
         assert_eq!(past.reserved_bytes(), None);
