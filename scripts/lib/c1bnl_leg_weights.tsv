@@ -344,6 +344,7 @@ wz-capi-coop:tests::put_targets:::5295080a 15  # wz-capi-coop --features <9> tes
 wz-capi-coop:tests::put_targets:::8cb79542 12  # wz-capi-coop --features <8> tests::put_targets::
 wz-capi-coop:tests::put_targets:::ca9cb1ab 20  # wz-capi-coop --features <5> tests::put_targets::
 wz-capi-coop:tests::queryable:::e71b3f34 0  # wz-capi-coop --features <8> tests::queryable::
+wz-capi-coop:tests::quiet_read:::57031d1d 0  # wz-capi-coop --features <5> tests::quiet_read::
 wz-capi-coop:tests::reader_room:::00c7a85d 0  # wz-capi-coop --features <6> tests::reader_room::
 wz-capi-coop:tests::redial_heap:::277e4e1f 0  # wz-capi-coop --features <1> tests::redial_heap::
 wz-capi-coop:tests::redial_heap:::53dc657c 0  # wz-capi-coop --features <1> tests::redial_heap::

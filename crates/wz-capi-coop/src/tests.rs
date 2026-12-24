@@ -8123,6 +8123,18 @@ mod owned_faces;
     feature = "push"
 ))]
 mod quiet_read;
+// A multicast group of the simulated world, joined over its datagram sockets by a session that
+// listens beside it.
+#[cfg(all(
+    feature = "group",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push"
+))]
+mod world_group;
 // The listener entries of a session's listen list, each counting its handshakes against its own
 // budget or the session's.
 #[cfg(all(

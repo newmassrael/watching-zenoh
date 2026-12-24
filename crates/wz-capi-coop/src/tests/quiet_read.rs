@@ -32,8 +32,12 @@ use super::listen::{
 use super::sim::{each_seed, IpEngine, Sim, SESSION_HOST};
 #[cfg(not(wz_owners))]
 use super::sim::{Dialler, StandIn};
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+use super::world_group::open_member;
 use super::{client_config, config_zid};
 use crate::{CoopConfig, EngineHold};
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+use wz_capi_port::PeerLists;
 
 /// The key the clients put on, under the listener's subscriber on `demo/quiet/**`.
 const KEY: &str = "demo/quiet/x";
@@ -216,6 +220,77 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
         assert!(
             turns * 4 < RUN,
             "seed {seed:#x}: the face was turned {turns} times for {RUN} batches"
+        );
+    });
+}
+
+/// A session that listens and joins a group reads its quiet client face and the group in one run
+/// of its read task: puts from its client and from another member of the group, in turn, each its
+/// own batch, are each heard by the read's next rest, and cost the face a few turns between them,
+/// not one a batch. The CONTROL is the face found quiet beside the group at the first rest, and
+/// each put heard. Turned red by a look that refuses a face for a joined group
+/// (`Session::row_turn`), or a wait that leaves the group's input out (`Timing::own_waits`), whose
+/// datagrams would then wait for the face's deadline.
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+#[test]
+fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = open_member(&sim, SESSION_HOST, 0xa1, |config| {
+            config.set_listen(vec![format!("tcp/{SESSION_HOST}:0")]);
+            config.max_faces = 1;
+            config.idle_wait_ms = 1_000;
+            config.lease_ms = 60_000;
+        });
+        let endpoint = crate::tests::listened(&listener)
+            .pop()
+            .expect("one port is bound");
+        let heard = counting(&listener, "demo/quiet/**");
+        let client = arrived(&sim, &listener, 1, || client_of(&sim, &endpoint, 3, 0xc1));
+        let member = open_member(&sim, host(4), 0xb2, |_| {});
+        let _handed = (sim.beside(&client), sim.beside(&member));
+        {
+            let _listener = sim.beside(&listener);
+            sim.turns_with_time(10, "the members to list each other", || {
+                listener.group_member_zids() == [vec![0xb2; 4]]
+                    && member.group_member_zids() == [vec![0xa1; 4]]
+            });
+            known_at_peer(&sim, &client, KEY);
+            // The member asks its group for no write filter, so its put goes out whatever it knows
+            // (`GroupDeclarations::asks_for_filters`).
+        }
+        sim.spend_idle_waits();
+        read_until_quiet(&listener, 1);
+        let marks = Rc::new(RefCell::new((Vec::new(), 0, 0, 0)));
+        let (read, record) = (listener.clone(), marks.clone());
+        sim.read_task_at_each_rest(&listener, move |rest| {
+            let mut marks = record.borrow_mut();
+            marks.0.push(load(&heard));
+            if rest == 0 {
+                marks.1 = read.quiet_faces();
+                marks.2 = load(&read.takes.face_turns);
+            }
+            if rest == RUN {
+                marks.3 = load(&read.takes.face_turns);
+                return false;
+            }
+            if rest.is_multiple_of(2) {
+                put(&client, KEY, b"q");
+            } else {
+                put(&member, KEY, b"q");
+            }
+            true
+        });
+        let (heard_at, quiet, first, last) = marks.take();
+        assert_eq!(
+            quiet, 1,
+            "CONTROL: seed {seed:#x}: the face quiet beside the group"
+        );
+        each_heard(seed, &heard_at);
+        let turns = last - first;
+        assert!(
+            turns * 4 < RUN,
+            "seed {seed:#x}: the face was turned {turns} times for {RUN} batches beside the group"
         );
     });
 }
