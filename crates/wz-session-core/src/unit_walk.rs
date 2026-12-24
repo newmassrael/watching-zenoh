@@ -90,65 +90,18 @@ pub(crate) fn read_link_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -
     read_head(rules, unit)
 }
 
-/// Whether a record of a `Frame` begins at `at` of `message`: a byte there that names no
-/// transport message, which begins where a `Frame`'s records end.
-fn record_at(message: &[u8], at: usize) -> bool {
-    message
-        .get(at)
-        .is_some_and(|header| !crate::network_message::is_transport_mid(header & 0x1F))
-}
-
 /// Where a walk of a datagram stopped before its end ([`walk_units`]): the message to read next,
 /// as its offset in the datagram; where its next record starts, as an offset in that message,
 /// when the walk stopped inside a `Frame`; and what the read of that message answered, when it
 /// stopped there and not before it.
 pub(crate) type UnitsStop<P> = (usize, Option<usize>, Option<P>);
 
-/// What reads the transport messages of a datagram ([`walk_units`]): each message, and a Request
-/// the walk of a `Frame` stopped before for its receive to lend apart
-/// (`EventSink::hands_requests_apart`). A closure reads messages and lends none.
-pub(crate) trait UnitReader<F: ?Sized, P> {
-    /// Read the message at the front of `message` (the rest of the datagram from it), from
-    /// `record`, where the next record of a `Frame` an earlier walk stopped in starts: what it
-    /// made of the message, how many bytes of the datagram the message was, and whether it
-    /// stopped inside it before a record.
-    fn read(&mut self, message: &[u8], record: Option<usize>, on_event: &mut F)
-        -> (P, usize, bool);
-
-    /// Lend the Request at `record_at` of `message`, which its read stopped before, where the host
-    /// takes it now: how far into `message` the read went once it was lent. `None` where it is
-    /// no Request, or is left where it lies, and the read's stop stands. Defaults to `None`.
-    fn lend_request(
-        &mut self,
-        _message: &[u8],
-        _record_at: usize,
-        _on_event: &mut F,
-    ) -> Option<usize> {
-        None
-    }
-}
-
-impl<F: ?Sized, P, C: FnMut(&[u8], Option<usize>, &mut F) -> (P, usize, bool)> UnitReader<F, P>
-    for C
-{
-    #[inline(always)]
-    fn read(
-        &mut self,
-        message: &[u8],
-        record: Option<usize>,
-        on_event: &mut F,
-    ) -> (P, usize, bool) {
-        self(message, record, on_event)
-    }
-}
-
-/// Walk `datagram`'s transport messages one after the other where it lies, `units` reading
-/// each ([`UnitReader::read`]). A message that reads to the end of its unit, or whose extent is
-/// unknown, answers the rest or nothing, and the walk ends there. Where the read of a message
-/// stopped before a Request its receive lends apart ([`UnitReader::lend_request`]), the Request
-/// is lent once the read's frames have returned, and the walk goes on after it: in the same
-/// `Frame` where a record follows it, the host asked first whether it takes another, or at the
-/// transport message that follows.
+/// Walk `datagram`'s transport messages one after the other where it lies, `read` reading each: it
+/// is handed the rest of the datagram from the message, and where the next record of a `Frame` an
+/// earlier read stopped in starts, and answers what it made of the message, how many bytes of the
+/// datagram the message was, and whether it stopped inside it before a record. A message that reads
+/// to the end of its unit, or whose extent is unknown, answers the rest or nothing, and the walk
+/// ends there.
 ///
 /// `from` is where an earlier walk of the same datagram stopped. With `may_stop` (a receive that
 /// keeps its datagram) the host is asked before each message after the first whether it takes
@@ -165,26 +118,16 @@ pub(crate) fn walk_units<F: EventSink + ?Sized, P: Copy>(
     from: Option<(usize, Option<usize>)>,
     may_stop: bool,
     on_event: &mut F,
-    mut units: impl UnitReader<F, P>,
+    mut read: impl FnMut(&[u8], Option<usize>, &mut F) -> (P, usize, bool),
 ) -> (Option<P>, Option<UnitsStop<P>>) {
     let mut at = from.map_or(0, |(unit, _)| unit);
     let mut next_record = from.and_then(|(_, record)| record);
     let mut first = None;
     while let Some(rest) = datagram.get(at..).filter(|rest| !rest.is_empty()) {
-        let (read_by, mut used, stopped) = units.read(rest, next_record.take(), &mut *on_event);
+        let (read_by, used, stopped) = read(rest, next_record.take(), &mut *on_event);
         first.get_or_insert(read_by);
         if stopped {
-            let Some(read) = units.lend_request(rest, used, &mut *on_event) else {
-                return (first, Some((at, Some(used), Some(read_by))));
-            };
-            if record_at(rest, read) {
-                if may_stop && !on_event.takes_another() {
-                    return (first, Some((at, Some(read), None)));
-                }
-                next_record = Some(read);
-                continue;
-            }
-            used = read;
+            return (first, Some((at, Some(used), Some(read_by))));
         }
         if used == 0 {
             break;

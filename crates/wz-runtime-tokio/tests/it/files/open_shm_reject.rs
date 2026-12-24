@@ -122,7 +122,7 @@ async fn shm_initiator_answers(
 /// committed to it: the dispatch names the shared-memory reject, the session
 /// does not establish, it records GENERIC, and the Close it sends, under an
 /// `establishment-failure` that sends one, says so.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_commitment_the_initiator_cannot_honour_closes_generic_on_the_wire() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let answer = shm_initiator_answers(
@@ -157,7 +157,7 @@ async fn a_commitment_the_initiator_cannot_honour_closes_generic_on_the_wire() {
 /// Without it the refusal above would also pass an initiator that refused
 /// every OpenAck carrying the extension, which an acceptor that does not
 /// check its own offer sends on every link.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_same_commitment_without_an_offer_is_ignored() {
     let answer = shm_initiator_answers(
         fixture_session_init_params(),

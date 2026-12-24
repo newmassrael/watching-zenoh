@@ -510,7 +510,7 @@ where
 /// The calls of the host's lookup sockets, which a host ABI's sessions that look their node up
 /// name (`crate::look_up::LookAsk::port`) and lay out the place of (`HeldPlaces::with_lookup`).
 #[cfg(feature = "lookup-walk")]
-pub static HOST_LOOKUP: crate::look_up::LookupPort =
+pub const HOST_LOOKUP: crate::look_up::LookupPort =
     crate::look_up::LookupPort::of::<LookMembers<wz_runtime_posix::host::UdpSocket>>();
 
 /// The sockets the Scouts of a survey of `scouting` leave by under `policy`: the interfaces and

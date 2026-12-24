@@ -8,9 +8,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use super::sim::{each_seed, Sim, SimEngine, StandIn};
+use super::sim::{each_seed, FragmentFault, Sim, SimEngine, StandIn, STAND_IN_AT};
 use super::{CatchAll, Command};
 use crate::{CoopConfig, EngineHold};
+use wz_session_core::policy::{FragmentFirstAfterGap, SessionPolicy, StaleSnChain};
 
 /// The simulation's seed of the tests that read one face, whose session draws nothing it reads.
 const SEED: u64 = 0xd1;
@@ -19,6 +20,7 @@ const SEED: u64 = 0xd1;
 /// the session's bound on a rejoined message, and each told apart by its bytes.
 static FIRST_ONE: [u8; 2_500] = [0x11; 2_500];
 static FIRST_TWO: [u8; 2_500] = [0x12; 2_500];
+static FIRST_THREE: [u8; 2_500] = [0x13; 2_500];
 static SECOND_ONE: [u8; 2_500] = [0x21; 2_500];
 static SECOND_TWO: [u8; 2_500] = [0x22; 2_500];
 
@@ -45,17 +47,30 @@ fn subscribed(
     stand_ins: &[&StandIn],
     attached: &[std::net::SocketAddr],
 ) -> (EngineHold<SimEngine>, Arc<Mutex<Rejoined>>) {
+    let policy = crate::engine::resolve_policy(&sim.config());
+    subscribed_under(sim, policy, limits, stand_ins, attached)
+}
+
+/// [`subscribed`] under `policy`, the snapshot of the session's policies a test selected.
+fn subscribed_under(
+    sim: &Sim,
+    policy: SessionPolicy,
+    limits: wz_session_core::limits::SessionLimits,
+    stand_ins: &[&StandIn],
+    attached: &[std::net::SocketAddr],
+) -> (EngineHold<SimEngine>, Arc<Mutex<Rejoined>>) {
     use wz_capi_port::{SubscriberSink, WireKey};
     use wz_session_core::locality::Locality;
     use wz_session_core::sink::SampleRef;
 
-    let engine = sim.open(
+    let engine = sim.open_under(
         sim.config()
             .with(|config| CoopConfig {
                 max_faces: attached.len().max(2),
                 ..config
             })
             .under(limits),
+        policy,
     );
     for at in attached {
         engine
@@ -153,6 +168,71 @@ fn a_links_messages_rejoin_in_its_own_buffers_each_whole_once() {
         "no fragment left unread for a buffer"
     );
     assert_eq!(engine.faces_up(), 1, "the link stays up");
+}
+
+/// A fragment lost, doubled or overtaken by the next takes with it what the session's rules say
+/// and nothing more: the link stays up, no message is handed on torn, and the message after the
+/// next is always whole. Under zenoh-pico's rules (`drop`, `end`) the message it befell goes, but
+/// for its last fragment doubled, and so does the next one where that last fragment did not
+/// arrive in its place: a start marker past a gap goes with the message it ends
+/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+/// `if (!consecutive && _z_wbuf_len(dbuf) > 0) {`). Under zenoh's (`restart`, `keep`) the next
+/// message is always whole, and a doubled fragment takes nothing
+/// (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`). The CONTROL
+/// is that the fault befell a fragment. Turned red by a chain left open past the fragment that
+/// broke it, by a stranded last fragment that opens one, or by either rule read for the other.
+#[test]
+fn a_fault_on_any_fragment_of_a_message_takes_no_more_than_the_rules_say() {
+    let pico = (FragmentFirstAfterGap::Drop, StaleSnChain::End);
+    let zenoh = (FragmentFirstAfterGap::Restart, StaleSnChain::Keep);
+    each_seed(|seed| {
+        for (rules, fault, before) in [pico, zenoh].into_iter().flat_map(|rules| {
+            [
+                FragmentFault::Lost,
+                FragmentFault::Twice,
+                FragmentFault::AfterTheNext,
+            ]
+            .into_iter()
+            .flat_map(move |fault| (0..3).map(move |before| (rules, fault, before)))
+        }) {
+            let sim = Sim::new(seed);
+            let first = sim.stand_in(CatchAll::None);
+            let mut policy = crate::engine::resolve_policy(&sim.config());
+            policy
+                .select_fragment_first_after_gap(rules.0)
+                .expect("a test's build carries every value");
+            policy
+                .select_stale_sn_chain(rules.1)
+                .expect("a test's build carries every value");
+            let (engine, rejoined) = subscribed_under(
+                &sim,
+                policy,
+                wz_session_core::limits::SessionLimits::defaults(),
+                &[&first],
+                &[],
+            );
+            sim.fault_fragment(STAND_IN_AT, before, fault);
+            first.send(Command::Push("demo/in", &FIRST_ONE));
+            first.send(Command::Push("demo/in", &FIRST_TWO));
+            first.send(Command::Push("demo/in", &FIRST_THREE));
+            sim.rest(&engine);
+            let at = format!("seed {seed:#x}, {rules:?}, {fault:?} after {before} fragments");
+            assert!(sim.fragment_faulted(), "CONTROL {at}: no fragment met it");
+            let handed: &[u8] = match (fault, before) {
+                (FragmentFault::Twice, 2) => &[0x11, 0x12, 0x13],
+                (FragmentFault::Twice, _) if rules == zenoh => &[0x11, 0x12, 0x13],
+                (FragmentFault::Lost | FragmentFault::AfterTheNext, 2) if rules == pico => &[0x13],
+                _ => &[0x12, 0x13],
+            };
+            let rejoined = rejoined.lock().unwrap();
+            assert_eq!(
+                (rejoined.whole.as_slice(), rejoined.torn),
+                (handed, 0),
+                "{at}: the messages handed on, and the torn ones"
+            );
+            assert_eq!(engine.faces_up(), 1, "{at}: the link stays up");
+        }
+    });
 }
 
 /// A session that states no chain buffer still rejoins each link's messages in the link's own

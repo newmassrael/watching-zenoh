@@ -29,6 +29,7 @@ fn open<H: HostChannel>(config: CapiTlsConfig) -> HostTls<host::TcpDial, host::C
 /// Two sessions of one material, the first closed while the second is open, leave none of
 /// `secret`. The library is started, and the table of the open material given its room, by a
 /// session before them. CONTROL: a session never closed leaves it.
+#[cfg(feature = "tls-mbedtls")]
 fn leaves_nothing<H: HostChannel>(config: impl Fn() -> CapiTlsConfig, secret: &[u8]) {
     drop(open::<H>(config()));
     let secrets: &'static [&'static [u8]] = vec![&*secret.to_vec().leak()].leak();

@@ -253,27 +253,6 @@ pub(super) struct Deliveries {
     /// How often `deferred` was taken, as `others_taken` counts `others`.
     #[cfg(all(test, feature = "std"))]
     deferred_taken: core::sync::atomic::AtomicUsize,
-    /// The word of the thread whose deliveries [`Self::seat_calls`] counts: the read task's,
-    /// which is the seat's where the faces go to the pool's owners.
-    #[cfg(all(
-        test,
-        wz_owners,
-        feature = "ticker",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
-    seat: core::sync::atomic::AtomicUsize,
-    /// The deliveries that thread entered.
-    #[cfg(all(
-        test,
-        wz_owners,
-        feature = "ticker",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
-    seat_calls: core::sync::atomic::AtomicUsize,
 }
 
 /// A thread delivering beside the owner: its link in [`Deliveries::others`], which lies in the
@@ -350,52 +329,7 @@ impl Deliveries {
             addr_of_mut!((*at).others_taken).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(all(test, feature = "std"))]
             addr_of_mut!((*at).deferred_taken).write(core::sync::atomic::AtomicUsize::new(0));
-            #[cfg(all(
-                test,
-                wz_owners,
-                feature = "ticker",
-                feature = "listen",
-                feature = "query",
-                feature = "queryable"
-            ))]
-            addr_of_mut!((*at).seat).write(core::sync::atomic::AtomicUsize::new(NO_THREAD));
-            #[cfg(all(
-                test,
-                wz_owners,
-                feature = "ticker",
-                feature = "listen",
-                feature = "query",
-                feature = "queryable"
-            ))]
-            addr_of_mut!((*at).seat_calls).write(core::sync::atomic::AtomicUsize::new(0));
         }
-    }
-
-    /// Count the deliveries the calling thread enters from here on (`Self::seat_calls`).
-    #[cfg(all(
-        test,
-        wz_owners,
-        feature = "ticker",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
-    pub(super) fn watch_seat(&self) {
-        self.seat.store(os::current_word(), Ordering::Relaxed);
-    }
-
-    /// How many deliveries the thread [`Self::watch_seat`] named entered, a call inside one
-    /// not counted again.
-    #[cfg(all(
-        test,
-        wz_owners,
-        feature = "ticker",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
-    pub(super) fn seat_calls(&self) -> usize {
-        self.seat_calls.load(Ordering::Relaxed)
     }
 
     /// Deliveries made in a box of their own, for a test.
@@ -479,22 +413,9 @@ impl Deliveries {
     /// or by another's, it is not taken, and the hand-out is entered as any delivery is.
     #[inline(always)]
     fn unpark(&self, word: usize) -> bool {
-        let took = self
-            .owner
+        self.owner
             .compare_exchange(NO_THREAD, word, Ordering::SeqCst, Ordering::Relaxed)
-            .is_ok();
-        #[cfg(all(
-            test,
-            wz_owners,
-            feature = "ticker",
-            feature = "listen",
-            feature = "query",
-            feature = "queryable"
-        ))]
-        if took && word == self.seat.load(Ordering::Relaxed) {
-            self.seat_calls.fetch_add(1, Ordering::Relaxed);
-        }
-        took
+            .is_ok()
     }
 
     /// Park the standing thread's hand-out: the owner's place let go of, then what is owed read
@@ -543,17 +464,6 @@ impl Deliveries {
         let word = os::current_word();
         if self.delivers(word) {
             return Entry::Inside;
-        }
-        #[cfg(all(
-            test,
-            wz_owners,
-            feature = "ticker",
-            feature = "listen",
-            feature = "query",
-            feature = "queryable"
-        ))]
-        if word == self.seat.load(Ordering::Relaxed) {
-            self.seat_calls.fetch_add(1, Ordering::Relaxed);
         }
         // Counted out after the owner's place, a place or the link is let go of
         // (`Self::leave`), so the deferred let-goes run once this thread delivers no more.

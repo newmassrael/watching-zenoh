@@ -152,6 +152,14 @@ reason = "its hosted job (python-determinism) provisions what it runs against on
 decl = ["scripts/**/*.py", "docs/deterministic-tests/python-nondeterministic.tsv"]
 
 [[lane]]
+id = "C0ld"
+fn = "layer_c0ld_lane_digests"
+class = "E"
+tier = "postsubmit"
+cadence = "change"
+reason = "its hosted job (lane-digests) provisions what it runs against on the machine, which the key does not hold"
+
+[[lane]]
 id = "C1det"
 fn = "layer_c1det_simulated_world_seeds"
 class = "D"

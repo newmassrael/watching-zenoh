@@ -30,7 +30,7 @@ const GROUP: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 22
 const BUDGET_MS: u64 = 50;
 
 /// The calls of the world's lookup socket.
-static SIM_LOOKUP: LookupPort = LookupPort::of::<LookSocket<SimUdpSocket>>();
+const SIM_LOOKUP: LookupPort = LookupPort::of::<LookSocket<SimUdpSocket>>();
 
 /// A client of the world that states nothing to dial and looks its node up, looking again after a
 /// loss where `after_loss`, its walk started again at the smallest wait after a loss.
@@ -43,7 +43,7 @@ fn looking_as(sim: &Sim, after_loss: bool, names_session: bool) -> crate::tests:
     sim.config()
         .with(|config| CoopConfig {
             dial_from: DialFrom::LookedUp(LookAsk {
-                port: &SIM_LOOKUP,
+                port: SIM_LOOKUP,
                 // A router is asked for, naming no asker.
                 scout: ScoutAsk::under(
                     (GROUP.ip(), GROUP.port()),
@@ -82,14 +82,14 @@ fn the_looks_room_is_judged_before_the_open_takes_anything() {
     let sim = Sim::new(SEED);
     let config = looking(&sim, false);
     let ask = config.look_ask();
-    let holds = cell_holding(lookup_place(&SIM_LOOKUP));
+    let holds = cell_holding(lookup_place(SIM_LOOKUP));
     assert_eq!(
         admit(ask, holds),
         Ok(()),
         "CONTROL: a cell that holds the place"
     );
     let short = Err(ArenaRefused::NoMemory {
-        bytes: lookup_place(&SIM_LOOKUP).size(),
+        bytes: lookup_place(SIM_LOOKUP).size(),
     });
     assert_eq!(admit(ask, holds - 1), short);
     assert_eq!(admit(ask, 0), short);

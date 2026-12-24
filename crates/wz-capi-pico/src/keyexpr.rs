@@ -1050,7 +1050,7 @@ pub unsafe extern "C" fn z_declare_keyexpr(
     #[cfg(feature = "keyexpr-on-links")]
     {
         // SAFETY: the caller's; null options state no set.
-        unsafe { crate::link_sets::zext_declare_keyexpr(zs, declared, keyexpr, core::ptr::null()) }
+        unsafe { crate::link_sets::keyexpr_on(zs, declared, keyexpr, core::ptr::null()) }
     }
     #[cfg(not(feature = "keyexpr-on-links"))]
     {
