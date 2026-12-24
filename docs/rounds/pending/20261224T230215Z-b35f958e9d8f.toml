@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A read that left something owed to a face told every such debt as a wait for its link's room, also where the debt could not be written because another send held the face's place. A link that has room ends that wait at once, so the read turned again without sleeping for as long as the holder did not run: a send's length under a fair scheduler, and, by reading and not by a measurement on a board, without end beside a holder of a lower fixed priority. As a read's walk ends, one body now decides for every debt whether it waits for the holder, who wakes the read as it lets go, or for room.
+'''
+changes = '''
+- Session::waits_holder decides room or holder for the declarations, the answers and the rest of an Interest's answer; FaceSite::tell_reader_if_held leaves the holder its tell and wakes nobody where the place is free
+- deleted: OwedAnswer::waits_place, its field and wait_place; the tell of answer_under_place; the answers of write_told_of and send_owed_at, which their callers dropped; Lend is must_use
+- a searched test in tests::link_interest::searches and one of the site in faces::tests; RL-18's row names the step that takes the unit's call; the holders to repay are 145
+'''
+verification = '''
+- the search dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop, its bound and scenario unchanged: failed at 6bee1f01614 and passes with the fix, there and on the content merged with e898d61c586 (there with the queued fix of AHEAD_ROWS picked beside it, without which that form does not compile)
+- the rule turned off: the new search and the two searches beside it fail
+- at b35f958e9d8, wz-capi-coop with every feature: link_interest 17, owe 95; wz-runtime-coop faces::tests 140; before the merge direct_receive 59
+- clippy exit 0: wz-capi-coop in six forms, one without threads; wz-runtime-coop in two; wz-capi-pico in its host form, and before the merge by default and in the wide form
+- against e898d61c586, the two lanes under this one included: nostd +80, pdef -736, api -704, RAM 0
+'''
+carry = '''
+- the sizes hold ST-RX3 and the owed rows together with this fix; the fix alone was not measured. No symbol nostd grew by is one this fix changed, and that image is built under the core lock, where the new body is compiled out
+- the answers owed (send_owed_at) take the same body, and no test holds a place for one while its read sleeps
+- a_get_costs_its_sessions_no_more_holds_than_it_did fails with 51 against 46, as it does without this fix
+- two tests of tests::gossip fail on e898d61c586 itself and here
+'''
