@@ -65,7 +65,7 @@ use wz_session_core::json5_lex::Lexer;
 #[cfg(all(feature = "config-document", feature = "gossip"))]
 use wz_session_core::json5_rows::{after_element, first, next_element, open_list};
 #[cfg(feature = "config-document")]
-use wz_session_core::json5_rows::{after_member, next_member, open_object, Refused};
+use wz_session_core::json5_rows::{after_member, open_object, Refused};
 #[cfg(all(
     feature = "config-document",
     any(feature = "entity-link-table", feature = "session-groups")
@@ -670,7 +670,7 @@ fn read_mode_rows<'t, T: Copy>(
             Some(row(lex)?)
         };
         after_member(lex)?;
-        next = next_member(lex)?;
+        next = lex.next_member()?;
     }
     Ok(table)
 }
@@ -694,7 +694,7 @@ fn read_roles_by_mode(
         return Err(Refused);
     }
     open_object(lex)?;
-    let first = next_member(lex)?.ok_or(Refused)?;
+    let first = lex.next_member()?.ok_or(Refused)?;
     read_mode_rows(lex, first, |lex| read_roles(lex, depth.saturating_sub(1)))
 }
 
@@ -738,7 +738,7 @@ fn read_targets<'t>(
             return Err(Refused);
         }
         after_member(lex)?;
-        next = next_member(lex)?;
+        next = lex.next_member()?;
     }
     Ok(wz_router_core::gossip::AutoConnectStrategies::PerTarget {
         to_router,
@@ -761,7 +761,7 @@ fn read_strategies(
         return Err(Refused);
     }
     open_object(lex)?;
-    let first = next_member(lex)?;
+    let first = lex.next_member()?;
     read_targets(lex, first)
 }
 
@@ -784,7 +784,7 @@ fn read_strategies_by_mode(
         return Err(Refused);
     }
     open_object(lex)?;
-    match next_member(lex)? {
+    match lex.next_member()? {
         Some(first) if mode_named(&first).is_some() => read_mode_rows(lex, first, |lex| {
             read_strategies(lex, depth.saturating_sub(1))
         }),
@@ -807,7 +807,7 @@ impl DocumentRows {
         open_object(lex)?;
         let (mut enabled, mut multihop, mut target, mut autoconnect, mut strategy) =
             (false, false, false, false, false);
-        while let Some(name) = next_member(lex)? {
+        while let Some(name) = lex.next_member()? {
             let mut room = KnownRoom::new();
             match name.text_in(&mut room).ok_or(Refused)? {
                 "enabled" => {
@@ -1121,16 +1121,16 @@ impl DocumentRows {
     fn read_e2e(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
         open_object(lex)?;
         let (mut node, mut catalog) = (None, None);
-        while let Some(field) = next_member(lex)? {
+        while let Some(field) = lex.next_member()? {
             if field.eq_str("node") && node.is_none() {
                 node = Some(wz_session_core::json5_rows::read_text(lex)?);
             } else if field.eq_str("catalog") && catalog.is_none() {
                 if lex.peek() != Some(b'{') {
                     return Err(Refused);
                 }
-                let start = lex.pos();
+                let start = lex.clone();
                 lex.skip_value(Self::E2E_CATALOG_DEPTH)?;
-                catalog = Some(lex.since(start));
+                catalog = Some(lex.since(&start));
             } else {
                 return Err(Refused);
             }
@@ -1197,7 +1197,7 @@ impl DocumentRows {
     /// the build once.
     fn read_policies(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
         open_object(lex)?;
-        while let Some(policy) = next_member(lex)? {
+        while let Some(policy) = lex.next_member()? {
             if !lex.at_string() {
                 return Err(Refused);
             }
@@ -1221,7 +1221,7 @@ impl DocumentRows {
         mut runtime: Option<&mut RuntimeRows>,
     ) -> Result<(), Refused> {
         open_object(lex)?;
-        while let Some(limit) = next_member(lex)? {
+        while let Some(limit) = lex.next_member()? {
             let mut room = KnownRoom::new();
             let limit = limit.text_in(&mut room).ok_or(Refused)?;
             let value = if lex.at_number() {
