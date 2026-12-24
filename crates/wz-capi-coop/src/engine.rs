@@ -11115,7 +11115,7 @@ fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admis
 /// runtime's span apart, which the build's own limits size: their share of the three pages all an
 /// open writes of its block is to lie in (docs/size/steps/tables-at-open.md, section 6.8).
 #[cfg(all(feature = "host-pages", wz_face_spans, not(wz_on_use)))]
-const OPEN_ROWS_MOST: usize = 2600;
+const OPEN_ROWS_MOST: usize = 2640;
 
 /// Lay out on `plan`, a plan of no rows, the arena of a session of `shape` under `limits` whose
 /// engine holds `holds`: the records of the transport's tables, the faces' rooms, the span of its

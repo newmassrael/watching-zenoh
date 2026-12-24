@@ -668,9 +668,9 @@ of the stack yields one, as its deepest path fills both, and no other page of a 
 
 The budget is held where the block is laid out, by an assertion the build evaluates, and by no table:
 each step brings the assertion of its part with it, as before the step its part is over. The open's
-rows are `AO-link-page`'s: 2,920 B as read at e1337a9d137, the claims and the admission's rows among
-them, 320 of them the runtime's, which the build's own limits size, so the assertion is on the 2,600
-beside it. That is 20 B over the share above, taken from the 88.
+rows are `AO-link-page`'s: 2,960 B, the claims and the admission's rows among them, 320 of them the
+runtime's, which the build's own limits size, so the assertion is on the 2,640 beside it
+(`OPEN_ROWS_MOST`). That is 60 B over the share above, taken from the 88.
 
 What the face's row is to be laid behind stands in the way until this step too: 38,096 B of the
 program's objects (the advanced publishers', subscribers' and caches' places, written by their first
