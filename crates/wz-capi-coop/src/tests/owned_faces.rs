@@ -20,7 +20,8 @@ use wz_session_core::sink::SampleRef;
 
 use super::listen::{put, world_client, world_listener_under, world_listening_on};
 use super::sim::{
-    each_seed, room_again, seat_turns, wakes_rung, IpEngine, Sim, TeamSession, SESSION_HOST,
+    break_streams_beside, each_seed, room_again, seat_turns, wakes_rung, IpEngine, Sim,
+    TeamSession, SESSION_HOST,
 };
 use super::{client_config, config_zid};
 use crate::CoopConfig;
@@ -106,8 +107,9 @@ impl Heard {
 /// A session closed from inside a subscriber's call in an owner's turn, one of its links with no room
 /// for its Close: while that close waits for the room, a turn of the session's driver, as another
 /// worker makes it, takes the session's lock and gives its worker back with a wait, and a second
-/// close from inside a call returns at once. The links go with the driver's turns once their peers
-/// ended them, no thread having waited for a peer, and the driver ends then. CONTROL: both faces
+/// close from inside a call returns at once. The path to the peers breaks there, so neither ends its
+/// link: the links stand, waited for by no thread, and go with the driver's turns once the path is
+/// whole again and their peers ended them; the driver ends then. CONTROL: both faces
 /// were owned, and the close waited for the room. Turned red by a drain made under the session's
 /// lock (`Session::drain_links`), which holds it at the wait; by a driver's turn that waits for the
 /// peers (`Session::read_ends`) or a closer that does in the driver's place
@@ -180,8 +182,16 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
             }));
             rings_beside.set(wakes_rung());
             room_again(far_end);
+            break_streams_beside();
         });
         put(&near, KEY, b"close");
+        sim.turns_to_rest();
+        assert_eq!(
+            listener.links_held(),
+            2,
+            "seed {seed:#x}: the links of peers that end nothing kept for them"
+        );
+        sim.mend_every_stream();
         sim.turns_until("the links let go of", || listener.links_held() == 0);
         assert_eq!(
             found.get(),

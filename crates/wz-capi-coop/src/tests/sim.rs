@@ -1781,6 +1781,26 @@ pub(crate) fn beside_a_retry_pause() {
     }
 }
 
+/// Hold in flight what each end of every stream made so far is sent, as [`Sim::break_every_stream`]
+/// does, where no borrow of the simulation reaches: inside what a test set beside a wait.
+// Called by the tests of owned faces alone (`tests::owned_faces`), built where they are.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "std"
+))]
+pub(super) fn break_streams_beside() {
+    let net = WORLD.with(World::net);
+    let mut state = net.state();
+    let made: Vec<usize> = state.streams.keys().copied().collect();
+    state.in_flight.extend(made);
+}
+
 /// How many wakes of the world's sessions are rung and not yet waited on, for a call made where the
 /// test's `Sim` is not reached.
 // Asked by the tests of owned faces alone (`tests::owned_faces`), built where they are.
@@ -4917,6 +4937,24 @@ impl Sim {
         let mut net = self.net.state();
         let made: Vec<usize> = net.streams.keys().copied().collect();
         net.in_flight.extend(made);
+    }
+
+    /// Carry what [`Self::break_every_stream`] held in flight, as two hosts whose path is whole
+    /// again.
+    // Called by the tests of owned faces alone (`tests::owned_faces`), built where they are.
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn mend_every_stream(&self) {
+        self.net.state().in_flight.clear();
+        WORLD.with(World::moved);
     }
 
     /// How often a link of the world waited for its own peer's input: each such wait leaves every
