@@ -81,6 +81,7 @@ pub(in crate::engine) fn lend_session<
         tables,
         clock,
         handles,
+        // Where the tables take their memory on use no block is taken before the config is read.
     } = asks;
     // The texts of the endpoints, counted against the rows the plan counts for each role before the
     // open takes anything, and the first text the judgement before the open's frame refused, each

@@ -149,6 +149,7 @@ fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenE
         host::Entropy,
         OpenInput::of(
             config,
+            &mut core::mem::MaybeUninit::uninit(),
             &SessionLimits::defaults(),
             &[RowText::of(NOTHING_ANSWERS)],
             &[],
