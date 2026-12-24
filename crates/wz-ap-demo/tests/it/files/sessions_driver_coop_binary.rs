@@ -5,8 +5,12 @@
 //! cooperative engine, the roles both engines play meet over a real link and print the lines the
 //! tokio run prints, and what that engine does not carry is refused by key path before anything
 //! opens.
+//!
+//! A build of `preset-ap-full` has none of them: that preset asks the zenoh crate for its tokio
+//! engine too, which such a build runs, and the run refuses the flag there
+//! (`coop_demo::tokio_engine_refusal`).
 
-#![cfg(all(unix, feature = "engine-coop"))]
+#![cfg(all(unix, feature = "engine-coop", not(feature = "preset-ap-full")))]
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
