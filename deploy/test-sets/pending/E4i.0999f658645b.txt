@@ -1,0 +1,9 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"E4i :: wz-integration-tests|tests/it/main.rs|files::wz_ap_demo_inert_flags::advanced_publish_is_inert_without_the_advanced_feature" = ""
+"E4i :: wz-integration-tests|tests/it/main.rs|files::wz_ap_demo_inert_flags::advanced_subscribe_is_inert_without_the_advanced_feature" = ""
+"E4i :: wz-integration-tests|tests/it/main.rs|files::wz_ap_demo_inert_flags::group_join_is_inert_without_the_group_feature" = ""
