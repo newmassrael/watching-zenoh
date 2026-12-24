@@ -626,11 +626,17 @@ the config. With the session in it: a table the memory has no room for, the bind
 config is dropped before the block it lies in: the holder of the block counts itself among the
 image's, and lets go last.
 
-By the frames of the pdef image **M**: the open's own body 1,128 to 816 in two frames (184 and 632),
+By the frames of the pdef image **M**: the open's own body 1,128 to 896 in two frames (264 and 632),
 the assembly 496 to 504, the reading 376 to 424. In the single-threaded package form the
-body's 3,136 less the 1,168, with the thin frame, is about 2,170 **E**. What the reading still holds
-in the open's frame, 616, and the links' parts are the next step's, and so are the locators, read
-once for the guess and once for the open.
+body's 3,168 **M** (78e6abb20fb) less the 1,168, with the thin frame, is about 2,260 **E**. What the
+reading still holds in the open's frame, 616, and the links' parts are the next step's, and so are
+the locators, read once for the guess and once for the open.
+
+This is the path that places a session, and it is the deepest of session 1's open alone. Session 2's
+5,824 **M** (78e6abb20fb) is the other one, on which no frame of this section stands: `open_links` 336,
+the two `look` 432 and 672, `dial_endpoint` 384, `answer_dial` 816, `begin_dial_on` 720,
+`begin_next` 608, and 1,920 of the links' begin under them. It is OE-2b's and
+`session2-stack.md`'s (section 9.3), and no step of ST-8 lowers it.
 
 **Where ST-8 and the allocation's lane meet.** The allocation's lane (`tables-at-open.md`) owns
 how a plan is counted and laid out, and what a region answers without a walk (`ArenaPlan`,

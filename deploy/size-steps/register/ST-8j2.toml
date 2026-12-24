@@ -12,13 +12,14 @@ owner = "one-owner"
 # pages now gives the session's block before the config is read, of the size of the region of the
 # kind the locators seem to open, and both are read into it. The assembly judges the guess by its
 # own count; where they differ the block goes back, and the open reads its config again apart.
-# By the frames of the pdef image: the open's body 1,128 B to 816, the assembly 496 to 504, the
-# reading 376 to 424. This step grows the images: the guess reads the locators a second time, and its code is
+# By the frames of the pdef image: the open's body 1,128 B to 896, the assembly 496 to 504, the
+# reading 376 to 424. It lowers the path that places a session, session 1's deepest: session 2's is
+# its dial, which no frame of this step stands on. This step grows the images: the guess reads the locators a second time, and its code is
 # beside the reading's. The step after it hands that reading on.
 # The measurement is of this step with AO-const-plan, which it stands on, against main at
-# 4551322e15f: no commit holds this step apart from it.
+# a3c5f5a8c1c: no commit holds this step apart from it.
 estimate = [-1800, -500]
-measured = ["nostd=+2138", "api=+1104", "pdef=+1304"]
+measured = ["nostd=+2106", "api=+1200", "pdef=+1416"]
 deletes = [
     "the open's own copy of the limits and of the engine's config where its memory is the host's pages",
     "SessionLimits held whole by a session's handle for the two numbers its facts door tells",
