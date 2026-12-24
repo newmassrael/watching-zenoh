@@ -506,7 +506,7 @@ def selftest() -> int:
             ("balloons.py", 4000, "local"), ("builds.py", 64, "local"), ("cleans.py", 64, "local"), ("decoy.py", 100, "local"), ("fails.py", 100, "local"), ("fails.py --selftest", 100, "local"),
             ("forks.py", 64, "local"), ("forks.py --wide", 400, "local"), ("grows.py", 48, "local"), ("grows.py --selftest", 48, "local"), ("holds.py", 500, "local"),
             ("holds.py --big", 400, "local"), ("holds.py --selftest", 100, "local"),
-            ("late.py", 100, "local"), ("lingers.py", 64, "local"), ("missing.py", 10, "local"), ("nester.py", 100, "local"), ("nohold.py", 100, "local"),
+            ("late.py", 100, "local"), ("lingers.py", 64, "local"), ("missing.py", 10, "local"), ("mosts.py", 100, "local"), ("nester.py", 100, "local"), ("nohold.py", 100, "local"),
             ("nohold.py --check", 10, "local"), ("orphans.py", 100, "local"), ("pathed.py", 100, "local"), ("quiet.py", 100, "local"), ("shares.py", 100, "local"), ("spawns.py", 400, "local"), ("stampede.py", 150, "local"), ("swallows.py", 48, "local"),
             ("terminated.py", 400, "local"), ("unheard.py", 400, "local"), ("until.py", 100, "local"), ("waits.py", 64, "local")))
         # A tool that holds N MB of its own (--big: 72, else 8) until it ends (sys.kept), for S seconds
@@ -574,6 +574,10 @@ def selftest() -> int:
             "(here / 'unheard.pid').write_text(str(child.pid))\n"
             "end = functools.partial(getattr(ctypes.CDLL(None), 'raise'), signal.SIGTERM)\n"
             "list(map(operator.methodcaller('__call__'), [end, functools.partial(os.waitpid, child.pid, 0)]))"))
+        # A tool whose fork holds 60 MB and has ended when the tool says the most it held.
+        (lib / "mosts.py").write_text(tool(
+            "import os, time\npid = os.fork()\nif pid == 0:\n    block = bytearray(b'1') * (60 << 20)\n"
+            "    time.sleep(20 * tool_memory.HOLD_SECONDS)\n    os._exit(0)\nos.waitpid(pid, 0)\nprint(tool_memory.most_held())"))
         # A tool that says whether it has a timer, a thread of its own or a child it did not start.
         (lib / "quiet.py").write_text(tool(
             "import os, signal, threading\nprint(signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0),"
@@ -780,6 +784,14 @@ def selftest() -> int:
                                timeout=hang)
         expect("a held tool is read by another process: it has no timer, thread or child for it",
                quiet.stdout.split() == ["True"] * 4, (quiet.stdout, quiet.stderr[-300:]))
+        # Red if the tool said what it holds as it says it, or what it alone held.
+        most = subprocess.run([sys.executable, "-I", str(lib / "mosts.py")], capture_output=True, text=True,
+                              timeout=hang)
+        read = re.match(r"held (\d+) MB at most of the 100 MB it holds itself to", most.stdout)
+        expect("a held tool says the most it and its forks held", read is not None and 60 <= int(read[1]) < 100,
+               (most.stdout, most.stderr[-300:]))
+        expect("a tool near what it holds itself to is said to be", "NEAR" not in tool_memory.said_most(383, 512)
+               and "NEAR" in tool_memory.said_most(384, 512))
         # Red if a stopped tool were told again while its finally block works past its limit, or ended for
         # how far past it the watcher found it (it once was, at 1.25 times the limit).
         cleaned = subprocess.run([sys.executable, "-I", str(lib / "cleans.py")], capture_output=True, text=True,

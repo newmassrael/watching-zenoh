@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import mmap
 import os
 import pathlib
 import re
@@ -90,6 +91,8 @@ STOP_SIGNAL = getattr(signal, "SIGUSR2", 0)
 #: to its own end. Of no meaning of its own, and ignored by a program the tool starts.
 LOOK_SIGNAL = getattr(signal, "SIGURG", 0)
 LOOKED = b"\0"
+#: Of what a tool holds itself to, the share past which `most_held` says it is near.
+NEAR_SHARE = 3 / 4
 #: Of the machine's memory, the share the held tools running on it may reserve between them
 #: (`reserve`), and the variables that name another share (in MB) and another ledger directory.
 MACHINE_SHARE = 0.5
@@ -405,7 +408,8 @@ def hold(script: str, argv: list[str] | None = None) -> int:
         _trace(budget.name, int(sites))
     _prctl()
     state = {"over": False, "parent": owner}
-    _HELD.update(budget=budget, owner=owner, limit_mb=mb)
+    # The page the watcher writes the most it read into, for the tool to say.
+    _HELD.update(budget=budget, owner=owner, limit_mb=mb, most=mmap.mmap(-1, mmap.PAGESIZE))
 
     def stop(signum: int, _frame: object) -> None:
         # Once: the watcher goes on telling it, which from here on interrupts nothing.
@@ -546,6 +550,7 @@ def _watch(ended: int, owner: int, mb: int, name: str) -> None:
         if held > line_kb and len(pids) > 1:
             # Forks share pages, which that sum counts once each.
             held = sum(kb for kb, pid, _ in _group_parts(owner, True) if pid not in killed)
+        _most_kb(held)
         took = time.monotonic() - start
         if told:
             # A signal that comes as the tool enters a sleep or a wait is not seen before that ends.
@@ -726,6 +731,29 @@ def release() -> None:
         signal.set_wakeup_fd(-1)
         with contextlib.suppress(OSError):
             os.close(fd)
+
+
+def _most_kb(now: int) -> int:
+    """The most this tool and its forks were read holding, `now` among it, in KB."""
+    page = _HELD["most"]
+    assert isinstance(page, mmap.mmap)
+    most = max(now, int.from_bytes(page[:8], "little"))
+    page[:8] = most.to_bytes(8, "little")
+    return most
+
+
+def most_held() -> str | None:
+    """What this tool held at most so far of what it holds itself to, and whether that is near it; None
+    where it is not held."""
+    mb = _HELD.get("limit_mb")
+    if not isinstance(mb, int):
+        return None
+    return said_most(_most_kb(_status_kb(os.getpid())[1]) // 1024, mb)
+
+
+def said_most(most: int, mb: int) -> str:
+    near = f"; NEAR it, past {NEAR_SHARE:.0%}" if most >= mb * NEAR_SHARE else ""
+    return f"held {most} MB at most of the {mb} MB it holds itself to{near}"
 
 
 def room_mb() -> int:
