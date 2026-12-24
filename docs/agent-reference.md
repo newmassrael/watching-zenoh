@@ -91,7 +91,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   the first 30 (`leg_forms.LAND_FIRST`) for each item in the fleet, as the
   units of `[checks.land-forms]`, one package a unit, never two packages with
   `--all-features` in one command; a red returns the item with the form, its
-  command and the compiler's first error. The forms past 30 compile right
+  command and the compiler's first error. The hook asks it last, and not at
+  all where another gate refused. The forms past 30 compile right
   after the landing (`red_life.py --forms --land`, run by the red sheriff's
   timer before each reading); a red there is a row of `deploy/red-lanes.json`
   (`source: land`) owned by the landing's item, its Change-Id the culprit,
@@ -495,7 +496,7 @@ the append: the window is one call wide -- `validate_workspace` catches a bad
 ref, but only after the entry has FROZEN, at which point the fix is no longer a
 retype but an `[[orphan_ledger]]` row plus a whole re-citing round. Calling
 `mnemosyne-cli append-changelog-entry` directly still works and is what the
-wrapper `exec`s; it just gives up the only cheap moment there is.
+wrapper calls for each round; it just gives up the only cheap moment there is.
 
 The CLI `append-changelog-entry` is the canonical append path; the MCP
 server's `append_changelog_entry` is untested here, and the `_v2` tool name

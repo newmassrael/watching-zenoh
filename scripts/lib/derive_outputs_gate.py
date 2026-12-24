@@ -18,7 +18,8 @@ the claim to the code.
 WHAT EACH ACTION WRITES, read here from the code that writes it and never typed a second time:
 
   bash scripts/file-round.sh
-      the store `append-round.sh` appends to through mnemosyne-cli (atomic_ledger.STORE) and the
+      the store `round_descriptor.py append --first` has `append-round.sh` append to through
+      mnemosyne-cli (atomic_ledger.STORE) and the
       ledger segments mnemosyne seals beside it (SEGMENT); the descriptors it files and deletes
       (its `pending_dir`, `*.toml`); and, through `gate_provenance_lint.py --fill`, the table of
       the round each gate's landing filed (gate_provenance_lint.LANDINGS).
@@ -234,7 +235,7 @@ def file_round_writes(script: str) -> Writes:
         raise Unreadable("scripts/file-round.sh: its `pending_dir`, the descriptors it takes there "
                          '(`"$pending_dir"/*.toml`) or their deletion cannot be read')
     out.append((f"{m.group(1)}/*.toml", CONSUMED))
-    if "scripts/append-round.sh" in script:
+    if re.search(r'round_descriptor\.py"?\s+append\s+--first\b', script):
         # The store's sections are the items' and its ledger the filing's: one file of both.
         out += [(atomic_ledger.STORE.as_posix(), IN_PLACE),
                 ((atomic_ledger.STORE.parent / SEGMENT).as_posix(), WHOLE)]
@@ -492,7 +493,8 @@ def selftest() -> int:
             failures.append(name)
 
     script = ('pending_dir="docs/rounds/pending"\nfiles=("$pending_dir"/*.toml)\n'
-              'bash scripts/append-round.sh --entry-id x\nrm -- "$descriptor"\n'
+              'python3 -I "$repo_root/scripts/lib/round_descriptor.py" append --first "$first_round" x\n'
+              'rm -- "$descriptor"\n'
               'python3 -I "$repo_root/scripts/lib/gate_provenance_lint.py" --fill "$first_round"\n')
     written = file_round_writes(script)
     store = atomic_ledger.STORE.as_posix()
@@ -501,6 +503,8 @@ def selftest() -> int:
                               "deploy/gate-landings.toml"]), written)
     # Red if a script that no longer writes the landings table still claims it, or the filing is
     # read as writing a gate.
+    checked = file_round_writes(script.replace("append --first", "append --check"))
+    expect("a script that only checks its descriptors writes no store", store not in checked, checked)
     unfilled = file_round_writes(script.replace("--fill", "--check"))
     expect("a filing that runs no --fill writes no landings table",
            "deploy/gate-landings.toml" not in unfilled, unfilled)

@@ -7,18 +7,19 @@
 
 The Windows runs of zenoh-pico's own programs take the router (`zenohd`) at the pin
 (`ZENOHD_VERSION` in scripts/build-zenohd.sh) from a cache an earlier run of main's head saved
-(.github/actions/pico-upstream-programs). A landing that moves the pin moves the cache key with
-it, so every run after it builds the router from source inside the programs' own deadline until
-one run of main saves the new key: on a push run of 2026-12-08 the build took 307 s of the 28
-minutes the programs had, and a run whose deadline cannot hold the build reports nothing.
+(.github/actions/pinned-zenohd, by which `windows-router` of the Platform workflow makes the C ABI
+job's too). A landing that moves the pin moves the cache key with it, so every run after it builds
+the router from source, those programs inside their own deadline, until one run of main saves the
+new key: on a push run of 2026-12-08 the build took 307 s of the 28 minutes the programs had, and a
+run whose deadline cannot hold the build reports nothing.
 
 ## The order: declare, then move
 
 A pin moves in two landings. The first declares the release it will move to (`NEXT` below) and
 records that release's toolchain (`upstream_release_distance.py --fetch`, which reads `NEXT`).
-Each run of main's head that saves (`save` of the action) then builds the declared router beside
-the pinned one when no run has saved it yet, and saves it under the key the moved pin will read.
-The second landing moves `ZENOHD_VERSION` to the declared release and clears `NEXT` in the same
+Each run of those programs on main's head that saves (`save` of
+.github/actions/pico-upstream-programs) then builds the declared router beside the pinned one when
+no run has saved it yet, and saves it under the key the moved pin will read. The second landing moves `ZENOHD_VERSION` to the declared release and clears `NEXT` in the same
 commit. Pre-push gate 0w holds the second landing back until main's tree declared the release it
 moves to and the cache of main holds that release's router: `--landing <base>..<tip>`, read from
 git at both ends and, only when the pin moves, from the repository's cache list. A list that
@@ -27,7 +28,7 @@ cannot be read is a refusal, not a pass.
 ## Modes
 
   router_pin_warm.py --next              # the declared release, or an empty line
-  router_pin_warm.py --check             # the declaration and the action agree with this module
+  router_pin_warm.py --check             # the declaration and the two actions agree with this module
   router_pin_warm.py --landing A..B      # pre-push gate 0w, on the range main moves by
   router_pin_warm.py --selftest
 """
@@ -51,18 +52,20 @@ NEXT = ""
 SCRIPT = "scripts/build-zenohd.sh"
 SELF = "scripts/lib/router_pin_warm.py"
 SNAPSHOT = "scripts/lib/upstream_releases.json"
-ACTION = ".github/actions/pico-upstream-programs/action.yml"
+#: The action that takes the pinned router and saves it, and the one that also builds the declared one.
+ROUTER_ACTION = ".github/actions/pinned-zenohd/action.yml"
+PROGRAMS_ACTION = ".github/actions/pico-upstream-programs/action.yml"
 ZENOH_REPO = "eclipse-zenoh/zenoh"
-#: The runner the action's callers run on (`runs-on: windows-*`), as `runner.os` and
+#: The runner the actions' callers run on (`runs-on: windows-*`), as `runner.os` and
 #: `runner.arch` spell it in the key.
 RUNNER_OS, RUNNER_ARCH = "Windows", "X64"
-#: The action's two cache keys, as it writes them: the pinned router's and the declared one's.
-ACTION_KEYS = (
-    "pico-upstream-zenohd-${{ env.ZENOHD_VERSION }}-${{ env.ZENOHD_CHANNEL }}"
-    "-${{ runner.os }}-${{ runner.arch }}",
-    "pico-upstream-zenohd-${{ env.ZENOHD_NEXT_VERSION }}-${{ env.ZENOHD_NEXT_CHANNEL }}"
-    "-${{ runner.os }}-${{ runner.arch }}",
-)
+#: The cache key each action writes, as it writes it: the pinned router's and the declared one's.
+ACTION_KEYS = {
+    ROUTER_ACTION: "pico-upstream-zenohd-${{ env.ZENOHD_VERSION }}-${{ env.ZENOHD_CHANNEL }}"
+                   "-${{ runner.os }}-${{ runner.arch }}",
+    PROGRAMS_ACTION: "pico-upstream-zenohd-${{ env.ZENOHD_NEXT_VERSION }}-${{ env.ZENOHD_NEXT_CHANNEL }}"
+                     "-${{ runner.os }}-${{ runner.arch }}",
+}
 VERSION = re.compile(r"\d+(?:\.\d+)+")
 PIN_RE = re.compile(r'^\s*ZENOHD_VERSION="\$\{ZENOHD_VERSION:-([^}"]+)\}"', re.M)
 NEXT_RE = re.compile(r'^NEXT = "([^"]*)"$', re.M)
@@ -109,8 +112,10 @@ def channel_of(snapshot: str | None, version: str) -> str:
         raise Unread(str(exc)) from None
 
 
-def declaration(nxt: str, pin: str | None, action: str | None, snapshot: str | None) -> list[str]:
-    """What `--check` refuses in a tree whose declaration is `nxt`."""
+def declaration(nxt: str, pin: str | None, actions: dict[str, str | None],
+                snapshot: str | None) -> list[str]:
+    """What `--check` refuses in a tree whose declaration is `nxt`; `actions` is the text of each
+    action of `ACTION_KEYS`, None for one the tree lacks."""
     bad: list[str] = []
     if pin is None:
         bad.append(f"{SCRIPT} holds no one `ZENOHD_VERSION` default")
@@ -124,14 +129,15 @@ def declaration(nxt: str, pin: str | None, action: str | None, snapshot: str | N
         except Unread as exc:
             bad.append(f"NEXT is {nxt}, and the record holds no toolchain for it ({exc}); "
                        f"run `upstream_release_distance.py --fetch`")
-    if action is None:
-        bad.append(f"{ACTION} is not in the tree")
-    else:
-        for want in ACTION_KEYS:
-            if f"key: {want}" not in action:
-                bad.append(f"{ACTION} saves no cache under {want}, which is the key this gate asks for")
-        if "scripts/lib/router_pin_warm.py --next" not in action:
-            bad.append(f"{ACTION} does not read the declared release (`router_pin_warm.py --next`)")
+    for path, want in ACTION_KEYS.items():
+        action = actions.get(path)
+        if action is None:
+            bad.append(f"{path} is not in the tree")
+            continue
+        if f"key: {want}" not in action:
+            bad.append(f"{path} saves no cache under {want}, which is the key this gate asks for")
+        if path == PROGRAMS_ACTION and "scripts/lib/router_pin_warm.py --next" not in action:
+            bad.append(f"{path} does not read the declared release (`router_pin_warm.py --next`)")
     return bad
 
 
@@ -200,7 +206,8 @@ def check() -> int:
         except OSError:
             return None
 
-    bad = declaration(NEXT, pin_of(here(SCRIPT)), here(ACTION), here(SNAPSHOT))
+    bad = declaration(NEXT, pin_of(here(SCRIPT)), {path: here(path) for path in ACTION_KEYS},
+                      here(SNAPSHOT))
     if bad:
         print("router-pin-warm: FAIL")
         for line in bad:
@@ -208,7 +215,7 @@ def check() -> int:
         return 1
     print(f"router-pin-warm: ok -- pin {pin_of(here(SCRIPT))}, "
           f"{'move to ' + NEXT + ' declared' if NEXT else 'no move declared'}; "
-          f"the action saves under the two keys this gate reads")
+          f"the actions save under the two keys this gate reads")
     return 0
 
 
@@ -244,8 +251,9 @@ def selftest() -> int:
     snap_text["pin"] = snapshot(("1.0.0", "1.90.0"))
     snap_text["declare"] = snapshot(("1.0.0", "1.90.0"), ("1.1.0", "1.91.0"))
     snap_text["moved"] = snapshot(("1.1.0", "1.91.0"))
-    action = "\n".join(f"        key: {k}" for k in ACTION_KEYS) + \
-        "\n        next=\"$(python scripts/lib/router_pin_warm.py --next)\"\n"
+    actions: dict[str, str | None] = {path: f"        key: {k}\n" for path, k in ACTION_KEYS.items()}
+    reads_next = "        next=\"$(python scripts/lib/router_pin_warm.py --next)\"\n"
+    actions[PROGRAMS_ACTION] = f"{actions[PROGRAMS_ACTION]}{reads_next}"
     saved = key("1.1.0", "1.91.0")
 
     def tree(pin: str, nxt: str | None, snap: str) -> dict[str, str]:
@@ -297,16 +305,23 @@ def selftest() -> int:
             fails += 1
             print(f"  selftest FAIL: {label} gave {got}, asked the caches for {calls}")
     for label, nxt, pin, act, snap, needle in (
-        ("no move declared", "", "1.0.0", action, "pin", None),
-        ("a declared move the record answers for", "1.1.0", "1.0.0", action, "declare", None),
-        ("a declaration left after the move", "1.0.0", "1.0.0", action, "pin", "the pin itself"),
-        ("a declaration that is no release", "next", "1.0.0", action, "pin", "no release"),
-        ("a declared move the record lacks", "1.1.0", "1.0.0", action, "pin", "--fetch"),
-        ("an action that saves under another key", "", "1.0.0",
-         action.replace("pico-upstream-zenohd-", "zenohd-", 1), "pin", ACTION_KEYS[0]),
-        ("an action that reads no declaration", "", "1.0.0",
-         action.replace("--next", "--check"), "pin", "--next"),
-        ("a tree with no action", "", "1.0.0", None, "pin", "not in the tree"),
+        ("no move declared", "", "1.0.0", actions, "pin", None),
+        ("a declared move the record answers for", "1.1.0", "1.0.0", actions, "declare", None),
+        ("a declaration left after the move", "1.0.0", "1.0.0", actions, "pin", "the pin itself"),
+        ("a declaration that is no release", "next", "1.0.0", actions, "pin", "no release"),
+        ("a declared move the record lacks", "1.1.0", "1.0.0", actions, "pin", "--fetch"),
+        ("a router action that saves under another key", "", "1.0.0",
+         {**actions, ROUTER_ACTION: f"key: zenohd-{ACTION_KEYS[ROUTER_ACTION]}"}, "pin",
+         ACTION_KEYS[ROUTER_ACTION]),
+        ("a programs' action that saves the declared router under the pin's key", "", "1.0.0",
+         {**actions, PROGRAMS_ACTION: f"key: {ACTION_KEYS[ROUTER_ACTION]}\n{reads_next}"}, "pin",
+         ACTION_KEYS[PROGRAMS_ACTION]),
+        ("a programs' action that reads no declaration", "", "1.0.0",
+         {**actions, PROGRAMS_ACTION: f"key: {ACTION_KEYS[PROGRAMS_ACTION]}"}, "pin", "--next"),
+        ("a tree with no router action", "", "1.0.0", {**actions, ROUTER_ACTION: None}, "pin",
+         f"{ROUTER_ACTION} is not in the tree"),
+        ("a tree with no programs' action", "", "1.0.0", {**actions, PROGRAMS_ACTION: None}, "pin",
+         f"{PROGRAMS_ACTION} is not in the tree"),
     ):
         cases += 1
         got = declaration(nxt, pin, act, snap_text[snap])

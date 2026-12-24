@@ -160,8 +160,22 @@ const GROUP_BYTES_FORM: [&str; 6] = [
     "CARGO_FEATURE_STD",
 ];
 
+/// Has the linker compress the debug sections of this crate's test programs: the names of the
+/// engine's instances, one for each transport and clock a test opens it over, are most of the
+/// file, and a backtrace reads its files and lines out of the compressed sections as they were.
+/// It pays for that in the process that prints one, which holds the sections whole. An argument of
+/// this script reaches the links of this package alone, and an rlib is not linked, so no image
+/// that carries the engine is linked with it.
+fn compress_test_debug_sections() {
+    let is = |key: &str, value: &str| std::env::var(key).is_ok_and(|given| given == value);
+    if is("CARGO_CFG_TARGET_OS", "linux") && is("PROFILE", "debug") {
+        println!("cargo:rustc-link-arg=-Wl,--compress-debug-sections=zlib");
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=src/dep_statements.rs");
+    compress_test_debug_sections();
     let vars: Vec<String> = std::env::vars_os()
         .filter_map(|(var, _)| var.into_string().ok())
         .collect();

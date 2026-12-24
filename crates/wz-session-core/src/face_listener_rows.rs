@@ -11,11 +11,14 @@
 //! closure may be let go of. An ABI names only what its listener was declared with, the closure a
 //! row calls and the event it hands it ([`FaceListener`]).
 //!
-//! A change is told along the rows on an arrival and back along them on a departure, so a
-//! transport listener hears a face come before its link listeners and go after them, whatever
-//! order they were declared in, as zenoh-pico's dispatch has it
+//! An arrival is told the transport listeners and then the link listeners, a departure the link
+//! listeners and then the transport listeners, and the listeners of one plane always in the order
+//! of their rows, as zenoh-pico's dispatch has it: it dispatches the two planes in that order
 //! (`vendor/zenoh-pico/src/api/connectivity.c` @
-//! `void _z_connectivity_peer_disconnected(_z_session_t *session, const _z_connectivity_peer_event_data_t *peer,`).
+//! `void _z_connectivity_peer_disconnected(_z_session_t *session, const _z_connectivity_peer_event_data_t *peer,`),
+//! each by one walk of its listeners by their ids
+//! (`vendor/zenoh-pico/src/api/connectivity.c` @
+//! `while (_z_connectivity_link_listener_intmap_iterator_next(&it)) {`).
 //!
 //! An undeclaration returns once no call of the listener runs and its closure was let go of, as
 //! zenoh-pico's waits on its listener's sync group: every call holds the row's gate, under which
@@ -103,6 +106,14 @@ const RETIRED: usize = usize::MAX;
 
 /// The rows of a session's listeners: the transport listeners', then the link listeners'.
 pub const ROWS: usize = MAX_TRANSPORT_EVENTS_LISTENERS.saturating_add(MAX_LINK_EVENTS_LISTENERS);
+
+/// The row a departure is told first: the link listeners' first, or the first of all in a build whose
+/// link listeners have no row.
+const FIRST_LINK_ROW: usize = if MAX_LINK_EVENTS_LISTENERS == 0 {
+    0
+} else {
+    MAX_TRANSPORT_EVENTS_LISTENERS
+};
 
 /// The plane whose listeners the row at `at` is of.
 fn plane_of(at: usize) -> ListenerPlane {
@@ -335,16 +346,20 @@ impl<P: FaceListener> FaceListeners for ListenerRows<P> {
     }
 
     fn tell(&self, kind: FaceEventKind, told: &NumberedRow) {
-        // One walk for both orders, whose end is the row past either end of the rows: a step back
-        // from the first wraps past the last.
-        let (mut at, step) = if kind.is_arrival() {
-            (0, 1)
-        } else {
-            (ROWS.saturating_sub(1), usize::MAX)
-        };
+        // The rows from the first of the plane told first, round to the row before it.
+        let first = if kind.is_arrival() { 0 } else { FIRST_LINK_ROW };
+        // Ended by the row it began at, not by a count of the rows, which the compiler lays out as
+        // one call for each row.
+        let mut at = first;
         while let Some(row) = self.rows.get(at) {
             row.tell(plane_of(at), None, kind, told);
-            at = at.wrapping_add(step);
+            at = at.wrapping_add(1);
+            if at == ROWS {
+                at = 0;
+            }
+            if at == first {
+                break;
+            }
         }
     }
 

@@ -4,13 +4,13 @@
 //! Layer 3 wire-interop — the Init a zenoh session of the cooperative engine sends, its
 //! extension chain among it, against zenoh-pico's encoder in this process.
 //!
-//! A cooperative peer and the test meet over a loopback TCP link the test frames by hand: the test
-//! writes an Init zenoh-pico encoded and reads what the session answers, or reads the Init a
-//! session that dials the test sends. Each Init read off the wire is decoded by wz's inbound parser
-//! for its fields and its chain, and encoded again by zenoh-pico (`_z_init_encode`,
-//! `_z_msg_ext_encode`): the two encodings agree byte for byte, or the session's encoder and
-//! zenoh-pico's disagree on the message, since a decode that misread a field would give zenoh-pico
-//! another message to encode.
+//! A cooperative peer and the test meet over a stream of a simulated world whose one end the test
+//! holds by hand (`zenoh::test_support`): the test writes an Init zenoh-pico encoded and reads what
+//! the session answers, or reads the Init a session that dials the test sends. Each Init the session
+//! sent is decoded by wz's inbound parser for its fields and its chain, and encoded again by
+//! zenoh-pico (`_z_init_encode`, `_z_msg_ext_encode`): the two encodings agree byte for byte, or the
+//! session's encoder and zenoh-pico's disagree on the message, since a decode that misread a field
+//! would give zenoh-pico another message to encode.
 //!
 //! Wire shape exercised:
 //!   `[header_byte, ...init_body, ...ext_chain]`
@@ -19,15 +19,11 @@
 //! a chain, `FLAG_T_Z` dropped (zero) for one without, and `FLAG_T_INIT_A` dropped for an
 //! InitSyn.
 
-use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::thread;
-use std::time::Duration;
-
 use wz_codecs::ext_entry::ExtEntryOwnedVariant;
 use wz_codecs::wire_const::PROTOCOL_VERSION;
+use wz_host_test_support::seeds::each_seed;
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
-use zenoh::{Config, Session, Wait};
+use zenoh::test_support::World;
 use zenoh_pico_sys::{
     _z_delete_context_t, _z_id_t, _z_init_encode, _z_msg_ext_encode, _z_msg_ext_make_unit,
     _z_msg_ext_make_zbuf, _z_msg_ext_make_zint, _z_slice_t, _z_t_msg_init_t, _z_wbuf_clear,
@@ -56,69 +52,11 @@ const EXT_ID_PATCH: u8 = 0x07;
 const CURRENT_PATCH: u64 = 1;
 const PATCH_EXT_HEADER: u8 = 0x27;
 
-/// How long a read of the session's answer waits.
-const WITHIN: Duration = Duration::from_secs(10);
-
-/// A zenoh session of the cooperative engine: a peer listening on a loopback TCP port the stack
-/// picks, with a zid of four bytes none of which is zero, so zenoh-pico's encoder, which reads a
-/// zid's length off its last byte that is not zero, writes it as long as the session did. Returns
-/// the session and its port.
-fn coop_listener() -> (Session, u16) {
-    let config = format!(
-        r#"{{ id: "{COOP_ZID}", mode: "peer",
-              listen: {{ endpoints: ["tcp/127.0.0.1:0"] }},
-              scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }} }}"#
-    );
-    let session = zenoh::open(Config::from_json5(&config).expect("a configuration zenoh reads"))
-        .wait()
-        .expect("the cooperative peer opens");
-    let port = session
-        .info()
-        .locators()
-        .wait()
-        .iter()
-        .find_map(|locator| locator.to_string().rsplit(':').next()?.parse().ok())
-        .expect("the peer lists the port it listens on");
-    (session, port)
-}
-
-/// Open a zenoh session of the cooperative engine, a peer that dials `port` on loopback, on a
-/// thread of its own: a peer's open waits for the handshake of its connect endpoint, which the
-/// test answers. The thread hands back the session, which the caller closes.
-fn coop_dialler(port: u16) -> thread::JoinHandle<Session> {
-    let config = format!(
-        r#"{{ id: "{COOP_ZID}", mode: "peer",
-              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-              scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }} }}"#
-    );
-    let config = Config::from_json5(&config).expect("a configuration zenoh reads");
-    thread::spawn(move || {
-        zenoh::open(config)
-            .wait()
-            .expect("the cooperative peer opens")
-    })
-}
-
-/// Write `message` to `stream` as the one message of a batch, framed as a TCP link frames each
-/// batch: its length, two bytes little-endian, before it.
-fn send_batch(stream: &mut TcpStream, message: &[u8]) {
-    let len = u16::try_from(message.len()).expect("a batch's length fits its prefix");
-    stream
-        .write_all(&len.to_le_bytes())
-        .expect("the prefix is written");
-    stream.write_all(message).expect("the batch is written");
-}
-
-/// The next batch `stream` carries, read as a TCP link frames it.
-fn read_batch(stream: &mut TcpStream) -> Vec<u8> {
-    stream
-        .set_read_timeout(Some(WITHIN))
-        .expect("a read timeout is set");
-    let mut len = [0u8; 2];
-    stream.read_exact(&mut len).expect("a batch's length");
-    let mut batch = vec![0u8; usize::from(u16::from_le_bytes(len))];
-    stream.read_exact(&mut batch).expect("the batch");
-    batch
+/// What the cooperative peer's configuration states beside its endpoint: a zid of four bytes none
+/// of which is zero, so zenoh-pico's encoder, which reads a zid's length off its last byte that is
+/// not zero, writes it as long as the session did.
+fn coop_peer(endpoint: &str) -> String {
+    format!(r#"{{ id: "{COOP_ZID}", mode: "peer", {endpoint} }}"#)
 }
 
 fn pack_zid(payload: &[u8]) -> [u8; 16] {
@@ -253,31 +191,30 @@ fn patch_offer() -> PicoExt<'static> {
     }
 }
 
-/// What a cooperative peer answers `init_syn` with: the InitAck it writes to the link.
-fn init_ack_to(init_syn: &[u8]) -> Vec<u8> {
-    let (session, port) = coop_listener();
-    let mut stream =
-        TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("the test's end dials the peer");
-    send_batch(&mut stream, init_syn);
-    let ack = read_batch(&mut stream);
-    drop(stream);
-    session.close().wait().expect("the peer closes");
-    ack
+/// What a cooperative peer answers `init_syn` with: the InitAck it writes to the link, in a world
+/// of `seed`.
+fn init_ack_to(seed: u64, init_syn: &[u8]) -> Vec<u8> {
+    let world = World::seeded(seed);
+    let at = World::locator(0);
+    let _session = world.opened(
+        &coop_peer(&format!(r#"listen: {{ endpoints: ["{at}"] }}"#)),
+        "the listening peer opens",
+    );
+    let wire = world.dialled_by_hand(&at);
+    wire.send(init_syn);
+    wire.next_batch()
 }
 
-/// The InitSyn a cooperative peer sends when it dials.
-fn init_syn_of_a_dialler() -> Vec<u8> {
-    let listener =
-        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("the test's end listens on loopback");
-    let port = listener.local_addr().expect("its port").port();
-    let opening = coop_dialler(port);
-    let (mut stream, _) = listener.accept().expect("the peer dials the test's end");
-    let syn = read_batch(&mut stream);
-    // The link ends with the InitSyn unanswered, which ends the peer's open.
-    drop(stream);
-    let session = opening.join().expect("the peer's open returns");
-    session.close().wait().expect("the peer closes");
-    syn
+/// The InitSyn a cooperative peer sends when it dials, in a world of `seed`.
+fn init_syn_of_a_dialler(seed: u64) -> Vec<u8> {
+    let world = World::seeded(seed);
+    let at = World::locator(0);
+    let listener = world.listener_by_hand(&at);
+    let _session = world.opened(
+        &coop_peer(&format!(r#"connect: {{ endpoints: ["{at}"] }}"#)),
+        "the dialling peer opens",
+    );
+    listener.next_dial().next_batch()
 }
 
 /// An Init read off the wire: decoded by wz's inbound parser, and that decode encoded again by
@@ -363,75 +300,81 @@ fn reencoded_by_pico(wire: &[u8]) -> Reencoded {
 // wz-proves: codec-init-body codec-parity partial
 #[test]
 fn encode_init_with_ext_chain_byte_equiv_to_pico() {
-    let ack = init_ack_to(&pico_init_syn(&[patch_offer()]));
-    let again = reencoded_by_pico(&ack);
-    assert!(again.is_ack, "the answer is an InitAck");
-    assert_ne!(
-        ack[0] & FLAG_T_Z,
-        0,
-        "the InitAck to a patch offer carries a chain"
-    );
-    assert!(
-        again
-            .exts
-            .contains(&(PATCH_EXT_HEADER, Some(CURRENT_PATCH))),
-        "the chain answers the patch offered: {:02x?}",
-        again.exts
-    );
-    assert_eq!(
+    each_seed(|seed| {
+        let ack = init_ack_to(seed, &pico_init_syn(&[patch_offer()]));
+        let again = reencoded_by_pico(&ack);
+        assert!(again.is_ack, "the answer is an InitAck");
+        assert_ne!(
+            ack[0] & FLAG_T_Z,
+            0,
+            "the InitAck to a patch offer carries a chain"
+        );
+        assert!(
+            again
+                .exts
+                .contains(&(PATCH_EXT_HEADER, Some(CURRENT_PATCH))),
+            "the chain answers the patch offered: {:02x?}",
+            again.exts
+        );
+        assert_eq!(
         ack, again.pico,
         "the cooperative session's InitAck with its chain must byte-match zenoh-pico's encoding"
     );
+    });
 }
 
 // wz-proves: codec-init-body codec-parity partial
 #[test]
 fn encode_init_with_explicit_empty_chain_omits_z_flag_and_trailing_bytes() {
-    // An InitSyn that offers no patch leaves the patch at zenoh-pico's `_Z_NO_PATCH`
-    // (`if (iam._patch > tmsg._patch) iam._patch = tmsg._patch`), which no extension announces.
-    // The InitAck this session writes then clears Z, as zenoh's codec does
-    // (`commons/zenoh-codec/src/transport/init.rs` @ `if n_exts != 0 {`). zenoh-pico's own
-    // acceptor does not: it sets Z when it makes the InitAck
-    // (`vendor/zenoh-pico/src/protocol/definitions/transport.c` @ `_Z_SET_FLAG(msg._header, _Z_FLAG_T_Z);`)
-    // and lowers the patch after, so its header keeps Z with no extension behind it. What is
-    // compared here is the bytes zenoh-pico's ENCODER writes for this InitAck's own header and
-    // body, not the bytes its acceptor would have sent.
-    let ack = init_ack_to(&pico_init_syn(&[]));
-    let again = reencoded_by_pico(&ack);
-    assert!(again.is_ack, "the answer is an InitAck");
-    assert_eq!(
-        again.exts,
-        [],
-        "the InitAck to an Init that offered nothing carries no extension"
-    );
-    assert_eq!(ack[0] & FLAG_T_Z, 0, "Z flag must be clear");
-    assert_eq!(
-        ack, again.pico,
-        "a chainless InitAck must omit Z and every trailing byte, as zenoh-pico's encoder does"
-    );
+    each_seed(|seed| {
+        // An InitSyn that offers no patch leaves the patch at zenoh-pico's `_Z_NO_PATCH`
+        // (`if (iam._patch > tmsg._patch) iam._patch = tmsg._patch`), which no extension announces.
+        // The InitAck this session writes then clears Z, as zenoh's codec does
+        // (`commons/zenoh-codec/src/transport/init.rs` @ `if n_exts != 0 {`). zenoh-pico's own
+        // acceptor does not: it sets Z when it makes the InitAck
+        // (`vendor/zenoh-pico/src/protocol/definitions/transport.c` @ `_Z_SET_FLAG(msg._header, _Z_FLAG_T_Z);`)
+        // and lowers the patch after, so its header keeps Z with no extension behind it. What is
+        // compared here is the bytes zenoh-pico's ENCODER writes for this InitAck's own header and
+        // body, not the bytes its acceptor would have sent.
+        let ack = init_ack_to(seed, &pico_init_syn(&[]));
+        let again = reencoded_by_pico(&ack);
+        assert!(again.is_ack, "the answer is an InitAck");
+        assert_eq!(
+            again.exts,
+            [],
+            "the InitAck to an Init that offered nothing carries no extension"
+        );
+        assert_eq!(ack[0] & FLAG_T_Z, 0, "Z flag must be clear");
+        assert_eq!(
+            ack, again.pico,
+            "a chainless InitAck must omit Z and every trailing byte, as zenoh-pico's encoder does"
+        );
+    });
 }
 
 // wz-proves: none -- zenoh-pico encodes the offer only; asserts the session's own Init bits
 #[test]
 fn ext_chain_role_isolation() {
-    // What the session offers when it dials does not bleed into what it answers when dialled.
-    let syn = init_syn_of_a_dialler();
-    assert_eq!(
-        syn[0] & FLAG_T_INIT_A,
-        0,
-        "a dialler's first message is an InitSyn"
-    );
-    assert_ne!(
-        syn[0] & FLAG_T_Z,
-        0,
-        "the InitSyn carries the session's chain"
-    );
-    let ack = init_ack_to(&pico_init_syn(&[]));
-    assert_eq!(
-        ack[0] & FLAG_T_Z,
-        0,
-        "InitAck unaffected by the chain the session's InitSyn carries"
-    );
+    each_seed(|seed| {
+        // What the session offers when it dials does not bleed into what it answers when dialled.
+        let syn = init_syn_of_a_dialler(seed);
+        assert_eq!(
+            syn[0] & FLAG_T_INIT_A,
+            0,
+            "a dialler's first message is an InitSyn"
+        );
+        assert_ne!(
+            syn[0] & FLAG_T_Z,
+            0,
+            "the InitSyn carries the session's chain"
+        );
+        let ack = init_ack_to(seed, &pico_init_syn(&[]));
+        assert_eq!(
+            ack[0] & FLAG_T_Z,
+            0,
+            "InitAck unaffected by the chain the session's InitSyn carries"
+        );
+    });
 }
 
 /// A cooperative session announces zenoh-pico's current patch on the Init it opens a link with,
@@ -441,19 +384,21 @@ fn ext_chain_role_isolation() {
 // wz-proves: none -- zenoh-pico encodes the offer only; asserts the session's bytes vs a literal
 #[test]
 fn default_session_actions_seed_init_chains_with_patch_extension() {
-    let syn = init_syn_of_a_dialler();
-    let ack = init_ack_to(&pico_init_syn(&[patch_offer()]));
-    for (role, wire) in [("InitSyn", &syn), ("InitAck", &ack)] {
-        assert_ne!(wire[0] & FLAG_T_Z, 0, "the {role} sets Z");
-        assert!(
-            reencoded_by_pico(wire)
-                .exts
-                .contains(&(PATCH_EXT_HEADER, Some(CURRENT_PATCH))),
-            "the {role} carries the patch extension"
-        );
-        assert!(
-            wire.windows(2).any(|pair| pair == [PATCH_EXT_HEADER, 0x01]),
-            "the {role} writes the patch extension as zenoh-pico does: {wire:02x?}"
-        );
-    }
+    each_seed(|seed| {
+        let syn = init_syn_of_a_dialler(seed);
+        let ack = init_ack_to(seed, &pico_init_syn(&[patch_offer()]));
+        for (role, wire) in [("InitSyn", &syn), ("InitAck", &ack)] {
+            assert_ne!(wire[0] & FLAG_T_Z, 0, "the {role} sets Z");
+            assert!(
+                reencoded_by_pico(wire)
+                    .exts
+                    .contains(&(PATCH_EXT_HEADER, Some(CURRENT_PATCH))),
+                "the {role} carries the patch extension"
+            );
+            assert!(
+                wire.windows(2).any(|pair| pair == [PATCH_EXT_HEADER, 0x01]),
+                "the {role} writes the patch extension as zenoh-pico does: {wire:02x?}"
+            );
+        }
+    });
 }
