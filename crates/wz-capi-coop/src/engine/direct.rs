@@ -2665,10 +2665,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    // A session that keeps no Request lends no kept one; without this the default's hand of a record
-    // would be linked for one.
-    #[cfg(all(feature = "queryable", not(wz_owes_answers)))]
-    fn kept_request(&mut self, _record: InPlaceRecord<'_, '_>) {}
+    // Where every send ends in its call no answer is owed, so no Request is kept for its dispatch.
+    #[inline(always)]
+    fn keeps_requests(&self) -> bool {
+        cfg!(wz_owes_answers)
+    }
 
     // A group's frame ends as a link's does: a member's answer was written as its record was
     // handed, under the row's send place, so the end owes nothing the step's lock keeps out but
