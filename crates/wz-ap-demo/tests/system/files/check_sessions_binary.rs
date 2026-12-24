@@ -121,6 +121,11 @@ fn a_refused_document_exits_two_with_the_sessions_sentences() {
     // refused document starts nothing there either, so this run exits at once.
     let started = run(&["--sessions", &path]);
     assert_eq!(started.code, Some(2), "{}", started.stderr);
+    assert!(
+        !started.stderr.contains("wz-ap-demo session "),
+        "a refused document started a session\n{}",
+        started.stderr
+    );
     let sentences = |text: &str, flag: &str| -> Vec<String> {
         let marker = format!("{flag} {path}: ");
         text.lines()
