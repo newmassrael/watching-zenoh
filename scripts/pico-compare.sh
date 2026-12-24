@@ -268,8 +268,18 @@ cd "$root" || exit 2
 # cargo's link use it, and a reading states the same compiler on every machine. A machine without it
 # is NOT-MEASURED, never measured with its own cc. Readings and baselines made before the pin were
 # made with the machine's cc and are read again under it. The modes that build nothing do not ask.
+# A pair of counts is read by whatever instrument the machine has (THE PAIR OF COUNTS below): both its arms are built
+# and counted here with one compiler, no figure of it stands beside another machine's, and record.txt names the
+# compiler (cc=). So it takes the pinned one where there is one and this machine's where there is none.
 case "${1:-}" in
     ''|selftest|subprofile-calls|run-text) ;;
+    opcount-pair)
+        if pinned_cc="$(python3 -I "$root/scripts/lib/pinned_cc.py" --exports)"; then
+            eval "$pinned_cc"
+        else
+            echo "pico-compare: both arms of the pair are built with this machine's C compiler, $(cc --version | sed -n 1p)"
+        fi
+        ;;
     *)
         pinned_cc="$(python3 -I "$root/scripts/lib/pinned_cc.py" --exports)" \
             || { echo "pico-compare: NOT-MEASURED, not the pinned C compiler (pinned_cc.py said why above)"; exit 2; }
