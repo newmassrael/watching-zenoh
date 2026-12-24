@@ -32,7 +32,7 @@ pub mod face;
 
 // The atomics threads share with no lock held: the host's own, which are the model checker's in a
 // run of a test that searches its threads' schedules, and the core's where there is no host.
-#[cfg(any(feature = "routing-peer", feature = "access-downsampling"))]
+#[cfg(feature = "access-downsampling")]
 mod atomic {
     #[cfg(not(any(test, feature = "std")))]
     pub(crate) use core::sync::atomic::*;
