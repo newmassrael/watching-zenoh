@@ -608,7 +608,7 @@ mod tests {
 
         let (_gate, link) = lwip_test_link();
         server(47_304);
-        let stream = dial(&link)
+        let mut stream = dial(&link)
             .with_service(count)
             .dial(SocketAddr::from(([127, 0, 0, 1], 47_304)))
             .expect("dial");
