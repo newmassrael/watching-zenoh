@@ -6470,25 +6470,25 @@
 "wz-ext-pubsub:group::aggregate::tests:::0a118d86" = "wz-ext-pubsub|hook|group::aggregate::tests::|"
 "wz-ext-pubsub:group::aggregate::tests:::0a118d86 group-membership" = ""
 
-# The same plane of an image with zenoh's contract alone (`contract-zenoh`), its number read before
-# the time and its periodic jobs one a declaration.
-"wz-ext-pubsub:tests:::946ca560" = "wz-ext-pubsub|hook|tests::|"
-"wz-ext-pubsub:tests:::946ca560 advanced-history" = ""
-"wz-ext-pubsub:tests:::946ca560 advanced-publisher" = ""
-"wz-ext-pubsub:tests:::946ca560 advanced-subscriber" = ""
-"wz-ext-pubsub:tests:::946ca560 contract-zenoh" = ""
-"wz-ext-pubsub:tests:::946ca560 number-before-time" = ""
-"wz-ext-pubsub:tests:::946ca560 periodic-jobs-at-declare" = ""
+# The advanced plane of an image with zenoh's contract alone (`contract-zenoh`), its number read
+# after the time and its periodic jobs one a source: each refuses the form the image lacks.
+"wz-ext-pubsub:tests:::062771fc" = "wz-ext-pubsub|hook|tests::|"
+"wz-ext-pubsub:tests:::062771fc advanced-history" = ""
+"wz-ext-pubsub:tests:::062771fc advanced-publisher" = ""
+"wz-ext-pubsub:tests:::062771fc advanced-subscriber" = ""
+"wz-ext-pubsub:tests:::062771fc contract-zenoh" = ""
+"wz-ext-pubsub:tests:::062771fc number-after-time" = ""
+"wz-ext-pubsub:tests:::062771fc periodic-jobs-per-source" = ""
 
-# The advanced plane of an image with zenoh-pico's contract alone (`contract-zenoh-pico`), its number
-# read after the time and its periodic jobs one a source: each refuses the form the image lacks.
-"wz-ext-pubsub:tests:::cd9c4dcf" = "wz-ext-pubsub|hook|tests::|"
-"wz-ext-pubsub:tests:::cd9c4dcf advanced-history" = ""
-"wz-ext-pubsub:tests:::cd9c4dcf advanced-publisher" = ""
-"wz-ext-pubsub:tests:::cd9c4dcf advanced-subscriber" = ""
-"wz-ext-pubsub:tests:::cd9c4dcf contract-zenoh-pico" = ""
-"wz-ext-pubsub:tests:::cd9c4dcf number-after-time" = ""
-"wz-ext-pubsub:tests:::cd9c4dcf periodic-jobs-per-source" = ""
+# The same plane of an image with zenoh-pico's contract alone (`contract-zenoh-pico`), its number
+# read before the time and its periodic jobs one a declaration.
+"wz-ext-pubsub:tests:::799bd889" = "wz-ext-pubsub|hook|tests::|"
+"wz-ext-pubsub:tests:::799bd889 advanced-history" = ""
+"wz-ext-pubsub:tests:::799bd889 advanced-publisher" = ""
+"wz-ext-pubsub:tests:::799bd889 advanced-subscriber" = ""
+"wz-ext-pubsub:tests:::799bd889 contract-zenoh-pico" = ""
+"wz-ext-pubsub:tests:::799bd889 number-before-time" = ""
+"wz-ext-pubsub:tests:::799bd889 periodic-jobs-at-declare" = ""
 
 # The tables of chunks and the late commits of a reserved block, moved here from the session core:
 # the commit of a table's chunks as a take first reaches them, and the account they commit by.
