@@ -607,6 +607,17 @@ impl Rows {
         }
     }
 
+    /// Whether a free row of `lender`'s run holds a waker its host is still to let go of
+    /// ([`Link::holds_owed_waker`]).
+    pub(super) fn run_holds_owed_waker(&self, lender: Lender) -> bool {
+        self.run_of(lender).is_some_and(|run| {
+            // SAFETY: a linked run, every row of it written, which nothing writes while `self` is
+            // read.
+            let rows = unsafe { &*Run::slice(run) };
+            rows.iter().any(|row| row.link.holds_owed_waker())
+        })
+    }
+
     /// Retire `lender`'s run once it is withdrawn and no link holds a row of it: each row, handed
     /// to `gone` first, is dropped where it lies, a block a link took of the run's memory given
     /// back, and the run leaves the table, its keep given back by the next [`Self::take_retired`];

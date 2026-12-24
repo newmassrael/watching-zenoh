@@ -1426,6 +1426,11 @@ impl Link {
         }
     }
 
+    /// Whether the row holds a waker its host is to let go of.
+    fn holds_owed_waker(&self) -> bool {
+        self.wake_due.count() != 0
+    }
+
     fn is_gone(&self) -> bool {
         is_gone(self.state())
     }
@@ -2179,6 +2184,13 @@ impl AppLinkTable {
         self.retire_if_done(lender);
     }
 
+    /// [`Self::retire_if_done`] for a run whose rows hold no waker owed to the host: one that does
+    /// retires with the take of the last of them ([`Self::next_due_of`]), as a run's rows are
+    /// dropped where they lie, their wakers let go of there.
+    fn retire_if_owed_none(&mut self, lender: Lender) -> bool {
+        !(WAKES_IN_PLACE && self.rows.run_holds_owed_waker(lender)) && self.retire_if_done(lender)
+    }
+
     /// Retire `lender`'s run where it is withdrawn and no link holds a row of it: what its rows
     /// held due goes with them (the wakes a link left in a free row). Whether it retired.
     fn retire_if_done(&mut self, lender: Lender) -> bool {
@@ -2276,11 +2288,16 @@ impl AppLinkTable {
         if !wakes || self.owed.wakes == 0 {
             return None;
         }
-        let waker = self
-            .rows
-            .iter_mut()
-            .find_map(|row| row.link.wake_due.pop())?;
+        let (waker, lender) = self.rows.iter_mut().find_map(|row| {
+            let waker = row.link.wake_due.pop()?;
+            Some((waker, row.link.rows_of))
+        })?;
         self.owed.wakes = self.owed.wakes.saturating_sub(1);
+        if WAKES_IN_PLACE {
+            if let Some(lender) = lender {
+                let _ = self.retire_if_owed_none(lender);
+            }
+        }
         Some(Due::Wake(waker))
     }
 
@@ -3296,7 +3313,7 @@ impl HeldTable<'_> {
             }
         }
         Effects {
-            due: lender.is_some_and(|lender| self.retire_if_done(lender)),
+            due: lender.is_some_and(|lender| self.retire_if_owed_none(lender)),
         }
     }
 }

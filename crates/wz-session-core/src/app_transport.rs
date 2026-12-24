@@ -2106,6 +2106,74 @@ mod tests {
         assert_eq!(held(), alone, "the release lets the row's waker go");
     }
 
+    /// A waiter woken by the end of the last link of a run its session withdrew, in a call of the
+    /// program's: the call lets go of the waiter and of the run, or, where one thread alone lets go
+    /// of counts ([`ONE_THREAD_LETS_GO`]), of neither, and the library's next settle of both.
+    /// CONTROL: the waiter is woken in the call in both. Turned red by a run retired with a row that
+    /// holds a waker owed (`AppLinkTable::retire_if_owed_none`), whose rows let go of it in the
+    /// program's call, or one that never retires once the waker is taken.
+    #[test]
+    fn a_waiter_of_a_run_a_program_call_ends_goes_back_by_the_library_in_one_thread() {
+        let queue = Quota::at_most(64);
+        let (_calls, transport) = transport();
+        let mut session = SessionTransport {
+            transport: transport.clone(),
+            queue,
+            rows: None,
+        };
+        let (storage, queues) = TestSpan::lend(1, 0, queue);
+        let went = Arc::new(AtomicBool::new(false));
+        let told = Told {
+            _storage: storage,
+            went: Arc::clone(&went),
+        };
+        // SAFETY: the hold owns the storage.
+        let lease = session
+            .lend_rows(unsafe { queues.kept_by(told) })
+            .expect("one row lent");
+        let link = session
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .expect("the lent row");
+        drop(lease);
+        let (count, waker) = counted();
+        let held = || Arc::strong_count(&count);
+        let alone = held();
+        let ended = |by: Performer| {
+            let mut retired = None;
+            let taken = transport.with(|table| {
+                let _ = table.close_done(link);
+                transport.take_due(table, by, &mut retired)
+            });
+            if let Taken::Last(waker) = taken {
+                waker.wake();
+            }
+        };
+        transport.with(|table| {
+            let _ = table.opened(link, ProgramOpen::Up);
+            let SendGate::Go(ticket) = table.begin_send(link, Some(&waker)) else {
+                panic!("an open link takes a send");
+            };
+            let _ = table.send_answered(ticket, 8, ProgramSend::WouldBlock);
+            let _ = table.release(link);
+            assert!(
+                matches!(table.next_due(), Some(Due::Close(due)) if due == link),
+                "CONTROL: its close is due"
+            );
+        });
+        assert_eq!(held(), alone + 1, "the blocked writer waits");
+        ended(Performer::Program(0));
+        assert_eq!(wakes(&count), 1, "CONTROL: woken in the call");
+        assert_eq!(
+            held(),
+            alone + usize::from(ONE_THREAD_LETS_GO),
+            "the waiter the program's call let go of"
+        );
+        assert_eq!(went.load(Ordering::Acquire), !ONE_THREAD_LETS_GO);
+        transport.settle();
+        assert_eq!(held(), alone, "the library's settle let it go");
+        assert!(went.load(Ordering::Acquire), "and the run with it");
+    }
+
     /// The run of rows a session lent goes back once its last link's close is done: by the call that
     /// made the close, or, where one thread alone lets go of counts ([`ONE_THREAD_LETS_GO`]) and the
     /// program's own call made it, by the library's next settle, which that call leaves owed.
