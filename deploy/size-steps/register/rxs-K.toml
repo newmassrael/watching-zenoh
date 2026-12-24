@@ -11,7 +11,7 @@ owner = "rx-session-1223"
 # of 8 B with one face 3,468 to 3,289, with eight 6,810 to 5,886; an idle step of a listener of one
 # face 1,181 to 1,000, of eight 2,924 to 1,987. Estimated at 503 for one face, it took 179. On the
 # program's transport, which gathers no wait, it takes nothing.
-# Owed to one-read's step 5, which has no row of its own yet (note 2.9): seat_wait keeps the way that puts the entries anew beside the
+# Owed to rxs-W (note 2.20): seat_wait keeps the way that puts the entries anew beside the
 # way that keeps them, 493 bytes, with step_due, step_owed and rows_due_us. Not repaid by the end of
 # one-read, it counts against the replacement. A build with QUIC or DTLS gathers each wait until
 # those stacks tell their entries' dues.

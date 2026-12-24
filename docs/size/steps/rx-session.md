@@ -1107,6 +1107,25 @@ So the sum for the scene is 4,100 to 4,140, less 120 to 160 by rxs-O, less about
 3,880 to 3,960 against 3,952. That is at the line and not a win that is shown; the 63 of the copies are the next thing to
 read. All of it is an estimate.
 
+### 2.20 One way of making a wait (rxs-W), not designed yet
+
+The steps rxs-K to rxs-M grew the wait and nothing took it back. From main `9abbb284680` to `b8bb984f012`, bytes:
+
+| body | pdef | api |
+|---|---:|---:|
+| `seat_wait` | +635 | +734 |
+| `SiteFacts::wait` | +79 | +79 |
+| `poll_on` | +76 | +76 |
+| `wait_rows` | +53 | +53 |
+| `placed_wait` | 0 | +84 |
+
+**Target**: these bodies together, in pdef and in api, at or below what they were at `9abbb284680`.
+
+The way: a wait is made one way, and the one that puts its entries anew at each wait goes (2.7). It stays today for the
+links whose stacks move an entry by their own timer and tell no row of it, QUIC's and DTLS's. **The design answers
+first** which row tells their dues: whether each stack writes its due into the row's one due cell, so that the wait
+reads the least of the rows' cells and nothing of a stack. It is written after rxs-F1.
+
 ## 3. Axis 1: the read of the link
 
 ### 3.1 What the simulator's wz reads through
