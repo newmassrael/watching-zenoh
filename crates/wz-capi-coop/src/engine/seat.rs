@@ -147,11 +147,7 @@ impl<T> ReaderSeat<T> {
     /// callbacks' among them, may not wait for a link's room, as the read that makes the room on
     /// the other side of a link pair may be waiting for this reader's own. Read with no lock: only
     /// the sitter writes its own word here, so a thread that does not sit never finds its word.
-    #[cfg(any(
-        all(test, feature = "std"),
-        wz_behind_waiters,
-        all(feature = "threads", any(feature = "listen", feature = "group"))
-    ))]
+    #[cfg(any(all(test, feature = "std"), wz_behind_waiters, feature = "threads"))]
     pub(super) fn sits_here(&self) -> bool {
         self.sitter.load(Ordering::Relaxed) == this_thread()
     }

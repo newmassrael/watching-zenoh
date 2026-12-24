@@ -263,3 +263,62 @@ fn a_link_whose_lease_ran_out_is_closed_waiting_for_nothing() {
         }
     });
 }
+
+/// A close that waits for its stream's room holds nothing of the session at the wait, so a peer
+/// whose reader needs the session first is read: the hold is the thread's mark of a session's lock.
+/// A close beside it, on another thread, waits for it: it returns with the links let go of. CONTROL:
+/// the close waited for the room, and the close beside it found it under way. Turned red by a drain
+/// made under the session's lock (`Session::drain_links`), and by a second close that returns while
+/// the first is under way (`Session::close_again`).
+#[cfg(all(wz_runtime_link_owes, feature = "listen", feature = "threads"))]
+#[test]
+fn a_close_waits_for_room_with_nothing_held_and_a_close_beside_it_for_that_close() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::mpsc;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, WireDialect::Zenoh, WhatAmI::Peer);
+        sim.withhold_room(STAND_IN_AT);
+        assert!(put(&engine, 0).is_ok(), "CONTROL: the put accepted");
+        assert!(engine.owes_write(), "CONTROL: the stream owes the put");
+        let held = Rc::new(Cell::new(None));
+        let second = Rc::new(Cell::new(None));
+        let (finds, spawned, closes) = (held.clone(), second.clone(), engine.clone());
+        sim.beside_withheld_room(move || {
+            let any_held = wz_platform::sync::SessionHeld::any_here();
+            finds.set(Some(any_held));
+            if !any_held {
+                // What the close beside this one says first: that it waits, or that it returned.
+                let (says, said) = mpsc::channel::<&str>();
+                let waits = says.clone();
+                closes.takes.close_awaited.set(Box::new(move |_| {
+                    let _ = waits.send("waits");
+                }));
+                let closing = std::thread::spawn(move || {
+                    SessionDrive::close(&*closes);
+                    let links = closes.links_held();
+                    let _ = says.send("returned");
+                    links
+                });
+                let first = said.recv().expect("the close beside this one says one");
+                spawned.set(Some((first, closing)));
+            }
+            room_again(STAND_IN_AT);
+        });
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            held.get(),
+            Some(false),
+            "seed {seed:#x}: whether the session is held at the close's wait"
+        );
+        let (first, closing) = second.take().expect("CONTROL: a close beside it");
+        assert_eq!(first, "waits", "seed {seed:#x}: the close beside it waits");
+        assert_eq!(
+            closing.join().expect("the close beside it returns"),
+            0,
+            "seed {seed:#x}: the links it returned with"
+        );
+    });
+}

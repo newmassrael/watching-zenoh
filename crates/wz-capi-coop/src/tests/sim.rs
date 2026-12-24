@@ -5408,6 +5408,34 @@ impl TurnedOwner {
     )
 ))]
 impl TeamSession {
+    /// A turn of the driven read the team is armed in, made where the test calls it: what the
+    /// driver of another worker does beside the call the test's thread is in.
+    // Made by the tests of owned faces alone (`tests::owned_faces`), built where they are.
+    #[cfg(all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn driver_beside(&self) -> impl Fn() -> DrivenTurn + 'static {
+        let (engine, run) = (self.engine.clone(), self.run);
+        move || engine.driven_turn(run, u32::MAX, &mut Vec::new())
+    }
+
+    /// A hold of the session, for a call that closes it from inside.
+    // Taken by the tests of owned faces alone, as `Self::driver_beside` is.
+    #[cfg(all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn engine_hold(&self) -> EngineHold<IpEngine> {
+        self.engine.clone()
+    }
+
     /// The one owner of the team, taken from the world for a thread of a search to turn
     /// ([`TurnedOwner::turn`]): the world turns none until it is given back
     /// ([`Self::give_owner_back`]).
