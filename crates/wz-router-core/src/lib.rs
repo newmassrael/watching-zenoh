@@ -84,7 +84,7 @@ pub(crate) mod rows;
 
 // The keys declarations stand on, as a tree of their chunks over those rows.
 #[cfg(feature = "routing-peer")]
-pub(crate) mod key_tree;
+pub mod key_tree;
 
 // An index of members by keyexpr over that tree, so that a declaration finds the interests it
 // meets without trying every face's (`docs/router-table-snapshots.md`, section 7).

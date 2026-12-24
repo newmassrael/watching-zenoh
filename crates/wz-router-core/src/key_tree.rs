@@ -174,7 +174,7 @@ impl Chained for KeyNode {
 
 /// The keys held, by chunk. See the module documentation.
 #[derive(Clone, Debug)]
-pub(crate) struct KeyTree {
+pub struct KeyTree {
     nodes: Rows<KeyNode>,
     /// The heads of the nodes more than one store holds.
     heads: Rows<HeadRow>,
@@ -252,7 +252,7 @@ fn chunks(keyexpr: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
 }
 
 impl KeyTree {
-    pub(crate) const fn new(hasher: RemoteKeyHasher) -> Self {
+    pub const fn new(hasher: RemoteKeyHasher) -> Self {
         Self {
             nodes: Rows::new(),
             heads: Rows::new(),

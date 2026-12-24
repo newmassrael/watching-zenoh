@@ -50,10 +50,14 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// north hat follows it: the router hat, the peer hat or the client hat
     /// (`docs/peer-region-hats.md`, sections 3 and 15).
     pub(super) node_mode: WhatAmI,
-    /// The keys every table of this router hashes a remote's key under (a keyexpr, an id a remote
-    /// gave), drawn once when the router is built: a remote that could compute the hashes could
-    /// fill one bucket. Held here so that a hat made later hashes as the others do.
-    pub(super) keys: RemoteKeyHasher,
+    /// The keys declared to the router, one tree every table of declarations stands on: the client
+    /// stores, the future interests and the ids of the mesh faces. A key is held once, whatever
+    /// the planes, the regions and the faces that name it. A table is read with it
+    /// ([`DeclaredRows::on`](crate::declared_rows::DeclaredRows::on)) and written through it.
+    ///
+    /// It holds the hasher every table hashes what a remote gave under (a keyexpr, an id), drawn
+    /// once when the router is built: a remote that could compute the hashes could fill one bucket.
+    pub(super) keys: Arc<KeyTree>,
     /// How this router's south is partitioned into subregions, and so which
     /// regions [`hats`](Self#structfield.hats) holds and which one each face lands in
     /// ([`FaceRouter::with_south_partition`]). `Auto` is the pin's preset

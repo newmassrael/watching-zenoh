@@ -33,6 +33,7 @@ use wz_session_core::transport_profile::owned::DeclareOwned;
 use crate::client_store::{ClientStore, Held};
 use crate::face::{zid_of_wire, FaceId};
 use crate::face_io::FaceIo;
+use crate::key_tree::KeyTree;
 use crate::linkstate_interest::LinkstatepeerInterest;
 use crate::linkstate_pending::{ExpiredQuery, QueryReturn};
 use crate::route_cache::{RouteCache, RouteInputs};
@@ -173,7 +174,7 @@ pub type ClientRoutes<F, L> = RouteCache<Arc<[F]>, (), L>;
 
 /// R2909 — the client leg of the data route for `keyexpr`: every held client
 /// face with a subscriber whose keyexpr intersects it, in face order, served
-/// from `routes` while the store is unchanged. Upstream computes the client
+/// from `routes` while the store is unchanged. `keys` is the tree the store stands on. Upstream computes the client
 /// faces into the same route as the mesh directions
 /// (`zenoh/src/net/routing/hat/router/pubsub.rs` @ `fn insert_faces_for_subs`
 /// reads the resource's `session_ctxs`); wz keeps them as a second route
@@ -184,6 +185,7 @@ pub type ClientRoutes<F, L> = RouteCache<Arc<[F]>, (), L>;
 /// route. `wire` and the resource test as `data_route` takes them.
 pub fn client_route<F: Clone, L: RwLockFamily>(
     store: &ClientSubStore,
+    keys: &KeyTree,
     cached: Cached<'_, ClientRoutes<F, L>>,
     keyexpr: &str,
     wire: bool,
@@ -199,6 +201,7 @@ pub fn client_route<F: Clone, L: RwLockFamily>(
         .routes
         .get_or_compute(client_inputs(store), &(), keyexpr, resource, || {
             store
+                .on(keys)
                 .faces_intersecting(keyexpr)
                 .into_iter()
                 .filter_map(held)
@@ -284,6 +287,7 @@ pub type ClientQueryRoutes<L> = RouteCache<Arc<[ClientQueryable]>, (), L>;
 /// query. `wire` and the resource test as `data_route` takes them.
 pub fn client_query_route<L: RwLockFamily>(
     store: &ClientQablStore,
+    keys: &KeyTree,
     cached: Cached<'_, ClientQueryRoutes<L>>,
     keyexpr: &str,
     wire: bool,
@@ -299,7 +303,7 @@ pub fn client_query_route<L: RwLockFamily>(
             // when one of its complete queryables is on a key that includes the whole of it, read on
             // the key's canon form: a declaration is held as it came (`router-declared-key`).
             let mut faces: BTreeMap<FaceId, bool> = BTreeMap::new();
-            for (key, holders) in store.keys_intersecting(keyexpr) {
+            for (key, holders) in store.on(keys).keys_intersecting(keyexpr) {
                 let includes = keyexpr_includes_as_canon(key, keyexpr);
                 for (face, info) in holders.declarations() {
                     *faces.entry(face).or_default() |= includes && info.complete;

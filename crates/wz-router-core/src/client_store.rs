@@ -35,8 +35,7 @@ use wz_session_core::queryable_info::QueryableInfo;
 use crate::declared_rows::DeclaredRows;
 pub use crate::declared_rows::{Held, Holders};
 use crate::face::FaceId;
-use crate::hash::RemoteKeyHasher;
-use crate::key_tree::HeldKey;
+use crate::key_tree::{HeldKey, KeyTree};
 
 /// How many changed keys the log keeps. A cache consulted by every message is never this far behind;
 /// one that is drops its routes instead.
@@ -141,10 +140,10 @@ impl<V> Deref for ClientStore<V> {
 }
 
 impl<V> ClientStore<V> {
-    /// An empty store at version 0 of the router whose keys are `hasher`.
-    pub fn new(hasher: RemoteKeyHasher) -> Self {
+    /// An empty store at version 0, on the router's tree `keys`.
+    pub fn new(keys: &mut KeyTree) -> Self {
         Self {
-            rows: DeclaredRows::new(hasher),
+            rows: DeclaredRows::new(keys),
             version: 0,
             log: ChangeLog::default(),
         }
@@ -158,10 +157,18 @@ impl<V: Held> ClientStore<V> {
         self.version
     }
 
-    /// Declare `id` of `face` on `keyexpr` with `value`, returning the key `id` named before, if it
+    /// Declare, on the tree `keys` the store was made on, `id` of `face` on `keyexpr` with
+    /// `value`, returning the key `id` named before, if it
     /// named one (the same key when the id is declared again).
-    pub fn insert(&mut self, face: FaceId, id: u64, keyexpr: &str, value: V) -> Option<HeldKey> {
-        let (key, displaced) = self.rows.insert(face, id, keyexpr, value);
+    pub fn insert(
+        &mut self,
+        keys: &mut KeyTree,
+        face: FaceId,
+        id: u64,
+        keyexpr: &str,
+        value: V,
+    ) -> Option<HeldKey> {
+        let (key, displaced) = self.rows.insert(keys, face, id, keyexpr, value);
         if let Some(old) = displaced.as_ref().filter(|old| ***old != *key) {
             self.record(old.clone());
         }
@@ -170,8 +177,8 @@ impl<V: Held> ClientStore<V> {
     }
 
     /// Withdraw `id` of `face`, returning the key it named.
-    pub fn remove_id(&mut self, face: FaceId, id: u64) -> Option<HeldKey> {
-        let removed = self.rows.remove_id(face, id)?;
+    pub fn remove_id(&mut self, keys: &mut KeyTree, face: FaceId, id: u64) -> Option<HeldKey> {
+        let removed = self.rows.remove_id(keys, face, id)?;
         self.record(removed.clone());
         Some(removed)
     }
@@ -180,22 +187,22 @@ impl<V: Held> ClientStore<V> {
     /// whether no other id of the face names it. `false` when `id` was not held.
     /// The router's broker hat withdraws a subscriber by id and asks this; the peer withdraws by id and
     /// asks which key it named ([`remove_id`](Self::remove_id)).
-    pub fn remove_id_leaving_key(&mut self, face: FaceId, id: u64) -> bool {
-        let Some(removed) = self.remove_id(face, id) else {
+    pub fn remove_id_leaving_key(&mut self, keys: &mut KeyTree, face: FaceId, id: u64) -> bool {
+        let Some(removed) = self.remove_id(keys, face, id) else {
             return false;
         };
-        !self.face_names(face, &removed)
+        !self.on(keys).face_names(face, &removed)
     }
 
     /// Withdraw every declaration of `face`, saying whether it held any.
-    pub fn remove_face(&mut self, face: FaceId) -> bool {
+    pub fn remove_face(&mut self, keys: &mut KeyTree, face: FaceId) -> bool {
         // One change for the whole face: the version moves once, and each distinct key it held is
         // logged under it.
         let changed = self.version.wrapping_add(1);
         let log = &mut self.log;
         let held = self
             .rows
-            .remove_face(face, |key| log.push(changed, key.clone()));
+            .remove_face(keys, face, |key| log.push(changed, key.clone()));
         if held {
             self.version = changed;
         }
@@ -235,6 +242,7 @@ mod tests {
     use wz_session_core::keyexpr_match::keyexpr_intersects;
 
     use super::*;
+    use crate::hash::RemoteKeyHasher;
 
     fn face(n: u64) -> FaceId {
         FaceId(n)
@@ -250,11 +258,12 @@ mod tests {
     }
 
     /// The scan the store replaces, as the reference its index must agree with.
-    fn scanned<V: Held>(store: &ClientStore<V>, keyexpr: &str) -> Vec<FaceId> {
+    fn scanned<V: Held>(store: &ClientStore<V>, tree: &KeyTree, keyexpr: &str) -> Vec<FaceId> {
         let mut faces: Vec<FaceId> = store
             .faces()
             .filter(|f| {
                 store
+                    .on(tree)
                     .keys_of(*f)
                     .any(|sub| keyexpr_intersects(sub, keyexpr))
             })
@@ -264,10 +273,10 @@ mod tests {
     }
 
     /// The keys a scan of every declaration finds intersecting `keyexpr`, in order.
-    fn scanned_keys<V: Held>(store: &ClientStore<V>, keyexpr: &str) -> Vec<String> {
+    fn scanned_keys<V: Held>(store: &ClientStore<V>, tree: &KeyTree, keyexpr: &str) -> Vec<String> {
         let mut keys: Vec<String> = store
             .faces()
-            .flat_map(|f| store.keys_of(f))
+            .flat_map(|f| store.on(tree).keys_of(f))
             .filter(|sub| keyexpr_intersects(sub, keyexpr))
             .map(|sub| sub.to_string())
             .collect();
@@ -276,8 +285,9 @@ mod tests {
         keys
     }
 
-    fn indexed_keys<V: Held>(store: &ClientStore<V>, keyexpr: &str) -> Vec<String> {
+    fn indexed_keys<V: Held>(store: &ClientStore<V>, tree: &KeyTree, keyexpr: &str) -> Vec<String> {
         let mut keys: Vec<String> = store
+            .on(tree)
             .keys_intersecting(keyexpr)
             .into_iter()
             .map(|(key, _)| key.to_owned())
@@ -288,20 +298,24 @@ mod tests {
 
     /// The exact-key answers against a scan of every face's ids: how many faces name `keyexpr`, and
     /// which.
-    fn assert_exact_answers<V: Held>(store: &ClientStore<V>, keyexpr: &str) {
+    fn assert_exact_answers<V: Held>(store: &ClientStore<V>, tree: &KeyTree, keyexpr: &str) {
         let naming: Vec<FaceId> = store
             .faces()
-            .filter(|f| store.keys_of(*f).any(|sub| **sub == *keyexpr))
+            .filter(|f| store.on(tree).keys_of(*f).any(|sub| **sub == *keyexpr))
             .collect();
         assert_eq!(
-            store.faces_naming(keyexpr),
+            store.on(tree).faces_naming(keyexpr),
             naming.len(),
             "count, {keyexpr}"
         );
-        assert_eq!(store.names_key(keyexpr), !naming.is_empty(), "{keyexpr}");
+        assert_eq!(
+            store.on(tree).names_key(keyexpr),
+            !naming.is_empty(),
+            "{keyexpr}"
+        );
         for n in 0..10 {
             assert_eq!(
-                store.face_names(face(n), keyexpr),
+                store.on(tree).face_names(face(n), keyexpr),
                 naming.contains(&face(n)),
                 "face {n}, {keyexpr}"
             );
@@ -309,29 +323,30 @@ mod tests {
     }
 
     /// Every answer by key against a scan, for `keyexpr` as a probe.
-    fn assert_answers<V: Held>(store: &ClientStore<V>, keyexpr: &str) {
+    fn assert_answers<V: Held>(store: &ClientStore<V>, tree: &KeyTree, keyexpr: &str) {
         assert_eq!(
-            store.faces_intersecting(keyexpr),
-            scanned(store, keyexpr),
+            store.on(tree).faces_intersecting(keyexpr),
+            scanned(store, tree, keyexpr),
             "faces, probe {keyexpr}"
         );
-        let scanned = scanned_keys(store, keyexpr);
+        let scanned = scanned_keys(store, tree, keyexpr);
         assert_eq!(
-            indexed_keys(store, keyexpr),
+            indexed_keys(store, tree, keyexpr),
             scanned,
             "keys, probe {keyexpr}"
         );
         assert_eq!(
-            store.backs(keyexpr, true),
+            store.on(tree).backs(keyexpr, true),
             !scanned.is_empty(),
             "any, probe {keyexpr}"
         );
         assert_eq!(
-            store.backs(keyexpr, false),
-            store.names_key(keyexpr),
+            store.on(tree).backs(keyexpr, false),
+            store.on(tree).names_key(keyexpr),
             "exact, probe {keyexpr}"
         );
         let mut backing: Vec<&str> = store
+            .on(tree)
             .keys_backing(keyexpr, true)
             .into_iter()
             .map(|(key, _)| key)
@@ -339,17 +354,18 @@ mod tests {
         backing.sort_unstable();
         assert_eq!(backing, scanned, "aggregate backing, probe {keyexpr}");
         let exact: Vec<&str> = store
+            .on(tree)
             .keys_backing(keyexpr, false)
             .into_iter()
             .map(|(key, _)| key)
             .collect();
-        let expected: Vec<&str> = if store.names_key(keyexpr) {
+        let expected: Vec<&str> = if store.on(tree).names_key(keyexpr) {
             vec![keyexpr]
         } else {
             vec![]
         };
         assert_eq!(exact, expected, "exact backing, probe {keyexpr}");
-        assert_exact_answers(store, keyexpr);
+        assert_exact_answers(store, tree, keyexpr);
     }
 
     const PROBES: &[&str] = &[
@@ -369,143 +385,170 @@ mod tests {
 
     #[test]
     fn the_index_finds_the_faces_the_scan_found() {
-        let mut store = ClientSubStore::new(keys());
-        store.insert(face(1), 1, "demo/a", ());
-        store.insert(face(2), 1, "demo/b", ());
-        store.insert(face(3), 1, "demo/*", ());
-        store.insert(face(4), 1, "demo/**", ());
-        store.insert(face(5), 1, "other/a", ());
-        store.insert(face(5), 2, "demo/a", ());
-        store.insert(face(6), 1, "demo/a/*", ());
-        store.insert(face(7), 1, "**", ());
-        store.insert(face(8), 1, "demo/c/d/e", ());
+        let mut keys = KeyTree::new(keys());
+        let mut store = ClientSubStore::new(&mut keys);
+        store.insert(&mut keys, face(1), 1, "demo/a", ());
+        store.insert(&mut keys, face(2), 1, "demo/b", ());
+        store.insert(&mut keys, face(3), 1, "demo/*", ());
+        store.insert(&mut keys, face(4), 1, "demo/**", ());
+        store.insert(&mut keys, face(5), 1, "other/a", ());
+        store.insert(&mut keys, face(5), 2, "demo/a", ());
+        store.insert(&mut keys, face(6), 1, "demo/a/*", ());
+        store.insert(&mut keys, face(7), 1, "**", ());
+        store.insert(&mut keys, face(8), 1, "demo/c/d/e", ());
         for probe in PROBES {
-            assert_answers(&store, probe);
+            assert_answers(&store, &keys, probe);
         }
         // Withdraw some, displace one, drop a face: the index follows each.
-        store.remove_id(face(5), 2);
-        store.insert(face(2), 1, "demo/c/d/e", ());
-        store.remove_face(face(3));
-        store.remove_id(face(7), 1);
+        store.remove_id(&mut keys, face(5), 2);
+        store.insert(&mut keys, face(2), 1, "demo/c/d/e", ());
+        store.remove_face(&mut keys, face(3));
+        store.remove_id(&mut keys, face(7), 1);
         for probe in PROBES {
-            assert_answers(&store, probe);
+            assert_answers(&store, &keys, probe);
         }
     }
 
     #[test]
     fn two_ids_of_one_face_on_one_key_keep_the_key_until_the_last_goes() {
-        let mut store = ClientSubStore::new(keys());
-        store.insert(face(1), 1, "demo/a", ());
-        store.insert(face(1), 2, "demo/a", ());
+        let mut keys = KeyTree::new(keys());
+        let mut store = ClientSubStore::new(&mut keys);
+        store.insert(&mut keys, face(1), 1, "demo/a", ());
+        store.insert(&mut keys, face(1), 2, "demo/a", ());
         assert!(
-            !store.remove_id_leaving_key(face(1), 1),
+            !store.remove_id_leaving_key(&mut keys, face(1), 1),
             "id 2 still names it"
         );
-        assert!(store.names_key("demo/a"));
-        assert!(store.remove_id_leaving_key(face(1), 2), "the last id left");
-        assert!(!store.names_key("demo/a"));
+        assert!(store.on(&keys).names_key("demo/a"));
+        assert!(
+            store.remove_id_leaving_key(&mut keys, face(1), 2),
+            "the last id left"
+        );
+        assert!(!store.on(&keys).names_key("demo/a"));
         assert!(store.is_empty(), "the emptied face is dropped");
         assert!(
-            !store.remove_id_leaving_key(face(1), 2),
+            !store.remove_id_leaving_key(&mut keys, face(1), 2),
             "an unknown id leaves nothing"
         );
     }
 
     #[test]
     fn declarations_count_each_id_of_each_face_and_move_only_when_one_comes_or_goes() {
-        let mut store = ClientQablStore::new(keys());
+        let mut keys = KeyTree::new(keys());
+        let mut store = ClientQablStore::new(&mut keys);
         assert_eq!(store.declarations(), 0);
-        store.insert(face(1), 1, "demo/q", info(false, 0));
-        store.insert(face(1), 1, "demo/q", info(true, 0));
+        store.insert(&mut keys, face(1), 1, "demo/q", info(false, 0));
+        store.insert(&mut keys, face(1), 1, "demo/q", info(true, 0));
         assert_eq!(store.declarations(), 1, "an id declared again is held once");
-        store.insert(face(1), 1, "demo/r", info(true, 0));
+        store.insert(&mut keys, face(1), 1, "demo/r", info(true, 0));
         assert_eq!(
             store.declarations(),
             1,
             "an id moved to another key is held once"
         );
-        store.insert(face(1), 2, "demo/r", info(false, 0));
-        store.insert(face(2), 1, "demo/r", info(false, 0));
+        store.insert(&mut keys, face(1), 2, "demo/r", info(false, 0));
+        store.insert(&mut keys, face(2), 1, "demo/r", info(false, 0));
         assert_eq!(
             store.declarations(),
             3,
             "two ids of one face and one of another"
         );
-        assert!(store.remove_id(face(2), 9).is_none());
-        assert!(store.remove_id(face(3), 1).is_none());
+        assert!(store.remove_id(&mut keys, face(2), 9).is_none());
+        assert!(store.remove_id(&mut keys, face(3), 1).is_none());
         assert_eq!(store.declarations(), 3, "an id no face holds drops nothing");
-        assert!(store.remove_id(face(2), 1).is_some());
+        assert!(store.remove_id(&mut keys, face(2), 1).is_some());
         assert_eq!(store.declarations(), 2);
-        assert!(store.remove_face(face(1)));
+        assert!(store.remove_face(&mut keys, face(1)));
         assert_eq!(
             store.declarations(),
             0,
             "the face took both its ids with it"
         );
-        assert!(!store.remove_face(face(1)));
+        assert!(!store.remove_face(&mut keys, face(1)));
         assert_eq!(store.declarations(), 0);
     }
 
     #[test]
     fn an_id_declared_again_on_its_own_key_is_held_once() {
-        let mut store = ClientQablStore::new(keys());
-        store.insert(face(1), 1, "demo/q", info(false, 0));
-        let displaced = store.insert(face(1), 1, "demo/q", info(true, 0));
+        let mut keys = KeyTree::new(keys());
+        let mut store = ClientQablStore::new(&mut keys);
+        store.insert(&mut keys, face(1), 1, "demo/q", info(false, 0));
+        let displaced = store.insert(&mut keys, face(1), 1, "demo/q", info(true, 0));
         assert_eq!(displaced.as_deref(), Some("demo/q"));
-        let holders = store.holders("demo/q").expect("still declared");
+        let holders = store.on(&keys).holders("demo/q").expect("still declared");
         assert_eq!(holders.declarations().count(), 1);
         assert_eq!(
-            store.face_value(face(1), "demo/q"),
+            store.on(&keys).face_value(face(1), "demo/q"),
             Some(info(true, 0)),
             "the newer value replaced the older"
         );
         assert_eq!(
-            store.keys_intersecting("demo/**").len(),
+            store.on(&keys).keys_intersecting("demo/**").len(),
             1,
             "the key is indexed once, after the id left it and came back"
         );
-        assert_eq!(store.remove_id(face(1), 1).as_deref(), Some("demo/q"));
-        assert!(!store.names_key("demo/q"), "one withdrawal leaves nothing");
+        assert_eq!(
+            store.remove_id(&mut keys, face(1), 1).as_deref(),
+            Some("demo/q")
+        );
         assert!(
-            store.keys_intersecting("demo/**").is_empty(),
+            !store.on(&keys).names_key("demo/q"),
+            "one withdrawal leaves nothing"
+        );
+        assert!(
+            store.on(&keys).keys_intersecting("demo/**").is_empty(),
             "and the index let go of the key"
         );
     }
 
     #[test]
     fn a_face_value_is_the_merge_of_its_ids_and_a_key_value_of_its_faces() {
-        let mut store = ClientQablStore::new(keys());
-        store.insert(face(1), 1, "demo/q", info(false, 3));
-        store.insert(face(1), 2, "demo/q", info(true, 5));
-        store.insert(face(2), 1, "demo/q", info(false, 1));
-        store.insert(face(2), 2, "demo/r", info(true, 0));
-        assert_eq!(store.face_value(face(1), "demo/q"), Some(info(true, 3)));
-        assert_eq!(store.face_value(face(2), "demo/q"), Some(info(false, 1)));
-        assert_eq!(store.face_value(face(3), "demo/q"), None);
-        assert_eq!(store.key_value("demo/q"), Some(info(true, 1)));
-        let holders = store.holders("demo/q").expect("declared");
+        let mut keys = KeyTree::new(keys());
+        let mut store = ClientQablStore::new(&mut keys);
+        store.insert(&mut keys, face(1), 1, "demo/q", info(false, 3));
+        store.insert(&mut keys, face(1), 2, "demo/q", info(true, 5));
+        store.insert(&mut keys, face(2), 1, "demo/q", info(false, 1));
+        store.insert(&mut keys, face(2), 2, "demo/r", info(true, 0));
+        assert_eq!(
+            store.on(&keys).face_value(face(1), "demo/q"),
+            Some(info(true, 3))
+        );
+        assert_eq!(
+            store.on(&keys).face_value(face(2), "demo/q"),
+            Some(info(false, 1))
+        );
+        assert_eq!(store.on(&keys).face_value(face(3), "demo/q"), None);
+        assert_eq!(store.on(&keys).key_value("demo/q"), Some(info(true, 1)));
+        let holders = store.on(&keys).holders("demo/q").expect("declared");
         assert_eq!(holders.value(Some(face(1))), Some(info(false, 1)));
         assert_eq!(holders.value(Some(face(2))), Some(info(true, 3)));
         // The complete id leaves: the face's value falls back to what its other id declared.
-        store.remove_id(face(1), 2);
-        assert_eq!(store.face_value(face(1), "demo/q"), Some(info(false, 3)));
+        store.remove_id(&mut keys, face(1), 2);
+        assert_eq!(
+            store.on(&keys).face_value(face(1), "demo/q"),
+            Some(info(false, 3))
+        );
         // Moving an id to another key takes its value with it.
-        store.insert(face(2), 1, "demo/r", info(false, 4));
-        assert_eq!(store.face_value(face(2), "demo/q"), None);
-        assert_eq!(store.face_value(face(2), "demo/r"), Some(info(true, 0)));
-        assert_eq!(store.key_value("demo/q"), Some(info(false, 3)));
+        store.insert(&mut keys, face(2), 1, "demo/r", info(false, 4));
+        assert_eq!(store.on(&keys).face_value(face(2), "demo/q"), None);
+        assert_eq!(
+            store.on(&keys).face_value(face(2), "demo/r"),
+            Some(info(true, 0))
+        );
+        assert_eq!(store.on(&keys).key_value("demo/q"), Some(info(false, 3)));
     }
 
     #[test]
     fn a_change_logs_the_key_it_moved_and_a_read_logs_nothing() {
-        let mut store = ClientSubStore::new(keys());
+        let mut keys = KeyTree::new(keys());
+        let mut store = ClientSubStore::new(&mut keys);
         let v0 = store.version();
-        store.insert(face(1), 1, "demo/a", ());
+        store.insert(&mut keys, face(1), 1, "demo/a", ());
         let v1 = store.version();
-        let _ = store.faces_intersecting("demo/a");
-        let _ = store.names_key("demo/a");
+        let _ = store.on(&keys).faces_intersecting("demo/a");
+        let _ = store.on(&keys).names_key("demo/a");
         assert_eq!(store.version(), v1, "a read does not move the version");
-        store.remove_id(face(1), 1);
+        store.remove_id(&mut keys, face(1), 1);
         let mut since_v0 = Vec::new();
         assert!(store.changed_since(v0, |k| since_v0.push(k.to_owned())));
         assert_eq!(since_v0, ["demo/a", "demo/a"], "declared, then withdrawn");
@@ -517,10 +560,11 @@ mod tests {
 
     #[test]
     fn moving_an_id_logs_both_keys() {
-        let mut store = ClientSubStore::new(keys());
-        store.insert(face(1), 1, "demo/a", ());
+        let mut keys = KeyTree::new(keys());
+        let mut store = ClientSubStore::new(&mut keys);
+        store.insert(&mut keys, face(1), 1, "demo/a", ());
         let before = store.version();
-        store.insert(face(1), 1, "demo/b", ());
+        store.insert(&mut keys, face(1), 1, "demo/b", ());
         let mut moved = Vec::new();
         assert!(store.changed_since(before, |k| moved.push(k.to_owned())));
         moved.sort();
@@ -529,26 +573,31 @@ mod tests {
 
     #[test]
     fn dropping_a_face_moves_the_version_once_and_logs_each_distinct_key() {
-        let mut store = ClientSubStore::new(keys());
-        store.insert(face(1), 1, "demo/a", ());
-        store.insert(face(1), 2, "demo/a", ());
-        store.insert(face(1), 3, "demo/b", ());
+        let mut keys = KeyTree::new(keys());
+        let mut store = ClientSubStore::new(&mut keys);
+        store.insert(&mut keys, face(1), 1, "demo/a", ());
+        store.insert(&mut keys, face(1), 2, "demo/a", ());
+        store.insert(&mut keys, face(1), 3, "demo/b", ());
         let before = store.version();
-        store.remove_face(face(1));
+        store.remove_face(&mut keys, face(1));
         assert_eq!(store.version(), before + 1);
         let mut moved = Vec::new();
         assert!(store.changed_since(before, |k| moved.push(k.to_owned())));
         moved.sort();
         assert_eq!(moved, ["demo/a", "demo/b"]);
-        assert!(store.every_key().is_empty(), "the index let go of both");
+        assert!(
+            store.on(&keys).every_key().is_empty(),
+            "the index let go of both"
+        );
     }
 
     #[test]
     fn a_reader_the_log_no_longer_reaches_is_told_so() {
-        let mut store = ClientSubStore::new(keys());
+        let mut keys = KeyTree::new(keys());
+        let mut store = ClientSubStore::new(&mut keys);
         let start = store.version();
         for i in 0..(LOG_CAPACITY as u64 + 10) {
-            store.insert(face(1), i, &format!("demo/{i}"), ());
+            store.insert(&mut keys, face(1), i, &format!("demo/{i}"), ());
         }
         assert!(
             !store.changed_since(start, |_| {}),
@@ -564,11 +613,12 @@ mod tests {
     /// order, and a copy of the store taken between rounds keeps the log it had.
     #[test]
     fn the_log_keeps_the_last_changes_across_its_rounds_and_a_copy_keeps_its_own() {
-        let mut store = ClientSubStore::new(keys());
+        let mut keys = KeyTree::new(keys());
+        let mut store = ClientSubStore::new(&mut keys);
         let mut copy = None;
         let total = 3 * LOG_CAPACITY as u64 + 17;
         for i in 0..total {
-            store.insert(face(1), 1, &format!("demo/{i}"), ());
+            store.insert(&mut keys, face(1), 1, &format!("demo/{i}"), ());
             if i == LOG_CAPACITY as u64 + 5 {
                 copy = Some((store.clone(), store.version()));
             }
@@ -605,11 +655,12 @@ mod tests {
     /// A key is held once: every face declaring it and the log point at the one copy.
     #[test]
     fn a_key_declared_by_two_faces_is_held_once() {
-        let mut store = ClientSubStore::new(keys());
-        store.insert(face(1), 1, "demo/a", ());
-        store.insert(face(2), 7, "demo/a", ());
-        let first = store.key_of(face(1), 1).expect("1");
-        let second = store.key_of(face(2), 7).expect("7");
+        let mut keys = KeyTree::new(keys());
+        let mut store = ClientSubStore::new(&mut keys);
+        store.insert(&mut keys, face(1), 1, "demo/a", ());
+        store.insert(&mut keys, face(2), 7, "demo/a", ());
+        let first = store.on(&keys).key_of(face(1), 1).expect("1");
+        let second = store.on(&keys).key_of(face(2), 7).expect("7");
         assert!(
             core::ptr::eq(first, second),
             "the second face shares the key"
@@ -623,19 +674,25 @@ mod tests {
     /// the new one.
     #[test]
     fn an_id_moves_between_a_key_and_its_prefix() {
-        let mut store = ClientSubStore::new(keys());
-        store.insert(face(1), 1, "demo/a/b", ());
+        let mut keys = KeyTree::new(keys());
+        let mut store = ClientSubStore::new(&mut keys);
+        store.insert(&mut keys, face(1), 1, "demo/a/b", ());
         assert_eq!(
-            store.insert(face(1), 1, "demo/a", ()).as_deref(),
+            store.insert(&mut keys, face(1), 1, "demo/a", ()).as_deref(),
             Some("demo/a/b")
         );
-        assert_eq!(store.key_of(face(1), 1).map(|key| &**key), Some("demo/a"));
-        assert!(!store.names_key("demo/a/b"));
         assert_eq!(
-            store.insert(face(1), 1, "demo/a/b", ()).as_deref(),
+            store.on(&keys).key_of(face(1), 1).map(|key| &**key),
             Some("demo/a")
         );
-        assert!(store.names_key("demo/a/b") && !store.names_key("demo/a"));
+        assert!(!store.on(&keys).names_key("demo/a/b"));
+        assert_eq!(
+            store
+                .insert(&mut keys, face(1), 1, "demo/a/b", ())
+                .as_deref(),
+            Some("demo/a")
+        );
+        assert!(store.on(&keys).names_key("demo/a/b") && !store.on(&keys).names_key("demo/a"));
     }
 
     /// Declarations made, made again, moved and withdrawn at random, by id and by face, against a
@@ -646,17 +703,18 @@ mod tests {
     fn the_lists_answer_as_a_plain_map_does() {
         const KEYS: [&str; 6] = ["a", "a/b", "a/b/c", "a/*", "**", "d"];
         type Model = std::collections::BTreeMap<(u64, u64), (&'static str, QueryableInfo)>;
-        fn check(store: &ClientQablStore, model: &Model) {
+        fn check(store: &ClientQablStore, keys: &KeyTree, model: &Model) {
             assert_eq!(store.declarations(), model.len());
             assert_eq!(store.is_empty(), model.is_empty());
             for key in KEYS {
                 let on_key: Vec<_> = model.iter().filter(|(_, held)| held.0 == key).collect();
                 let mut faces: Vec<u64> = on_key.iter().map(|((face, _), _)| *face).collect();
                 faces.dedup();
-                assert_eq!(store.names_key(key), !on_key.is_empty(), "{key}");
-                assert_eq!(store.ids_naming(key), on_key.len(), "{key}");
-                assert_eq!(store.faces_naming(key), faces.len(), "{key}");
+                assert_eq!(store.on(keys).names_key(key), !on_key.is_empty(), "{key}");
+                assert_eq!(store.on(keys).ids_naming(key), on_key.len(), "{key}");
+                assert_eq!(store.on(keys).faces_naming(key), faces.len(), "{key}");
                 let mut told: Vec<u64> = store
+                    .on(keys)
                     .holders(key)
                     .map(|holders| holders.faces().map(|face| face.0).collect())
                     .unwrap_or_default();
@@ -668,20 +726,25 @@ mod tests {
                         .filter(|((of, _), _)| *of == f)
                         .map(|(_, held)| held.1)
                         .reduce(Held::merge);
-                    assert_eq!(store.face_value(face(f), key), value, "face {f}, {key}");
-                    assert_eq!(store.face_names(face(f), key), value.is_some());
+                    assert_eq!(
+                        store.on(keys).face_value(face(f), key),
+                        value,
+                        "face {f}, {key}"
+                    );
+                    assert_eq!(store.on(keys).face_names(face(f), key), value.is_some());
                 }
             }
             for ((f, id), held) in model {
-                let key = store.key_of(face(*f), *id).map(|key| &**key);
+                let key = store.on(keys).key_of(face(*f), *id).map(|key| &**key);
                 assert_eq!(key, Some(held.0));
             }
             for f in 0..5 {
                 let held = model.keys().filter(|(of, _)| *of == f).count();
-                assert_eq!(store.keys_of(face(f)).count(), held);
+                assert_eq!(store.on(keys).keys_of(face(f)).count(), held);
             }
         }
-        let mut store = ClientQablStore::new(keys());
+        let mut keys = KeyTree::new(keys());
+        let mut store = ClientQablStore::new(&mut keys);
         let mut model = Model::new();
         let mut copy = None;
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
@@ -696,28 +759,28 @@ mod tests {
             match draw(16) {
                 0 => {
                     let held = model.keys().any(|(of, _)| *of == f);
-                    assert_eq!(store.remove_face(face(f)), held);
+                    assert_eq!(store.remove_face(&mut keys, face(f)), held);
                     model.retain(|(of, _), _| *of != f);
                 }
                 1..=6 => {
-                    let gone = store.remove_id(face(f), id);
+                    let gone = store.remove_id(&mut keys, face(f), id);
                     let held = model.remove(&(f, id));
                     assert_eq!(gone.as_deref(), held.map(|held| held.0));
                 }
                 _ => {
                     let key = KEYS[draw(6) as usize];
                     let value = info(draw(2) == 0, draw(9) as u16);
-                    let before = store.insert(face(f), id, key, value);
+                    let before = store.insert(&mut keys, face(f), id, key, value);
                     let held = model.insert((f, id), (key, value));
                     assert_eq!(before.as_deref(), held.map(|held| held.0));
                 }
             }
-            check(&store, &model);
+            check(&store, &keys, &model);
             if step == 2_000 {
-                copy = Some((store.clone(), model.clone()));
+                copy = Some((store.clone(), keys.clone(), model.clone()));
             }
         }
-        let (kept, held) = copy.expect("taken");
-        check(&kept, &held);
+        let (kept, tree, held) = copy.expect("taken");
+        check(&kept, &tree, &held);
     }
 }
