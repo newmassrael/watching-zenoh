@@ -6472,7 +6472,7 @@ jobs:
     #    wz-session-core, :118-121 for wz-runtime-tokio) unify onto the shared
     #    builds — the unification the same file's R311wq "honesty fix" records
     #    after the opposite claim proved wrong. Measured under C1's command:
-    #    multicast_glue 18, qos_emit_tests 2, udp_frag_e2e 1, udp_chaos_e2e 3,
+    #    multicast_glue 18, qos_emit_tests 2,
     #    layer3_reassembly_rx 4. What C1 does NOT reach, in the same builds:
     #    the runtime-side qos units (is_qos exclusivity, multilink::), every
     #    `--no-default-features` multicast-only build, the mode COMPOSITION
