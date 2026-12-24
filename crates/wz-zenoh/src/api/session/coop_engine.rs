@@ -2061,6 +2061,12 @@ mod tests {
         assert!(found_none.starts_with("timeout"), "{found_none}");
     }
 
+    #[cfg(any(
+        feature = "admission-retry",
+        feature = "atomic-publish",
+        feature = "link-restriction",
+        feature = "targeted-query"
+    ))]
     fn assert_policy_decides<T>(
         on: bool,
         policy: &str,
