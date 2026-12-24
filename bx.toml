@@ -2270,7 +2270,8 @@ paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_
           "docs/crossimpl/links.toml", "deploy/neutral-basis-owed.toml",
           "docs/deterministic-tests/python-nondeterministic.tsv", "docs/deterministic-tests/python-system-layer.tsv",
           "docs/deterministic-tests/system-layer.tsv",
-          "docs/deterministic-tests/wall-clock-lines.tsv", "tools/wz-verify/retired-scripts.tsv"]
+          "docs/deterministic-tests/wall-clock-lines.tsv", "tools/wz-verify/retired-scripts.tsv",
+          "deploy/test-sets/pending"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
 # THE ROW TABLES OF THE LOGIC CENSUS AND OF THE TOKIO EXIT'S NOTE ARE MERGED BY THEIR ROWS. Lanes
