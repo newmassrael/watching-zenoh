@@ -233,31 +233,33 @@ const C_LOCATOR_ROW: usize = AppLinkKind::LONGEST_LOCATOR + 1;
 struct CLocator([u8; C_LOCATOR_ROW]);
 
 impl CLocator {
-    /// `locator` and the NUL after it, or `None` for one the program could not read whole: with
-    /// a NUL of its own, or too long to leave the row its NUL.
-    fn new(locator: &str) -> Option<Self> {
+    /// The empty string, which a locator is written over where it lies ([`Self::write`]).
+    const fn new() -> Self {
+        Self([0; C_LOCATOR_ROW])
+    }
+
+    /// Write `locator` over the empty string: the C string, valid while the row is held, or
+    /// `None` for one the program could not read whole: with a NUL of its own, or too long to
+    /// leave the row its NUL.
+    // Written in place, not returned: a row handed back by value is a second one of the frame.
+    fn write(&mut self, locator: &str) -> Option<*const c_char> {
         let bytes = locator.as_bytes();
         if bytes.len() >= C_LOCATOR_ROW || bytes.contains(&0) {
             return None;
         }
-        let mut row = [0u8; C_LOCATOR_ROW];
-        row.get_mut(..bytes.len())?.copy_from_slice(bytes);
-        Some(Self(row))
-    }
-
-    /// The C string, valid while `self` is.
-    fn as_ptr(&self) -> *const c_char {
-        self.0.as_ptr().cast()
+        self.0.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        Some(self.0.as_ptr().cast())
     }
 }
 
 impl AppPort for PortCalls {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-        let Some(text) = CLocator::new(locator) else {
+        let mut row = CLocator::new();
+        let Some(text) = row.write(locator) else {
             return ProgramOpen::Refused;
         };
         // SAFETY: the program's open, with its own context and a string valid for the call.
-        let answer = unsafe { (self.open)(self.context, link, kind as u8, text.as_ptr()) };
+        let answer = unsafe { (self.open)(self.context, link, kind as u8, text) };
         open_answer(answer)
     }
 
@@ -2073,13 +2075,17 @@ mod tests {
         let at_bound = alloc::format!("{head}{}", "1".repeat(longest - head.len()));
         assert_eq!(at_bound.len(), longest);
         for locator in ["tcp/127.0.0.1:7447", at_bound.as_str()] {
-            let held = CLocator::new(locator).expect("CONTROL: a locator within the bound is held");
+            let mut row = CLocator::new();
+            let held = row
+                .write(locator)
+                .expect("CONTROL: a locator within the bound is held");
             // SAFETY: the row holds a NUL within it, and lives past the read.
-            let read = unsafe { CStr::from_ptr(held.as_ptr()) };
+            let read = unsafe { CStr::from_ptr(held) };
             assert_eq!(read.to_bytes(), locator.as_bytes());
         }
-        assert!(CLocator::new(&alloc::format!("{at_bound}1")).is_none());
-        assert!(CLocator::new("tcp/127.0.0.1:7447\0#iface=lo").is_none());
+        let refused = |locator: &str| CLocator::new().write(locator).is_none();
+        assert!(refused(&alloc::format!("{at_bound}1")));
+        assert!(refused("tcp/127.0.0.1:7447\0#iface=lo"));
     }
 
     #[test]
