@@ -14379,11 +14379,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let due_us = due_us.min(face.owed_due_us(owes, pass.now_us, owed_wait_us));
         #[cfg(wz_owes_answers)]
         let stopped = self.reads_stop_for_room(debts);
-        // A send of what the link owed made past its wait may have asked the session for its
-        // close, which the walk's next service raises, and a link that owes nothing now has the
-        // Requests kept while it owed handed: due at once.
+        // A send made in the walk past its wait, of what the link owed or, where each send ends in
+        // its call, of an answer to what the walk read, may have asked the session for its close,
+        // which the walk's next service raises. A link that owes nothing now has the Requests kept
+        // while it owed handed. Either is due at once.
         #[cfg(wz_owes_answers)]
-        let due_us = if pump.owes_out_of_band() || (!owes && debts.keeps_requests()) {
+        let hands_kept = !owes && debts.keeps_requests();
+        #[cfg(not(wz_owes_answers))]
+        let hands_kept = false;
+        let due_us = if pump.owes_out_of_band() || hands_kept {
             pass.now_us
         } else {
             due_us
