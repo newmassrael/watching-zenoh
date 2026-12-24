@@ -330,6 +330,10 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.record(record);
     }
 
+    fn takes_asks(&self) -> bool {
+        self.0.takes_asks()
+    }
+
     fn fragment(&mut self, fragment: crate::driver_loop::InPlaceFragment<'_>) {
         self.0.fragment(fragment);
     }
@@ -412,7 +416,7 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
     fn lend_request(
         &mut self,
         walk: &mut crate::driver_loop::LentWalk<'_>,
-    ) -> Result<usize, crate::parse_error::InboundParseError> {
+    ) -> Result<(), crate::parse_error::InboundParseError> {
         self.0.lend_request(walk)
     }
 }

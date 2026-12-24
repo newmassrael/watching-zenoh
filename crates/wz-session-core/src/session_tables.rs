@@ -7645,6 +7645,25 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .set(plain.and_then(|(levels, named)| PlainWay::of(levels, named, row.key.as_str())));
     }
 
+    /// Keep the plain way of write filter `filter`'s entity again as its declaration kept it, from
+    /// the levels its facts word holds now: what a change of the entity's levels ends with, so the
+    /// next write that brings nothing of its own is planned with the new ones. The way is named by
+    /// the declaration the row holds; a row that holds none keeps none, as one declared so.
+    #[cfg(feature = "alloc")]
+    pub fn state_write_filter_plain(&self, filter: WriteFilterHandle) {
+        let Some(row) = self
+            .kept_write_filters()
+            .and_then(|filters| filters.get(filter))
+        else {
+            return;
+        };
+        let named = row
+            .own
+            .and_then(|own| self.keyexprs().declared(own))
+            .map(|declared| KeyexprRef::by_id(declared.id()));
+        self.keep_write_filter_plain(filter, named.map(|named| (row.words.facts.levels(), named)));
+    }
+
     /// The next write filter at or after `cursor` that has a listener and whose status changed,
     /// with its new status, now recorded as the one its listeners are owed: a filter is read once
     /// however many listeners it has, as zenoh-pico's filter updates its state once and calls each

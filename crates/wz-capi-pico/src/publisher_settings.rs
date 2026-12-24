@@ -931,8 +931,8 @@ mod sessions {
     /// an encoding reads it as its parts, the schema where the publisher keeps it, and one
     /// declared with none answers `ZEXT_ERR_NOT_FOUND`, nothing written. The bare put goes the plain
     /// way the filter's row keeps, worked out from priority 3: turned red by a change that leaves
-    /// that plain form standing (`WriteFilter::change_settings`'s `withdraw_plain`), or one that
-    /// stores nothing. Once its session is closed a change is refused with `Z_ERR_GENERIC`, as a
+    /// that plain form standing as it was (`WriteFilter::follow_plain`), or one that stores
+    /// nothing. Once its session is closed a change is refused with `Z_ERR_GENERIC`, as a
     /// filter's row on a closed session is, and changes nothing: turned red by a change stored
     /// with no hold of the session (`WriteFilter::change_settings` answering `Ok` where
     /// `WriteFilter::change` answered `None`).
@@ -1134,6 +1134,119 @@ mod sessions {
             assert_eq!(read(&publisher), before, "left as it was");
 
             z_publisher_drop(z_publisher_move(&mut with_encoding));
+            z_publisher_drop(z_publisher_move(&mut publisher));
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            world.end([dialler, listener]);
+        }
+    }
+
+    /// A publisher's bare puts are sent from their plan again once its settings are changed, and
+    /// once they are changed back: the first put after a change plans the way with the new
+    /// settings, the next is sent from it, and both are heard with the new priority. One whose
+    /// writes carry more than its levels, a time or a retry, keeps no plan until that is taken
+    /// away. Turned red by a change after which no way is stated (`WriteFilter::follow_plain`),
+    /// one stated before the row's reach moved, or one stated for writes that carry more.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the publisher stamps its writes with the host's wall clock, which the interpreter keeps from its run"
+    )]
+    fn a_changed_publishers_bare_puts_are_sent_from_a_plan_again() {
+        use crate::pubsub::send_rows::kept;
+        let world = World::new();
+        let heard = Mutex::new(Vec::<(String, c_int)>::new());
+        let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
+        let count = || heard.lock().expect("the list").len();
+        // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+        // and is let go before the frame ends.
+        unsafe {
+            let listener = open(&world, Z_CONFIG_LISTEN_KEY);
+            let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
+            let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+            let at = key("demo/pubplan/a");
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&*listener),
+                    &mut subscriber,
+                    &at,
+                    z_closure_sample_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            let dialler = open(&world, Z_CONFIG_CONNECT_KEY);
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(
+                    z_session_loan(&*dialler),
+                    &mut publisher,
+                    &at,
+                    core::ptr::null()
+                ),
+                Z_OK
+            );
+            let from_a_plan = || {
+                let before = kept();
+                put(&publisher);
+                kept() - before
+            };
+            world.turns_until("a put from its plan", || from_a_plan() > 0);
+            world.turns_to_rest();
+            let declared = read(&publisher);
+            let loaned = z_publisher_loan(&publisher);
+            // The puts after `settings` are stated: how many of two were sent from a plan, both
+            // heard with `settings`' priority.
+            let two_after = |settings: &zext_publisher_settings_t| {
+                assert_eq!(zext_publisher_set_settings(loaned, settings), Z_OK);
+                let before = count();
+                let planned = [from_a_plan(), from_a_plan()];
+                world.turns_until("the two puts", || count() == before + 2);
+                assert!(
+                    heard.lock().expect("the list")[before..]
+                        .iter()
+                        .all(|(_, priority)| *priority == c_int::from(settings.priority)),
+                    "{settings:?}"
+                );
+                planned
+            };
+            let mut priority = declared;
+            priority.priority = 6;
+            let mut congestion = declared;
+            congestion.congestion_control = 1;
+            let mut express = declared;
+            express.is_express = 1;
+            let mut destination = declared;
+            destination.allowed_destination = Locality::Remote as u8;
+            for changed in [priority, congestion, express, destination] {
+                let moves = changed != declared;
+                assert_eq!(
+                    two_after(&changed),
+                    [usize::from(!moves), 1],
+                    "planned again: {changed:?}"
+                );
+                assert_eq!(
+                    two_after(&declared),
+                    [usize::from(!moves), 1],
+                    "and once it is changed back: {changed:?}"
+                );
+            }
+            let mut stamped = declared;
+            stamped.is_timestamped = 1;
+            assert_eq!(two_after(&stamped), [0, 0], "each put carries a time");
+            assert_eq!(two_after(&declared), [0, 1], "none of them after");
+            #[cfg(feature = "publish-retry")]
+            {
+                let mut retried = declared;
+                retried.retry = zext_retry_t {
+                    attempts: 2,
+                    delay_us: 5,
+                };
+                if zext_publisher_set_settings(loaned, &retried) == Z_OK {
+                    assert_eq!([from_a_plan(), from_a_plan()], [0, 0], "with a retry");
+                    assert_eq!(two_after(&declared), [0, 1], "none after");
+                }
+            }
             z_publisher_drop(z_publisher_move(&mut publisher));
             z_subscriber_drop(z_subscriber_move(&mut subscriber));
             world.end([dialler, listener]);
