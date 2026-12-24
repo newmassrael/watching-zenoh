@@ -4123,13 +4123,14 @@ impl PassReading {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct StepRead {
     /// The clock as the read last read it, 0 where it left no reading. A report of the dial role's
-    /// face alone reads the clock in its own hold. One a read begins with is the door's, which
-    /// found links marked since the last look and all else that look read standing: the read turns
-    /// their rows with no look of its own (`Session::turn_marked`).
+    /// face alone reads the clock in its own hold.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) now_us: u64,
     /// How long from there nothing is due, where a step that found nothing read every due to know
     /// it (`Session::step_asks`, `Session::seat_wait`): the report then reads none of them again.
+    /// One a read begins with is its door's, which found links marked since the last look and all
+    /// else that look read standing: the read takes it, and turns their rows with no look of its own
+    /// (`Session::turn_marked`).
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) left_us: Option<core::num::NonZeroU64>,
 }
@@ -9436,6 +9437,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`Self::read_direct`] up to the reader's stand-up.
     fn read_seated(&self, most_us: u64, at: &mut StepRead) -> Result<Took, StepRefused> {
+        // Taken before the read may be refused, whose report then counts from what stands.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let marked = at.left_us.take().is_some();
         // A callback reads nothing either while a delivery other than a read's runs it (a put to
         // the session's own subscribers): a record read here would be handed to a callback inside
         // another.
@@ -9456,10 +9460,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))]
         let asks = most_us == 0 && tells_what_is_held(self.rooms.waits());
         #[cfg(any(feature = "listen", feature = "group"))]
-        let turned = if at.now_us == 0 {
-            None
-        } else {
+        let turned = if marked {
             self.turn_marked(&mut seat, at)
+        } else {
+            None
         };
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let turned = None;
@@ -9617,7 +9621,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// since then no link of the session's was marked, no due of a row was moved, no send left a due or
     /// a write owed on a row, and nothing came due. `at` is then left the clock and how long from there
     /// nothing is due, as the look leaves them. Where links were marked and all the rest stands, `at`
-    /// is left the clock alone, and the read turns their rows (`Self::turn_marked`).
+    /// is left the same, and the read turns their rows (`Self::turn_marked`).
     ///
     /// It moves nothing and clears nothing, so what it does not read stands for the next step. A
     /// send writes its row's due word and what it owes with nothing of the session held, so those
@@ -9678,6 +9682,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         at.now_us = now_us;
+        at.left_us = left_us;
         if bits != 0 {
             return false;
         }
@@ -9686,7 +9691,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.short_steps.fetch_add(1, Ordering::Relaxed);
             self.takes.passes_ended.fetch_add(1, Ordering::Release);
         }
-        at.left_us = left_us;
         true
     }
 

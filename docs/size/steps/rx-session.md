@@ -902,8 +902,8 @@ the step that makes them one body is rxs-U.
 **What the stack grew by, and what gives it back.** The frames of the peak, inner ones equal to the byte:
 `row_turn` 272 to 256, `pump` 176 gone for `read_direct` 224, `zp_spin_once` 48 to 112. The last was
 the door's own: what it left the read (`StepRead`) was six words of the program's frame, and four registers were saved
-for values the door kept over its call of the clock. It leaves two words now, the marks read anew in the seat, and
-reads the clock before the words it holds against it. The 48 of `read_direct` over `pump` go with rxs-U.
+for values the door kept over its call of the clock. It leaves two words now (the clock, and how long from
+there nothing is due), the marks read anew in the seat, and reads the clock before the words it holds against it. The 48 of `read_direct` over `pump` go with rxs-U.
 
 **The empty step (ST-RX2).** Every message has three of them in the compared scene, so a line of the door counts three
 times. Taken out of it: whether the thread delivers (asked where something is there, before the seat), a second read
