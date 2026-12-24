@@ -9,6 +9,9 @@ cases = ["*"]
 owner = "relocation"
 # A diet step. In the two declarations of a second session's open the walks were 425 instructions
 # and 10 lines of code on the packaged library.
+# Read together by the verdict against 98c14191105, both steps in one tree: nostd -332, pdef -348,
+# api -316 bytes of flash and no byte of RAM; the package's library is not read. 348 of them are
+# DW-2's jump tables.
 deletes = [
     "the walk of the table's rows and of its kept slots under a kind's bound",
 ]

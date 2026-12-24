@@ -9,6 +9,9 @@ cases = ["*"]
 owner = "relocation"
 # A diet step. Counted on the nostd image, a checked view of a text of 29 bytes: 771 instructions before
 # the step and 580 after it.
+# Read together by the verdict against 98c14191105, both steps in one tree: nostd -332, pdef -348,
+# api -316 bytes of flash and no byte of RAM; the package's library is not read. 348 of them are
+# this step's jump tables, in read-only data.
 deletes = [
     "the reading of a checked view's text as UTF-8 before its form",
     "the split of a key's text into chunks apart from the reading of their bytes",
