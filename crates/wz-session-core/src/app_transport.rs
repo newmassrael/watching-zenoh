@@ -2106,12 +2106,12 @@ mod tests {
         assert_eq!(held(), alone, "the release lets the row's waker go");
     }
 
-    /// The rows a session lent go back once their last link is gone: in the program's call that ends
-    /// it, or, where one thread alone lets go of counts ([`ONE_THREAD_LETS_GO`]), in the library's
-    /// next settle, which that call leaves owed. The link here is let go of beside the drive thread,
-    /// so its close is due when the program says it closed. CONTROL: the storage stands until then.
-    /// Turned red by a call of the program's that gives the storage back there
-    /// (`Performer::lets_go`), or by one that leaves it with nothing owed (`AppTransport::take_due`).
+    /// The run of rows a session lent goes back once its last link's close is done: by the call that
+    /// made the close, or, where one thread alone lets go of counts ([`ONE_THREAD_LETS_GO`]) and the
+    /// program's own call made it, by the library's next settle, which that call leaves owed.
+    /// CONTROL: the storage stands while the table holds the run. Turned red by a program's call
+    /// that takes the run out of the table there (`Performer::lets_go`), or by one that leaves it
+    /// there with nothing owed (`AppTransport::take_due`).
     #[test]
     fn a_run_a_program_call_retires_goes_back_by_the_library_in_one_thread() {
         /// The storage of a lend, which notes that it went.
@@ -2133,9 +2133,7 @@ mod tests {
         }
 
         let queue = Quota::at_most(64);
-        let (_calls, transport) = read_by(posed);
-        POSED.set(1);
-        transport.bind_drive().expect("the first binding");
+        let (_calls, transport) = transport();
         let mut session = SessionTransport {
             transport: transport.clone(),
             queue,
@@ -2155,16 +2153,25 @@ mod tests {
             .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
             .expect("the lent row");
         drop(lease);
-        POSED.set(2);
-        transport.release(link);
-        assert!(!went.load(Ordering::Acquire), "CONTROL: its close is due");
-        transport.event(link, ProgramEvent::Closed).expect("taken");
+        let mut retired = None;
+        let ended = transport.with(|table| {
+            let _ = table.release(link);
+            assert!(
+                matches!(table.next_due(), Some(Due::Close(due)) if due == link),
+                "CONTROL: its close is due"
+            );
+            let _ = table.close_done(link);
+            assert_eq!(table.lent_rows(), 0, "CONTROL: the run retired");
+            transport.take_due(table, Performer::Program(0), &mut retired)
+        });
+        assert!(matches!(ended, Taken::Done), "nothing follows the close");
+        assert!(!went.load(Ordering::Acquire), "CONTROL: still held");
+        drop(retired);
         assert_eq!(
             went.load(Ordering::Acquire),
             !ONE_THREAD_LETS_GO,
             "what the program's call gave back"
         );
-        POSED.set(1);
         transport.settle();
         assert!(went.load(Ordering::Acquire), "the library's settle did");
     }

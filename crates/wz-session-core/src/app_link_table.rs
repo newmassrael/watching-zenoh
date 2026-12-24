@@ -1371,7 +1371,12 @@ impl Link {
         Owed {
             closes: u32::from(self.close_due),
             drains: u32::from(self.drained_due),
-            wakes: self.wake_due.count(),
+            // Woken already where a side wakes in place: due to be let go of once the session has.
+            wakes: if WAKES_IN_PLACE && !self.released {
+                0
+            } else {
+                self.wake_due.count()
+            },
         }
     }
 
@@ -3992,6 +3997,48 @@ mod tests {
         );
         assert_eq!(count.0.load(Ordering::SeqCst), 1);
         assert_eq!(table.read_stream(handle, &mut buf, None), StreamRead::End);
+    }
+
+    /// A side that comes leaves its waiter's wake due for the host, or, where one thread alone lets
+    /// go of counts ([`WAKES_IN_PLACE`]), makes it at once and owes the host nothing: the row keeps
+    /// the waker, hands it to the next wait, and owes it to be let go of once, at the session's
+    /// release. The table counts what its rows owe at each step (`assert_counted`). Turned red by a
+    /// wake in place that leaves something due, one that is not made, a waker kept twice or lost
+    /// between two waits, or a release that does not owe the row's.
+    #[test]
+    fn a_wake_is_the_hosts_to_make_but_where_one_thread_lets_go() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let handle = open_stream(&mut table);
+        let (count, waker) = counter();
+        let mut buf = [0u8; 2];
+        for turn in 1..=2 {
+            assert_eq!(
+                table.read_stream(handle, &mut buf, Some(&waker)),
+                StreamRead::Empty
+            );
+            assert_eq!(Arc::strong_count(&count), 3, "the row holds one");
+            let effects = table.received(handle, b"ab", None).expect("room");
+            assert_eq!(effects.is_empty(), WAKES_IN_PLACE, "what the host owes");
+            assert_eq!(
+                count.0.load(Ordering::SeqCst),
+                turn - usize::from(!WAKES_IN_PLACE),
+                "woken in the hold"
+            );
+            let made = perform(&mut table, effects).wakes;
+            assert_eq!(made, usize::from(!WAKES_IN_PLACE));
+            assert_eq!(count.0.load(Ordering::SeqCst), turn, "CONTROL: woken once");
+            assert_eq!(
+                table.read_stream(handle, &mut buf, None),
+                StreamRead::Bytes(2)
+            );
+        }
+        let kept = Arc::strong_count(&count);
+        assert_eq!(kept, 2 + usize::from(WAKES_IN_PLACE), "what the row keeps");
+        let effects = table.release(handle);
+        let made = perform(&mut table, effects).wakes;
+        assert_eq!(made, usize::from(WAKES_IN_PLACE), "owed at the release");
+        assert_eq!(Arc::strong_count(&count), 2, "the row holds none");
     }
 
     #[test]
