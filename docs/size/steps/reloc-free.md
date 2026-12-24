@@ -1200,6 +1200,28 @@ test for each range of letters made into moves; a letter is one look-up in a set
 `compose_snapshots` went from 842 to 964: the policies short of a word were gathered into one, a
 loop whose counts every word before it kept; they are walked by bytes after the words.
 
+#### 7.3.4 One search of each table by an id (RL-23)
+
+The largest body left in the document's reading is `Walk::read_node`, 2,006 at `d52f9fdf917`. About
+1,000 of it finds the one limit the document states: 67 rows passed over, 15 instructions each.
+About 400 finds its policy. The search was written out at each of eight readers, and it is one body
+for the policies' table and one for a limits' table.
+
+| form of the limits' search | rows read, mean and most of 77 | table, bytes |
+|---|---:|---:|
+| the rows in their order, the length asked first | 39 and 77 | 0 |
+| an order of the ids made when the build is compiled, halved | 5.4 and 7 | 77 |
+| a place reckoned from an id's length and three of its letters | 1.8 and 28 | 128 |
+
+The rows are of the build with every capability. The second is taken for the limits of a session:
+the third reads fewer rows on the mean but many for some ids, and its table is larger. The order is
+the shorter id first, so an id's bytes are read only where its length is the one asked for, 2.2 times
+on the mean. Each place of it is that of the least id past the one before, reckoned by the compiler:
+no order is made at run time, and a build whose table bears one id twice does not compile.
+
+The policies and the runtime's limits keep the first form: a policy's search is handed tables that
+are not the build's, and the runtime has 16 limits.
+
 ### 7.4 The rest of the cell, by owner
 
 | Item | Bytes | Owner, structure |
