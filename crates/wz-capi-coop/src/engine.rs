@@ -9932,14 +9932,16 @@ fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 
 /// Send `interest` open over `actions`, for what is declared now and what is declared later,
 /// naming its key as the link's key-wire form says: whether the link took it.
+/// `beside` goes in its frame, where it has one.
 fn send_interest<C: ClockSource + 'static, D: ?Sized + DynSink>(
     interest: FilterInterest<'_>,
+    beside: Option<wz_session_core::session_actions::KeyBeside<'_>>,
     actions: &LinkActions<C, D>,
 ) -> bool {
     let own = (interest.mapping_id, interest.suffix);
     let (mapping_id, suffix) = names_on_link(actions, interest.key, own);
     actions
-        .send_interest_kinds(
+        .send_interest(
             u64::from(interest.id),
             wz_session_core::session_actions::InterestAsk {
                 kinds: kinds(interest.kind),
@@ -9949,6 +9951,7 @@ fn send_interest<C: ClockSource + 'static, D: ?Sized + DynSink>(
             },
             mapping_id,
             suffix,
+            beside,
         )
         .is_ok()
 }

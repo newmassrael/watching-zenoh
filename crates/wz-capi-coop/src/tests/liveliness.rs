@@ -263,6 +263,130 @@ fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
     });
 }
 
+/// The declarations and interests each frame the host `sim` records wrote carries, by kind, a
+/// frame that carries none of them left out.
+#[cfg(all(feature = "listen", feature = "push"))]
+fn told_by_frame(sim: &Sim) -> Vec<Vec<&'static str>> {
+    use wz_codecs::declare::DeclareVariantIn as V;
+    use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
+    use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+    let said = |message: &NetworkMessage| match message {
+        NetworkMessage::Interest(_) => Some("interest"),
+        NetworkMessage::Declare(declare) => Some(match &declare.body {
+            V::CodecZenohDeclKexpr(_) => "keyexpr",
+            V::CodecZenohUndeclKexpr(_) => "undeclare-keyexpr",
+            V::CodecZenohDeclToken(_) => "token",
+            V::CodecZenohUndeclToken(_) => "undeclare-token",
+            _ => "other",
+        }),
+        _ => None,
+    };
+    let mut frames = Vec::new();
+    for stream in sim.recorded_writes() {
+        let mut rest = stream.as_slice();
+        while let Some((len, after)) = rest.split_first_chunk::<2>() {
+            let (batch, next) = after.split_at(usize::from(u16::from_le_bytes(*len)));
+            rest = next;
+            if let Ok((InboundFrame::Frame { payload, .. }, _)) = parse_inbound_consuming(batch) {
+                let messages = parse_frame_payload(&payload).expect("a frame the session wrote");
+                let told: Vec<_> = messages.iter().filter_map(said).collect();
+                if !told.is_empty() {
+                    frames.push(told);
+                }
+            }
+        }
+    }
+    frames
+}
+
+/// An entity made on a key of its own is told in one frame with that key's declaration, and
+/// retracted in one with the key's retraction, in the order a session that sends each apart tells
+/// them; a build that sends each apart tells them in two. A token and a liveliness subscriber,
+/// whose message is an Interest, are told alike. The CONTROL is the peer, which holds the token
+/// and lets go of it. Turned red by an engine that hands its link the two apart
+/// (`Beside::on`, `wz_session_control::owed::write_owed`), or in the other order.
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
+#[test]
+fn an_entity_and_its_own_key_are_told_in_one_frame() {
+    use super::sim::{SESSION_HOST, STAND_IN_AT};
+    use super::{client_config, config_zid, ROUTER_ZID};
+    use wz_capi_port::OwnPrefix;
+    use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::session_tables::own_key::{KeyStated, RowAsk};
+    use wz_session_core::session_tables::told::KEY_BESIDE;
+    use wz_session_core::session_tables::ListenerAsk;
+    use wz_session_core::wire_dialect::WireDialect;
+    use wz_session_core::WhatAmI;
+
+    let frames_of = |first: &'static str, second: &'static str| {
+        if KEY_BESIDE {
+            vec![vec![first, second]]
+        } else {
+            vec![vec![first], vec![second]]
+        }
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.record_writes_from(SESSION_HOST);
+        let remote =
+            sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
+        let session = sim.open_handed(
+            SESSION_HOST,
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa7),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")])
+                .spoken_in(WireDialect::Pico),
+        );
+        sim.turns_until("the session to hold its face", || session.faces_up() == 1);
+        sim.turns_to_rest();
+        let mut read = told_by_frame(&sim).len();
+        let mut told = |what: &str, expected: Vec<Vec<&'static str>>| {
+            sim.turns_to_rest();
+            let frames = told_by_frame(&sim);
+            assert_eq!(frames[read..], expected, "{what}");
+            read = frames.len();
+        };
+        let key = KeyStated {
+            cut: OwnPrefix::Whole,
+            held: None,
+            retracts: true,
+            announced: false,
+            gated: true,
+        };
+        let declare = |key_text: &str, ask: ListenerAsk<_>| {
+            let mut ask = Some(ask);
+            session
+                .declare_row(key_text, key, EntityLinks::ANY, RowAsk::Listener(&mut ask))
+                .expect("the engine has liveliness")
+                .0
+        };
+        let token = declare("demo/alive/own", ListenerAsk::token(()));
+        told("a token declared", frames_of("keyexpr", "token"));
+        assert_eq!(remote.seen(|seen| seen.tokens.len()), 1, "CONTROL");
+        session.undeclare_entity(token);
+        told(
+            "a token retracted",
+            frames_of("undeclare-token", "undeclare-keyexpr"),
+        );
+        assert_eq!(remote.seen(|seen| seen.tokens.len()), 0, "CONTROL");
+        let sink = LivelinessSink::shared(|_: LivelinessSample<'_>| {});
+        let watcher = declare(
+            "demo/watched",
+            ListenerAsk::liveliness_subscriber(false, sink),
+        );
+        told("a watcher declared", frames_of("keyexpr", "interest"));
+        session.undeclare_entity(watcher);
+        told(
+            "a watcher ended",
+            frames_of("interest", "undeclare-keyexpr"),
+        );
+    });
+}
+
 /// The close takes the session's tokens out of its tables with its other entities, by the walk
 /// that lets go of every entity's row. The CONTROL is the session before its close, which holds
 /// the token. Turned red by a close that leaves a token's row in the tables.
