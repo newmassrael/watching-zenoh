@@ -81,7 +81,7 @@ use core::marker::PhantomData;
 use core::mem::{align_of, needs_drop, size_of, MaybeUninit};
 use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
-use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow, ARENA_ALIGN};
+use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow};
 #[cfg(feature = "alloc")]
 use crate::bounded::{SeqBacking, SeqGrow};
 use crate::slot_map::{ChainCounts, ChainSlots};
@@ -101,10 +101,9 @@ pub const MAX_POOL_ROWS: usize = crate::slot_map::MAX_CHAIN_SLOTS;
 /// How a kind of row is laid out, as values: all the core knows of a kind ([`RowKind::SHAPE`]).
 ///
 /// Made by this module's kinds alone, as a constant of each, whose fields are checked when it is
-/// made: a row starts on at most an arena's alignment.
+/// made: a row asks for no more alignment than the metadata before it ends on.
 pub struct RowShape {
-    /// The bytes of a row: the item's fields, a multiple of the row's alignment, which is at most
-    /// [`ARENA_ALIGN`]. A row's link lies in its slot's metadata, not in the row.
+    /// The bytes of a row: the item's fields, a multiple of the row's alignment. A row's link lies in its slot's metadata, not in the row.
     slot_bytes: usize,
     /// The whole layout in one word (`Self::layout_of`): what a space read as another kind's must
     /// share (`SlotSpace::read`), so a read compares one word.
@@ -124,8 +123,8 @@ impl RowShape {
     /// The shape of rows that are a `Row`, whose item needs a drop where `dropped`.
     const fn of<Row>(keyed: bool, #[cfg(feature = "peer-row-pools")] dropped: bool) -> Self {
         assert!(
-            align_of::<Row>() <= ARENA_ALIGN,
-            "a row asks for more alignment than an arena's spans start on"
+            align_of::<Row>() <= crate::slot_map::MARK_BYTES,
+            "a row asks for more alignment than its slot's metadata ends on"
         );
         Self {
             slot_bytes: size_of::<Row>(),
@@ -141,7 +140,7 @@ impl RowShape {
     const fn layout_of<Row>(keyed: bool, dropped: bool) -> usize {
         // The alignment, at most an arena's, lies in the bits below the bytes and above the two.
         const ALIGN_SHIFT: u32 = 2;
-        const BYTES_SHIFT: u32 = ALIGN_SHIFT + ARENA_ALIGN.ilog2() + 1;
+        const BYTES_SHIFT: u32 = ALIGN_SHIFT + crate::bounded::ARENA_ALIGN.ilog2() + 1;
         assert!(
             size_of::<Row>() <= usize::MAX >> BYTES_SHIFT,
             "a row longer than its layout's word names"
@@ -152,13 +151,29 @@ impl RowShape {
             | (dropped as usize)
     }
 
-    /// The bytes a pool of `rows` rows takes in an arena: its slot table's head, its column of
-    /// metadata and its rows. `None` past [`MAX_POOL_ROWS`] or the address space.
+    /// The bytes a pool of `rows` rows takes in an arena: its slot table's head and its slots, each
+    /// its metadata and its row. `None` past [`MAX_POOL_ROWS`] or the address space.
     const fn pool_bytes(&self, rows: usize) -> Option<usize> {
         if rows > MAX_POOL_ROWS {
             return None;
         }
         ChainSlots::bytes(rows, self.slot_bytes)
+    }
+
+    /// The bytes of one row and its metadata: how far apart the rows of a pool of its own lie.
+    #[cfg(feature = "peer-row-pools")]
+    pub(crate) const fn slot(&self) -> usize {
+        crate::slot_map::slot_stride(self.slot_bytes)
+    }
+
+    /// The bytes of [`Self::pool_bytes`] past the head: the rows and their metadata, which a pool
+    /// whose head its owner lends takes of its arena ([`ChainSlots::lent_at`]).
+    #[cfg(feature = "peer-row-pools")]
+    pub(crate) const fn row_bytes(&self, rows: usize) -> Option<usize> {
+        if rows > MAX_POOL_ROWS {
+            return None;
+        }
+        ChainSlots::column_bytes(rows, self.slot_bytes)
     }
 }
 
@@ -873,6 +888,12 @@ impl<K: RowKind> RowSpace<K> {
     /// [`MAX_POOL_ROWS`] or the address space.
     pub const fn pool_bytes(rows: usize) -> Option<usize> {
         K::SHAPE.pool_bytes(rows)
+    }
+
+    /// The bytes of [`Self::pool_bytes`] past the pool's head. `None` as there.
+    #[cfg(feature = "peer-row-pools")]
+    pub(crate) const fn row_bytes(rows: usize) -> Option<usize> {
+        K::SHAPE.row_bytes(rows)
     }
 
     /// How many rows there are: the pool's, or none.
@@ -2069,7 +2090,7 @@ impl SlotSpace {
     ///
     /// # Safety
     ///
-    /// As [`RowPool::lent_at`]'s.
+    /// As [`ChainSlots::lent_at`]'s, the rows those `shape` lays out.
     pub(crate) unsafe fn lent_at(
         head: NonNull<u8>,
         arena: &mut Arena,
@@ -2082,6 +2103,27 @@ impl SlotSpace {
             raw: RawSpace(Some(pool)),
             shape,
         })
+    }
+
+    /// [`Self::lent_at`] with the rows' slots where the caller laid them: the first at `first` and
+    /// each next one `step` bytes on.
+    ///
+    /// # Safety
+    ///
+    /// As [`ChainSlots::over`]'s, the slots those of the rows `shape` lays out.
+    pub(crate) unsafe fn over(
+        head: NonNull<u8>,
+        first: NonNull<u8>,
+        step: i32,
+        shape: &'static RowShape,
+        rows: usize,
+    ) -> Self {
+        // SAFETY: the caller's.
+        let pool = unsafe { Pool::over(head, first, step, rows) };
+        Self {
+            raw: RawSpace(Some(pool)),
+            shape,
+        }
     }
 
     /// The rows, read as rows of `shape`'s layout: none where it is not the one they were laid
@@ -2103,7 +2145,7 @@ impl SlotSpace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bounded::Static;
+    use crate::bounded::{Static, ARENA_ALIGN};
     use std::rc::Rc;
     use std::vec::Vec;
 

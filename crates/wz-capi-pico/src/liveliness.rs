@@ -36,7 +36,7 @@ use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
 
 use crate::abi::z_loaned_keyexpr_t;
 use crate::ffi::guarded;
-use crate::option_defaults::{write_defaults, Defaults};
+use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::pubsub::{liveliness_sink, z_moved_closure_sample_t, z_owned_subscriber_t};
 use crate::refusal::Door;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
@@ -143,7 +143,7 @@ pub(crate) fn declare_token(
 }
 
 /// The defaults [`z_liveliness_token_options_default`] writes: its one byte zero.
-static TOKEN_DEFAULTS: Defaults = Defaults::of::<z_liveliness_token_options_t>(&[]);
+const TOKEN_DEFAULTS: Defaults = defaults!(z_liveliness_token_options_t);
 
 /// Default token options (pico `z_liveliness_token_options_default`).
 #[no_mangle]
@@ -155,13 +155,13 @@ pub unsafe extern "C" fn z_liveliness_token_options_default(
             return Z_ERR_NULL;
         }
         // SAFETY: the caller's.
-        unsafe { write_defaults(options.cast(), &TOKEN_DEFAULTS) };
+        unsafe { write_defaults(options.cast(), TOKEN_DEFAULTS) };
         Z_OK
     })
 }
 
 /// The defaults [`z_liveliness_subscriber_options_default`] writes: no history.
-static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<z_liveliness_subscriber_options_t>(&[]);
+const SUBSCRIBER_DEFAULTS: Defaults = defaults!(z_liveliness_subscriber_options_t);
 
 /// Default liveliness-subscriber options (pico
 /// `z_liveliness_subscriber_options_default`). `history = false` — future
@@ -175,7 +175,7 @@ pub unsafe extern "C" fn z_liveliness_subscriber_options_default(
             return Z_ERR_NULL;
         }
         // SAFETY: the caller's.
-        unsafe { write_defaults(options.cast(), &SUBSCRIBER_DEFAULTS) };
+        unsafe { write_defaults(options.cast(), SUBSCRIBER_DEFAULTS) };
         Z_OK
     })
 }
@@ -530,8 +530,7 @@ const _: () = assert!(core::mem::size_of::<z_liveliness_get_options_t>() == 8);
 /// The defaults [`z_liveliness_get_options_default`] writes: a zero timeout and, with
 /// `unstable-api`, no token.
 #[cfg(feature = "liveliness-get")]
-pub(crate) static LIVELINESS_GET_DEFAULTS: Defaults =
-    Defaults::of::<z_liveliness_get_options_t>(&[]);
+pub(crate) const LIVELINESS_GET_DEFAULTS: Defaults = defaults!(z_liveliness_get_options_t);
 
 /// Fill default liveliness-get options (pico `z_liveliness_get_options_default`,
 /// `src/api/liveliness.c:111`).
@@ -547,7 +546,7 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(
         // The whole struct, its token among it with `unstable-api` (upstream writes it too,
         // `src/api/liveliness.c:114`): a caller's struct keeps nothing its stack held.
         // SAFETY: the caller's.
-        unsafe { write_defaults(options.cast(), &LIVELINESS_GET_DEFAULTS) };
+        unsafe { write_defaults(options.cast(), LIVELINESS_GET_DEFAULTS) };
         Z_OK
     })
 }
@@ -652,11 +651,11 @@ mod tests {
         use crate::option_defaults::defaulted;
         // SAFETY: each door fills a struct of its own type, or refuses NULL.
         unsafe {
-            let token = defaulted(&TOKEN_DEFAULTS, |at| {
+            let token = defaulted(TOKEN_DEFAULTS, |at| {
                 assert_eq!(z_liveliness_token_options_default(at.cast()), Z_OK);
             });
             assert!(token.iter().all(|byte| *byte == 0), "the token's byte zero");
-            let subscriber = defaulted(&SUBSCRIBER_DEFAULTS, |at| {
+            let subscriber = defaulted(SUBSCRIBER_DEFAULTS, |at| {
                 assert_eq!(z_liveliness_subscriber_options_default(at.cast()), Z_OK);
             });
             assert!(subscriber.iter().all(|byte| *byte == 0), "no history");

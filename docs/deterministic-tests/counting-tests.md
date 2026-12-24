@@ -61,8 +61,8 @@ test first.
 | `tests/scout_answer.rs` | 4 | 3 | 3 | system |
 | `tests/app_step.rs` | 3 | 3 | 0 | none |
 | `tests/gap_after_sync.rs` | 3 | 0 | 3 | system |
-| `tests/host_group.rs` | 3 | 3 | 1 | system |
-| `tests/one_lock.rs` | 3 | 3 | 1 | pending |
+| `tests/host_group.rs` | 2 | 2 | 1 | system |
+| `tests/one_lock.rs` | 3 | 3 | 0 | system |
 | `tests/replay.rs` | 3 | 1 | 3 | pending |
 | `tests/router_group.rs` | 3 | 3 | 3 | none |
 | `tests/driven_host.rs` | 2 | 2 | 2 | system |
@@ -211,7 +211,9 @@ move lowers its row, and the table ends empty.
    and a link that answers no Interest, its absence read once the world rested. On the harness of
    3.5, `listen_host`'s last counts of a quiet read moved to `tests::quiet_read`: a connection
    arriving during a quiet read on a `tcp/` and on a `udp/` port, the reads of input held
-   already, and a datagram sorted behind a walk and behind a claimed step. Read and left on
+   already, and a datagram sorted behind a walk and behind a claimed step. `host_group`'s quiet
+   read of a face beside a group moved there too, which no lane ran where it was: the world's
+   network carries a group's datagrams to its members (`tests::world_group`). Read and left on
    the host: a chain staged in a face's Router
    beside the read, which reaches the face's slot from a second thread, and the tests whose subject
    is the team's threads, the owners, a lead and its followers, or a place held while a read runs.

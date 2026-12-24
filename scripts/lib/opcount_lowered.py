@@ -127,7 +127,18 @@ def say(line: str) -> None:
     print(f"opcount-lowered: {line}", file=sys.stderr)
 
 
-def cmd_pend(base: str, files: list[Path]) -> int:
+def pended_by(commits: list[str]) -> set[str]:
+    """The names of the pending receipts the trees of `commits` hold: a name is made of what it holds."""
+    out: set[str] = set()
+    for commit in commits:
+        listed = ratchet.git("ls-tree", "-r", "--name-only", commit, "--", PENDING)
+        if listed is None:
+            raise Refused(f"{commit} names no commit of this clone")
+        out |= {Path(line).name for line in listed.splitlines()}
+    return out
+
+
+def cmd_pend(base: str, files: list[Path], ahead: list[str]) -> int:
     commit = ratchet.git("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
     if commit is None:
         raise Refused(f"{base} names no commit of this clone")
@@ -150,9 +161,10 @@ def cmd_pend(base: str, files: list[Path]) -> int:
     # Of the hosted runs most receipts were filed by an earlier landing, which is no news.
     for line in said + (more if files else []):
         say(line)
+    carried = pended_by(ahead)
     for name, text in wrote.items():
         path = ratchet.ROOT / PENDING / name
-        if path.exists():
+        if path.exists() or name in carried:
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -300,14 +312,15 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--file-pending", action="store_true")
     mode.add_argument("--selftest", action="store_true")
     parser.add_argument("--base", default="", metavar="REV")
+    parser.add_argument("--ahead", action="append", default=[], metavar="REV")
     parser.add_argument("files", nargs="*", type=Path, metavar="FILE")
     args = parser.parse_args(argv)
-    if bool(args.base) != args.pend or (args.files and not args.pend):
-        parser.error("--pend takes --base REV and the receipts, and no other mode takes them")
+    if bool(args.base) != args.pend or ((args.files or args.ahead) and not args.pend):
+        parser.error("--pend takes --base REV, --ahead REV and the receipts, and no other mode takes them")
     if args.selftest:
         return selftest()
     try:
-        return cmd_pend(args.base, args.files) if args.pend else cmd_file()
+        return cmd_pend(args.base, args.files, args.ahead) if args.pend else cmd_file()
     except (Refused, OSError, UnicodeDecodeError) as why:
         say(f"refused: {why}")
         return 2

@@ -31,7 +31,7 @@
 #[cfg(feature = "session-unicast")]
 use core::cell::UnsafeCell;
 #[cfg(feature = "session-unicast")]
-use core::mem::MaybeUninit;
+use core::mem::{ManuallyDrop, MaybeUninit};
 #[cfg(feature = "session-unicast")]
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::Ordering;
@@ -456,29 +456,38 @@ impl<W, M> LinkStage<W, M> {
 /// first face; a face holds its locked part from its take of the place to its let go
 /// ([`Self::locked_at`]), and the rest is shared, with no hold of the session, by the reads and the
 /// sends of the face's link.
+///
+/// Laid out as declared (`repr(C)`): the parts written as the row is made, then the rooms a link
+/// placed in the row is written in. A row no link was placed in, as the dial role's of a session
+/// that only listens, so writes its front alone: in the compiler's order the rooms lay between the
+/// parts, and the row of a session with no link was written at both of its ends, a page each.
+/// First of the parts, those each message reads.
 #[cfg(feature = "session-unicast")]
+#[repr(C)]
 pub struct PeerRow<K: PeerParts> {
+    /// The place the send part of the row's link lies in. Dropped by the row, after `slot` and
+    /// before `words`.
+    pub site: ManuallyDrop<K::Site>,
+    /// What the engine keeps beside the row's parts. Dropped after the parts whose drop may reach
+    /// the words (the read slot's, the send place's); what the words hold that must go before the
+    /// send place, the engine lets go of first ([`PeerParts::drop_row`]).
+    pub words: K::Words,
+    /// What every transport keeps alike of the row's peer: its gates, read by the row's receive
+    /// under no hold of the session and lent to each step of the link's session.
+    pub common: K::Common,
+    /// What the row holds of the group a group's row stands for: its members' rows.
+    pub group: K::Group,
     /// The part the session's lock guards: reached only through the table of faces, whose hold
     /// is the proof that the lock is held, and so never read through a shared borrow of the row.
     locked: UnsafeCell<MaybeUninit<PeerLocked<K>>>,
-    /// The row's read slot: what a read holds while it steps the link's receive. Dropped first,
-    /// with what the engine lets go of before it ([`PeerParts::drop_row`]).
-    pub slot: K::Slot,
-    /// The place the send part of the row's link lies in.
-    pub site: K::Site,
+    /// The row's read slot: what a read holds while it steps the link's receive. Dropped by the
+    /// row, first of its parts, once the engine let go of what goes before it
+    /// ([`PeerParts::drop_row`]).
+    pub slot: ManuallyDrop<K::Slot>,
     /// Where the session of the link placed in the row lies.
     pub session: K::Session,
     /// Where the link placed in the row lies.
     pub body: K::Body,
-    /// What the row holds of the group a group's row stands for: its members' rows.
-    pub group: K::Group,
-    /// What every transport keeps alike of the row's peer: its gates, read by the row's receive
-    /// under no hold of the session and lent to each step of the link's session.
-    pub common: K::Common,
-    /// What the engine keeps beside the row's parts. Declared last, so the parts whose drop may
-    /// reach the words (the read slot's, the send place's) go before them; what the words hold that
-    /// must go before the send place, the engine lets go of first ([`PeerParts::drop_row`]).
-    pub words: K::Words,
 }
 
 // SAFETY: the locked part is reached only under the session's lock, through the table of faces
@@ -548,6 +557,10 @@ impl<K: PeerParts> PeerRow<K> {
         }
     }
 
+    /// The bytes of a row from its first to the end of the parts its making writes: past them lie
+    /// only the rooms of a link placed in it.
+    pub const MADE_BYTES: usize = core::mem::offset_of!(Self, session);
+
     /// The engine's words of the row at `at`, named before the row is known to be made; nothing
     /// is read.
     ///
@@ -563,6 +576,12 @@ impl<K: PeerParts> PeerRow<K> {
 impl<K: PeerParts> Drop for PeerRow<K> {
     fn drop(&mut self) {
         K::drop_row(self);
+        // SAFETY: each is dropped once, here, and read by nothing after: the row goes, and the
+        // fields it drops by itself after this reach neither.
+        unsafe {
+            ManuallyDrop::drop(&mut self.slot);
+            ManuallyDrop::drop(&mut self.site);
+        }
     }
 }
 
@@ -844,9 +863,9 @@ mod tests {
     fn a_rows_locked_part_lies_in_its_cell_and_its_drop_is_the_engines() {
         let mut row = PeerRow::<Counted> {
             locked: UnsafeCell::new(MaybeUninit::uninit()),
-            slot: (),
+            slot: ManuallyDrop::new(()),
             words: 9,
-            site: (),
+            site: ManuallyDrop::new(()),
             session: (),
             body: (),
             group: (),
@@ -966,8 +985,8 @@ mod tests {
         >;
         let link_row = |words| PeerRow::<Linked> {
             locked: UnsafeCell::new(MaybeUninit::uninit()),
-            slot: (),
-            site: (),
+            slot: ManuallyDrop::new(()),
+            site: ManuallyDrop::new(()),
             session: (),
             body: (),
             group: (),
@@ -977,8 +996,8 @@ mod tests {
         let mut links = [link_row(1), link_row(2)];
         let mut groups = [PeerRow::<Grouped> {
             locked: UnsafeCell::new(MaybeUninit::uninit()),
-            slot: (),
-            site: (),
+            slot: ManuallyDrop::new(()),
+            site: ManuallyDrop::new(()),
             session: (),
             body: (),
             group: 30,

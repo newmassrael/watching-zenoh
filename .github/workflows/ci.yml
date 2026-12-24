@@ -2481,8 +2481,9 @@ jobs:
   # the control) and the single-threaded 2.5. A scenario starts only where the deadline leaves the
   # longest its plays can take, 930 s for the client test and the scripts that run it, so the run
   # plays the longest first (pico_upstream_programs.py `Runner.by_need`) and needs its scenarios'
-  # time and one short reservation: 30.4 min multi-threaded with the router restored (35.1 when it
-  # builds), 9 single-threaded, whose API tests reserve 430 s each. The programs steps' own 34 and
+  # time and one short reservation. The multi-threaded scenarios' own time was 30.4 min on push run
+  # 51443580156, longer than one play at a time has before the deadline, so they are built once and
+  # played in two parts at once (`parts`); the single-threaded take 9, their API tests reserving 430 s each. The programs steps' own 34 and
   # 11 keep the job inside the push's 60 (PUSH TIME) whatever a scenario does. No size is read here:
   # those are `package-windows`' own steps, every night.
   pico-dll-windows:
@@ -2572,6 +2573,7 @@ jobs:
           package: ${{ steps.package-mt.outputs.directory }}
           control: "false"
           minutes: "34"
+          parts: "2"
           save: ${{ !inputs.sha }}
 
       - name: zenoh-pico's single-threaded programs on the single-threaded DLL, without the control

@@ -30,7 +30,7 @@ use crate::abi::{z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t, z_move
 use crate::bytes::{delete_outbound, publish_outbound, take_outbound, take_payload};
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
-use crate::option_defaults::{image, preset, write_defaults, Defaults};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::publisher::{
     congestion_of, priority_of, z_congestion_control_t, z_priority_t, zc_locality_t,
     ZC_LOCALITY_ANY, Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DATA,
@@ -287,21 +287,24 @@ unsafe fn resolve_delete_options(
 #[no_mangle]
 pub unsafe extern "C" fn z_put_options_default(this_: *mut z_put_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &PUT_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), PUT_DEFAULTS) };
 }
 
 /// The defaults [`z_put_options_default`] writes: a push's levels over null pointers and no
 /// express.
-static PUT_DEFAULTS: Defaults = Defaults::of::<z_put_options_t>(image!(&[
-    preset!(
-        z_put_options_t,
-        congestion_control: z_congestion_control_t = Z_CONGESTION_CONTROL_DROP
-    ),
-    preset!(z_put_options_t, priority: z_priority_t = Z_PRIORITY_DATA),
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    preset!(z_put_options_t, reliability: z_reliability_t = Z_RELIABILITY_RELIABLE),
-    preset!(z_put_options_t, allowed_destination: zc_locality_t = ZC_LOCALITY_ANY),
-]));
+const PUT_DEFAULTS: Defaults = defaults!(
+    z_put_options_t,
+    &[
+        preset!(
+            z_put_options_t,
+            congestion_control: z_congestion_control_t = Z_CONGESTION_CONTROL_DROP
+        ),
+        preset!(z_put_options_t, priority: z_priority_t = Z_PRIORITY_DATA),
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+        preset!(z_put_options_t, reliability: z_reliability_t = Z_RELIABILITY_RELIABLE),
+        preset!(z_put_options_t, allowed_destination: zc_locality_t = ZC_LOCALITY_ANY),
+    ]
+);
 
 /// Fill in the default delete options (zenoh-c `z_delete_options_default`).
 ///
@@ -310,21 +313,24 @@ static PUT_DEFAULTS: Defaults = Defaults::of::<z_put_options_t>(image!(&[
 #[no_mangle]
 pub unsafe extern "C" fn z_delete_options_default(this_: *mut z_delete_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &DELETE_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), DELETE_DEFAULTS) };
 }
 
 /// The defaults [`z_delete_options_default`] writes: a push's levels over a null timestamp and
 /// no express.
-static DELETE_DEFAULTS: Defaults = Defaults::of::<z_delete_options_t>(image!(&[
-    preset!(
-        z_delete_options_t,
-        congestion_control: z_congestion_control_t = Z_CONGESTION_CONTROL_DROP
-    ),
-    preset!(z_delete_options_t, priority: z_priority_t = Z_PRIORITY_DATA),
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    preset!(z_delete_options_t, reliability: z_reliability_t = Z_RELIABILITY_RELIABLE),
-    preset!(z_delete_options_t, allowed_destination: zc_locality_t = ZC_LOCALITY_ANY),
-]));
+const DELETE_DEFAULTS: Defaults = defaults!(
+    z_delete_options_t,
+    &[
+        preset!(
+            z_delete_options_t,
+            congestion_control: z_congestion_control_t = Z_CONGESTION_CONTROL_DROP
+        ),
+        preset!(z_delete_options_t, priority: z_priority_t = Z_PRIORITY_DATA),
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+        preset!(z_delete_options_t, reliability: z_reliability_t = Z_RELIABILITY_RELIABLE),
+        preset!(z_delete_options_t, allowed_destination: zc_locality_t = ZC_LOCALITY_ANY),
+    ]
+);
 
 /// Publish `payload` on `key_expr` (zenoh-c `z_put`).
 ///

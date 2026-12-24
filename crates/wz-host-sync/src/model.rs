@@ -71,7 +71,8 @@
 //!
 //! A run that failed leaves no lock of the process's taken: each of its threads goes on outside
 //! the model until it has let go of the locks it holds or waits for, and then waits for good. A
-//! lock whose holder then waits for another thread of the run stays with it.
+//! lock whose holder then waits for another thread of the run stays with it, and a thread that
+//! comes to take it later fails with what failed that run instead of waiting for good.
 
 extern crate std;
 
@@ -584,8 +585,40 @@ std::thread_local! {
     static ME: Cell<Option<Member>> = const { Cell::new(None) };
     /// How many locks the thread of a run holds or waits for.
     static IN_LOCKS: Cell<usize> = const { Cell::new(0) };
-    /// Whether the thread left a run that failed, to let go of the locks it was in ([`leaves`]).
-    static LEFT: Cell<bool> = const { Cell::new(false) };
+    /// The run that failed which the thread left, to let go of the locks it was in ([`leaves`]).
+    static LEFT: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// A run that failed, for as long as the process goes on.
+struct FailedRun {
+    failure: String,
+    ended: std::time::Instant,
+    /// How long after its end a lock one of its threads is still in counts as kept for good
+    /// ([`Search::stuck`]).
+    stuck: Duration,
+    /// [`Run::locks`], as its threads let go of them.
+    locks: BTreeMap<usize, usize>,
+}
+
+/// The runs that failed, by number. Taken with [`RUN`] held.
+static FAILED: Mutex<BTreeMap<u64, FailedRun>> = Mutex::new(BTreeMap::new());
+
+fn failed_runs() -> MutexGuard<'static, BTreeMap<u64, FailedRun>> {
+    FAILED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The run whose thread the calling one is, or was until the run failed.
+fn run_or_left() -> Option<u64> {
+    member().map(|me| me.run).or_else(|| LEFT.with(Cell::get))
+}
+
+/// `change` made on the locks the threads of run `id` are in, whether it is under way or failed.
+fn with_locks<R>(id: u64, change: impl FnOnce(&mut BTreeMap<usize, usize>) -> R) -> Option<R> {
+    let mut guard = lock();
+    if let Some(run) = guard.as_mut().filter(|run| run.id == id) {
+        return Some(change(&mut run.locks));
+    }
+    failed_runs().get_mut(&id).map(|run| change(&mut run.locks))
 }
 
 /// The calling thread as a thread of a run, if it is one.
@@ -636,8 +669,8 @@ fn leaves() -> bool {
     if IN_LOCKS.with(Cell::get) == 0 {
         return false;
     }
+    LEFT.with(|left| left.set(member().map(|me| me.run)));
     ME.with(|me| me.set(None));
-    LEFT.with(|left| left.set(true));
     true
 }
 
@@ -645,50 +678,45 @@ fn leaves() -> bool {
 /// it is a thread of a run no other thread of which is in that lock, so that whoever holds it is
 /// outside the run.
 pub(crate) fn enter_lock(address: usize) -> bool {
-    let me = member();
-    if me.is_some() || LEFT.with(Cell::get) {
-        IN_LOCKS.with(|locks| locks.set(locks.get() + 1));
-    }
-    let Some(me) = me else {
+    let Some(run) = run_or_left() else {
         return false;
     };
-    run_of(&mut lock(), me).is_some_and(|run| {
-        let threads = run.locks.entry(address).or_default();
+    IN_LOCKS.with(|locks| locks.set(locks.get() + 1));
+    let first = with_locks(run, |locks| {
+        let threads = locks.entry(address).or_default();
         *threads += 1;
         *threads == 1
-    })
+    });
+    member().is_some() && first == Some(true)
 }
 
 /// The calling thread let go of the lock whose word is at `address`, or gave up its take of it. One
 /// that left its run, and is in no lock any more, waits for good.
 pub(crate) fn leave_lock(address: usize) {
-    let me = member();
-    let left = LEFT.with(Cell::get);
-    if me.is_none() && !left {
+    let Some(run) = run_or_left() else {
         return;
-    }
-    if let Some(me) = me {
-        if let Some(run) = run_of(&mut lock(), me) {
-            if let Some(threads) = run.locks.get_mut(&address) {
-                *threads -= 1;
-                if *threads == 0 {
-                    run.locks.remove(&address);
-                }
+    };
+    let _ = with_locks(run, |locks| {
+        if let Some(threads) = locks.get_mut(&address) {
+            *threads -= 1;
+            if *threads == 0 {
+                locks.remove(&address);
             }
         }
-    }
+    });
     let locks = IN_LOCKS.with(|locks| {
         locks.set(locks.get().saturating_sub(1));
         locks.get()
     });
-    if left && locks == 0 {
+    if member().is_none() && locks == 0 {
         wait_for_good();
     }
 }
 
 /// What `mark`, an exchange of the calling thread on the word at `address` of a lock it found held,
 /// comes to: made at once by a thread of a run, and by a thread outside while no run has the lock.
-/// `None`, nothing marked, where one has.
+/// `None`, nothing marked, where one has, or where a thread of a run that failed is still in it:
+/// a sleep on such a lock could not say why it never ends ([`nap`]).
 pub(crate) fn mark_lock<R>(address: usize, mark: impl FnOnce() -> R) -> Option<R> {
     if member().is_some() {
         return Some(mark());
@@ -701,13 +729,40 @@ pub(crate) fn mark_lock<R>(address: usize, mark: impl FnOnce() -> R) -> Option<R
     {
         return None;
     }
+    let outside = LEFT.with(Cell::get).is_none();
+    if outside
+        && failed_runs()
+            .values()
+            .any(|run| run.locks.contains_key(&address))
+    {
+        return None;
+    }
     Some(mark())
 }
 
-/// A wait between two reads of a lock's word the other side holds, on the host's time: no point of
-/// the model.
-pub(crate) fn nap() {
+/// A wait between two reads of the word at `address` of a lock the other side holds, on the host's
+/// time: no point of the model. Fails the caller where a thread of a run that failed is in the lock
+/// for good, with what failed the run: the caller's wait would be the only sign of it.
+pub(crate) fn nap(address: usize) {
     std::thread::sleep(Duration::from_micros(20));
+    if LEFT.with(Cell::get).is_some() {
+        return;
+    }
+    let kept = {
+        let _run = lock();
+        failed_runs()
+            .values()
+            .find(|run| run.locks.contains_key(&address) && run.ended.elapsed() >= run.stuck)
+            .map(|run| run.failure.clone())
+    };
+    if let Some(failure) = kept {
+        // The take is given up, so the lock is not kept by the caller's run too.
+        leave_lock(address);
+        panic!(
+            "the lock at {address:#x} is kept by a thread of an earlier run of the model that \
+             failed: {failure}"
+        );
+    }
 }
 
 /// A point where the checker may run another thread of the calling thread's run. Nothing on a
@@ -1509,6 +1564,22 @@ fn execute(
             .0;
     }
     let taken = guard.take();
+    if let Some(Run {
+        id,
+        outcome: Some(Outcome::Failed(failure)),
+        decisions,
+        locks,
+        ..
+    }) = &taken
+    {
+        let failed = FailedRun {
+            failure: format!("{failure} ({})", shown(decisions)),
+            ended: std::time::Instant::now(),
+            stuck,
+            locks: locks.clone(),
+        };
+        failed_runs().insert(*id, failed);
+    }
     // The threads of a run failed here, its turns standing still, are told that it is over.
     TURN.notify_all();
     let Some(run) = taken else {
@@ -1937,7 +2008,7 @@ pub(crate) mod hooked {
             Thread::Model(place) => {
                 if let Some(me) = member() {
                     super::sleep_until_ended(me, place);
-                } else if super::LEFT.with(super::Cell::get) {
+                } else if super::LEFT.with(super::Cell::get).is_some() {
                     super::wait_for_good();
                 }
             }
