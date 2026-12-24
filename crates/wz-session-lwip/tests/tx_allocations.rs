@@ -171,6 +171,15 @@ impl Drop for Measurement {
     }
 }
 
+/// Run `f` as a thread that works for no measurement does: what a thread allocates is
+/// attributed by its `OWNER` alone, which is a thread's own.
+fn owned_by_none<R>(f: impl FnOnce() -> R) -> R {
+    let owner = OWNER.with(|owner| owner.replace(None));
+    let out = f();
+    OWNER.with(|own| own.set(owner));
+    out
+}
+
 /// A clock that never moves: no deadline fires, so a send does only what it is
 /// asked.
 #[derive(Clone, Default)]
@@ -737,13 +746,14 @@ fn a_get_with_its_qos_is_sent_without_the_heap() {
 
 /// The instrument itself, both halves of its attribution.
 ///
-/// A window counts an allocation the measurement's own thread makes, and one it
-/// makes outside the window is not counted; an allocation another thread makes
-/// while the window is open is not this measurement's and is not counted.
+/// A window counts an allocation its measurement's thread makes, and one made outside
+/// the window is not counted; an allocation made for no measurement while the window is
+/// open, which is what every thread of libtest's own makes, is not counted either.
 /// Without the first half every zero above would be a window that sees nothing;
-/// without the second a test running beside this one could move a number.
+/// without the second a test running beside this one could move a number. Turned red by
+/// `count_one` reading a window without its owner.
 #[test]
-fn the_count_sees_its_own_thread_and_only_its_own_thread() {
+fn the_count_sees_its_owner_alone() {
     let (_serial, _link) = wz_link_lwip::lwip_test_link();
     let m = Measurement::new();
 
@@ -759,34 +769,17 @@ fn the_count_sees_its_own_thread_and_only_its_own_thread() {
     assert_eq!(n, 0, "an empty window counts nothing");
     drop(outside);
 
-    // The other thread is started, and its handles made, BEFORE the window opens
-    // (spawning allocates on the spawning thread, which would be this
-    // measurement's own); inside it, this thread only flips a flag and waits for
-    // the other to say it allocated.
-    let go = std::sync::Arc::new(AtomicBool::new(false));
-    let done = std::sync::Arc::new(AtomicBool::new(false));
-    let other = {
-        let (go, done) = (go.clone(), done.clone());
-        std::thread::spawn(move || {
-            while !go.load(Ordering::SeqCst) {
-                std::thread::yield_now();
-            }
-            drop(std::hint::black_box(Vec::<u8>::with_capacity(64)));
-            done.store(true, Ordering::SeqCst);
-        })
-    };
-    let ((), n) = m.count(|| {
-        go.store(true, Ordering::SeqCst);
-        while !done.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
-    });
-    other.join().expect("the other thread");
+    let (kept, n) =
+        m.count(|| owned_by_none(|| std::hint::black_box(Vec::<u8>::with_capacity(64))));
     assert_eq!(
         n, 0,
-        "an allocation another thread makes while the window is open is not this \
+        "an allocation made for no measurement while the window is open is not this \
          measurement's"
     );
+    drop(kept);
+
+    let (_kept, n) = m.count(|| std::hint::black_box(Vec::<u8>::with_capacity(64)));
+    assert!(n >= 1, "the thread works for its measurement again");
 }
 
 /// The refusal, which is the lend-only profile's answer to "the link lent no
