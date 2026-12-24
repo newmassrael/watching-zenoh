@@ -4732,6 +4732,10 @@ layer_c0_test_discipline() {
     # The postsubmit tier of scripts/postsubmit.sh, which runs lanes and so is run by no lane: its
     # plan, its tip record and its outcomes, judged on literals.
     _runci_leg postsubmit.selftest -- python3 scripts/lib/postsubmit.py --selftest
+    # That tier's part of main's forms, which compiles in the fleet and so is run by no lane: a turn's
+    # order, what a kept verdict answers, whom a red is charged to and what it says of a hole, over a
+    # fixture repository with a fleet that stands in for the machines.
+    _runci_leg postsubmit_forms.selftest -- python3 scripts/lib/postsubmit_forms.py --selftest
     # What the postsubmit tier keeps of each tip's images (scripts/lib/measure_tier.py), which
     # measures in the fleet and so is run by no lane: its readings of the reports and the gates'
     # outputs, and its keys and inheritance over a fixture repository with a run it hands in. Its

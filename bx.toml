@@ -2194,8 +2194,8 @@ local = "never"
 # `scripts/lib/leg_forms.py`, `cargo clippy --all-targets -- -D warnings` of one package in one
 # feature set, run by `scripts/lib/shape_runner.py` as a preflight unit is. The forms are computed
 # from git by the caller, which hands them to the plan as arguments (`nondefault_legs.py forms
-# --judge`, and `red_life.py --forms` for those past the cut after the landing): the plan runs
-# confined, with the candidate's tree and no history. The default plan, with no units, is refused.
+# --judge` before the landing, `queue_forms.py` at the queue's tip and `postsubmit_forms.py` at main's):
+# the plan runs confined, with the candidate's tree and no history. The default plan, with no units, is refused.
 #
 # `cache = true`: a form's verdict is a function of its command and of the files each unit names as
 # its `inputs` (`leg_forms.inputs`; the toolchain is the tree's `rust-toolchain.toml`). A pass is
