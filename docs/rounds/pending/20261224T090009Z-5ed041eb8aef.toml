@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two causes of a red pinned library lane that hid one another. The build script of wz-session-core reads deploy/wz-config.toml, which lies outside the crate, and did not declare it, so a snapshot of the crate was refused. And where the texts of two libraries differed the gate named a byte count alone, with the libraries gone with the run. The file is declared, and a difference is now printed by section and by symbol, the largest first. The tolerance is unchanged.
+'''
+changes = '''
+- crates/wz-session-core/Cargo.toml: the metadata of the build script names the file it reads outside the crate
+- scripts/lib/pinned_library_gate.py: where two texts differ, the sections and symbols that moved
+'''
+verification = '''
+- pinned_library_gate.py --selftest at 90bcf68627c: 22 of 22 arms
+- At 90bcf68627c, the merge of this night's eight tips over main 673a74dc849: clippy of wz-session-core over all targets, default form and with face-listener-rows, exit 0
+- The static gates of a lane at 90bcf68627c: exit 0 each, except fact_owner_gate --entities, whose exit 1 names types this item does not touch
+- Not run: the pinned library lane itself, which this lane may not run
+'''
+carry = '''
+- A difference of 15 bytes between the two libraries (1944707 and 1944722) has no cause named yet; the lane's next run prints which symbols it is
+'''
