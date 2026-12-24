@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+z_info_routers_zid and z_info_peers_zid list a node by the role it announced in its handshake. zenoh-pico's header promises the connected routers and the connected peers, and zenoh lists them so; zenoh-pico's body lists by the session's own role, so a client that dialled a peer is told a router it does not have. Two earlier changes of wz had followed that body. The promise is kept instead (owner, 2026-12-24).
+'''
+changes = '''
+- crates/wz-capi-pico/src/zid.rs: the two lists are split by the announced role; a member of a joined group and a client that dialled the session are told as peers
+- crates/wz-capi-pico: the C examples, C tests and Rust tests that had read a dialled peer from the routers' list read it from the peers'
+'''
+verification = '''
+- At 90bcf68627c, the merge of this night's eight tips over main 673a74dc849: pico_zinfo_source_on_wz_capi_reports passed against the real library's own program; the unit tests of zid, connectivity and the connect and accept timeouts 19 passed; coop_gossip_mesh, listen_set_peers, session_task_door and open_dials_the_scouted_node 13 passed; app_transport_doors 16 passed
+- clippy of wz-capi-pico over all targets in the default form and in the client and peer form without threads, exit 0
+- The static gates of a lane at 90bcf68627c: exit 0 each, except fact_owner_gate --entities, whose exit 1 names types this item does not touch
+- Size of the four judged images over main 1edd67eafbb, measured once with three sibling fixes and split by symbol, enumerate_peers: nostd +10, pdef +6, api +6, ship -48; RAM as it was
+'''
+carry = '''
+- The two functions have no row in the cell tables yet; they are written with the judgement rows of docs/capi-pico-differential.md
+- A program that read a dialled peer from the routers' list, as zenoh-pico answers it, reads it from the peers' now
+'''
