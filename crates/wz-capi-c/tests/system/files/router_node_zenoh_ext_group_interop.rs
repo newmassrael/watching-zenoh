@@ -82,7 +82,7 @@ impl Oracle {
     /// The ids of the view it printed once it had the size it was asked for.
     fn view(mut self) -> Vec<String> {
         self.said.until_said(ESTABLISHED);
-        let members = self.said.to_its_end();
+        let members = self.said.rest();
         let mut ids: Vec<String> = members
             .iter()
             .map(|line| line.trim().trim_start_matches("- ").to_owned())

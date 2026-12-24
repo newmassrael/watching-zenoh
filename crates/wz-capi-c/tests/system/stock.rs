@@ -94,7 +94,7 @@ impl Said {
     // A test of a program it ends itself reads no last lines.
     #[allow(dead_code)]
     #[track_caller]
-    pub(crate) fn to_its_end(&mut self) -> Vec<String> {
+    pub(crate) fn rest(&mut self) -> Vec<String> {
         let mut last = Vec::new();
         until("the program's end", || loop {
             match self.lines.try_recv() {
