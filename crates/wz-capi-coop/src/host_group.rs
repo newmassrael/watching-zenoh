@@ -460,7 +460,7 @@ mod tests {
     #[test]
     fn a_group_endpoints_keys_are_what_its_sockets_are_made_by() {
         let keyed =
-            read("udp/239.1.2.3:7447#iface=eth0;ttl=4;join=239.1.2.4;bind=10.0.0.1:7500;dscp=0x28");
+            read("udp/239.1.2.3:0#iface=eth0;ttl=4;join=239.1.2.4;bind=10.0.0.1:0;dscp=0x28");
         let config = config_of(keyed.udp().expect("a UDP group"), true, Loopback::OsDefault);
         assert_eq!(config.iface, Some("eth0"));
         assert_eq!(config.ttl, Some(4));
@@ -470,12 +470,12 @@ mod tests {
         );
         assert_eq!(
             config.bind,
-            Some(core::net::SocketAddr::from(([10, 0, 0, 1], 7500)))
+            Some(core::net::SocketAddr::from(([10, 0, 0, 1], 0)))
         );
         assert_eq!(config.dscp, Some(0x28));
         assert!(config.link_requires_iface);
 
-        let bare = read("udp/239.1.2.3:7447");
+        let bare = read("udp/239.1.2.3:0");
         let config = config_of(bare.udp().expect("a UDP group"), false, Loopback::OsDefault);
         assert_eq!(
             (config.iface, config.ttl, config.bind, config.dscp),
