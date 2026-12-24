@@ -351,8 +351,8 @@ fn watch_sink(closure: WatchClosure, plane: DeclPlane) -> crate::session::DeclWa
 }
 
 /// The defaults [`zext_declaration_listener_options_default`] writes.
-static LISTENER_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_declaration_listener_options_t>(&[]);
+const LISTENER_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::defaults!(sized zext_declaration_listener_options_t);
 
 /// Fill in the default listener options: every key.
 ///
@@ -364,7 +364,7 @@ pub unsafe extern "C" fn zext_declaration_listener_options_default(
     options: *mut zext_declaration_listener_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &LISTENER_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), LISTENER_DEFAULTS) };
 }
 
 /// The moved closure at `callback`, taken out and its source left null, as one this library
@@ -753,7 +753,7 @@ mod tests {
     #[test]
     fn the_watch_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &LISTENER_DEFAULTS,
+            LISTENER_DEFAULTS,
             &zext_declaration_listener_options_t::default(),
             |a, b| a == b,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.

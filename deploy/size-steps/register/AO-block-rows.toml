@@ -1,10 +1,12 @@
 title = "the rows the open writes beside the state in the link's two pages, ping's two tables on one"
 design = "docs/size/steps/listener-face-at-open.md"
 section = "8.11"
-status = "not-started"
+status = "branch"
+branch = "alloc-rows-1223"
+change = "Id2e1b218616ca1af1745b2aa1a592b1f664f75f1"
 families = ["open-close"]
 cases = ["*"]
-owner = "ao-1222"
+owner = "alloc-rows-1223"
 # AO's step 3 of 4 still to land. Release, pico form, after A8: the listener's open writes pages
 # 537 (table records, runtime state, ABI place records, endpoint texts), 545 and 546 (the peer
 # row directory, the read waits, the first face rows) and 560 (the ABI places): 4 pages where
@@ -15,6 +17,11 @@ owner = "ao-1222"
 # reference's 32 where they were 36. The gathering moves rows within the block's plan and adds
 # none, so no role writes a row it did not; it lands only where region_pages reads, for each of
 # pub, sub, ping and pong, no page more than before the step.
+# Read on pdef's form (docs/size/steps/tables-at-open.md, section 6.3): a listener's open 7 pages
+# to 4 and its join 9 to 7, a dialler's join 6 to 5; with one entity of each kind declared a
+# dialler's 10 to 12, as a table's two columns lie where its room puts them. So the condition
+# above is not met by this change alone, and holds with ALLOC-first-rows, which lands with it: a
+# dialler with one entity of each kind writes 5 pages of its block and a listener 7.
 estimate = [-128, 128]
 deletes = ["the open's written rows spread over four pages of the block", "ping's two tables a page each"]
 after = ["AO"]

@@ -13,6 +13,8 @@
 
 use crate::caps;
 use crate::limit_binding::{Quota, UnlentRows};
+#[cfg(feature = "clock-quality")]
+use crate::limits::ClockMaxForwardStepMsHeld;
 use crate::limits::RuntimeLimits;
 use crate::policy_document::{Origin, ResolvedLimits};
 
@@ -96,6 +98,14 @@ pub struct ProcessRows {
     /// registry (`clock-source`) alone: the places its open carves from the process's block.
     #[cfg(feature = "clock-source")]
     pub clock_sources: usize,
+    /// The bound of the node clock of a session whose ABI holds no runtime's limits
+    /// (`CLOCK_MAX_FORWARD_STEP_MS`): the runtime's value as stated, sizing nothing. A session whose
+    /// own document states a runtime's limits reads its bound there, so an open's statement of it
+    /// is that session's and none of the process's ([`ProcessStatement`]). In a build with a node
+    /// clock (`clock-quality`) alone, and in no byte where the build allows one value: read it with
+    /// [`Self::clock_max_forward_step_ms`] in any build.
+    #[cfg(feature = "clock-quality")]
+    pub clock_max_forward_step: ClockMaxForwardStepMsHeld,
 }
 
 /// A limit that gives a machine of the process no rows under the build's value.
@@ -139,8 +149,24 @@ impl ProcessRows {
             event_ring_slots: 0,
             #[cfg(feature = "clock-source")]
             clock_sources: 0,
+            #[cfg(feature = "clock-quality")]
+            clock_max_forward_step: RuntimeLimits::BUILD.clock_max_forward_step_ms_held(),
         },
     };
+
+    /// How far ahead of a node's clock, in milliseconds, another node's timestamp may be: the
+    /// runtime's, in a build with a node clock (`clock-quality`), else the build's
+    /// `CLOCK_MAX_FORWARD_STEP_MS`, which no clock then reads.
+    pub const fn clock_max_forward_step_ms(&self) -> usize {
+        #[cfg(feature = "clock-quality")]
+        {
+            self.clock_max_forward_step.get()
+        }
+        #[cfg(not(feature = "clock-quality"))]
+        {
+            caps::CLOCK_MAX_FORWARD_STEP_MS
+        }
+    }
 
     /// The sender slots one receiving judge keeps at most: the runtime's, in a build whose judges
     /// keep slots by sender (`e2e-sender-demux`), else the build's `E2E_SENDER_SLOTS`, which no
@@ -285,6 +311,8 @@ impl ProcessRows {
             event_ring_slots,
             #[cfg(feature = "clock-source")]
             clock_sources,
+            #[cfg(feature = "clock-quality")]
+            clock_max_forward_step: limits.clock_max_forward_step_ms_held(),
         })
     }
 }
@@ -541,6 +569,8 @@ impl ProcessStatement {
             event_ring_slots: self.event_ring_slots.unwrap_or(rows.event_ring_slots),
             #[cfg(feature = "clock-source")]
             clock_sources: self.clock_sources.unwrap_or(rows.clock_sources),
+            #[cfg(feature = "clock-quality")]
+            clock_max_forward_step: rows.clock_max_forward_step,
         }
     }
 }
@@ -604,7 +634,13 @@ mod tests {
                 event_ring_slots: caps::EVENT_RING_SLOTS,
                 #[cfg(feature = "clock-source")]
                 clock_sources: caps::CLOCK_SOURCES,
+                #[cfg(feature = "clock-quality")]
+                clock_max_forward_step: RuntimeLimits::BUILD.clock_max_forward_step_ms_held(),
             }
+        );
+        assert_eq!(
+            ProcessRows::BUILD.clock_max_forward_step_ms(),
+            caps::CLOCK_MAX_FORWARD_STEP_MS
         );
         assert_eq!(
             (
@@ -649,6 +685,27 @@ mod tests {
             }
         );
         assert!(statement.agrees_with(&rows));
+    }
+
+    /// The bound of a node's clock is the runtime's value as stated, over the build's as under it,
+    /// and an open's statement leaves the one the process holds, which is no session's. Turned red
+    /// by rows that keep the build's value.
+    #[cfg(feature = "clock-quality")]
+    #[test]
+    fn a_clocks_bound_is_the_runtimes_value_as_stated() {
+        for ms in [
+            0,
+            caps::CLOCK_MAX_FORWARD_STEP_MS / 2,
+            caps::CLOCK_MAX_FORWARD_STEP_MS + 1,
+        ] {
+            let mut limits = RuntimeLimits::defaults();
+            if limits.select_clock_max_forward_step_ms(ms).is_err() {
+                continue;
+            }
+            let rows = ProcessRows::of(&limits).expect("a bound lends no rows");
+            assert_eq!(rows.clock_max_forward_step_ms(), ms);
+            assert_eq!(ProcessStatement::default().over(rows), rows);
+        }
     }
 
     /// A value under the build's is the machine's rows, each limit apart from the others.
@@ -750,9 +807,13 @@ mod tests {
             + 2 * usize::from(keyers)
             + usize::from(log)
             + usize::from(clocks);
+        #[cfg(feature = "clock-quality")]
+        let clock_bound = core::mem::size_of::<ClockMaxForwardStepMsHeld>();
+        #[cfg(not(feature = "clock-quality"))]
+        let clock_bound = 0;
         assert_eq!(
             core::mem::size_of::<ProcessRows>(),
-            words * core::mem::size_of::<usize>()
+            words * core::mem::size_of::<usize>() + clock_bound
         );
     }
 

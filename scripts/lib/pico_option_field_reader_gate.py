@@ -76,7 +76,7 @@ the static's own, and so is a const that one names; a const no such static reach
 A door's row (`static QUERIER: DeclareRow = ..`) holds its kind's facts and is such a static: the
 declare door reads the program's options by the facts the row names.
 A default's row
-(`static PUT_DEFAULTS: Defaults = ..`, `crate::option_defaults`) is no facts table: it
+(`const PUT_DEFAULTS: Defaults = defaults!(..)`, `crate::option_defaults`) is no facts table: it
 names the fields a default WRITES, and reads nothing. An `offset_of!` anywhere else, a
 layout pin's `const _: () = assert!(..)` among them, reads nothing.
 
@@ -1753,7 +1753,7 @@ def selftest():
     _, _, unread = analyse({"f.rs": facts})
     assert unread == {"a_options_t.z"}, f"a facts static reads what it names, a pin nothing: {unread}"
     defaults_row = facts.replace("y: Some(core::mem::offset_of!(a_options_t, y)),", "") + """
-        static A_DEFAULTS: Defaults = Defaults::of::<a_options_t>(&[
+        const A_DEFAULTS: Defaults = defaults!(a_options_t, &[
             preset!(a_options_t, y: i32 = 1),
             crate::option_defaults::preset!(a_options_t, z: i32 = 2),
         ]);
@@ -1772,7 +1772,7 @@ def selftest():
         pub struct a_options_t { pub x: i32, pub y: i32, pub z: i32 }
         const DEEP: DeepFacts = DeepFacts { z: field_at!(a_options_t, z: i32) };
         const LEVELS: LevelFacts = LevelFacts { y: field_at!(a_options_t, y: i32), deep: DEEP };
-        static A_DEFAULTS: Defaults = LEVELS.defaults::<a_options_t>();
+        const A_DEFAULTS: Defaults = defaults!(a_options_t, &LEVELS.defaults());
         static A: SendFacts = SendFacts { x: field_at!(a_options_t, x: i32), levels: Some(LEVELS) };
     """
     _, _, unread = analyse({"f.rs": nested})
@@ -1795,17 +1795,17 @@ def selftest():
 
     # Every options default door hands its struct to the one writer and writes nothing itself; the
     # crate has that writer once. Each red arm is one way a default is written by hand.
-    writer = "pub(crate) unsafe fn write_defaults(options: *mut c_void, row: &'static Defaults) {}\n"
+    writer = "pub(crate) unsafe fn write_defaults(options: *mut c_void, row: Defaults) {}\n"
     by_row = """
         pub unsafe extern "C" fn a_options_default(o: *mut a_options_t) {
-            unsafe { crate::option_defaults::write_defaults(o.cast(), &A_DEFAULTS) };
+            unsafe { crate::option_defaults::write_defaults(o.cast(), A_DEFAULTS) };
         }
         pub unsafe extern "C" fn b_options_default(o: *mut b_options_t) -> z_result_t {
             guarded(|| {
                 if o.is_null() {
                     return Z_ERR_NULL;
                 }
-                unsafe { write_defaults(o.cast(), &B_DEFAULTS) };
+                unsafe { write_defaults(o.cast(), B_DEFAULTS) };
                 Z_OK
             })
         }
@@ -1821,17 +1821,17 @@ def selftest():
         ("the whole struct written", "*o = a_options_t { x: 0, y: 1 };", "it does not call"),
         (
             "a field written beside the writer",
-            "write_defaults(o.cast(), &A_DEFAULTS); (*o).y += 1;",
+            "write_defaults(o.cast(), A_DEFAULTS); (*o).y += 1;",
             "an assignment",
         ),
         (
             "a raw write beside the writer",
-            "write_defaults(o.cast(), &A_DEFAULTS); o.cast::<u8>().write_bytes(0, 1);",
+            "write_defaults(o.cast(), A_DEFAULTS); o.cast::<u8>().write_bytes(0, 1);",
             "a raw write",
         ),
         (
             "a part filled by another door",
-            "c_options_default(&mut (*o).c); write_defaults(o.cast(), &A_DEFAULTS);",
+            "c_options_default(&mut (*o).c); write_defaults(o.cast(), A_DEFAULTS);",
             "another default door",
         ),
         ("a method of the writer's name", "A_DEFAULTS.write_defaults(o.cast());", "it does not call"),

@@ -4918,15 +4918,15 @@ type InterestKind = crate::row_pool::Seq<InboundSubInterest<crate::bounded::Lent
 pub(crate) const INTEREST_SHAPE: &crate::row_pool::RowShape =
     <InterestKind as crate::row_pool::RowKind>::SHAPE;
 
-/// The bytes of an arena a pool of `rows` interests takes. `None` past the most rows a pool names
-/// or the address space.
+/// The bytes of an arena the rows of a pool of `rows` interests take, past its head. `None` past
+/// the most rows a pool names or the address space.
 #[cfg(all(
     feature = "declare-subscriber",
     feature = "interest-future",
     feature = "peer-row-pools"
 ))]
-pub(crate) const fn interest_pool_bytes(rows: usize) -> Option<usize> {
-    crate::row_pool::RowSpace::<InterestKind>::pool_bytes(rows)
+pub(crate) const fn interest_row_bytes(rows: usize) -> Option<usize> {
+    crate::row_pool::RowSpace::<InterestKind>::row_bytes(rows)
 }
 
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
