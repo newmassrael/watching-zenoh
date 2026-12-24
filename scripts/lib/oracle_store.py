@@ -61,12 +61,16 @@ under the same rule.
 
 Building stays in `build-zenohd.sh`, under a lock per version
 (`<store>/zenohd/<version>/.lock`), because the build is what has to be
-serialized: two slots asking for the same oracle at once build it once.
+serialized: two slots asking for the same oracle at once build it once. The
+script runs itself inside the lock through `with-lock`, because no program of
+every host's shell takes one: util-linux's `flock` is on Linux alone. `locked`
+is that lock on every host, and the fixture store's (`fixtures.py`) too.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import os
 import pathlib
@@ -81,6 +85,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ensure_zenohd_at_pin as ensure  # noqa: E402
 import oracle_pin_gate as g  # noqa: E402
 
+try:
+    import fcntl
+except ImportError:  # Windows, whose lock is msvcrt's (`_msvcrt_lock`)
+    fcntl = None  # type: ignore[assignment]
+
 #: Written into every product and every materialized directory, last.
 KEY_FILE = ".oracle-key"
 #: The copy of the store's clone a hosted job caches (`materialize-source`).
@@ -94,6 +103,92 @@ ORPHAN_STAGING_SECONDS = 24 * 3600
 
 #: Exit code of `materialize` for a named oracle the store does not hold.
 NOT_IN_STORE = 3
+
+#: How long a Windows waiter sleeps between two tries of a lock another process holds, whose
+#: own waiting call gives up after ten.
+LOCK_RETRY = 0.5
+
+
+def _msvcrt_lock(handle, msvcrt, pause) -> bool:
+    """Takes `handle`'s lock the way Windows gives one, on its first byte, trying again after each
+    `pause` until it is free; whether another process held it. `msvcrt` is the module."""
+    waited = False
+    while True:
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            return waited
+        except PermissionError:
+            pause(waited)
+            waited = True
+
+
+@contextlib.contextmanager
+def locked(path: pathlib.Path, said: str, log, wait):
+    """Holds the lock of `path` with what the host has, flock or Windows' lock of a byte, and yields
+    the open file. `log` is given `said` once when another process holds it, and `wait` lets the
+    seconds between two tries pass where the host's own waiting call gives up."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+", encoding="utf-8") as handle:
+        if fcntl is None:
+            import msvcrt
+
+            def pause(waited: bool) -> None:
+                if not waited:
+                    log(said)
+                wait(LOCK_RETRY)
+
+            _msvcrt_lock(handle, msvcrt, pause)
+            try:
+                yield handle
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            return
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log(said)
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield handle
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def lock_held(path: pathlib.Path) -> bool:
+    """Whether another open of `path` holds its lock, asked by a selftest: flock's locks belong to an
+    open file, so a second open in this process is refused while `locked` holds the first."""
+    if not path.exists():
+        return False
+    with open(path, "a+", encoding="utf-8") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        return False
+
+
+def native_argv(argv: list[str], system: str, which) -> list[str]:
+    """`argv` with its program found on PATH. Windows starts a program named without a path from its
+    system directory before PATH, and `bash` there is the launcher of a Linux machine the host
+    may not have, which no recipe is written for. A name PATH lacks is left to be refused."""
+    if system != "nt":
+        return list(argv)
+    return [which(argv[0]) or argv[0], *argv[1:]]
+
+
+def with_lock(path: pathlib.Path, argv: list[str], log, wait, run) -> int:
+    """Runs `argv` to its end while this process holds the lock of `path`; the status a shell gives
+    its end. `run` is `subprocess.run`. The program is handed the lock's descriptor where the lock
+    is the open file's, so a build whose holder was killed goes on holding it; Windows' is the
+    process's and cannot be handed on."""
+    said = f"oracle-store: another build holds {path}; waiting for it"
+    with locked(path, said, log, wait) as handle:
+        kept = () if fcntl is None else (handle.fileno(),)
+        status = run(native_argv(argv, os.name, shutil.which), pass_fds=kept).returncode
+    return status if status >= 0 else 128 - status
 
 
 def store_root(env: dict[str, str] | None = None) -> pathlib.Path:
@@ -463,6 +558,78 @@ def selftest() -> int:
                 f"{(products / SOURCE_VIEW).exists()}; {done.stderr[-300:]}",
             )
 
+        # A command runs while the lock is held and its status is the answer; the lock is free after it.
+        lock = base / "locks" / "one.lock"
+        ran: list[tuple[list[str], bool]] = []
+
+        class Ended:
+            def __init__(self, status: int) -> None:
+                self.returncode = status
+
+        def run(argv: list[str], pass_fds: tuple[int, ...], status: int) -> Ended:
+            ran.append((argv, lock_held(lock) and len(pass_fds) == 1))
+            return Ended(status)
+
+        said: list[str] = []
+        for status, answer in ((0, 0), (7, 7), (-15, 143)):
+            got = with_lock(lock, ["build", "it"], said.append, said.append,
+                            lambda argv, pass_fds, status=status: run(argv, pass_fds, status))
+            expect(got == answer, f"a command that ended with {status} was answered {got}")
+        expect(ran == [(["build", "it"], True)] * 3, f"a command ran without the lock: {ran}")
+        expect(not lock_held(lock), "the lock was left held after its command")
+        expect(said == [], f"a free lock was waited for: {said}")
+
+        # The door the build script takes, by another process: its command finds the version's lock
+        # held and hands its status back.
+        probe = ("import fcntl, sys\n"
+                 "with open(sys.argv[1], 'a+') as f:\n"
+                 "    try:\n"
+                 "        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                 "    except BlockingIOError:\n"
+                 "        sys.exit(9)\n")
+        done = subprocess.run(
+            [sys.executable, __file__, "with-lock", sys.executable, "-c", probe, str(tree_layout.lock)],
+            env={**{k: v for k, v in os.environ.items() if k != "ZENOHD_VERSION"},
+                 "WZ_ORACLE_STORE": str(store)},
+            capture_output=True, text=True, check=False,
+        )
+        expect(done.returncode == 9, f"with-lock's command found the lock free or lost its status: "
+               f"rc {done.returncode}; {done.stderr[-300:]}")
+
+        # The lock of a host without flock: taken at once when it is free, and tried again after a
+        # pause each time another process holds it, on the file's first byte.
+        class Msvcrt:
+            LK_NBLCK, LK_UNLCK = 2, 0
+
+            def __init__(self, refusals: int) -> None:
+                self.refusals = refusals
+                self.asked: list[tuple[int, int]] = []
+
+            def locking(self, fd: int, mode: int, nbytes: int) -> None:
+                self.asked.append((mode, nbytes))
+                expect(os.lseek(fd, 0, os.SEEK_CUR) == 0, "a lock was asked of another byte than the first")
+                if self.refusals:
+                    self.refusals -= 1
+                    raise PermissionError(13, "held")
+
+        with open(base / "windows.lock", "a+", encoding="utf-8") as handle:
+            for refusals, pauses in ((0, []), (2, [False, True])):
+                asked = Msvcrt(refusals)
+                paused: list[bool] = []
+                waited = _msvcrt_lock(handle, asked, paused.append)
+                expect(waited == bool(refusals) and paused == pauses
+                       and asked.asked == [(Msvcrt.LK_NBLCK, 1)] * (refusals + 1),
+                       f"a lock held {refusals} time(s) was taken after {asked.asked}, pausing {paused}")
+
+        # A program named without a path is the one on PATH where the host would start another.
+        found = {"bash": "C:/Git/usr/bin/bash.exe"}.get
+        expect(native_argv(["bash", "r.sh"], "nt", found) == ["C:/Git/usr/bin/bash.exe", "r.sh"],
+               "Windows was left to find bash in its system directory")
+        expect(native_argv(["absent", "x"], "nt", found) == ["absent", "x"],
+               "a program PATH lacks was not left to be refused")
+        expect(native_argv(["bash", "r.sh"], "posix", found) == ["bash", "r.sh"],
+               "a POSIX host's program was renamed")
+
     for f in failures:
         print(f"oracle-store: selftest FAIL: {f}")
     if failures:
@@ -492,12 +659,22 @@ def main() -> int:
     sub.add_parser("seal-source", help="mark the store's clone complete (under the build's lock)")
     p_mat = sub.add_parser("materialize", help="copy what the store holds into target/; never builds")
     p_mat.add_argument("oracles", nargs="*", help="oracle dirs; all of them when none is named")
+    p_lock = sub.add_parser(
+        "with-lock", help="run a command while holding the lock of this tree's version; its exit status"
+    )
+    p_lock.add_argument("argv", nargs=argparse.REMAINDER, metavar="command")
     args = ap.parse_args()
 
     if args.command == "selftest":
         return selftest()
 
     layout, oracles = layout_of_tree()
+
+    if args.command == "with-lock":
+        if not args.argv:
+            p_lock.error("no command to run")
+        return with_lock(layout.lock, args.argv, lambda line: print(line, file=sys.stderr, flush=True),
+                         time.sleep, subprocess.run)
 
     if args.command == "check":
         print(
@@ -519,7 +696,6 @@ def main() -> int:
     if args.command == "paths":
         oracle = known(args.oracle)
         for name, value in (
-            ("STORE_LOCK", layout.lock),
             ("STORE_SRC", layout.source),
             ("STORE_BUILD", layout.build(oracle)),
             ("STORE_PRODUCT", layout.product(oracle)),

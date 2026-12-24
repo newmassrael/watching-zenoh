@@ -50,7 +50,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::payload::formats::{PayloadField, PayloadFormat, PayloadFormatError, TypedValue};
+use crate::payload::formats::{
+    MessagePaths, PayloadField, PayloadFormat, PayloadFormatError, TypedValue,
+};
+use crate::value_limit::{ValueLimit, ValueSize};
 
 /// One field's width and how its bytes are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,8 +322,20 @@ fn kind_of(spelling: &str) -> Result<Kind, LayoutError> {
 /// The typed value is written by the rendering every typed decoding uses
 /// ([`crate::proto_decode_json`]), so a described `u16le` and a schema's
 /// `uint32` reach a consumer in one JSON form.
-fn render_typed(kind: Kind, spelling: &str, bytes: &[u8]) -> (String, TypedValue) {
+///
+/// Raw bytes are shown as far as `limit` goes, and their size is said; every
+/// other kind has a fixed width and is read whole.
+fn render_typed(
+    kind: Kind,
+    spelling: &str,
+    bytes: &[u8],
+    limit: ValueLimit,
+) -> (String, TypedValue, Option<ValueSize>) {
     use crate::proto_decode::Value;
+    let (bytes, size) = match kind {
+        Kind::Bytes(_) | Kind::Rest => limit.of_bytes(bytes),
+        _ => (bytes, None),
+    };
     let shown = render(kind, bytes);
     let value = match kind {
         Kind::UnsignedLe(_) | Kind::UnsignedBe(_) => Value::Unsigned(read_unsigned(kind, bytes)),
@@ -338,7 +353,7 @@ fn render_typed(kind: Kind, spelling: &str, bytes: &[u8]) -> (String, TypedValue
         json: crate::proto_decode_json::value_json(&value),
         enum_number: None,
     };
-    (shown, typed)
+    (shown, typed, size)
 }
 
 /// The bytes as an unsigned integer in the byte order `kind` names.
@@ -420,6 +435,15 @@ impl PayloadFormat for DescribedFormat {
     /// invariant that a decoder never fills it holds here too -- a declared
     /// rename still comes only from `FormatMap::field_name`.
     fn decode(&self, payload: &[u8]) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        self.decode_within(payload, &MessagePaths::none(), ValueLimit::NONE)
+    }
+
+    fn decode_within(
+        &self,
+        payload: &[u8],
+        _messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
         let mut out = Vec::with_capacity(self.items.len());
         let mut at = 0usize;
         for item in &self.items {
@@ -431,7 +455,8 @@ impl PayloadFormat for DescribedFormat {
                 Some(end) if end <= payload.len() => end,
                 _ => return Err(PayloadFormatError::Truncated(at)),
             };
-            let (value, typed) = render_typed(item.kind, &item.spelling, &payload[at..end]);
+            let (value, typed, size) =
+                render_typed(item.kind, &item.spelling, &payload[at..end], limit);
             out.push(PayloadField {
                 path: item.name.clone(),
                 name: None,
@@ -439,6 +464,7 @@ impl PayloadFormat for DescribedFormat {
                 start: at,
                 end,
                 typed: Some(typed),
+                size,
             });
             at = end;
         }

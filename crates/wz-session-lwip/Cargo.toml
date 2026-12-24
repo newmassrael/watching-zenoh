@@ -408,11 +408,6 @@ wz-link-lwip = { path = "../wz-link-lwip", features = ["test-support", "tx-pool"
 # with `transport-tx-lend`. A dev-dependency turns it on for the test build
 # alone: the library a multicast image links carries no lend attempt.
 #
-# ARCHITECTURE section 9.1 — and `codec-keep-alive`, so a test that runs two
-# sessions through their keep-alive cadence (`tx_pool_session_tests`) decodes the
-# keep-alive the other side sends, as every image that turns `transport-keepalive`
-# on also does. It implies nothing else, and no other test here sends one.
-#
 # ARCHITECTURE section 9.1 — and `transport-batching`, so the batching window's
 # stage buffer can be witnessed as ONE slot of the transmit pool lent through
 # this crate's driver (`session_drive`'s window test). No MCU image turns the
@@ -420,7 +415,7 @@ wz-link-lwip = { path = "../wz-link-lwip", features = ["test-support", "tx-pool"
 # `batch_start` sends exactly as before, so no other test here moves. The
 # tests read the session machine's action counters too (`action-trace`), and the paths its
 # receive read each unit by (`rx-path-counts`).
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["transport-tx-lend", "codec-keep-alive", "transport-batching", "action-trace", "rx-path-counts"] }
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["transport-tx-lend", "transport-batching", "action-trace", "rx-path-counts"] }
 # Decision D4 — the InitAck a far end answers a dial with (`session_dial_for_a_node`),
 # from the one source of synthetic session frames.
 wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }

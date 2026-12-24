@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R4392 (no register item) -- a merge carries its parents' work and its conflict resolution, and
-nothing else (pre-push gate 0m).
+nothing else (pre-push gate 0m, and Check 17 of the commit hook).
 
 The citation is the round that moved every landing onto the queue (`bx --land`), whose
 integrator merges each item onto main; the register item of this gate lives in the operator's
@@ -70,9 +70,11 @@ the merge.
 
 A merge is a commit, so what it carries never changes, and a range does not make again a merge that
 an earlier range of this clone was held to by the same rule: the clone's `KEPT_MERGES` names each
-merge that passed, under the digest of this program, the drivers declared and the files not compared
-(`rule_of`). A driver's own program is not in that digest: what the merge was held to is git's merge
-with the driver of that day, and a driver changed since adds nothing to the merge. A refusal is
+merge that passed, under the digest of this program, the drivers declared, each one's program and the files
+not compared (`rule_of`). A driver that drops a line drops it in the merge and in the re-merge alike, so a
+pass says as much as the driver it was made with, and a later one is asked again (2026-12-24: a branch's
+older lock driver passed two merges here that main's refused on the candidate). What a driver's program
+imports is not in the digest. A refusal is
 never kept, nor a pass where a driver refused a path (`REFUSED_WORD`), since that can be a tool this
 machine lacks. --check reads every merge again.
 
@@ -80,12 +82,24 @@ A refusal names the file, the lines of R the merge does not keep, and the commit
 since the merge base that brought those lines. A merge of more than two parents is not judged,
 and says so.
 
+## A merge being committed
+
+Refused where it is pushed, a merge has to be made again with all that was built on it. `--pending`
+gives the same judgment (`judge`) where the merge is made: the commit hook asks it of the tree of the
+index, whose parents are HEAD and MERGE_HEAD, and the refusal says how to commit the resolution
+alone and the rest after it with nothing written again. An amended merge names no MERGE_HEAD to the
+hook, and a merge git concludes by itself runs no such hook, so where HEAD is a merge the commit
+after it asks the same of HEAD.
+
 ## Interface
 
     judge(root, merge) -> Verdict                    one merge, against its re-merge
     merges(root, rev_range) -> [sha]                 the merges of a range, oldest first
 
   python3 scripts/lib/merge_keeps_parents_gate.py --range <base>..<tip>
+  python3 scripts/lib/merge_keeps_parents_gate.py --pending <tree>
+                                                               the merge a commit of <tree> concludes, or
+                                                               HEAD where it is one
   python3 scripts/lib/merge_keeps_parents_gate.py --check      the last CHECKED merges of
                                                                origin/main, each judged and timed
   python3 scripts/lib/merge_keeps_parents_gate.py --selftest
@@ -101,6 +115,7 @@ import hashlib
 import io
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -131,6 +146,8 @@ CHECKED = 20
 #: The file of the clone's common git directory that names the merges a range was held to (`keep`), one
 #: `<rule_of> <sha>` a line.
 KEPT_MERGES = "wz-merges-held"
+#: A program of the checkout a merge driver's command runs.
+DRIVER_PROGRAM = re.compile(r"\bscripts/[\w./-]+")
 #: What a driver of this repository says where it refuses a path.
 REFUSED_WORD = re.compile(r"\bFAIL\b")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -155,9 +172,37 @@ POLICY = ("A merge carries its conflict resolution and nothing else; a fix the m
           "a commit of its own right after the merge, with its own subject.")
 
 
+def pending_fix_lines(v: Verdict) -> list[str]:
+    """How to commit a refused merge that is not committed yet: each file git merged put back as git's
+    merge has it, the merge committed, and what was staged brought back as the next commit. The merge
+    command is told the commit merged as `git merge` tells a driver."""
+    p2 = v.parents[1]
+    of = {kind: " ".join(shlex.quote(f.path) for f in v.findings if f.kind == kind)
+          for kind in ("clean", "removed", "added", "conflicted")}
+    again = f'"$(GITHEAD_{p2}={p2} git merge-tree --write-tree --no-messages HEAD {p2} | head -n 1)"'
+    out = ["commit the conflict resolution alone; what else the merged tree needs is the next commit:"]
+    if of["clean"] or of["removed"]:
+        out.append(f"    git checkout {again} -- {' '.join(filter(None, (of['clean'], of['removed'])))}")
+    if of["added"]:
+        out.append(f"    git rm -q --cached -- {of['added']}")
+    if of["conflicted"]:
+        out.append("    # by hand, outside the conflict regions: each dropped line back, each added one out")
+        out.append(f"    git add -- {of['conflicted']}")
+    out.append("    git commit    # the merge")
+    kept = " ".join(filter(None, (of["clean"], of["added"], of["conflicted"])))
+    if kept:
+        out.append(f"    git checkout {v.pending} -- {kept}")
+    if of["removed"]:
+        out.append(f"    git rm -q -- {of['removed']}")
+    out.append("    git commit    # the rest, with a subject of its own")
+    return out
+
+
 def fix_lines(v: Verdict) -> list[str]:
     """How to repair a refused merge: made again, then its adaptation as a commit of its own.
     `git reset --soft` keeps the refused tree, so it repairs nothing."""
+    if v.pending:
+        return pending_fix_lines(v)
     p1, p2, m = v.parents[0][:12], v.parents[1][:12], v.merge[:12]
     files = " ".join(f.path for f in v.findings)
     return [f"to repair {m}: merge again and resolve only the conflicts, then commit what else the "
@@ -198,6 +243,8 @@ class Verdict:
     derived: list[str] = field(default_factory=list)
     #: why the merge was not judged, when it was not
     unjudged: str | None = None
+    #: the tree of a merge that is not committed yet, whose `merge` lasts as long as its judgment
+    pending: str = ""
     seconds: float = 0.0
     #: what the re-merge's drivers printed
     said: list[str] = field(default_factory=list)
@@ -588,7 +635,8 @@ def refusal_lines(v: Verdict) -> list[str]:
                  "conflicted": "outside the conflict regions of the file",
                  "added": "a file git's merge does not have",
                  "removed": "a file git's merge keeps"}[f.kind]
-        out.append(f"merge {v.merge[:12]} of {v.parents[0][:12]} and {v.parents[1][:12]}: {f.path}: "
+        name = "the merge being committed" if v.pending else f"merge {v.merge[:12]}"
+        out.append(f"{name} of {v.parents[0][:12]} and {v.parents[1][:12]}: {f.path}: "
                    f"{where}: it drops {len(f.dropped)} and adds {len(f.added)} line(s) against the "
                    f"re-merge {str(v.remerge)[:12]}")
         if f.dropped:
@@ -610,12 +658,14 @@ def refusal_lines(v: Verdict) -> list[str]:
     return out
 
 
-def rule_of(land: LandMerges, derived: frozenset[str]) -> str:
+def rule_of(root: Path, land: LandMerges, derived: frozenset[str]) -> str:
     """The digest of what a merge is held to: this program and the git reads under it, the drivers
-    declared and the files not compared."""
+    declared, their programs in `root`'s checkout and the files not compared."""
     digest = hashlib.sha256(repr((sorted(land.items()), sorted(derived))).encode("utf-8"))
-    for source in (Path(__file__).resolve(), Path(__file__).resolve().with_name("git_tree.py")):
-        digest.update(source.read_bytes())
+    top = Path(_out(root, "rev-parse", "--show-toplevel").strip())
+    programs = sorted({top / p for _, driver in land.values() for p in DRIVER_PROGRAM.findall(driver)})
+    for source in (Path(__file__).resolve(), Path(__file__).resolve().with_name("git_tree.py"), *programs):
+        digest.update(source.read_bytes() if source.is_file() else b"")
     return digest.hexdigest()[:32]
 
 
@@ -641,14 +691,53 @@ def keep(store: Path, rule: str, verdict: Verdict) -> None:
 
 
 def run_range(root: Path, rev_range: str, clock: Callable[[], float] = time.monotonic) -> int:
+    return run_merges(root, lambda: merges(root, rev_range), rev_range, clock)
+
+
+def judge_pending(root: Path, tree: str, heads: list[str], clock: Callable[[], float] = time.monotonic) -> Verdict:
+    """The merge of HEAD and `heads` a commit of `tree` would make, judged as that commit, which no
+    ref names and which goes with the judgment."""
+    with scratch_objects(root):
+        parents = [word for head in ("HEAD", *heads) for word in ("-p", head)]
+        # Its author and dates are read by nothing.
+        merge = git(root, "commit-tree", tree, "-m", "pending", *parents, env=FIXTURE_COMMIT_ENV).decode().strip()
+        verdict = judge(root, merge, clock)
+    verdict.pending = tree
+    return verdict
+
+
+def run_pending(root: Path, tree: str, clock: Callable[[], float] = time.monotonic) -> int:
+    """The merge a commit of `tree` concludes in the checkout at `root`, or HEAD where it is a merge."""
+    try:
+        concluded = Path(root, _out(root, "rev-parse", "--git-path", "MERGE_HEAD").strip())
+        if not concluded.is_file():
+            head = _out(root, "rev-list", "--parents", "-n", "1", "HEAD").split()
+            return run_merges(root, lambda: head[:1] if len(head) > 2 else [], "HEAD", clock)
+        verdict = judge_pending(root, tree, concluded.read_text(encoding="ascii").split(), clock)
+    except GitError as err:
+        print(f"merge gate: {err}", file=sys.stderr)
+        return EXIT_USAGE
+    if verdict.unjudged:
+        print(f"  merge gate: the merge being committed is not judged: {verdict.unjudged}", file=sys.stderr)
+    for line in refusal_lines(verdict):
+        print(f"  {line}", file=sys.stderr)
+    if verdict.findings:
+        print(f"merge gate FAIL: the merge being committed carries a change outside its conflict resolution "
+              f"({verdict.seconds:.1f} s). {POLICY}", file=sys.stderr)
+        return EXIT_FAIL
+    return EXIT_OK
+
+
+def run_merges(root: Path, listed: Callable[[], list[str]], named: str, clock: Callable[[], float]) -> int:
+    """The merges `listed` gives, each judged unless this clone held it to the rule before."""
     started = clock()
     verdicts: list[Verdict] = []
     try:
         land = checkout_land_merges(root)
         derived = _checkout_declares(root, landing_derived)
-        found = merges(root, rev_range)
+        found = listed()
         store = Path(_out(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip(), KEPT_MERGES)
-        rule = rule_of(land, derived)
+        rule = rule_of(root, land, derived)
         before = held_before(store, rule).intersection(found)
         for merge in found:
             if merge not in before:
@@ -667,11 +756,11 @@ def run_range(root: Path, rev_range: str, clock: Callable[[], float] = time.mono
             print(f"  {line}", file=sys.stderr)
     took = clock() - started
     if refused:
-        print(f"merge gate FAIL: {len(refused)} of {len(found)} merge(s) of {rev_range} carry a change "
+        print(f"merge gate FAIL: {len(refused)} of {len(found)} merge(s) of {named} carry a change "
               f"outside their conflict resolution ({took:.1f} s). {POLICY}", file=sys.stderr)
         return EXIT_FAIL
     read = f"; {len(before)} of them held to it before, not made again" if before else ""
-    print(f"  merge gate: {len(found)} merge(s) of {rev_range}, each its parents' re-merge and its "
+    print(f"  merge gate: {len(found)} merge(s) of {named}, each its parents' re-merge and its "
           f"resolution ({took:.1f} s{read})")
     return EXIT_OK
 
@@ -700,6 +789,150 @@ def run_check(root: Path) -> int:
         refused += bool(v.findings)
     print(f"merge gate check: {len(found)} merge(s) of origin/main, {refused} refused")
     return EXIT_FAIL if refused else EXIT_OK
+
+
+#: The header the commit hook gives the check that asks `--pending`, and what is over the section the
+#: check reads its place in the history from.
+HOOK_CHECK, HOOK_PLACE = "# ─── Check 17:", "# ─── Where this commit stands to a merge "
+
+
+def pending_arms(expect: Callable[..., None]) -> None:
+    """The commit hook's own words, from HOOK_PLACE to the check after HOOK_CHECK, made the hook of a
+    fixture repository in which `git merge` and `git commit` are run as an author runs them."""
+    hook = (REPO_ROOT / ".githooks/pre-commit").read_text(encoding="utf-8")
+    start, asks = hook.find(HOOK_PLACE), hook.find(HOOK_CHECK)
+    ends = hook.find("\n# ─── ", asks + 1)
+    expect("the commit hook reads where the commit stands to a merge, then asks this gate", 0 <= start < asks < ends,
+           (start, asks, ends))
+    if not 0 <= start < asks < ends:
+        return
+    body = [f"line {n}\n" for n in range(1, 21)]
+
+    def text(**lines: str) -> str:
+        return "".join(lines.get(f"n{n}", line.rstrip("\n")) + "\n" for n, line in enumerate(body, 1))
+
+    # gen.txt is in.txt's count of lines, its first and its last, which this driver reads of the merged tree; a
+    # side alone has another first or last, so no text merge of gen.txt holds the three.
+    def gen(count: int, first: str, last: str) -> str:
+        return f"{count}\n{first}\n{last}\n"
+
+    with Fixture() as fx:
+        root = fx.root
+        # Its nested merge writes to the fixture's store, which goes with it.
+        driver = ('c=$(env | sed -n "s/^GITHEAD_\\([0-9a-f]*\\)=.*/\\1/p")\n[ -n "$c" ] || exit 1\n'
+                  '[ -z "$FX_NESTED" ] || exit 0\n'
+                  't=$(FX_NESTED=1 git merge-tree --write-tree --name-only HEAD "$c" | head -n 1)\n'
+                  'git cat-file blob "$t:in.txt" | awk \'NR == 1 { first = $0 } { last = $0 } END { print NR; print first; print last }\' > "$2"\n')
+        env = {**repo_env(root), **FIXTURE_COMMIT_ENV}
+
+        def run(*args: str) -> tuple[int, str]:
+            done = subprocess.run(args, cwd=root, env=env, capture_output=True, text=True, check=False)
+            return done.returncode, done.stdout + done.stderr
+
+        def names(rev: str) -> list[str]:
+            return _out(root, "show", "--format=", "--name-only", "--diff-merges=first-parent", rev).split()
+
+        base = fx.commit({".gitattributes": "gen.txt merge=fx-count\n", "a.txt": text(), "b.txt": text(), "c.txt": text(),
+                          "d.txt": text(), "in.txt": text(), "gen.txt": gen(20, "line 1", "line 20")})
+        ours = fx.commit({"b.txt": text(n2="ours"), "c.txt": text(n3="ours"), "in.txt": text() + "ours\n",
+                          "gen.txt": gen(21, "line 1", "ours")})
+        git(root, "reset", "-q", "--hard", base)
+        theirs = fx.commit({"b.txt": text(n15="theirs"), "c.txt": text(n3="theirs", n18="theirs too"),
+                            "d.txt": text(n9="theirs"), "in.txt": "theirs\n" + text(),
+                            "gen.txt": gen(21, "theirs", "line 20")})
+        script = root / ".git" / "fx-count.sh"
+        script.write_text(driver, encoding="utf-8")
+        git(root, "config", "merge.fx-count.driver", f"sh {script} %O %A %B")
+        hooks = root / ".git" / "fx-hooks"
+        hooks.mkdir()
+        (hooks / "pre-commit").write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + hook[start:ends] + "\n",
+                                          encoding="utf-8")
+        (hooks / "pre-commit").chmod(0o755)
+        (root / "scripts").symlink_to(REPO_ROOT / "scripts", target_is_directory=True)
+        git(root, "config", "core.hooksPath", str(hooks))
+        resolution = text(n3="ours and theirs", n18="theirs too")
+
+        def merging() -> None:
+            git(root, "reset", "-q", "--hard", ours)
+            rc, said = run("git", "merge", "--no-edit", theirs)
+            expect("CONTROL: the two sides conflict on c.txt alone", rc == 1 and _out(
+                root, "diff", "--name-only", "--diff-filter=U").split() == ["c.txt"], said)
+            (root / "c.txt").write_text(resolution, encoding="utf-8")
+            git(root, "add", "c.txt")
+
+        merging()
+        held = _out(root, "count-objects").split()[0]
+        rc, said = run("git", "commit", "-q", "--no-edit")
+        # Red when a merge that is its resolution alone is refused, a derived file's among them.
+        expect("a merge that carries its conflict resolution alone is committed",
+               rc == 0 and len(_out(root, "rev-list", "--parents", "-n", "1", "HEAD").split()) == 3, said)
+        merged = _out(root, "rev-parse", "HEAD").strip()
+        expect("CONTROL: the merge's gen.txt is the driver's", _blob(root, merged, "gen.txt") == gen(22, "theirs", "ours"),
+               _blob(root, merged, "gen.txt"))
+        expect("judging it leaves no object but the commit's and its trees'",
+               int(_out(root, "count-objects").split()[0]) - int(held) == 2, (held, _out(root, "count-objects")))
+
+        # Every way a merge carries more than its resolution, at once: a file git merged, one it derived, one
+        # neither side has, one git's merge keeps, and a line beside the conflict of the file it left.
+        merging()
+        for path, now in (("b.txt", text(n2="ours", n7="a fix", n15="theirs")), ("gen.txt", gen(99, "theirs", "ours")), ("new file.txt", "new\n"),
+                          ("c.txt", text(n3="ours and theirs", n10="a fix", n18="theirs too"))):
+            (root / path).write_text(now, encoding="utf-8")
+            git(root, "add", "--", path)
+        git(root, "rm", "-q", "-f", "--", "d.txt")
+        wanted = _out(root, "write-tree").strip()
+        rc, said = run("git", "commit", "-q", "--no-edit")
+        # Red when the merge is committed with what it adds, or a file is not named.
+        expect("a merge that carries more than its resolution is refused where it is committed",
+               rc != 0 and _out(root, "rev-parse", "HEAD").strip() == ours
+               and all(f"{theirs[:12]}: {name}: " in said for name in ("b.txt", "c.txt", "d.txt", "gen.txt", "new file.txt"))
+               and "a.txt: " not in said and "in.txt: " not in said, said)
+        lines = [ln.strip() for ln in said.splitlines()]
+        steps = lines[lines.index("commit the conflict resolution alone; what else the merged tree needs is the next commit:") + 1:]
+        steps = steps[:max(n for n, ln in enumerate(steps) if ln.startswith("git commit")) + 1]
+        by_hand = "sed -i 's/^a fix$/line 10/' c.txt"
+        done = subprocess.run(["bash", "-e"], input="\n".join(
+            by_hand if ln.startswith("# by hand") else ln.replace("git commit ", "git commit -q -m x ") for ln in steps),
+            cwd=root, env=env, capture_output=True, text=True, check=False)
+        tip = _out(root, "rev-parse", "HEAD^{tree}").strip()
+        # Red when a step the refusal prints fails, leaves the merge refused, or loses what was staged.
+        expect("the steps it prints commit the resolution, then the rest, and lose nothing",
+               done.returncode == 0 and tip == wanted
+               and _out(root, "rev-parse", "HEAD^^{tree}").strip() == _out(root, "rev-parse", f"{merged}^{{tree}}").strip()
+               and _out(root, "rev-parse", "HEAD^^2").strip() == theirs, (steps, done.stdout + done.stderr, tip, wanted))
+
+        # An amended merge asks the hook with no MERGE_HEAD, so the commit after it is the one refused.
+        def amended(change: str) -> tuple[int, str]:
+            git(root, "reset", "-q", "--hard", merged)
+            if change:
+                (root / "a.txt").write_text(change, encoding="utf-8")
+                git(root, "add", "a.txt")
+                git(root, "commit", "-q", "--amend", "--no-edit", "--no-verify", env=FIXTURE_COMMIT_ENV)
+            (root / "after.txt").write_text("after\n", encoding="utf-8")
+            git(root, "add", "after.txt")
+            return run("git", "commit", "-q", "-m", "after")
+
+        rc, said = amended(text(n4="a fix"))
+        expect("the commit after a merge amended with a change is refused, and says how to make the merge again",
+               rc != 0 and "a.txt: a file git merged without conflict" in said and f"git switch -c <branch> {ours[:12]}" in said, said)
+        rc, said = amended("")
+        expect("CONTROL: the commit after a merge of its resolution alone is made", rc == 0 and names("HEAD") == ["after.txt"], said)
+        (root / "after.txt").write_text("again\n", encoding="utf-8")
+        git(root, "add", "after.txt")
+        rc, said = run("git", "commit", "-q", "-m", "again")
+        expect("a commit that stands on no merge is asked nothing", rc == 0 and "merge gate" not in said, said)
+
+        # A merge of three is not judged, and is said so.
+        git(root, "reset", "-q", "--hard", base)
+        thirds = []
+        for n in (1, 2):
+            thirds.append(fx.commit({f"third{n}.txt": "x\n"}))
+            git(root, "reset", "-q", "--hard", base)
+        fx.commit({"mine.txt": "x\n"})
+        rc, said = run("git", "merge", "-q", "--no-commit", *thirds)
+        rc, said = run("git", "commit", "-q", "-m", "three")
+        expect("a merge of three parents is committed, and said not to be judged",
+               rc == 0 and "is not judged: a merge of 3 parents" in said, said)
 
 
 def selftest() -> int:
@@ -826,6 +1059,8 @@ def selftest() -> int:
         expect("a range git cannot read is usage", run_range(root, "nosuch..alsonot", still) == EXIT_USAGE)
         v = judge(root, mine, still)
         expect("a commit that is no merge is not judged", v.unjudged == "not a merge" and v.findings == [])
+
+    pending_arms(expect)
 
     # A file a merge driver derives from the merged tree. gen.txt is in.txt's line count and last
     # line; when one side appends a line and the other prepends one, git's text merge of gen.txt is
@@ -1148,6 +1383,15 @@ def selftest() -> int:
         (root / "bx.toml").write_text('[land.merge.x]\npaths  = ["other.txt"]\ndriver = "true"\n', encoding="utf-8")
         got = told(clean)
         expect("another declaration of the merges reads it again", got == (EXIT_OK, 1, False), got)
+        (root / "scripts").mkdir()
+        (root / "bx.toml").write_text('[land.merge.x]\npaths  = ["other.txt"]\ndriver = "sh scripts/x.sh %A"\n', encoding="utf-8")
+        got = []
+        for program in ("true\n", "true\n", "false\n"):
+            (root / "scripts/x.sh").write_text(program, encoding="utf-8")
+            got.append(told(clean))
+        # Red when a merge an older program of a driver passed is not asked of the program now declared.
+        expect("a merge is read again where a declared driver's program changed, and not before",
+               got == [(EXIT_OK, 1, False), (EXIT_OK, 0, True), (EXIT_OK, 1, False)], got)
         (root / "bx.toml").unlink()
         says.write_text("fx: FAIL k.txt: a tool is missing", encoding="utf-8")
         refuses = merge_to(both, "the driver refuses")
@@ -1312,7 +1556,10 @@ def main(argv: list[str]) -> int:
         return run_check(REPO_ROOT)
     if len(argv) == 2 and argv[0] == "--range" and ".." in argv[1]:
         return run_range(Path.cwd(), argv[1])
-    print("usage: merge_keeps_parents_gate.py --range <base>..<tip> | --check | --selftest", file=sys.stderr)
+    if len(argv) == 2 and argv[0] == "--pending" and argv[1]:
+        return run_pending(Path.cwd(), argv[1])
+    print("usage: merge_keeps_parents_gate.py --range <base>..<tip> | --pending <tree> | --check | --selftest",
+          file=sys.stderr)
     return EXIT_USAGE
 
 

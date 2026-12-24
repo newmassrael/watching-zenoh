@@ -1,3 +1,6 @@
+# It wins receive/8, a Put with a timestamp, only if more than 67% of what its layers are estimated to
+# give comes true: 1,604 of 2,400 instructions, to stand below 3,952, and below 253 L1 misses from 437
+# (rx-session.md 2.17). The steps measured so far gave about half of theirs.
 title = "one read: the pump, the wait, the receive and the look, one body each, as zenoh-pico's read task"
 design = "docs/design/one-read.md"
 section = "6"
@@ -27,5 +30,5 @@ estimate = [6500, 16100]
 # IDLE-1 after them 1,022, 1,179, 2,922, 3,466 and 6,808: the two receives are owed, 101 and 192.
 # Owed besides, from main bd712704361 to IDLE-1 at 12b9af43127: 4,288 bytes of the C library's code, and
 # 25 L1 misses of a receive of 8 B, 28 of 1,024 B, on the program's transport.
-deletes = ["Session::lead_read for a sole read", "Session::step_lent for a sole read", "Session::turn_rows", "Session::walk_rows", "Session::one_face_turn", "Session::one_face_wait", "Session::pass_books", "Session::session_turn", "Session::serve_stepped", "Session::pass_reading", "Session::row_turn", "Session::walk", "Session::walk_read", "Session::step_due", "Session::step_owed", "FaceStep", "Looked", "RowRx::take_held", "RowRx::serve", "LinkRx::stepped", "FaceRead::walk_beside", "walk::run_rx for a link", "ReadInput", "ThroughInput", "InputTurn", "OnUnit", "Asked", "EventSink::runs_on", "DirectSink::loud", "AfterRecord", "Session::rung_alone", "Session::rows_due_us", "ReaderOwn::kept_ms", "Session::step_asks apart from Session::seat_wait", "the second body of a read's wait, in Session::lead_read beside Session::pump's", "ReadyRows on a step that asks its links"]
+deletes = ["Session::lead_read for a sole read", "Session::step_lent for a sole read", "Session::turn_rows", "Session::walk_rows", "Session::one_face_turn", "Session::one_face_wait", "Session::pass_books", "Session::session_turn", "Session::serve_stepped", "Session::pass_reading", "Session::row_turn", "Session::walk", "Session::walk_read", "Session::step_due", "Session::step_owed", "FaceStep", "Looked", "RowRx::take_held", "RowRx::serve", "LinkRx::stepped", "FaceRead::walk_beside", "walk::run_rx for a link", "ReadInput", "ThroughInput", "InputTurn", "OnUnit", "Asked", "EventSink::runs_on", "DirectSink::loud", "AfterRecord", "Session::rows_due_us", "ReaderOwn::kept_ms", "Session::step_asks apart from Session::seat_wait", "the second body of a read's wait, in Session::lead_read beside Session::pump's", "ReadyRows on a step that asks its links"]
 after = ["one-drive-3b"]

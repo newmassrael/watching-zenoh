@@ -47,14 +47,18 @@
 //!
 //! A world listens on as many locators as its sessions state, each a stream listener of the
 //! session that opened it; a dial of a locator no session listens on is refused at once.
+//!
+//! The tests of this crate have the world, and those of a crate above it do through the feature
+//! `test-support` (`crate::test_support`), which leaves every session opened outside a world as it
+//! was.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use wz_host_test_support::seeds::{splitmix, SEEDS};
 use wz_session_core::entropy::{EntropyHolding, EntropySource, EntropyUnavailable, SharedDraw};
+use wz_workload::mutation::splitmix64;
 use zenoh_core::Wait;
 use zenoh_result::ZResult;
 
@@ -92,7 +96,22 @@ thread_local! {
     static OPENING: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
-/// What a session of a test build with the world draws from: a session a world opens, a stream of
+/// Run `open` with `stream` as what a session it opens draws from. The stream is that open's
+/// alone, however it ends: any other open of the process, on this thread later or on another now,
+/// draws from the host's source.
+fn drawing_from<T>(stream: u64, open: impl FnOnce() -> T) -> T {
+    struct Closed;
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            OPENING.set(None);
+        }
+    }
+    let _closed = Closed;
+    OPENING.set(Some(stream));
+    open()
+}
+
+/// What a session of a build with the world draws from: a session a world opens, a stream of
 /// the world's seed, and any other the host's source. Either way it is drawn from through a shared
 /// reference, as the host's source alone is, so a session of the world holds its source as a
 /// program's session does.
@@ -119,7 +138,7 @@ impl Entropy {
         for chunk in buf.chunks_mut(8) {
             // Each draw takes the state its step finds, so no two draws are of one state.
             let mut found = state.fetch_add(STREAM_STEP, Ordering::Relaxed);
-            let word = splitmix(&mut found).to_le_bytes();
+            let word = splitmix64(&mut found).to_le_bytes();
             chunk.copy_from_slice(&word[..chunk.len()]);
         }
         Ok(())
@@ -219,7 +238,7 @@ impl State {
 }
 
 /// A network of streams between sessions of this crate, and the turns that turn them.
-pub(crate) struct World {
+pub struct World {
     /// What every draw of the world and of its sessions comes from.
     seed: u64,
     state: Mutex<State>,
@@ -238,7 +257,7 @@ struct Side {
 
 /// A session of the world. Dropped, the world lets go of its driver first, which ends its run, so
 /// the close the session makes as it goes waits for nothing.
-pub(crate) struct Node {
+pub struct Node {
     world: Arc<World>,
     key: usize,
     session: Option<Session>,
@@ -257,12 +276,12 @@ impl core::ops::Deref for Node {
 impl Node {
     /// State that this session's run may end, as a client's does whose one dial is refused; the run
     /// of any other session found over fails the test.
-    pub(crate) fn may_end(&self) {
+    pub fn may_end(&self) {
         self.world.state().may_end.insert(self.key);
     }
 
     /// Whether a turn of this session found its run over.
-    pub(crate) fn is_over(&self) -> bool {
+    pub fn is_over(&self) -> bool {
         self.world.state().over.contains(&self.key)
     }
 }
@@ -284,12 +303,13 @@ impl Drop for Node {
 
 impl World {
     /// A world of the first of the fixed seeds, for a test that runs under no other.
+    #[cfg(test)]
     pub(crate) fn new() -> Arc<Self> {
-        Self::seeded(SEEDS[0])
+        Self::seeded(wz_host_test_support::seeds::SEEDS[0])
     }
 
     /// A world of streams under `seed`, with no listener yet.
-    pub(crate) fn seeded(seed: u64) -> Arc<Self> {
+    pub fn seeded(seed: u64) -> Arc<Self> {
         let now_ns = Arc::new(AtomicU64::new(EPOCH_NS));
         Arc::new(Self {
             seed,
@@ -311,7 +331,7 @@ impl World {
 
     /// The `n`th locator of the world: a stream listener's, as a session states it to listen on
     /// or to dial.
-    pub(crate) fn locator(n: u16) -> String {
+    pub fn locator(n: u16) -> String {
         format!("tcp/192.0.2.1:{}", 7447 + n)
     }
 
@@ -326,32 +346,20 @@ impl World {
     /// its links come up in the turns that follow. The configuration scouts nothing, which the
     /// program's transport refuses. One that states no `id` is given one the world's seed draws, and
     /// what the session draws is drawn from a stream of that seed's of its own.
-    pub(crate) fn open(self: &Arc<Self>, mut config: Config) -> ZResult<Node> {
+    pub fn open(self: &Arc<Self>, mut config: Config) -> ZResult<Node> {
         config
             .insert_json5("scouting/multicast/enabled", "false")
             .expect("the configuration takes the key");
         let mut stream = self.stream_of_the_next();
         if config.get_json("id")? == "null" {
             // An id's text has no leading zero and no id is zero.
-            let id = (u128::from(splitmix(&mut stream) | 1 << 63) << 64)
-                | u128::from(splitmix(&mut stream));
+            let id = (u128::from(splitmix64(&mut stream) | 1 << 63) << 64)
+                | u128::from(splitmix64(&mut stream));
             config.insert_json5("id", &format!(r#""{id:x}""#))?;
         }
         config.set_transport(self.transport());
         config.set_time_base(self.time_base.clone());
-        let opened = {
-            // The stream is this open's alone, however the open ends.
-            struct Closed;
-            impl Drop for Closed {
-                fn drop(&mut self) {
-                    OPENING.set(None);
-                }
-            }
-            let _closed = Closed;
-            OPENING.set(Some(stream));
-            crate::open(config).for_driver().wait()
-        };
-        let (session, driver) = opened?;
+        let (session, driver) = drawing_from(stream, || crate::open(config).for_driver().wait())?;
         let run = driver.run();
         let mut state = self.state();
         let key = state.next_key;
@@ -373,7 +381,7 @@ impl World {
 
     /// [`Self::open`] of a configuration whose JSON5 is `json5`, which must open: `what` names
     /// the session in the message of a failure.
-    pub(crate) fn opened(self: &Arc<Self>, json5: &str, what: &str) -> Node {
+    pub fn opened(self: &Arc<Self>, json5: &str, what: &str) -> Node {
         let config = Config::from_json5(json5).expect("a configuration zenoh reads");
         match self.open(config) {
             Ok(node) => node,
@@ -386,13 +394,13 @@ impl World {
     fn stream_of_the_next(&self) -> u64 {
         let nth = u64::try_from(self.state().transports.len()).expect("a count of transports");
         let mut state = self.seed ^ (nth + 1).wrapping_mul(STREAM_STEP);
-        splitmix(&mut state)
+        splitmix64(&mut state)
     }
 
     /// Two peers of the world with the link between them up and the world at rest: one that
     /// listens on the world's first locator, and one that dialled it there. Each states its own of
     /// `stated` beside its endpoint, JSON5 members of a configuration, or `""` for none.
-    pub(crate) fn two_peers(self: &Arc<Self>, stated: [&str; 2]) -> [Node; 2] {
+    pub fn two_peers(self: &Arc<Self>, stated: [&str; 2]) -> [Node; 2] {
         let at = Self::locator(0);
         let [at_listening, at_dialling] = stated;
         let listening = self.opened(
@@ -538,7 +546,7 @@ impl World {
                 .collect();
             for left in (2..=drivers.len()).rev() {
                 let below = u64::try_from(left).expect("a count of sessions");
-                let drawn = splitmix(&mut state.schedule) % below;
+                let drawn = splitmix64(&mut state.schedule) % below;
                 drivers.swap(left - 1, usize::try_from(drawn).expect("below a count"));
             }
             drivers
@@ -572,7 +580,7 @@ impl World {
 
     /// Whether the world rests: no transport owes anything, and no session the world turns asked
     /// to be turned again at once.
-    pub(crate) fn rests(&self) -> bool {
+    pub fn rests(&self) -> bool {
         let state = self.state();
         state
             .transports
@@ -583,6 +591,7 @@ impl World {
 
     /// Turn the world until `done` holds, at most [`TURNS`] passes, its time standing still;
     /// whether it holds.
+    #[cfg(test)]
     fn turn_until(&self, done: impl Fn() -> bool) -> bool {
         for _ in 0..TURNS {
             if done() {
@@ -643,7 +652,7 @@ impl World {
 
     /// Whether the world is settled: at rest ([`Self::rests`]), and so with nothing carried for
     /// [`QUIET_MS`] of its time.
-    pub(crate) fn settled(&self) -> bool {
+    pub fn settled(&self) -> bool {
         let quiet_from = self.state().quiet_from_ns;
         self.rests() && self.now_ns().saturating_sub(quiet_from) >= QUIET_MS * 1_000_000
     }
@@ -651,7 +660,7 @@ impl World {
     /// Turn the world until it is settled ([`Self::settled`]), its quiet counted from now, so
     /// what a session was asked for since the last turn is carried first; past [`TURNS`] passes
     /// the run stalled, and a run of the world found over fails the test here too.
-    pub(crate) fn turns_to_rest(&self) {
+    pub fn turns_to_rest(&self) {
         let now = self.now_ns();
         self.state().quiet_from_ns = now;
         self.turns_until("the world settles", || self.settled());
@@ -662,7 +671,7 @@ impl World {
     /// too, unless its session may end ([`Node::may_end`]). `done` is read before each pass: one
     /// that asks a session something gives it work for its next turn, so the world rests only once
     /// it holds, and its time moves on only then.
-    pub(crate) fn turns_until(&self, what: &str, done: impl Fn() -> bool) {
+    pub fn turns_until(&self, what: &str, done: impl Fn() -> bool) {
         let reached = self.run_until(done);
         let ended = {
             let state = self.state();
@@ -679,24 +688,25 @@ impl World {
     /// From here on the world drops what any session sends, as a network that falls silent does:
     /// each send is taken whole and reaches no one, and a link closed at one end is not told to the
     /// other.
-    pub(crate) fn fall_silent(&self) {
+    pub fn fall_silent(&self) {
         self.state().silent = true;
     }
 
     /// How many streams the world's listeners accepted, and how many of them are still up.
-    pub(crate) fn streams(&self) -> (u8, usize) {
+    pub fn streams(&self) -> (u8, usize) {
         let state = self.state();
         (state.accepted, state.streams.len())
     }
 
     /// The digest of everything the world carried so far, in order, and how many times it moved.
+    #[cfg(test)]
     fn trace(&self) -> (u64, u64) {
         let state = self.state();
         (state.carried, state.moves)
     }
 
     /// What the world holds, for the message of a failure.
-    pub(crate) fn reading(&self) -> String {
+    pub fn reading(&self) -> String {
         let state = self.state();
         let owing = state
             .transports
@@ -792,9 +802,45 @@ impl AppPort for Side {
 
 #[cfg(test)]
 mod tests {
-    use wz_host_test_support::seeds::each_seed;
+    use wz_host_test_support::seeds::{each_seed, SEEDS};
 
     use super::*;
+
+    /// Only the open of a world's session draws from the world's seed: whatever else opens in a
+    /// build that has the world draws from the host's source, before a world stands, beside one, and
+    /// once a session of it opened, was refused or panicked. A seeded source in any of them would
+    /// make a real session's cookies and nonces a function of a constant. The stream is a value of
+    /// the thread that opens, so an open on another thread has none. CONTROL: within the open the source is the stream. Turned red by a source chosen
+    /// by the build alone, and by a stream left behind by an open that ended.
+    #[test]
+    fn an_open_outside_a_world_draws_from_the_hosts_source() {
+        let is_hosts = || matches!(Entropy::of_the_open(), Entropy::Host);
+        assert!(is_hosts(), "before a world stands");
+        let world = World::new();
+        assert!(is_hosts(), "beside a world");
+        let listening = format!(
+            r#"{{ mode: "peer", listen: {{ endpoints: ["{}"] }} }}"#,
+            World::locator(0)
+        );
+        let _node = world.opened(&listening, "a peer of the world opens");
+        assert!(is_hosts(), "after a session of the world opened");
+        let datagram = Config::from_json5(
+            r#"{ mode: "peer", listen: { endpoints: ["udp/192.0.2.1:7447"] } }"#,
+        )
+        .expect("a configuration zenoh reads");
+        assert!(world.open(datagram).is_err(), "a datagram is refused");
+        assert!(is_hosts(), "after an open of the world was refused");
+        drawing_from(7, || {
+            assert!(
+                matches!(Entropy::of_the_open(), Entropy::Seeded(ref stream) if stream.load(Ordering::Relaxed) == 7),
+                "CONTROL: within an open of the world"
+            );
+        });
+        let unwound =
+            std::panic::catch_unwind(|| drawing_from::<()>(7, || panic!("an open that panics")));
+        assert!(unwound.is_err(), "CONTROL: the open panicked");
+        assert!(is_hosts(), "after an open that panicked");
+    }
 
     /// A run is a function of its script and its seed: everything the world carried, the cookies,
     /// the initial sequence numbers and the zids among it, is the same in two runs of one seed, and

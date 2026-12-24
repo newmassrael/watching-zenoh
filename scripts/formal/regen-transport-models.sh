@@ -24,6 +24,10 @@ sce_codegen_ensure "regen-transport-models" || {
 bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
 
 doc="sources/session/proposed/transport.scxml"
+# The feature model the document imports. The generator refuses a selection that leaves out what one
+# of its features requires there, so the script names what the chart is modelled with and the model
+# gives the rest: a manifest that gains an implication moves no line here.
+feature_model="sources/features/wz-session-core.scxml"
 out="docs/formal/transport"
 features=(face-departures session-multicast session-unicast-accept transport-keepalive
           rx-control rx-push rx-response)
@@ -45,10 +49,36 @@ write_module() {
     }
 }
 
+# The features given and every feature they require in the model, one line, by name.
+with_required() {
+    python3 -I - "$feature_model" "$@" <<'PY'
+import sys
+import xml.etree.ElementTree
+
+model, pending = sys.argv[1], sys.argv[2:]
+requires = {
+    feature.get("name"): (feature.get("requires") or "").split()
+    for feature in xml.etree.ElementTree.parse(model).getroot().iter("{http://sce.dev/ext}feature")
+}
+held = set()
+while pending:
+    name = pending.pop()
+    if name not in requires:
+        sys.exit(f"regen-transport-models: {model} holds no feature '{name}'")
+    if name not in held:
+        held.add(name)
+        pending += requires[name]
+print(*sorted(held))
+PY
+}
+
 write_variant() {
     local module="$1"
     shift
-    local args=(--features "$@" --module "$module" "${slots[@]}" "$doc")
+    local held selection
+    held="$(with_required "$@")"
+    read -ra selection <<<"$held"
+    local args=(--features "${selection[@]}" --module "$module" "${slots[@]}" "$doc")
     write_module "$tmp/$module.tla" "${args[@]}"
     write_module "$tmp/${module}Flat.tla" --flat "${args[@]}"
     write_module "$tmp/${module}Assumptions.tla" --assumptions "${args[@]}"
