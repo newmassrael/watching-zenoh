@@ -1203,7 +1203,7 @@ pub struct StepReport {
     pub next_due_ms: u32,
     /// How many links carry the session: each face whose link is up and each group it joined
     /// ([`Session::links_up`]).
-    pub faces_up: usize,
+    pub faces_up: u16,
     /// How many writes were refused for want of a link since the last report
     /// ([`Session::write_unlinked`]).
     pub writes_not_sent: u32,
@@ -3904,7 +3904,7 @@ pub(crate) struct Takes {
     /// Interest's, the kinds whose planes the session core reads.
     pub(crate) record_entries: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
     /// The Declares handed to their entry with room to lend a peer's token in
-    /// (`DirectSink::declare`).
+    /// (`DirectSink::declare_token`).
     #[cfg(feature = "liveliness")]
     pub(crate) token_rooms: core::sync::atomic::AtomicUsize,
     /// Set by a test so that every read finds the one link holding input, whatever the link holds
@@ -6828,6 +6828,21 @@ impl wz_session_core::session_tables::KeyIdRule for OwnIds<'_> {
             true
         }
     }
+}
+
+/// Run `decide`, a declaration's decision, in a frame of its own, which has returned before any
+/// face is told what it decided: the telling, the deepest of a declaration's calls, then stands on
+/// the few words the decision answers and not on what it was worked out in. Where each change is
+/// told as it is decided the telling stands inside the decision, and a frame of its own would lie
+/// under it.
+#[cfg_attr(not(wz_told_at_once), inline(never))]
+#[cfg_attr(wz_told_at_once, inline(always))]
+fn decided_apart<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks, U>(
+    decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
+    core: &mut EngineState<L, C, Abi>,
+    legs: &mut Legs<'_, C, L, Abi>,
+) -> U {
+    decide(core, legs)
 }
 
 /// Run `step` on the session's tables with the ids a key step of the session's own may take
@@ -16598,6 +16613,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How far into the session's block its arena starts, past the state and the engine.
     #[cfg(all(
         test,
+        feature = "std",
         feature = "listen",
         wz_links_lent,
         any(target_os = "linux", target_os = "android")
@@ -17278,7 +17294,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the write filter `id` holds back, as its word was last published, and what the
     /// verdicts were last published at stands: what a test of a let-go reads. Under the lock,
     /// uncounted as a take.
-    #[cfg(all(feature = "push", test))]
+    #[cfg(all(feature = "push", test, feature = "std"))]
     pub(crate) fn verdict_published(&self, id: FilterId) -> (Option<bool>, bool) {
         let held = self.lock();
         let core = &held.0;
@@ -19963,7 +19979,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let declared = if closing {
             None
         } else {
-            self.planned_whole(take)
+            self.planned_whole(|core, legs| decided_apart(take, core, legs))
         };
         // The row it was made in and its id, and the word the port names it by.
         let ((entity, made_key, word), refused_at_write) = match declared {
@@ -25134,8 +25150,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(())
             };
         }
-        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut direct::StepRead::default()))
-            .map(|_| ())
+        let mut at = direct::StepRead::default();
+        direct::took_nothing(self.read_for_program(NO_STEP_BOUND_US, &mut at)).map(|_| ())
     }
 
     /// The session's [`Self::read`], answering what it came to ([`ReadTook`]), the most any
@@ -25152,7 +25168,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.told_link_up() {
             return Ok(ReadTook::NoLink);
         }
-        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut direct::StepRead::default()))
+        let mut at = direct::StepRead::default();
+        direct::took_nothing(self.read_for_program(NO_STEP_BOUND_US, &mut at))
             .map(direct::Took::read)
     }
 
@@ -25188,14 +25205,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if Session::read_task_is_running(self) {
             return Err(StepRefused::ReadTaskRuns);
         }
-        // Before the seat and a walk of the rows: most steps of a program find nothing.
-        #[cfg(any(feature = "listen", feature = "group"))]
-        if most_ms == 0 && self.stands_quiet(at) {
-            return Ok(());
-        }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();
-        self.read_within(most_ms, at).map(|_| ())
+        self.read_for_program(step_bound_us(most_ms), at)
+            .map(|_| ())
     }
 
     /// The session's [`SessionDrive::hold_transmit`].
@@ -26762,19 +26775,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// [`SessionDrive::read`] with its wait for input bounded by `most_ms` as well as by the
-    /// config's ([`CoopConfig::idle_wait_ms`]): a step the program makes with the bound it gives
-    /// ([`SessionDrive::step_once`]), which enters the read here (`step_bound_us`); the read task
-    /// and `zp_read` read with no bound of their own ([`NO_STEP_BOUND_US`]).
-    // The read steps its faces itself (`direct`).
-    fn read_within(
-        &self,
-        most_ms: u32,
-        at: &mut direct::StepRead,
-    ) -> Result<direct::Took, StepRefused> {
-        self.read_direct(step_bound_us(most_ms), at)
-    }
-
     /// Sit in the reader's seat for a read that waits at most `most_us` microseconds
     /// (`SessionDrive::read`): a read that finds the seat taken answers at once and reads nothing
     /// (`seat::ReaderSeat::sit`), the reader in it reading the links. In a session whose reads lead

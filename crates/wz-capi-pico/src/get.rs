@@ -87,7 +87,8 @@
 //!   rather than silently absorbed.
 //!
 //! no-alloc LATEST is a NAMED NON-divergence rather than a gap: pico's cache is
-//! unbounded HEAP (`~/zenoh-pico/src/collections/list.c:262`), so there is no
+//! unbounded HEAP (`vendor/zenoh-pico/src/collections/list.c` @
+//! `_z_slist_t *node = (_z_slist_t *)z_malloc(node_size);`), so there is no
 //! no-alloc design to port — pico's "MCU" profile has an allocator and wz's
 //! no-alloc profile is a strictly stronger target the reference never had.
 //!
@@ -120,14 +121,8 @@
 //! `set(Z_FEATURE_UNSTABLE_API 0`), so a default build has no
 //! such symbol to match — the same reason `z_queryable_id` was not a gap in R3a.
 //!
-//! The **querier family** (`z_declare_querier` / `z_querier_get`) is withheld
-//! and NAMED: it is not a bound get. pico's querier owns a DECLARED entity —
-//! `_z_declare_querier` emits a `Declare(DeclareQuerier)` so matching queryables
-//! learn of it ahead of any query, and `z_querier_get` reuses that declaration's
-//! id. wz has no querier declaration to bind (no `DeclareQuerier` emit path), so
-//! mapping it onto a repeated `z_get` would produce a querier that never
-//! declares — observably different on the wire for anything watching matching
-//! status. That is a real seam, not a cost, and it is a follow-up round.
+//! The **querier family** (`z_declare_querier` / `z_querier_get`) is not a bound get either:
+//! pico's querier owns a DECLARED entity, so it lives with its declaration in `querier.rs`.
 
 use core::ffi::c_void;
 
@@ -163,7 +158,7 @@ pub use crate::lent_reply::*;
 pub use crate::query_values::*;
 
 /// pico `Z_GET_TIMEOUT_DEFAULT` = 10000 ms
-/// (`~/zenoh-pico/include/zenoh-pico/config.h.in:208`).
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_GET_TIMEOUT_DEFAULT 10000`).
 ///
 /// Load-bearing, and NOT interchangeable with "no timeout": pico's `z_get`
 /// rewrites `timeout_ms == 0` to this value before issuing
@@ -1279,9 +1274,10 @@ fn write_query<'a>(query: &mut QueryAsk<'a>, parameters: &'a [u8]) {
     let parts = &mut query.parts;
     parts.parameters = parameters;
     // pico's `pen_qry->_anyke` is the OR of the option and the selector the caller wrote by hand:
-    // `_anyke_in_parameters || _anyke_option` (`~/zenoh-pico/src/net/primitives.c:575-582`). The
-    // get's row judges each reply by the acceptance it reads off the query in the session's
-    // dialect, zenoh-pico's for this ABI, so the door judges none.
+    // `_anyke_in_parameters || _anyke_option` (`vendor/zenoh-pico/src/net/primitives.c` @
+    // `pq->_anyke = _anyke_in_parameters || _anyke_option;`). The get's row judges each reply by
+    // the acceptance it reads off the query in the session's dialect, zenoh-pico's for this ABI, so
+    // the door judges none.
     parts.anyke = parts.anyke && !parameters_has_anyke(parameters);
     // A slot the session core's composition does not write stays at the query's default.
     parts.consolidation = if COMPOSED.consolidation.is_some() {
@@ -3439,8 +3435,9 @@ mod tests {
         );
     }
 
-    /// A named mode is kept, even under a time range, and a value outside pico's enum is refused.
-    /// Turned red by a raw value read as AUTO.
+    /// A named mode is kept, even under a time range: pico resolves only AUTO
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (consolidation == Z_CONSOLIDATION_MODE_AUTO) {`).
+    /// A value outside pico's enum is refused. Turned red by a raw value read as AUTO.
     #[test]
     fn a_named_consolidation_is_kept_and_a_raw_one_is_refused() {
         let named = |mode, parameters: &str| {

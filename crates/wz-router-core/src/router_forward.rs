@@ -5352,9 +5352,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         {
             let mut replies = wz_session_core::reply_pass::ReplyPass::new(
                 self.reply_bounds(),
-                |parts: wz_session_core::reply_stage::ReplyParts<'_>| {
+                |parts: &wz_session_core::reply_stage::ReplyParts<'_>| {
                     self.on_tables().send_queryable_reply(
-                        wz_session_core::query::QueryReply::from_parts(&parts),
+                        wz_session_core::query::QueryReply::from_parts(parts),
                         inbound,
                         reliable,
                         namespaced,
@@ -14351,9 +14351,9 @@ impl<
         // Each reply leaves as `answer` makes it, as a hosted queryable's does from its job.
         let mut replies = wz_session_core::reply_pass::ReplyPass::new(
             self.fwd.reply_bounds(),
-            |parts: wz_session_core::reply_stage::ReplyParts<'_>| {
+            |parts: &wz_session_core::reply_stage::ReplyParts<'_>| {
                 self.send_queryable_reply(
-                    wz_session_core::query::QueryReply::from_parts(&parts),
+                    wz_session_core::query::QueryReply::from_parts(parts),
                     to.face,
                     record.reliable,
                     record.namespaced,

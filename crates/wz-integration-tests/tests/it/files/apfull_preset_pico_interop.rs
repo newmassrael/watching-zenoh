@@ -349,7 +349,7 @@ fn accept_until(listener: &TcpListener, deadline: Instant) -> TcpStream {
 /// Open-debt item 179 — a cookie echoed on a handshake it was not minted for is
 /// refused, witnessed with bytes a real zenoh-pico wrote.
 ///
-/// The FSM-level twin (`session_fsm_accepting_path.rs`) replays a cookie wz's
+/// The session core's twin (`session_fsm_accepting_path.rs`) replays a cookie wz's
 /// own acceptor minted inside one process, against an OpenSyn this tree
 /// crafted. Here the OpenSyn is a real pico's, captured off the wire, and the
 /// acceptor is the composed AP-full node behind its accept loop. No stock

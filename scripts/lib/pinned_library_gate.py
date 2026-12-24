@@ -86,6 +86,12 @@ MANIFEST_REFUSED = (("[profile", "a profile"), ("[patch", "a patch table"), ("ru
                     ("[target.", "a target table"))
 #: The bytes the texts of the two libraries may differ by for each byte their names differ by.
 NAME_TOLERANCE_BYTES = 4
+#: The most lines a difference of the texts is attributed by, sections first (`attribution`).
+ATTRIBUTION_LINES = 60
+#: The flag of a section the loader reads into memory.
+SHF_ALLOC = 0x2
+#: What a build's paths put into a symbol's demangled name: a crate's disambiguator, a legacy hash.
+SYMBOL_HASH = re.compile(r"(?<=\w)\[[0-9a-f]{9,16}\]|::h[0-9a-f]{16}$")
 #: How cargo fetches a git source in the git leg, as a pinning repository's own configuration says
 #: (`.cargo/config.toml`): by the git program, not by cargo's built-in git. On the first run the
 #: built-in one indexed this repository and its submodules for 25 minutes in one process that held
@@ -241,6 +247,44 @@ def compare_findings(wz: dict, pinned: dict, name_difference: int) -> list[str]:
     return findings
 
 
+def moved(wz: dict[str, int], pinned: dict[str, int]) -> list[str]:
+    """Each name whose bytes differ between the two, the largest difference first."""
+    names = [name for name in {*wz, *pinned} if wz.get(name, 0) != pinned.get(name, 0)]
+    names.sort(key=lambda name: (-abs(pinned.get(name, 0) - wz.get(name, 0)), name))
+    return [f"{name} {wz.get(name, 0)} -> {pinned.get(name, 0)}" for name in names]
+
+
+def symbol_bytes(listing: str) -> dict[str, int]:
+    """The bytes of each symbol in the text of an `nm -S -C --defined-only` listing, the copies of one
+    name summed. What a build of another path names otherwise is left out: a crate's disambiguator and a
+    symbol's hash, and the library's own name in its symbols."""
+    out: dict[str, int] = {}
+    for line in listing.splitlines():
+        fields = line.split(maxsplit=3)
+        if len(fields) == 4 and fields[2] in "tTrRwWvV":
+            name = SYMBOL_HASH.sub("", fields[3])
+            for library in (WZ_LIBRARY, FIXTURE_LIBRARY):
+                name = name.replace(library, "LIBRARY")
+            out[name] = out.get(name, 0) + int(fields[1], 16)
+    return out
+
+
+def attribution(wz_lib: pathlib.Path, pinned_lib: pathlib.Path) -> list[str]:
+    """Where the texts of two libraries differ: each loaded section whose size does, then each symbol. A
+    difference no symbol carries is padding, or a section no symbol names."""
+    if wz_lib.read_bytes()[:4] != b"\x7fELF":
+        return [f"{path.name}: {windows.size_line(path.read_bytes())}" for path in (wz_lib, pinned_lib)]
+
+    def loaded(path: pathlib.Path) -> dict[str, int]:
+        return {s.name: s.size for s in elf_facts.sections(path.read_bytes()) if s.flags & SHF_ALLOC}
+
+    def symbols(path: pathlib.Path) -> dict[str, int]:
+        return symbol_bytes(subprocess.run(["nm", "-S", "-C", "--defined-only", str(path)], capture_output=True,
+                                           text=True, check=True).stdout)
+    return [*(f"section {line}" for line in moved(loaded(wz_lib), loaded(pinned_lib))),
+            *(f"symbol {line}" for line in moved(symbols(wz_lib), symbols(pinned_lib)))]
+
+
 def facts_of(path: pathlib.Path) -> dict:
     data = path.read_bytes()
     return pe_facts_of(data) if data[:2] == b"MZ" else elf_facts_of(data, "nm")
@@ -318,10 +362,14 @@ def shipped_findings(path: pathlib.Path, own: str) -> list[str]:
 
 def proved(wz_lib: pathlib.Path, pinned_lib: pathlib.Path) -> int:
     findings = compare_findings(facts_of(wz_lib), facts_of(pinned_lib), len(WZ_LIBRARY) - len(FIXTURE_LIBRARY))
+    texts_differ = any(finding.startswith("texts differ") for finding in findings)
     for path, own in ((wz_lib, WZ_LIBRARY), (pinned_lib, FIXTURE_LIBRARY)):
         findings += shipped_findings(path, own)
     for finding in findings:
         print(f"  pinned-library FAIL: {finding}", file=sys.stderr)
+    if texts_differ:
+        for line in attribution(wz_lib, pinned_lib)[:ATTRIBUTION_LINES]:
+            print(f"  pinned-library: {line} (wz -> pinned)", file=sys.stderr)
     print(f"  pinned-library: {pinned_lib.name} against {wz_lib.name}: {'FAIL' if findings else 'PASS'}")
     return 1 if findings else 0
 
@@ -651,6 +699,12 @@ def selftest() -> int:
     expect("another export, import or text past the names' difference is a finding each",
            len(compare_findings(same, {**same, "exports": ["z_open", "x"], "text": 1100}, 3)) == 2
            and "imports differ" in compare_findings(same, {**same, "imports": []}, 0)[0])
+    listing = (f"0000 0010 t a[0123456789abcdef]::f\n0010 0020 T {WZ_LIBRARY}_x\n0030 0004 t a::f\n"
+               "0040 0008 b a::STATE\n0050 t unsized\n0060 0001 t a::g::h0123456789abcdef\n")
+    expect("a symbol is read without its hashes and the library's name, its copies summed, and no static of the RAM",
+           symbol_bytes(listing) == {"a::f": 20, "LIBRARY_x": 32, "a::g": 1})
+    expect("what moved is told largest first, a name one side lacks as 0, and what did not move is not told",
+           moved({"a": 1, "b": 9, "c": 4}, {"a": 3, "c": 4, "d": 1}) == ["b 9 -> 0", "a 1 -> 3", "d 0 -> 1"])
     print(f"  pinned-library selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 

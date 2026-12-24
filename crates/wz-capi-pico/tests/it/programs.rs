@@ -20,6 +20,12 @@
 //! fall, a result that moves with the thread count. A test past the permits waits for one, so every
 //! test runs among as many programs whatever the run names. Each test of `files/` opens with its
 //! permit, and a test of this file refuses one that does not.
+//!
+//! A test that fails unwinds past the calls that close its sessions, so they stay open and hold
+//! what they took of the share to the end of the process. Its place is not given back: the share is
+//! reserved for a few such tests beside the programs running at once ([`SPARED`]), past them fewer
+//! run at once among what is left, and each test after a failed one says which failed before it, so
+//! an open refused for want of a session reads as theirs and not as a fault of its own.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -87,6 +93,11 @@ const SESSIONS_PERMIT_LINE: (&str, &str) =
 /// runs whatever the host's count.
 const MOST_SESSIONS: usize = 7;
 
+/// The programs the share is reserved for beside those the host runs at once: as many as tests may
+/// fail, each keeping its place, before the tests after them run fewer at once. The pools' pages are
+/// the process's once written, so a place no test fails into costs the room alone.
+const SPARED: usize = 4;
+
 /// The programs a test that holds `sessions` sessions open at once is: as many as hold them
 /// (`HELD_SESSIONS` each), one at least.
 const fn programs_of(sessions: usize) -> usize {
@@ -105,21 +116,45 @@ const fn programs_of(sessions: usize) -> usize {
 
 /// The programs running at once, each holding a permit.
 struct Gate {
-    running: Mutex<usize>,
+    running: Mutex<Running>,
     freed: Condvar,
+}
+
+/// What a [`Gate`] counts.
+struct Running {
+    /// The places of the programs whose tests run now.
+    places: usize,
+    /// The places the tests that failed kept, whose sessions stay open.
+    kept: usize,
+    /// The tests that failed, by the names of the threads libtest ran them on.
+    failed: Vec<String>,
+}
+
+impl Running {
+    /// Whether `these` more programs run now, `programs` being how many run at once: while they fit
+    /// beside those that run, and those and what the failed tests kept fit the share. Alone where
+    /// that leaves too few, as no place comes back to wait for.
+    const fn admits(&self, programs: usize, these: usize) -> bool {
+        let running = self.places + these;
+        self.places == 0 || (running <= programs && running + self.kept <= programs + SPARED)
+    }
 }
 
 impl Gate {
     const fn new() -> Self {
         Self {
-            running: Mutex::new(0),
+            running: Mutex::new(Running {
+                places: 0,
+                kept: 0,
+                failed: Vec::new(),
+            }),
             freed: Condvar::new(),
         }
     }
 
-    /// The count of programs running. A test that panicked holding the lock left the count as it
-    /// was, so the lock is taken as it stands.
-    fn running(&self) -> MutexGuard<'_, usize> {
+    /// What the gate counts. A test that panicked holding the lock left the counts as they were, so
+    /// the lock is taken as it stands.
+    fn running(&self) -> MutexGuard<'_, Running> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -127,31 +162,52 @@ impl Gate {
     fn admit(&self, programs: usize, these: usize) -> Permit<'_> {
         let mut running = self
             .freed
-            .wait_while(self.running(), |running| *running + these > programs)
+            .wait_while(self.running(), |running| !running.admits(programs, these))
             .unwrap_or_else(PoisonError::into_inner);
-        *running += these;
+        running.places += these;
         Permit(self, these)
     }
 
     /// The permit of `these` programs, or none while fewer than they of `programs` are free.
     fn try_admit(&self, programs: usize, these: usize) -> Option<Permit<'_>> {
         let mut running = self.running();
-        if *running + these > programs {
+        if !running.admits(programs, these) {
             return None;
         }
-        *running += these;
+        running.places += these;
         Some(Permit(self, these))
+    }
+
+    /// What a test that runs now is told of the ones that failed before it, or nothing.
+    fn told(&self) -> Option<String> {
+        let running = self.running();
+        (running.kept > 0).then(|| {
+            format!(
+                "{} of the share's programs are held by tests that failed before this one, whose \
+                 sessions stay open; an open refused here for want of memory may be theirs: {}",
+                running.kept,
+                running.failed.join(", ")
+            )
+        })
     }
 }
 
-/// The places of a test's programs among those running at once, given back when it drops, a
-/// test's unwinding included.
+/// The places of a test's programs among those running at once, given back when it drops, and
+/// kept by a test that fails ([`Running::kept`]).
 #[must_use = "a program runs while it holds its permit"]
 pub(crate) struct Permit<'gate>(&'gate Gate, usize);
 
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        *self.0.running() -= self.1;
+        let mut running = self.0.running();
+        running.places -= self.1;
+        if std::thread::panicking() {
+            running.kept += self.1;
+            let test = std::thread::current();
+            let name = test.name().unwrap_or("a test of no name");
+            running.failed.push(name.to_owned());
+        }
+        drop(running);
         // Every waiter: one that waits for more places than one may now find them.
         self.0.freed.notify_all();
     }
@@ -192,14 +248,18 @@ fn admit_programs(these: usize) -> Permit<'static> {
         programs > 0,
         "the share of the programs was not reserved before main"
     );
-    GATE.admit(programs, these)
+    let permit = GATE.admit(programs, these);
+    if let Some(told) = GATE.told() {
+        eprintln!("{told}");
+    }
+    permit
 }
 
 /// Reserve the share of the programs this executable runs at once. A refusal leaves every test
 /// to fail on a pool it does not find, so it ends the process before any runs, with the code.
 extern "C" fn reserve_the_programs_share() {
     let programs = programs().max(programs_of(MOST_SESSIONS));
-    let counts = share(programs);
+    let counts = share(programs + SPARED);
     // SAFETY: `counts` is a live struct of this build's size, `struct_size` first.
     let code = unsafe { zext_object_pool_reserve(&counts) };
     if code != Z_OK {
@@ -303,7 +363,7 @@ fn the_permits_hold_the_programs_running_at_once_to_their_count() {
         "and the count is reached again"
     );
     drop((second, third));
-    assert_eq!(*gate.running(), 0, "every permit was given back");
+    assert_eq!(gate.running().places, 0, "every permit was given back");
     let waited = std::thread::scope(|scope| {
         let held = gate.admit(1, 1);
         let waiter = scope.spawn(|| drop(gate.admit(1, 1)));
@@ -313,6 +373,64 @@ fn the_permits_hold_the_programs_running_at_once_to_their_count() {
     assert!(
         waited,
         "a program waiting for a permit runs once one is given back"
+    );
+}
+
+/// Fail a test of `these` programs under `gate`, on a thread named `name` as libtest names a test's.
+fn fail(gate: &Gate, programs: usize, these: usize, name: &str) {
+    std::thread::scope(|scope| {
+        let failed = std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn_scoped(scope, || {
+                let _program = gate.admit(programs, these);
+                panic!("a test that fails, as this one is asked to");
+            })
+            .expect("a test's thread")
+            .join();
+        assert!(failed.is_err(), "CONTROL: the test failed");
+    });
+}
+
+/// A test that fails keeps its place, whose sessions stay open: the share's spare places take the
+/// first ones, past them fewer programs run at once, and with none left each test runs alone and is
+/// not waited for forever. The tests after it are told its name, and none is told anything before a
+/// test fails. Turned red by a drop that gives a failed test's place back, which lets the tests
+/// after it open past the share and be refused (`-78`), and fail for it in their turn.
+#[test]
+fn a_test_that_fails_keeps_its_place_and_the_tests_after_it_are_told() {
+    let gate = Gate::new();
+    drop(gate.admit(2, 1));
+    assert_eq!(gate.told(), None, "no test failed");
+
+    for at in 0..SPARED {
+        fail(&gate, 2, 1, &format!("failed::{at}"));
+    }
+    {
+        let running = gate.running();
+        assert_eq!((running.places, running.kept), (0, SPARED));
+    }
+    let told = gate.told().expect("a test failed");
+    for at in 0..SPARED {
+        assert!(told.contains(&format!("failed::{at}")), "{told}");
+    }
+    let first = gate.admit(2, 1);
+    let second = gate
+        .try_admit(2, 1)
+        .expect("the spare places hold the failed tests, and two programs run");
+    assert!(gate.try_admit(2, 1).is_none(), "and no more than two");
+    drop((first, second));
+
+    fail(&gate, 2, 2, "failed::past");
+    assert_eq!(gate.running().kept, SPARED + 2, "each place of the two");
+    let alone = gate.admit(2, 1);
+    assert!(
+        gate.try_admit(2, 1).is_none(),
+        "past the spare places a test runs alone"
+    );
+    drop(alone);
+    assert!(
+        gate.try_admit(2, 2).is_some(),
+        "and one of two programs runs alone too, as no place comes back"
     );
 }
 
@@ -341,7 +459,11 @@ fn a_test_of_more_sessions_than_one_program_holds_their_programs_places() {
     drop(one);
     assert!(gate.try_admit(3, 2).is_none(), "one place free is not two");
     drop(two);
-    assert_eq!(*gate.running(), 0, "both places of the two were given back");
+    assert_eq!(
+        gate.running().places,
+        0,
+        "both places of the two were given back"
+    );
     let waited = std::thread::scope(|scope| {
         let held = gate.admit(2, 1);
         let waiter = scope.spawn(|| drop(gate.admit(2, 2)));

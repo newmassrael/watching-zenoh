@@ -1249,6 +1249,8 @@ wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", fea
 # `node_auth`'s tests write the dictionary files a config names. Already in `Cargo.lock`
 # through the C ABI crate's tests.
 tempfile = "3"
+# The model checker the tests of two threads run under: every order of their locks, waits and starts.
+wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 # The in-memory groups the tests of a session in several groups run over (`test-groups`), the
 # same network the cooperative engine's tests take.
 wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks", "test-groups"] }
