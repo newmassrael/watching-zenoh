@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The derivation of the forms a landing reaches holds what each form answers as a number, one bit a condition, and the runs of the build scripts by a digest of the features they were given. The step that asks the forms no longer grows the process, so a queue of tens of items stays well under the 512 MB nondefault_legs.py holds itself to.
+'''
+changes = '''
+- leg_forms.py: bits(), and cover() over numbers; the answers of a landing were a set a form.
+- Scripts.run keys a run by the digest of its features in place of the set, of which each form handed its own.
+'''
+verification = '''
+- 28 landed items (619d517e726..d930f3885dd, 241 forms): the most anonymous memory 279 MB; the tool before the two steps held 451 and 385 MB in two runs. 44 items (2827b48875c..d930f3885dd, 402 Rust files): 327 MB. The budget stays 512 MB.
+- On 5ef54e15bd9..0d401aa54ed the tool before and after gives the same 161 forms in the same order and the same lines, but for the name of the scratch directory in two of them.
+- leg_forms.py --selftest passes; five mutations of the new code turn it red.
+- Not measured: the refused candidates themselves, whose merges are in no clone but the integrator's.
+'''
+carry = '''
+- Nothing is carried.
+'''
