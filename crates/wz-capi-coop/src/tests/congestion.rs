@@ -4259,7 +4259,6 @@ mod stalled_link {
         use crate::tests::DoorPut;
         use wz_capi_port::FilteredWrite;
         use wz_session_core::publish_options::QosLevels;
-        const KEY: &str = "demo/dropped";
         fn levels(congestion: CongestionControl) -> QosLevels {
             let params = publish(congestion)
                 .with_locality(Locality::Remote)
@@ -4268,36 +4267,32 @@ mod stalled_link {
             QosLevels::of_plain(&params)
         }
         each_seed(|seed| {
-            for kept in [CongestionControl::Drop, CongestionControl::Block] {
-                let held = put_behind_a_blocking_one(
-                    seed,
-                    WriteFilterScope::Session,
-                    Dropping {
-                        key: KEY,
-                        count_local: false,
-                        destination: Locality::Remote,
-                        own_subscribers: false,
-                    },
-                    move |_, publisher, _, filter| {
-                        let hold = publisher
-                            .acquire_keyexpr(KEY)
-                            .expect("the key is declared already");
-                        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None)
-                            .at_row(hold.row());
-                        publisher
-                            .keep_write_filter_plain(filter, Some((levels(kept), wire.declared())));
-                    },
-                    |publisher, filter, payload| {
-                        let judged = crate::tests::facts_of(levels(CongestionControl::Drop));
-                        publisher.put_as_door(filter, payload, FilteredWrite::Bare(judged))
-                    },
-                );
-                let answer = match kept {
-                    CongestionControl::Drop => FilteredPut::Sent(Err(FanoutError::HeldConduit)),
-                    _ => FilteredPut::NotPlain,
-                };
-                assert_eq!(held.dropped.answer, answer, "{kept:?}");
-            }
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let publisher =
+                stalling_publisher_scoped(&sim, 0xb9, picos(), WriteFilterScope::Session, false);
+            let (hold, filter) = declared_publisher(
+                &sim,
+                &publisher,
+                &peer,
+                "demo/dropped",
+                CongestionControl::Drop,
+            );
+            sim.rest(&publisher);
+            let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
+            let judged = crate::tests::facts_of(levels(CongestionControl::Drop));
+            let dropped = |kept| {
+                publisher.keep_write_filter_plain(filter, Some((levels(kept), wire.declared())));
+                publisher.with_session_sending(0, || {
+                    publisher.put_as_door(filter, b"dropped", FilteredWrite::Bare(judged))
+                })
+            };
+            assert_eq!(
+                dropped(CongestionControl::Drop),
+                FilteredPut::Sent(Err(FanoutError::HeldConduit)),
+                "CONTROL: dropped on the held face and told"
+            );
+            assert_eq!(dropped(CongestionControl::Block), FilteredPut::NotPlain);
         });
     }
 

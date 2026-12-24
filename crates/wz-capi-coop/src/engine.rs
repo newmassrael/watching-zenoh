@@ -17473,6 +17473,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         with()
     }
 
+    /// [`Self::with_session_held`] by a send on the face at place `at` (`SendingOn`): what a put
+    /// that may be dropped is dropped behind.
+    #[cfg(all(
+        test,
+        wz_one_lock,
+        feature = "push",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) fn with_session_sending<R>(&self, at: usize, with: impl FnOnce() -> R) -> R {
+        let _held = self.lock();
+        let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+        with()
+    }
+
     /// How often the step's bookkeeping ran since the open (`Self::service`): what a test of the
     /// cost of a stream of input counts. Read under the lock.
     #[cfg(all(test, feature = "std"))]
