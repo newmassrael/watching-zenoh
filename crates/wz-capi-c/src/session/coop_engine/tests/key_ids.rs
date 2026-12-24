@@ -60,11 +60,11 @@ fn heard_under(form: &str) -> ([usize; KEYS.len()], usize) {
               links: [ {{ locator: "{}", form: "{form}" }} ] }}"#,
         World::locator(0)
     );
-    let quiet = ("scouting/gossip/enabled", "false".to_owned());
+    let quiet = || ("scouting/gossip/enabled", "false".to_owned());
     let (world, listener, dialler) = met(
-        std::slice::from_ref(&quiet),
+        &[quiet()],
         &[
-            quiet,
+            quiet(),
             ("mode", "\"peer\"".to_owned()),
             ("listen/endpoints", "[]".to_owned()),
             ("zext/key-ids", key_ids),
