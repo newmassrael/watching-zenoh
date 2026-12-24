@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two tests of the session's tables read what a wild row meets and were red in a build of no feature, which reads no wild card. Each now states what that build meets, and a leg runs the tables' tests in it, so the next test that forgets it is red the night it lands.
+'''
+changes = '''
+- a_build_without_key_plans_reads_none_and_walks_the_rows and a_declaration_takes_its_key_and_row_in_one_step state the rows met with and without the wild cards' features
+- a leg wz-session-core session_tables::tests:: with the token -default, and its weight
+'''
+verification = '''
+- wz-session-core at 3b038f80a43: without features 229 tests of session_tables::tests passed, by default 189 of session_tables::tests::a_ before a comment was wrapped
+- clippy exit 0: wz-session-core without features and by default
+'''
+carry = '''
+- the leg itself, nondefault_legs.py --check and the hosted run of it are not run by this lane
+'''
