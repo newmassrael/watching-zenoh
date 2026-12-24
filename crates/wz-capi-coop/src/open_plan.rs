@@ -1626,8 +1626,10 @@ mod tests {
                 ..schedule
             })
         );
-        let looked_up = opened(&client, Some("client"), &[]).config.persistence;
-        assert!(!looked_up.connect_pace.tries_once());
+        assert!(
+            !connect_pace(schedule, &[]).tries_once(),
+            "of a looked-up node"
+        );
     }
 
     /// [`a_first_period_of_none_reaches_the_engine_with_its_schedule`], of the ports.
