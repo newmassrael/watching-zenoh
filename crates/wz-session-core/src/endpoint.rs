@@ -142,7 +142,7 @@ impl Scheme {
             // `tout` means what pico's means: the wake period of a blocking receive (its
             // `SO_RCVTIMEO`), not a connect timeout. A program that reads its session itself waits
             // that long in a read that finds nothing, which the zenoh-pico library keeps
-            // (`wz-capi-pico`'s `endpoint::read_wait_ms`); a session read by a thread shows the
+            // (`wz-capi-pico`'s `endpoint::ReadWait`); a session read by a thread shows the
             // program nothing of it, and no peer sees it. A receive it ends is read again
             // (`vendor/zenoh-pico/src/transport/common/rx.c` @ `while (ret == Z_ETIMEDOUT) {`,
             // `vendor/zenoh-pico/src/transport/unicast/read.c` @

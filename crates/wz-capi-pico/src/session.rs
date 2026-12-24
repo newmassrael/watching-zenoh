@@ -189,6 +189,9 @@ pub(crate) struct ReadEndpoints<'cfg> {
     /// The count of every one it takes, those past the region's rows among them, which
     /// [`judged_endpoints`] refuses the open for.
     dialled: wz_capi_coop::open_source::Counted,
+    /// How long a read of the program's waits, by the connect locators the reading takes.
+    #[cfg(not(feature = "multi-thread"))]
+    read_wait: crate::endpoint::ReadWait,
     /// The codes of the first and of the last connect locator the reading refuses, in the order
     /// pico's open walks them.
     refused: Option<(ZResult, ZResult)>,
@@ -220,6 +223,8 @@ impl<'cfg> ReadEndpoints<'cfg> {
             listen_refused: None,
             dials: DialViews::new_static(),
             dialled: Default::default(),
+            #[cfg(not(feature = "multi-thread"))]
+            read_wait: Default::default(),
             refused: None,
         }
     }
@@ -247,9 +252,9 @@ impl<'cfg> ReadEndpoints<'cfg> {
                 }
             }
             match crate::endpoint::checked_view(endpoint, &view, open.listen_side(port_zero)) {
-                Ok(row) => {
+                Ok(taken) => {
                     // An address past the build's rows has no view: `read_open` refuses the list.
-                    let _ = self.listens.push(row);
+                    let _ = self.listens.push(taken.row);
                     #[cfg(feature = "listen-set")]
                     let _ = self.listen_rows.push(at);
                 }
@@ -263,10 +268,12 @@ impl<'cfg> ReadEndpoints<'cfg> {
         };
         for endpoint in open.connect.iter() {
             match crate::endpoint::checked(endpoint, side) {
-                Ok(row) => {
+                Ok(taken) => {
                     // A dial past the region's rows has no view; the count holds it, to be refused.
-                    let _ = self.dials.push(row);
-                    self.dialled = self.dialled.and([row.written()]);
+                    let _ = self.dials.push(taken.row);
+                    self.dialled = self.dialled.and([taken.row.written()]);
+                    #[cfg(not(feature = "multi-thread"))]
+                    self.read_wait.and(taken.timeout_ms);
                 }
                 Err(code) => {
                     let first = self.refused.map_or(code, |(first, _)| first);
@@ -1573,6 +1580,9 @@ pub(crate) struct OpenReading<'cfg> {
     /// The connect locators the open dials, as many as the region holds a row for, in the order
     /// they are dialled, and the count of every one ([`judged_endpoints`]).
     pub(crate) dials: (DialViews<'cfg>, wz_capi_coop::open_source::Counted),
+    /// How long a read of the program's waits over them.
+    #[cfg(not(feature = "multi-thread"))]
+    read_wait: crate::endpoint::ReadWait,
     /// The unicast locators the open listens on, as their rows hold them ([`judged_endpoints`]):
     /// none for one passed over, for a group's and beside a group.
     pub(crate) listens: ListenViews<'cfg>,
@@ -1958,6 +1968,8 @@ pub(crate) fn read_open<'cfg>(
         listen_rows,
         dials,
         dialled,
+        #[cfg(not(feature = "multi-thread"))]
+        read_wait,
         ..
     } = endpoints;
     Ok(OpenReading {
@@ -1968,6 +1980,8 @@ pub(crate) fn read_open<'cfg>(
         scouts,
         passed_over,
         dials: (dials, dialled),
+        #[cfg(not(feature = "multi-thread"))]
+        read_wait,
         listens,
         #[cfg(feature = "listen-set")]
         listen_rows,
@@ -6357,7 +6371,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     let idle_wait_ms = pico_socket_timeout(limits);
     #[cfg(not(feature = "multi-thread"))]
     let idle_wait_ms = if reading.listens.is_empty() {
-        crate::endpoint::read_wait_ms(dial_views.iter().map(RowText::written), idle_wait_ms)
+        reading.read_wait.ms(idle_wait_ms)
     } else {
         idle_wait_ms
     };

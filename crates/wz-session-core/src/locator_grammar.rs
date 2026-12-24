@@ -23,8 +23,8 @@ use crate::text_out::TextOut;
 pub(crate) const LOCATOR_METADATA_SEPARATOR: u8 = b'?';
 pub(crate) const LOCATOR_CONFIG_SEPARATOR: u8 = b'#';
 /// The separator of the pairs of a `key=value;...` span, and of a pair's key from its value.
-pub const PAIR_SEPARATOR: u8 = b';';
-pub const KEY_SEPARATOR: u8 = b'=';
+const PAIR_SEPARATOR: u8 = b';';
+const KEY_SEPARATOR: u8 = b'=';
 /// The byte between the values of a key's list (zenoh `VALUE_SEPARATOR`).
 pub(crate) const VALUE_SEPARATOR: u8 = b'|';
 
