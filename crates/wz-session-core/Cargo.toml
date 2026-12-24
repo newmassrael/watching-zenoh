@@ -42,6 +42,11 @@ description = "R311di proper — runtime-agnostic Session / SessionLinkActions /
 # whether they are declared.
 links = "wz_session_core"
 
+# The path outside this package its build script reads (`feature_bits`), which a build from a git
+# source of this repository has to hold (`scripts/lib/pinned_library_gate.py`).
+[package.metadata.wz-build]
+reads = ["../../deploy/wz-config.toml"]
+
 # The configurations this crate has, which Layers C1bf and C1bz build in place of `--all-features`
 # (`scripts/lib/doc_feature_sets.py`). The fixed-memory selectors below are turned on by a final
 # MCU or C-library build and by no dependency line, and the heap engine builds without every one of
