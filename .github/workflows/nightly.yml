@@ -1111,25 +1111,23 @@ jobs:
 
       - name: Install the Rust toolchain the pinned zenoh release declares
         # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it. Named to that script too, since
-        # a router built from crates.io has no source tree to read it from.
+        # read from the release record, as the interop job reads it.
         run: |
           set -euo pipefail
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
-          echo "ZENOHD_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
 
       - name: Restore the zenohd the interop job built
         # A READER of the entry `interop` of ci.yml saves: its paths and its key, whole, since a cache
-        # is found by both. It holds more than this job runs, and nothing here saves it, so a router
-        # built alone below never becomes the entry the interop lanes restore.
+        # is found by both. Where none is kept the lane below builds the router as that job does,
+        # and nothing here saves it.
         uses: actions/cache/restore@v4
         with:
           path: |
             target/zenohd
             target/zenohd-build/zenoh-src
-          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
 
       - name: Cache Cargo registry + build artifacts
         # A READER of the `ci` job's entry (class `rust-ci`); see there.
@@ -1155,10 +1153,6 @@ jobs:
       - name: Layer Zpu — zenoh-pico's own programs on the library, zenoh-pico as the control
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-upstream-linux/Zpu') }}
         timeout-minutes: 130
-        # Read where no cache entry was restored: the router alone, without the plugins and the examples
-        # of a source build, which no scenario here starts.
-        env:
-          ZENOHD_FORCE_CRATES_IO: "1"
         run: bash scripts/run-ci.sh --layer Zpu
 
       - name: Keep the run-ci logs of a failed lane
@@ -1841,7 +1835,7 @@ jobs:
           path: |
             target/zenohd
             target/zenohd-build/zenoh-src
-          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
 
       # ThreadSanitizer maps its shadow at fixed addresses, which the runner kernel's
       # high-entropy mmap randomisation can collide with; 28 bits is the value its runtime
@@ -1940,7 +1934,7 @@ jobs:
           path: |
             target/zenohd
             target/zenohd-build/zenoh-src
-          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
 
       - name: Prerequisites ready
         id: ready
@@ -2428,7 +2422,7 @@ jobs:
           path: |
             target/zenohd
             target/zenohd-build/zenoh-src
-          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
 
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
@@ -3461,7 +3455,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: target/zenohd-shm
-          key: zenohd-shm-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
+          key: zenohd-shm-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
 
       - name: Build the shared-memory zenohd and its four examples (cache miss only)
         if: steps.zenohd-shm-cache.outputs.cache-hit != 'true'

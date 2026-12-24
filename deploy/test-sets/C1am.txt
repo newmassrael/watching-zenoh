@@ -393,7 +393,6 @@
 "C1AM declare_adminspace read :: wz-runtime-tokio|src/lib.rs|session::tests::declare_adminspace_wildcard_get_fires_local_data_and_metrics" = ""
 "C1AM declare_adminspace read :: wz-runtime-tokio|src/lib.rs|session::tests::declare_adminspace_with_config_announces_a_clients_queryable_on_the_wire" = ""
 "C1AM declare_adminspace read :: wz-runtime-tokio|src/lib.rs|session::tests::declare_adminspace_with_config_answers_a_client_under_its_own_role" = ""
-"C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::a_malformed_sequence_in_a_string_is_refused_at_its_lead" = ""
 "C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::a_string_decodes_into_fixed_room_or_says_it_did_not_fit" = ""
 "C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::since_is_the_text_read_from_an_offset" = ""
 "C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::skip_value_checks_what_it_skips_and_bounds_its_depth" = ""

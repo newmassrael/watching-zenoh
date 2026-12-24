@@ -13,8 +13,11 @@
 //!
 //! The probe makes that observable by replying to one get several times on ONE key with
 //! timestamps it chooses (older, then equal, then newer), under each consolidation mode, and
-//! prints what the get delivers in the order it arrives. The same probe is linked against both
-//! libraries, and the two stdouts but the MONOTONIC deliveries are held equal line by line.
+//! prints what the get delivers in the order it arrives. Two more scenes run under MONOTONIC and
+//! LATEST: two replies with no timestamp, which neither is later than the other, and stamped
+//! replies with unstamped ones between them. The same probe is linked against both libraries, and
+//! the two stdouts are held equal line by line but for the MONOTONIC deliveries of a scene that
+//! has a stale reply.
 //!
 //! A last get is answered once more, by a reply stamped with an id of no set byte, which names no
 //! clock: zenoh-pico cannot write such a timestamp
@@ -47,20 +50,35 @@ static int open_session(z_owned_session_t *out, uint8_t key, const char *endpoin
     return 0;
 }
 
+/* A reply the queryable sends: its time, 0 for a reply with no timestamp, and its payload. */
+typedef struct { uint64_t time; const char *body; } answer_t;
+#define ANSWERS(rows) (rows), sizeof (rows) / sizeof (rows)[0]
+
 /* The replies, in the order the queryable sends them: a first one, an older one, one at the
    same time as the first, and a newer one. */
-static const struct { uint64_t time; const char *body; } REPLIES[] = {
+static const answer_t STAMPED[] = {
     {200, "first"},
     {100, "older"},
     {200, "same-time"},
     {300, "newer"},
+};
+static const answer_t UNSTAMPED[] = {{0, "one"}, {0, "two"}};
+static const answer_t MIXED[] = {
+    {0, "none-1"},
+    {200, "at-200"},
+    {0, "none-2"},
+    {100, "at-100"},
+    {0, "none-3"},
+    {300, "at-300"},
 };
 
 static void one_leg(const char *tag,
                     const z_loaned_session_t *cli,
                     const z_loaned_fifo_handler_query_t *qhandler,
                     const z_loaned_keyexpr_t *ke,
-                    z_query_consolidation_t consolidation) {
+                    z_query_consolidation_t consolidation,
+                    const answer_t *answers,
+                    size_t count) {
     z_owned_closure_reply_t rclosure;
     z_owned_fifo_handler_reply_t rhandler;
     if (z_fifo_channel_reply_new(&rclosure, &rhandler, 16) < 0) {
@@ -78,30 +96,31 @@ static void one_leg(const char *tag,
     z_result_t q_rc = z_recv(qhandler, &q);
     printf("%s.query.recv.rc=%d\n", tag, (int)q_rc);
     if (q_rc != Z_OK) { return; }
-    for (size_t i = 0; i < sizeof REPLIES / sizeof REPLIES[0]; i++) {
+    for (size_t i = 0; i < count; i++) {
         z_timestamp_t ts;
         memset(&ts, 0, sizeof ts);
         ts.valid = true;
         /* A source of its own: zenoh-pico cannot encode a timestamp whose id is zero and fails
            the reply that carries one. */
         ts.id.id[0] = 1;
-        ts.time = REPLIES[i].time;
+        ts.time = answers[i].time;
         z_owned_bytes_t body;
-        z_bytes_copy_from_str(&body, REPLIES[i].body);
+        z_bytes_copy_from_str(&body, answers[i].body);
         z_query_reply_options_t ropts;
         z_query_reply_options_default(&ropts);
-        ropts.timestamp = &ts;
-        printf("%s.reply[%s].rc=%d\n", tag, REPLIES[i].body,
+        ropts.timestamp = answers[i].time == 0 ? NULL : &ts;
+        printf("%s.reply[%s].rc=%d\n", tag, answers[i].body,
                (int)z_query_reply(z_loan(q), ke, z_move(body), &ropts));
     }
     /* Dropping the query sends its final, which ends the get and closes the channel. */
     z_drop(z_move(q));
 
-    int delivered = 0;
+    int delivered = 0, unstamped = 0;
     z_owned_reply_t reply;
     while (z_recv(z_loan(rhandler), &reply) == Z_OK) {
         const z_loaned_reply_t *lr = z_loan(reply);
         if (z_reply_is_ok(lr)) {
+            if (z_sample_timestamp(z_reply_ok(lr)) == NULL) { unstamped++; }
             z_owned_string_t s;
             z_bytes_to_string(z_sample_payload(z_reply_ok(lr)), &s);
             printf("%s.delivered[%d]=%.*s\n", tag, delivered,
@@ -114,6 +133,7 @@ static void one_leg(const char *tag,
         z_drop(z_move(reply));
     }
     printf("%s.delivered=%d\n", tag, delivered);
+    printf("%s.unstamped=%d\n", tag, unstamped);
     z_drop(z_move(rhandler));
 }
 
@@ -185,9 +205,16 @@ int main(int argc, char **argv) {
            z_query_consolidation_monotonic().mode == Z_CONSOLIDATION_MODE_MONOTONIC,
            z_query_consolidation_latest().mode == Z_CONSOLIDATION_MODE_LATEST);
 
-    one_leg("none", z_loan(cli), z_loan(qhandler), z_loan(ke), z_query_consolidation_none());
-    one_leg("monotonic", z_loan(cli), z_loan(qhandler), z_loan(ke), z_query_consolidation_monotonic());
-    one_leg("latest", z_loan(cli), z_loan(qhandler), z_loan(ke), z_query_consolidation_latest());
+    const z_loaned_session_t *c = z_loan(cli);
+    const z_loaned_fifo_handler_query_t *h = z_loan(qhandler);
+    const z_loaned_keyexpr_t *k = z_loan(ke);
+    one_leg("none", c, h, k, z_query_consolidation_none(), ANSWERS(STAMPED));
+    one_leg("monotonic", c, h, k, z_query_consolidation_monotonic(), ANSWERS(STAMPED));
+    one_leg("latest", c, h, k, z_query_consolidation_latest(), ANSWERS(STAMPED));
+    one_leg("monotonic-unstamped", c, h, k, z_query_consolidation_monotonic(), ANSWERS(UNSTAMPED));
+    one_leg("latest-unstamped", c, h, k, z_query_consolidation_latest(), ANSWERS(UNSTAMPED));
+    one_leg("monotonic-mixed", c, h, k, z_query_consolidation_monotonic(), ANSWERS(MIXED));
+    one_leg("latest-mixed", c, h, k, z_query_consolidation_latest(), ANSWERS(MIXED));
     unnamed_clock_leg(z_loan(cli), z_loan(qhandler), z_loan(ke));
 
     z_drop(z_move(qable));
@@ -268,6 +295,10 @@ fn anchors() -> Vec<&'static str> {
         "monotonic.query.recv.rc=0",
         "latest.get.rc=0",
         "latest.query.recv.rc=0",
+        "monotonic-unstamped.query.recv.rc=0",
+        "latest-unstamped.query.recv.rc=0",
+        "monotonic-mixed.query.recv.rc=0",
+        "latest-mixed.query.recv.rc=0",
         "unnamed.get.rc=0",
         "unnamed.query.recv.rc=0",
         "done",
@@ -288,20 +319,22 @@ fn assert_anchored(arm: &str, stdout: &str) {
     );
 }
 
-/// What a MONOTONIC get delivers, in the order it arrives, as `stdout` prints it.
-fn monotonic_deliveries(stdout: &str) -> Vec<&str> {
+/// What the get of the leg `tag` delivers, in the order it arrives, as `stdout` prints it.
+fn deliveries<'o>(stdout: &'o str, tag: &str) -> Vec<&'o str> {
     stdout
         .lines()
-        .filter(|line| line.starts_with("monotonic.delivered["))
+        .filter_map(|line| line.strip_prefix(tag)?.strip_prefix(".delivered["))
         .filter_map(|line| line.split_once('=').map(|(_, body)| body))
         .collect()
 }
 
 /// THE ADJUDICATOR: the replies a NONE and a LATEST get deliver, given an older, an equal and a
-/// newer timestamp on one key, and what a reply stamped by no clock is answered, are the same on
-/// wz's pico ABI and on the real `libzenohpico.so`. A MONOTONIC get is handed every reply by
-/// zenoh-pico and by wz those later than the one before, each stated here as it is: turned red by
-/// either library handing it another set, or by any other line that differs.
+/// newer timestamp on one key, those of two unstamped replies in every mode, and what a reply
+/// stamped by no clock is answered, are the same on wz's pico ABI and on the real
+/// `libzenohpico.so`. Of stamped replies zenoh-pico hands a MONOTONIC get every one and wz those
+/// later than the one before; an unstamped one is stale to neither, and leaves wz the time it had.
+/// Each is stated here as it is: turned red by either library handing another set, or by any other
+/// line that differs.
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
             whose ignored-test sweep carries no --skip token this file matches"]
@@ -312,18 +345,34 @@ fn reply_consolidation_delivers_identically_on_wz_and_libzenohpico() {
     assert_anchored("REFERENCE", &ref_stdout);
     assert_anchored("wz", &wz_stdout);
 
-    assert_eq!(
-        monotonic_deliveries(&ref_stdout),
-        ["first", "older", "same-time", "newer"],
-        "zenoh-pico hands a MONOTONIC get every reply"
-    );
-    assert_eq!(
-        monotonic_deliveries(&wz_stdout),
-        ["first", "newer"],
-        "wz drops a MONOTONIC get's stale replies"
-    );
+    for (tag, on_pico, on_wz) in [
+        (
+            "monotonic",
+            &["first", "older", "same-time", "newer"][..],
+            &["first", "newer"][..],
+        ),
+        ("monotonic-unstamped", &["one", "two"], &["one", "two"]),
+        (
+            "monotonic-mixed",
+            &["none-1", "at-200", "none-2", "at-100", "none-3", "at-300"],
+            &["none-1", "at-200", "none-2", "none-3", "at-300"],
+        ),
+    ] {
+        assert_eq!(
+            deliveries(&ref_stdout, tag),
+            on_pico,
+            "{tag}: zenoh-pico hands a MONOTONIC get every reply"
+        );
+        assert_eq!(
+            deliveries(&wz_stdout, tag),
+            on_wz,
+            "{tag}: wz drops the replies whose time is not later, and no other"
+        );
+    }
 
-    let compared = |line: &&str| !line.starts_with("monotonic.delivered");
+    let compared = |line: &&str| {
+        !line.starts_with("monotonic.delivered") && !line.starts_with("monotonic-mixed.delivered")
+    };
     let wz: Vec<&str> = wz_stdout.lines().filter(compared).collect();
     let reference: Vec<&str> = ref_stdout.lines().filter(compared).collect();
     let mut differing: Vec<String> = Vec::new();

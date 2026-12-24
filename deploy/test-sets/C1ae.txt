@@ -11,6 +11,4 @@
 "C1ae compression :: wz-session-core|src/lib.rs|compression::tests::over_bound_decompression_is_rejected" = ""
 "C1ae compression :: wz-session-core|src/lib.rs|extcompression::tests::compression_ext_header_is_unit_id_six" = ""
 "C1ae compression :: wz-session-core|src/lib.rs|extcompression::tests::peer_offer_detected_and_not_confused_with_neighbour" = ""
-"C1ae compression_e2e :: wz-runtime-tokio|tests/it/main.rs|files::compression_e2e::compression_negotiates_and_delivers_put_over_real_tcp" = ""
-"C1ae compression_e2e :: wz-runtime-tokio|tests/it/main.rs|files::compression_e2e::compression_put_rides_a_batch_header_not_a_bare_frame" = ""
 "C1ae compression_e2e :: wz-runtime-tokio|tests/it/main.rs|files::compression_e2e::the_compression_offer_sits_in_upstreams_init_encode_order" = ""
