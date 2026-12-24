@@ -19,6 +19,17 @@ pub(crate) fn told_by<C: ClockSource + Clone>(clock: &C) -> Option<ToldWall<C>> 
     (C::tells_the_wall() && clock.wall_ns().is_some()).then(|| ToldWall(clock.clone()))
 }
 
+/// Refuse a session whose clock tells a wall clock's time, where `stamps` reads the host's. Only a
+/// clock of a simulated world tells one, so this ends a test and no program's session.
+#[cfg(feature = "router")]
+#[inline(always)]
+pub(crate) fn none_is_told_to<C: ClockSource + Clone>(clock: &C, stamps: &str) {
+    assert!(
+        told_by(clock).is_none(),
+        "{stamps} stamps by the host's wall clock, and its session's clock tells another"
+    );
+}
+
 impl<C: ClockSource> EpochSource for ToldWall<C> {
     fn try_since_epoch(&self) -> Result<SinceEpoch, EpochUnavailable> {
         const NANOS: u64 = 1_000_000_000;
@@ -68,6 +79,17 @@ mod tests {
         assert!(told_by(&Told(None)).is_none());
         let told = told_by(&Told(Some(3_000_000_007))).expect("the clock tells the wall");
         assert_eq!(told.try_since_epoch(), Ok(SinceEpoch { secs: 3, nanos: 7 }));
+    }
+
+    /// What stamps by the host's wall clock is refused a session of a world, and no other. Turned
+    /// red by a router with no node's clock left to stamp a world's data by the host's.
+    #[cfg(feature = "router")]
+    #[test]
+    #[should_panic(expected = "a router stamps by the host's wall clock")]
+    fn what_stamps_by_the_hosts_wall_is_refused_a_session_of_a_world() {
+        none_is_told_to(&Host, "CONTROL: a host's session");
+        none_is_told_to(&Told(None), "CONTROL: a session outside a world");
+        none_is_told_to(&Told(Some(1)), "a router");
     }
 
     /// A session's clock tells what the host's clock it is made with tells, on a program's time
