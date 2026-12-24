@@ -1,0 +1,40 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Tests of wz-runtime-tokio whose fact a test over the cooperative engine already proves were dropped, each after its body was read beside its twin's. The runtime goes with the last tokio engine; until then its tests cost time and read sockets and clocks, and two tests of one fact are one too many. A test whose fact no twin proves was kept and is named in the carry file.
+
+Dropped test file or module -> the tests that prove it
+- storage_gc_service::tests (4) -> wz-storage-host garbage_collector: a_stale_wildcard_update_is_swept_at_the_period, an_update_is_kept_within_its_lifespan_and_swept_past_it, a_dropped_collector_sweeps_no_more, a_live_collector_does_not_keep_its_storage
+- session_glue::tx_order_tests (1) -> wz-capi-coop send_lock: the_puts_of_several_threads_and_the_reads_keep_alives_reach_the_peer_whole
+- raweth_group::tests (4) -> wz-runtime-coop raweth_group: a_datagram_leaves_for_its_entry_and_a_named_source_is_read, a_groups_link_frames_to_what_an_ethernet_frame_carries, a_fragment_a_full_device_left_goes_where_its_chain_went; wz-session-core the_fragments_of_a_message_go_by_the_entry_its_key_meets
+- session/offload::detached_tests (6) -> wz-capi-c offload and wz-capi-core copied: a_stopping_lane_refuses_and_is_stopped_once_it_is_empty, a_lane_of_stated_events_and_callbacks_answers_past_them_as_its_overload_says, a_lane_of_stated_bytes_gives_back_what_was_kept_beside_each_sample, a_lane_under_keep_latest_delivers_the_last_sample_fed
+- storage_replication_service (2 of 6) -> wz-storage-host replication: a_subscriber_reports_the_peer_it_diverges_from, a_publisher_puts_its_digest_where_a_peer_hears_it
+- scouting_fanout (4 of 8) -> wz-runtime-posix scouting: a_window_without_the_group_socket_holds_its_ask_sockets_alone, a_window_names_the_addresses_its_scouts_leave_from, the_group_socket_asks_only_when_nothing_else_can; wz-capi-coop scout: a_window_with_no_list_to_walk_asks_by_the_wildcard
+- serial_pipeline (6 of 23, the accept flush) -> wz-session-core serial_link: a_lone_init_frame_is_kept, stale_frames_before_and_after_an_init_are_dropped_and_the_init_is_kept, an_unterminated_fragment_glued_to_an_init_does_not_hide_it, the_last_init_wins_among_fragments_and_data_frames, garbage_holds_no_init, an_init_cut_off_before_its_end_marker_is_not_a_frame_yet
+- unixsock_pipeline (4 of 7) -> wz-runtime-posix unixsock: a_listener_replaces_a_stale_socket_file; wz-runtime-coop unixsock_link: no_listener_refuses_a_dial_and_one_listener_holds_a_path, a_dial_and_a_listener_make_a_link_named_as_upstream_names_it
+- fragment_markers_e2e (2) -> wz-capi-coop handshake_axes: a_dialled_offer_settles_both_ends_on_its_levels; wz-session-core the_fragment_markers_follow_the_negotiated_patch, absent_patch_ext_is_no_patch
+- link_admission_mutual_dial_e2e (1) -> wz-capi-coop one_face: two_nodes_that_dial_each_other_at_once_keep_one_link
+- namespace_e2e (4) -> wz-capi-coop namespace: a_namespaced_session_declares_and_puts_under_its_namespace_and_reads_its_keys_bare, two_sessions_of_different_namespaces_hear_nothing_of_each_other, a_session_with_no_namespace_sends_and_reads_its_keys_as_named
+- namespace_query_e2e (1) -> wz-capi-coop namespace: a_namespaced_get_asks_under_its_namespace_and_reads_its_reply_bare, a_namespaced_queryable_reads_its_query_bare_and_replies_under_its_namespace
+- router_partition_open_bound_e2e (3) -> wz-capi-coop south_bound: a_router_that_places_a_client_south_tells_it_so, a_router_tells_a_peer_it_dials_that_it_lies_south, a_router_on_the_preset_announces_no_bound
+- scouting_autoconnect_loopback (2) -> wz-capi-coop scout_autoconnect: an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it; wz-capi-c a_peer_dials_the_node_that_answers_unless_autoconnect_leaves_its_role_out
+- udp_group_write_fault (2) -> wz-runtime-posix multicast: a_send_the_groups_socket_refuses_for_good_ends_its_link
+- query_reply_e2e (1 of 2) -> wz-capi-coop queryable: a_query_is_answered_and_its_final_follows_the_reply
+- lowlatency_e2e (2 of 3) -> wz-capi-coop transport_mode: two_sessions_that_offer_the_lean_transport_exchange_puts_over_it, a_link_runs_the_lean_transport_only_when_both_ends_offer_it, a_lean_link_writes_each_unit_after_its_handshake_behind_a_length_of_four_bytes
+- compression_e2e (2 of 3) -> wz-capi-coop compression: two_sessions_that_offer_compression_exchange_puts_over_it, a_link_compresses_only_when_both_ends_offer_it, a_compressing_link_writes_each_batch_after_its_handshake_behind_its_header
+'''
+changes = '''
+- wz-runtime-tokio: seven test files, four test modules and twenty-one tests of seven further files are dropped; nothing outside test code changes.
+- scripts/run-ci.sh: the six legs whose filters named only dropped tests are removed, and the texts of the lanes that ran them say where the fact is proved now.
+- docs/deterministic-tests: twelve pending rows and one wall-clock row are gone, and the compression row no longer names a clock or a socket.
+- The upstream citation budget of wz-runtime-tokio falls with the citations the dropped tests held.
+'''
+verification = '''
+- The tests left in the edited files pass: 24 of the library with the links and scouting on, the lean unit's allocation test, the compression offer's order, the query value and attachment, and four of the replication service.
+- Clippy of wz-runtime-tokio with every target and warnings denied passes in the default form and in three more: the links with scouting, scouting alone, and the storage manager with the namespace.
+- The static gates pass on the commit. The plan check of run-ci.sh was not run here and is left to the landing's lanes.
+- Each twin was matched to its dropped test by reading the two bodies side by side. The twins were not run for this change, and none of them has yet been shown to fail under the fault its dropped test caught.
+'''
+carry = '''
+- wz-runtime-tokio tests kept because no cooperative test proves their fact yet: namespace_matching_e2e, the second test of query_reply_e2e, the third of lowlatency_e2e, three of unixsock_pipeline, four of scouting_fanout, and the serial_pipeline tests past the accept flush.
+- The storage manager hosting test and the aligner convergence test stay until the tokio engine goes: each is the only executing witness of its capability.
+'''
