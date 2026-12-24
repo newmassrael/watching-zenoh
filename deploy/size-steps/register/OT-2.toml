@@ -1,0 +1,13 @@
+title = "a build of one thread counts its session's memory with loads and stores, and the package builds it"
+design = "docs/size/steps/one-thread.md"
+section = "3"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-peer-coop"]
+owner = "one-drive-1220"
+# The locked instructions OT-1 leaves a put: 4 in an open batch and 8 of the 16 of one sent alone, all
+# counts. A hand-in first wakes a session with no count of its own.
+estimate = [0, 0]
+deletes = ["the locked counts of a session's memory in a build of one thread"]
+adds = []
+after = ["OT-1"]
