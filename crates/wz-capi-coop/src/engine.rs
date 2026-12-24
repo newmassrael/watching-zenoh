@@ -3459,6 +3459,20 @@ pub struct Session<
     /// replay's first turn, or its life at rest with no link (`direct::Session::look`). Written
     /// by the look that came to it, and read by the open after each of its reads.
     dial_opened: AtomicBool,
+    /// Whether a row of the faces' table owes the parts of a link it lost to the send place of
+    /// another row's face (`direct::Session::pay_joined`), so the session reads one word to know
+    /// whether any does. Written under the session's lock.
+    #[cfg(wz_joins_apart)]
+    owes_parts: AtomicBool,
+    /// Left by a read that found the session's send lock held, for the lock's holder to wake the
+    /// session's reader as it lets go (`SendTell`).
+    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    send_told: crate::atomic::Tell,
+    /// Left by a read that sorted input of a `udp/` link off the socket the link shares with its
+    /// port, for a row the pass's walk had passed, which the pass turns before it ends
+    /// (`direct::Session::tell_sorted_behind`, `direct::Session::turn_sorted`).
+    #[cfg(all(feature = "threads", feature = "udp-listen"))]
+    sort_told: crate::atomic::Tell,
     /// Where the read's walk of the rows stands in the pass under way, for a read of a `udp/` link
     /// that sorts another link's input off the socket they share (`direct::Session::walk_reaches`):
     /// the rows below it passed, `u32::MAX` once the walk is over, 0 from the next wait's start.
@@ -7376,11 +7390,11 @@ struct SendHeld<'a> {
 }
 
 /// What a hold of the session's send lock does as it lets go, after the lock: a read that found
-/// the lock held left its tell on the table's first row and returned
-/// (`Session::try_send_for_read`), and is woken here, the tell taken by one holder alone.
+/// the lock held left its tell and returned (`Session::try_send_for_read`), and is woken here, the
+/// tell taken by one holder alone.
 #[cfg(all(wz_send_lock, wz_owes_answers))]
 struct SendTell<'a> {
-    marks: &'a wz_session_core::face_read::FaceMarks<direct::ReadWord>,
+    told: &'a crate::atomic::Tell,
     wake: Option<&'a core::task::Waker>,
     #[cfg(test)]
     taken: &'a core::sync::atomic::AtomicUsize,
@@ -7393,7 +7407,7 @@ impl Drop for SendTell<'_> {
         // and a load of two words, as the read's tell and its second try are: with a fence on
         // each side, either the read takes the lock or this holder finds its tell.
         core::sync::atomic::fence(Ordering::SeqCst);
-        if self.marks.take_send_tell() {
+        if self.told.take() {
             #[cfg(test)]
             self.taken.fetch_add(1, Ordering::SeqCst);
             if let Some(wake) = self.wake {
@@ -16804,6 +16818,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).closed).write(CloseMark::new());
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
             addr_of_mut!((*at).dial_opened).write(AtomicBool::new(false));
+            #[cfg(wz_joins_apart)]
+            addr_of_mut!((*at).owes_parts).write(AtomicBool::new(false));
+            #[cfg(all(wz_send_lock, wz_owes_answers))]
+            addr_of_mut!((*at).send_told).write(crate::atomic::Tell::new());
+            #[cfg(all(feature = "threads", feature = "udp-listen"))]
+            addr_of_mut!((*at).sort_told).write(crate::atomic::Tell::new());
             #[cfg(all(feature = "threads", feature = "udp-listen"))]
             addr_of_mut!((*at).walk_at).write(crate::atomic::AtomicU32::new(0));
             addr_of_mut!((*at).links_held).write(AtomicU8::new(held::NONE));
@@ -16998,6 +17018,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 closed: _,
                 closing: _,
                 dial_opened: _,
+                #[cfg(wz_joins_apart)]
+                    owes_parts: _,
+                #[cfg(all(wz_send_lock, wz_owes_answers))]
+                    send_told: _,
+                #[cfg(all(feature = "threads", feature = "udp-listen"))]
+                    sort_told: _,
                 #[cfg(all(feature = "threads", feature = "udp-listen"))]
                     walk_at: _,
                 links_held: _,
@@ -18554,7 +18580,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(wz_send_lock, wz_owes_answers))]
     fn send_tell(&self) -> SendTell<'_> {
         SendTell {
-            marks: self.tell_marks(),
+            told: &self.send_told,
             wake: self.reader_wake.as_ref(),
             #[cfg(test)]
             taken: &self.takes.send_tells,
@@ -18562,14 +18588,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's send lock for the read, which waits on no send: `None` while another send
-    /// holds it, a tell left on the table's first row for its holder, who wakes the session's
-    /// reader as it lets go (`SendTell`, I15).
+    /// holds it, a tell left for its holder, who wakes the session's reader as it lets go
+    /// (`SendTell`, I15).
     #[cfg(all(wz_send_lock, wz_owes_answers))]
     fn try_send_for_read(&self) -> Option<SendHeld<'_>> {
         if let Some(held) = self.try_send_held() {
             return Some(held);
         }
-        self.tell_marks().leave_send_tell();
+        self.send_told.leave();
         // I15: the tell before this and the try after it are a store and a load of two words, as
         // the holder's let go and its read of the tell are: a fence on each side.
         core::sync::atomic::fence(Ordering::SeqCst);

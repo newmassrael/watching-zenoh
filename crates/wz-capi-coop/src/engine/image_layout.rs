@@ -277,6 +277,12 @@ fn print_the_parts_of_a_sessions_image() {
     engine.push(("closed", offset_of!(Engine, closed)));
     engine.push(("closing", offset_of!(Engine, closing)));
     engine.push(("dial_opened", offset_of!(Engine, dial_opened)));
+    #[cfg(wz_joins_apart)]
+    engine.push(("owes_parts", offset_of!(Engine, owes_parts)));
+    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    engine.push(("send_told", offset_of!(Engine, send_told)));
+    #[cfg(all(feature = "threads", feature = "udp-listen"))]
+    engine.push(("sort_told", offset_of!(Engine, sort_told)));
     #[cfg(all(feature = "threads", feature = "udp-listen"))]
     engine.push(("walk_at", offset_of!(Engine, walk_at)));
     engine.push(("links_held", offset_of!(Engine, links_held)));

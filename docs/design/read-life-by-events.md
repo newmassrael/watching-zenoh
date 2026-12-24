@@ -166,11 +166,11 @@ the session's lock go and waited for that place: a wait of the read for a send, 
 forbids. L7a tries the place instead (`Session::pay_joined`). Found free, the parts go under the
 session's lock. Found held, the row keeps them and is marked owing them, in the one state word a row
 already had for a placing left (`DirectFace::left`, its `Left::JoinedOwed`, held to the size of the
-flag it replaced at compile time), the table's first row is marked that some row owes
-(`FaceMarks::owes_parts`, one bit of the read's word), and a tell is left to the face's place.
+flag it replaced at compile time), the session is marked that some row owes
+(`Session::owes_parts`, one of the engine's flags), and a tell is left to the face's place.
 
 The tell is the one way back. The holder wakes the session's reader as it lets go; the pass's own
-entry sees the table's mark (`Session::session_came`) and walks the rows that owe once, trying each
+entry sees that mark (`Session::session_came`) and walks the rows that owe once, trying each
 place again (`Session::pay_owed_parts`); the mark goes when nothing is owed. A row that owes its parts
 is not emptied by anything else: a link the port's take or the dial role's redial hands that row
 waits at its placing (`Session::begin_handshake`), which tries the payment first and, finding the
@@ -238,23 +238,23 @@ of `FaceSite::leave` and `FaceSite::after_let_go`, waking the session's reader (
 |---|---:|---|
 | a byte of its own beside the lock | 4 B a session: the lock is two 32-bit words (`wz_host_sync::RawLock`'s `state` and `taken`), so a byte beside it pads to a third | grows RAM |
 | a bit of the lock's word | 0 | the word's bits above its three flags count its sleepers (`SLEEPER`), and the lock is the host crate's, shared by every place: a bit taken there is taken from every lock |
-| a bit of the read's own word, the dial role's row's marks (`FaceMarks`), as L7a's `OWES_PARTS_BIT` | 0 | chosen |
+| a bit of the read's own word, the dial role's row's marks (`FaceMarks`), as L7a's `OWES_PARTS_BIT` | 0 | built first, and gone: the row then has to be made in a session that dials nobody (`docs/size/steps/listener-face-at-open.md`, section 8.18) |
+| a byte of its own among the engine's flags, beside `dial_opened` | 0 where the flags leave room before the next word | chosen |
 
-So the tell is `FaceMarks`' bit, which only a read sets and only a send lock's let go clears: a
-build asserts at compile time that it is disjoint from the word's other bits and that the marks take
-no more room than before (`size_of` and `align_of` of `FaceMarks` equal to its word's).
+So the tell is the engine's `send_told` (`Tell`), which only a read leaves and only a send lock's let
+go takes, and L7a's mark is `owes_parts` beside it.
 
 No wake is lost, by one order on each side. The read: (1) a try of the lock fails; (2) it sets the
-bit; (3) it tries the lock once more, and, taking it, goes on; (4) failing again,
-it returns. A read whose second try takes the lock leaves the bit set: its own let go takes it, and
-a clear there could take the tell another read left. The holder: it lets the lock go, then reads the bit and clears it, and wakes the reader
-where it was set. A `SeqCst` fence stands on each side, between the read's set of the bit and its
-second try, and between the holder's let go and its read of the bit, as in `FaceSite::leave` and
+tell; (3) it tries the lock once more, and, taking it, goes on; (4) failing again,
+it returns. A read whose second try takes the lock leaves the tell set: its own let go takes it, and
+a clear there could take the tell another read left. The holder: it lets the lock go, then reads the
+tell and clears it, and wakes the reader where it was set. A `SeqCst` fence stands on each side,
+between the read's set of the tell and its second try, and between the holder's let go and its read
+of the tell, as in `FaceSite::leave` and
 `FaceSite::after_let_go`: a failed try is a load, and the set before it orders nothing by itself.
 With the two fences either the read's second try comes after the let go and takes the lock, or the
-holder's read comes after the set and wakes the reader. The bit's other writers, under the session's
-lock, write by read-modify-write, so a set made beside them is never lost. What the holder pays where
-no read waits is the fence and one load of the bit, its clear made only where the load finds it set.
+holder's read comes after the set and wakes the reader. What the holder pays where no read waits is
+the fence and one load of the tell, its clear made only where the load finds it set.
 
 A group's row keeps its own wait for its send half (`Session::answer_owed`,
 `Session::group_row_place`); part (c), the group's lane, takes it under the same rule.
