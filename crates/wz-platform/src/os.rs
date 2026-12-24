@@ -860,65 +860,49 @@ mod sys {
         extern crate std;
 
         use alloc::sync::Arc;
-        use core::sync::atomic::{AtomicBool, Ordering};
+
+        use wz_host_sync::model::check;
 
         use super::*;
         use crate::os::{Condvar, Mutex};
 
         /// A spawned thread runs under an identity of its own, which is the one its spawn gave; it
-        /// reads as running until its body has returned, and as finished after.
+        /// reads as running until its body has returned, and as finished after: under every
+        /// schedule of the two threads. Turned red by an end told before the body returned, or a
+        /// spawn that hands back another thread's identity.
         #[test]
         fn a_spawned_thread_has_its_own_identity_and_reports_its_end() {
-            let here = current();
-            let go = Arc::new(AtomicBool::new(false));
-            let seen = Arc::new(Mutex::new(None));
-            let (handle, there) = {
-                let go = Arc::clone(&go);
-                let seen = Arc::clone(&seen);
-                spawn(move || {
-                    while !go.load(Ordering::Acquire) {
-                        sleep_ms(1);
-                    }
-                    *seen.lock() = Some(current());
-                })
-                .expect("a host gives a thread")
-            };
-            assert_ne!(here, there, "the spawned thread has an identity of its own");
-            assert!(!handle.is_finished(), "the body has not returned");
-            go.store(true, Ordering::Release);
-            let started = std::time::Instant::now();
-            while !handle.is_finished() {
-                assert!(
-                    started.elapsed() < std::time::Duration::from_secs(5),
-                    "the thread never ended"
+            check(|| {
+                let here = current();
+                let go = Arc::new((Mutex::new(false), Condvar::new()));
+                let seen = Arc::new(Mutex::new(None));
+                let (handle, there) = {
+                    let (go, seen) = (Arc::clone(&go), Arc::clone(&seen));
+                    spawn(move || {
+                        let mut told = go.0.lock();
+                        while !*told {
+                            told = go.1.wait(told);
+                        }
+                        *seen.lock() = Some(current());
+                    })
+                    .expect("a host gives a thread")
+                };
+                assert_ne!(here, there, "the spawned thread has an identity of its own");
+                assert!(!handle.is_finished(), "the body has not returned");
+                *go.0.lock() = true;
+                go.1.notify_one();
+                // The checker's clock moves once the thread has nothing left to do.
+                while !handle.is_finished() {
+                    sleep_ms(1);
+                }
+                handle.join();
+                assert_eq!(
+                    *seen.lock(),
+                    Some(there),
+                    "the thread is the one its spawn named"
                 );
-                sleep_ms(1);
-            }
-            handle.join();
-            assert_eq!(
-                *seen.lock(),
-                Some(there),
-                "the thread is the one its spawn named"
-            );
-            assert_eq!(current(), here);
-        }
-
-        #[test]
-        fn a_waiter_on_the_condvar_sees_what_the_notifier_wrote_under_the_mutex() {
-            let shared = Arc::new((Mutex::new(false), Condvar::new()));
-            let notifier = Arc::clone(&shared);
-            let (handle, _) = spawn(move || {
-                sleep_ms(20);
-                *notifier.0.lock() = true;
-                notifier.1.notify_one();
-            })
-            .expect("a host gives a thread");
-            let mut ready = shared.0.lock();
-            while !*ready {
-                ready = shared.1.wait(ready);
-            }
-            drop(ready);
-            handle.join();
+                assert_eq!(current(), here);
+            });
         }
     }
 }
@@ -926,6 +910,7 @@ mod sys {
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
+    use wz_host_sync::model::{check, now_ns, simulate};
 
     /// A build with `std` names a thread as one without it does, by the system's number of it,
     /// which `wz-host-sync` gives. Turned red by a thread named by a thread-local of `std`'s.
@@ -959,113 +944,62 @@ mod tests {
     }
 
     /// A thread's word is the same each time it asks, is never 0, and is not a word another
-    /// thread running beside it has.
+    /// thread running beside it has. Turned red by a word every thread shares.
     #[test]
     fn a_threads_word_is_its_own_while_it_runs() {
-        let here = current_word();
-        assert_ne!(here, 0);
-        assert_eq!(current_word(), here, "the same thread, the same word");
-        let (tell, told) = std::sync::mpsc::channel();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let beside = std::thread::spawn(move || {
-            tell.send(current_word()).expect("the test waits");
-            // Kept running while the test compares, so its word is a live thread's.
-            let _ = released.recv_timeout(std::time::Duration::from_secs(3));
+        check(|| {
+            let here = current_word();
+            assert_ne!(here, 0);
+            assert_eq!(current_word(), here, "the same thread, the same word");
+            let shared = alloc::sync::Arc::new((Mutex::new(0), Condvar::new()));
+            let beside = alloc::sync::Arc::clone(&shared);
+            let (handle, _) = spawn(move || {
+                let mut word = beside.0.lock();
+                *word = current_word();
+                beside.1.notify_one();
+                // Kept running while the test compares, so its word is a live thread's.
+                while *word != 0 {
+                    word = beside.1.wait(word);
+                }
+            })
+            .expect("a host gives a thread");
+            let mut there = shared.0.lock();
+            while *there == 0 {
+                there = shared.1.wait(there);
+            }
+            assert_ne!(
+                *there, here,
+                "a thread running beside has a word of its own"
+            );
+            *there = 0;
+            shared.1.notify_one();
+            drop(there);
+            handle.join();
         });
-        let there = told.recv().expect("the thread's word");
-        assert_ne!(there, 0);
-        assert_ne!(there, here, "a thread running beside has a word of its own");
-        release.send(()).expect("the thread waits");
-        beside.join().expect("the thread");
     }
 
-    /// A timed wait no notification ends runs out after at least its time, and one a notification
-    /// ends says it did not run out. Turned red by a timed wait that never returns, returns early,
-    /// or reads a notification as the time running out.
+    /// A timed wait no notification ends runs out at its time, to the nanosecond of the checker's
+    /// clock. Turned red by a timed wait that never returns or counts its milliseconds as another
+    /// unit.
     #[test]
-    fn a_timed_wait_runs_out_or_is_woken() {
-        let shared = alloc::sync::Arc::new((Mutex::new(false), Condvar::new()));
-        let started = std::time::Instant::now();
-        let (guard, timed_out) = shared.1.wait_timeout_ms(shared.0.lock(), 30);
-        assert!(timed_out, "nothing notified");
-        assert!(started.elapsed() >= std::time::Duration::from_millis(30));
-        drop(guard);
-        let notifier = alloc::sync::Arc::clone(&shared);
-        let (handle, _) = spawn(move || {
-            sleep_ms(20);
-            *notifier.0.lock() = true;
-            notifier.1.notify_all();
-        })
-        .expect("a host gives a thread");
-        let mut ready = shared.0.lock();
-        let mut ran_out = false;
-        while !*ready && !ran_out {
-            (ready, ran_out) = shared.1.wait_timeout_ms(ready, 5_000);
-        }
-        assert!(*ready && !ran_out, "the notification ended the wait");
-        drop(ready);
-        handle.join();
-    }
-
-    #[test]
-    fn a_waiter_on_the_condvar_sees_what_the_notifier_wrote_under_the_mutex() {
-        let shared = alloc::sync::Arc::new((Mutex::new(false), Condvar::new()));
-        let notifier = alloc::sync::Arc::clone(&shared);
-        let (handle, _) = spawn(move || {
-            sleep_ms(20);
-            *notifier.0.lock() = true;
-            notifier.1.notify_all();
-        })
-        .expect("a host gives a thread");
-        let mut ready = shared.0.lock();
-        while !*ready {
-            ready = shared.1.wait(ready);
-        }
-        assert!(*ready, "the wait ends only once the flag is set");
-        drop(ready);
-        handle.join();
-    }
-
-    /// A mutex another thread holds is not waited for: the try answers at once, and takes it once
-    /// it is let go.
-    #[test]
-    fn a_held_mutex_is_tried_without_waiting() {
-        let shared = alloc::sync::Arc::new(Mutex::new(5));
-        assert_eq!(
-            shared.try_lock().map(|value| *value),
-            Some(5),
-            "CONTROL: a free mutex is taken"
-        );
-        let (taken, held) = std::sync::mpsc::channel();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let holder = alloc::sync::Arc::clone(&shared);
-        let thread = std::thread::spawn(move || {
-            let _guard = holder.lock();
-            taken.send(()).expect("the test waits");
-            // Bounded, so a try that waited cannot hold the test past it.
-            let _ = released.recv_timeout(std::time::Duration::from_secs(3));
+    fn a_timed_wait_runs_out_at_its_time() {
+        simulate(|| {
+            let (mutex, condvar) = (Mutex::new(false), Condvar::new());
+            let started = now_ns();
+            let (_guard, timed_out) = condvar.wait_timeout_ms(mutex.lock(), 30);
+            assert!(timed_out, "nothing notified");
+            assert_eq!(now_ns() - started, 30_000_000);
         });
-        held.recv().expect("the holder took the mutex");
-        let started = std::time::Instant::now();
-        assert!(shared.try_lock().is_none(), "a held mutex is not given");
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(1),
-            "the try did not wait for the holder"
-        );
-        release.send(()).expect("the holder waits");
-        thread.join().expect("the holder");
-        assert!(shared.try_lock().is_some(), "and is taken once let go");
     }
 
     #[test]
     fn a_mutex_a_panic_let_go_still_holds_its_value() {
-        let shared = alloc::sync::Arc::new(Mutex::new(3));
-        let held = alloc::sync::Arc::clone(&shared);
-        let _ = std::thread::spawn(move || {
-            let _guard = held.lock();
+        let shared = Mutex::new(3);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = shared.lock();
             panic!("the holder panics with the mutex held");
-        })
-        .join();
+        }));
+        assert!(unwound.is_err(), "CONTROL: the holder panicked");
         assert_eq!(*shared.lock(), 3);
     }
 

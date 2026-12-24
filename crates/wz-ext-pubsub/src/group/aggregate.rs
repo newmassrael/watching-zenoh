@@ -351,7 +351,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::Instant;
+    use wz_host_sync::model::{check_with, now_ns, scope, Search};
 
     // Fixed tokens: these tests never mint one, so they cannot collide.
     const FACE_A: Via = Via(1);
@@ -459,18 +459,21 @@ mod tests {
     }
 
     /// A waiter is woken by a join on another thread rather than by its
-    /// timeout.
+    /// timeout, under every schedule of the two: the checker's clock moves
+    /// only while every thread sleeps, so a wait its timeout ended would
+    /// return ten seconds later. Turned red by an `apply` that notifies
+    /// nobody.
     #[test]
     fn a_waiter_wakes_on_growth() {
-        let (agg, _log) = agg_with_log();
-        let joiner = Arc::clone(&agg);
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            joiner.apply(FACE_A, GroupEvent::Join(Member::new("x")));
+        let runs = check_with(Search::default(), || {
+            let agg = GroupAggregate::new("g".into(), Member::new("me"));
+            let start = now_ns();
+            scope(|scope| {
+                scope.spawn(|| agg.apply(FACE_A, GroupEvent::Join(Member::new("x"))));
+                assert!(agg.wait_for_view_size(2, Duration::from_secs(10)));
+            });
+            assert_eq!(now_ns(), start, "the timeout ended the wait");
         });
-        let start = Instant::now();
-        assert!(agg.wait_for_view_size(2, Duration::from_secs(10)));
-        assert!(start.elapsed() < Duration::from_secs(5));
-        t.join().unwrap();
+        assert!(runs > 1, "the search reached one schedule only");
     }
 }
