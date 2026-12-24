@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test of a group's frame that finds its socket full expects the count the group keeps of it. A reply given up with its own datagram is refused and counted dropped once since commit 871af938c6a; the test and the text of the counter still said it was counted nowhere here.
+'''
+changes = '''
+- crates/wz-session-mcu/src/group_drive.rs: the test asks for one lost frame at its drop, the same one a step later, and two after a send the stack fails; the text of tx_lost says a frame refused with its number is counted too
+'''
+verification = '''
+- the tip is f2625b54ff6, over main 9abbb284680
+- cargo test of crates/wz-session-mcu in the leg's form, by the name group_drive: exit 0, 33 passed, where one failed before
+- clippy with warnings denied, all targets, in the leg's form: exit 0
+- nineteen static gates on the tip: exit 0
+- not run: neutral_basis_gate, the crate's other test forms; the change is a test and text, so no image moves
+'''
+carry = '''
+- the lane that runs this form is Layer C1bnl, the legs of the nondefault tests, and only the nightly runs it whole; the landing that moved the behaviour ran neither it nor a leg of crates/wz-session-mcu in the form
+'''
