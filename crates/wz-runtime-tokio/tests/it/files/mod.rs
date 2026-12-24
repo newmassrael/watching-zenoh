@@ -12,7 +12,6 @@ mod layer3_reassembly_rx;
 mod layer3_reassembly_tx;
 mod lent_slot_send;
 mod link_endpoints_pairing;
-mod link_pipeline;
 mod metadata_wire_e2e;
 mod namespace_alias_e2e;
 mod namespace_matching_e2e;

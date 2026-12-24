@@ -45,20 +45,26 @@ wz-auth:pubkey:::711afbe4 1  # wz-auth --features <1> pubkey::
 wz-capi-c:*:ad9df26f 8  # wz-capi-c --features <9> <whole crate>
 wz-capi-c:advanced::tests::link_gates:::140143c2 0  # wz-capi-c --features <1> advanced::tests::link_gates::
 wz-capi-c:config::tests::wz_member:::821ad718 0  # wz-capi-c --features <1> config::tests::wz_member::
+wz-capi-c:files::groups::a_client_finds_a_peer_that_answers_its_scouting_group:880f4577 1  # wz-capi-c --features <3> files::groups::a_client_finds_a_peer_that_answers_its_scouting_group
+wz-capi-c:files::groups::a_peer_without_its_scouting_:49f86ec1 1  # wz-capi-c --features <4> files::groups::a_peer_without_its_scouting_
+wz-capi-c:files::links::a_peers_listener_takes_the_configs_buffers_under_its_endpoints:105a79fa 0  # wz-capi-c --features <3> files::links::a_peers_listener_takes_the_configs_buffers_under_its_endpoints
+wz-capi-c:files::links::the_scheme_door_lists_what_the_sessions_links_open:63e46b89 0  # wz-capi-c --features <5> files::links::the_scheme_door_lists_what_the_sessions_links_open
+wz-capi-c:files::links::the_scheme_door_lists_what_the_sessions_links_open:aac8f767 0  # wz-capi-c --features <5> files::links::the_scheme_door_lists_what_the_sessions_links_open
+wz-capi-c:files::unixpipe:::aac8f767 0  # wz-capi-c --features <5> files::unixpipe::
 wz-capi-c:offload:2d1e3ae4 0  # wz-capi-c --features <5> offload
 wz-capi-c:publisher::congestion_tests:::dcea5959 0  # wz-capi-c --features <1> publisher::congestion_tests::
+wz-capi-c:quic:::0c5d90aa 2  # wz-capi-c --features <4> quic::
+wz-capi-c:quic:::63e46b89 1  # wz-capi-c --features <5> quic::
 wz-capi-c:serde::tests:::7a87c73a 0  # wz-capi-c --features <1> serde::tests::
+wz-capi-c:serial:::203f4b11 0  # wz-capi-c --features <5> serial::
 wz-capi-c:session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key:105a79fa 0  # wz-capi-c --features <3> session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key
 wz-capi-c:session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control:abcec67a 0  # wz-capi-c --features <3> session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control
 wz-capi-c:session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links:abcec67a 0  # wz-capi-c --features <3> session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links
 wz-capi-c:session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity:abcec67a 0  # wz-capi-c --features <3> session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity
 wz-capi-c:session::coop_engine::tests::a_build_without_quic_refuses_a_quic_endpoint:abcec67a 0  # wz-capi-c --features <3> session::coop_engine::tests::a_build_without_quic_refuses_a_quic_endpoint
 wz-capi-c:session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint:abcec67a 0  # wz-capi-c --features <3> session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint
-wz-capi-c:session::coop_engine::tests::a_client_finds_a_peer_that_answers_its_scouting_group:105a79fa 1  # wz-capi-c --features <3> session::coop_engine::tests::a_client_finds_a_peer_that_answers_its_scouting_group
 wz-capi-c:session::coop_engine::tests::a_link_that_joins_a_transport_is_a_link_event_and_no_transport_event:74155bca 1  # wz-capi-c --features <4> session::coop_engine::tests::a_link_that_joins_a_transport_is_a_link_event_and_no_transport_event
 wz-capi-c:session::coop_engine::tests::a_peer_that_dials_twice_holds_one_transport_over_two_links:74155bca 1  # wz-capi-c --features <4> session::coop_engine::tests::a_peer_that_dials_twice_holds_one_transport_over_two_links
-wz-capi-c:session::coop_engine::tests::a_peer_without_its_scouting_:49f86ec1 1  # wz-capi-c --features <4> session::coop_engine::tests::a_peer_without_its_scouting_
-wz-capi-c:session::coop_engine::tests::a_peers_listener_takes_the_configs_buffers_under_its_endpoints:105a79fa 0  # wz-capi-c --features <3> session::coop_engine::tests::a_peers_listener_takes_the_configs_buffers_under_its_endpoints
 wz-capi-c:session::coop_engine::tests::a_pubkey_identity_is_asked_and_presented_on_the_sessions_links:8327b02d 0  # wz-capi-c --features <4> session::coop_engine::tests::a_pubkey_identity_is_asked_and_presented_on_the_sessions_links
 wz-capi-c:session::coop_engine::tests::a_publication_cache_is_refused_a_session_that_stamps_nothing:0de2f4ab 0  # wz-capi-c --features <5> session::coop_engine::tests::a_publication_cache_is_refused_a_session_that_stamps_nothing
 wz-capi-c:session::coop_engine::tests::a_publication_cache_is_refused_a_session_that_stamps_nothing:19adef5c 0  # wz-capi-c --features <6> session::coop_engine::tests::a_publication_cache_is_refused_a_session_that_stamps_nothing
@@ -70,20 +76,13 @@ wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 1  # wz-capi-c --fe
 wz-capi-c:session::coop_engine::tests::one_transport:::593af7da 0  # wz-capi-c --features <6> session::coop_engine::tests::one_transport::
 wz-capi-c:session::coop_engine::tests::puts::a_hub_told_not_to_gossip_introduces_no_one:c42e6fc7 3  # wz-capi-c --features <7> session::coop_engine::tests::puts::a_hub_told_not_to_gossip_introduces_no_one
 wz-capi-c:session::coop_engine::tests::puts::a_leaf_is_introduced_to_another_by_the_hub_both_dialled:c42e6fc7 0  # wz-capi-c --features <7> session::coop_engine::tests::puts::a_leaf_is_introduced_to_another_by_the_hub_both_dialled
-wz-capi-c:session::coop_engine::tests::quic:::0c5d90aa 2  # wz-capi-c --features <4> session::coop_engine::tests::quic::
-wz-capi-c:session::coop_engine::tests::quic:::63e46b89 1  # wz-capi-c --features <5> session::coop_engine::tests::quic::
 wz-capi-c:session::coop_engine::tests::reply_replier:::ce28be69 0  # wz-capi-c --features <8> session::coop_engine::tests::reply_replier::
 wz-capi-c:session::coop_engine::tests::roles:::93d8ad03 0  # wz-capi-c --features <8> session::coop_engine::tests::roles::
 wz-capi-c:session::coop_engine::tests::roles:::998a50ec 0  # wz-capi-c --features <8> session::coop_engine::tests::roles::
-wz-capi-c:session::coop_engine::tests::serial:::203f4b11 0  # wz-capi-c --features <5> session::coop_engine::tests::serial::
 wz-capi-c:session::coop_engine::tests::shared_memory:::5d69fc88 0  # wz-capi-c --features <7> session::coop_engine::tests::shared_memory::
-wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b 0  # wz-capi-c --features <5> session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open
-wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:b1370bcf 0  # wz-capi-c --features <5> session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open
 wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:702f2ad3 1  # wz-capi-c --features <5> session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on
 wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:a62e343c 1  # wz-capi-c --features <5> session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on
 wz-capi-c:session::coop_engine::tests::tokens::a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy:bc14d86a 1  # wz-capi-c --features <8> session::coop_engine::tests::tokens::a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy
-wz-capi-c:session::coop_engine::tests::two_peers_a_third_tells_of_each_other_connect:b759c326 0  # wz-capi-c --features <3> session::coop_engine::tests::two_peers_a_third_tells_of_each_other_connect
-wz-capi-c:session::coop_engine::tests::unixpipe:::aac8f767 0  # wz-capi-c --features <5> session::coop_engine::tests::unixpipe::
 wz-capi-c:sim_world:::8c5de7a0 0  # wz-capi-c --features <6> sim_world::
 wz-capi-c:time_base:0a17fd74 4  # wz-capi-c --features <1> time_base
 wz-capi-coop:*:6788cc2e 28  # wz-capi-coop --features <1> <whole crate>
@@ -451,7 +450,6 @@ wz-capi-pico:--test=object_pool_doors:a031b592 0  # wz-capi-pico --features <6> 
 wz-capi-pico:--test=object_pool_doors:d3759313 0  # wz-capi-pico --features <6> --test=object_pool_doors
 wz-capi-pico:--test=object_pool_region_pages:a031b592 32  # wz-capi-pico --features <1> --test=object_pool_region_pages
 wz-capi-pico:--test=object_pool_unread_limits:a031b592 11  # wz-capi-pico --features <5> --test=object_pool_unread_limits
-wz-capi-pico:--test=open_scouts_for_a_locator:71be70df 1  # wz-capi-pico --features <6> --test=open_scouts_for_a_locator
 wz-capi-pico:--test=raweth_door:2d88bc92 0  # wz-capi-pico --features <2> --test=raweth_door
 wz-capi-pico:--test=segment_sender_doors:6056c827 0  # wz-capi-pico --features <3> --test=segment_sender_doors
 wz-capi-pico:--test=session_memory_door:af8920e9 0  # wz-capi-pico --features <2> --test=session_memory_door
@@ -540,13 +538,11 @@ wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 0  # wz-capi-pico --feature
 wz-capi-pico:files::open_declared_sessions:::06d64013 0  # wz-capi-pico --features <7> files::open_declared_sessions::
 wz-capi-pico:files::open_declared_sessions:::416211b0 0  # wz-capi-pico --features <7> files::open_declared_sessions::
 wz-capi-pico:files::open_declared_sessions:::d7fc8de2 0  # wz-capi-pico --features <6> files::open_declared_sessions::
-wz-capi-pico:files::open_scouts_for_a_locator:::219bed2b 1  # wz-capi-pico --features <2> files::open_scouts_for_a_locator::
 wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054 0  # wz-capi-pico --features <5> files::pico_defaults_on_the_wire::
 wz-capi-pico:files::placed_channel_doors:::97b9ce0d 0  # wz-capi-pico --features <2> files::placed_channel_doors::
 wz-capi-pico:files::querier_get_moved_parts:::5a1be054 0  # wz-capi-pico --features <5> files::querier_get_moved_parts::
 wz-capi-pico:files::replay_cache_doors:::875ca7de 1  # wz-capi-pico --features <18> files::replay_cache_doors::
 wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 0  # wz-capi-pico --features <8> files::replay_subscriber_ended_session::
-wz-capi-pico:files::scout_window_storage:::fa9bebb7 3  # wz-capi-pico --features <2> files::scout_window_storage::
 wz-capi-pico:files::serial_link_roundtrip:::44b748a3 0  # wz-capi-pico --features <2> files::serial_link_roundtrip::
 wz-capi-pico:files::session_check:::015a9756 0  # wz-capi-pico --features <7> files::session_check::
 wz-capi-pico:files::session_groups:::bdcc1bd0 0  # wz-capi-pico --features <6> files::session_groups::
@@ -620,6 +616,8 @@ wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf 0  # wz-capi
 wz-capi-pico:query::tests::a_query_and_its_kept_copy_name_the_link_peer:59875b29 0  # wz-capi-pico --features <1> query::tests::a_query_and_its_kept_copy_name_the_link_peer
 wz-capi-pico:request_id:::c981a47e 0  # wz-capi-pico --features <1> request_id::
 wz-capi-pico:scout::tests:::7cf6240d 0  # wz-capi-pico --features <2> scout::tests::
+wz-capi-pico:scout_world:::e7927709 3  # carried from wz-capi-pico:files::scout_window_storage:::fa9bebb7 (the leg before it was renamed)
+wz-capi-pico:scout_world:::fac40d3f 1  # carried from wz-capi-pico:--test=open_scouts_for_a_locator:71be70df (the leg before it was renamed)
 wz-capi-pico:segment_sender::tests:::6056c827 0  # wz-capi-pico --features <3> segment_sender::tests::
 wz-capi-pico:serde:::7a87c73a 0  # wz-capi-pico --features <1> serde::
 wz-capi-pico:session::preset_open_tests:::50997a15 0  # wz-capi-pico --features <1> session::preset_open_tests::
@@ -721,14 +719,12 @@ wz-runtime-coop:faces:::381af856 0  # wz-runtime-coop --features <3> faces::
 wz-runtime-coop:faces:::83785510 0  # wz-runtime-coop --features <4> faces::
 wz-runtime-coop:faces::tests:::233372a0 0  # wz-runtime-coop --features <5> faces::tests::
 wz-runtime-coop:faces::tests:::4444886b 0  # wz-runtime-coop --features <4> faces::tests::
-wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b 0  # wz-runtime-coop --features <27> faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to
 wz-runtime-coop:faces::tests::a_link_s_own_timer_bounds_the_read_s_wait:1ed0b3c0 0  # wz-runtime-coop --features <1> faces::tests::a_link_s_own_timer_bounds_the_read_s_wait
 wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24 0  # wz-runtime-coop --features <2> faces::tests::a_port_s_own_timer_bounds_the_read_s_wait
 wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb 0  # wz-runtime-coop --features <3> faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted
 wz-runtime-coop:faces::tests::with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up:8cd72ffe 0  # wz-runtime-coop --features <3> faces::tests::with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up
 wz-runtime-coop:faces::tests::with_the_admission_links_that_both_ran:33cddaa7 0  # wz-runtime-coop --features <2> faces::tests::with_the_admission_links_that_both_ran
 wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1 0  # wz-runtime-coop --features <2> ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer
-wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b 0  # wz-runtime-coop --features <27> ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun
 wz-runtime-coop:link_body::tests:::561b2707 0  # wz-runtime-coop --features <1> link_body::tests::
 wz-runtime-coop:locator_text::tests:::1ed0b3c0 0  # wz-runtime-coop --features <1> locator_text::tests::
 wz-runtime-coop:locator_text::tests:::43f3d306 0  # wz-runtime-coop --features <1> locator_text::tests::
@@ -914,6 +910,8 @@ wz-session-core:session_actions::bundle_tests::egress_gate::overwrite:::095eebaf
 wz-session-core:session_actions::bundle_tests::expiry_without_a_run:::c2f259c3 0  # wz-session-core --features <24> session_actions::bundle_tests::expiry_without_a_run::
 wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 0  # wz-session-core --features <4> session_actions::bundle_tests::facts_lock::
 wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 0  # wz-session-core --features <9> session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told
+wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 0  # wz-session-core --features <9> session_actions::bundle_tests::group_tx_tests::
+wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e 0  # wz-session-core --features <10> session_actions::bundle_tests::group_tx_tests::
 wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb 0  # wz-session-core --features <3> session_actions::bundle_tests::keep_alive_pace::
 wz-session-core:session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability:dd89fd4a 0  # wz-session-core --features <2> session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability
 wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a 0  # wz-session-core --features <2> session_actions::bundle_tests::lease_expiry::
@@ -940,6 +938,7 @@ wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no
 wz-session-core:session_tables::row_fact:::bf2ca060 0  # wz-session-core --features <1> session_tables::row_fact::
 wz-session-core:session_tables::tests:::08f80a50 0  # wz-session-core --features <25> session_tables::tests::
 wz-session-core:session_tables::tests:::2ca7426a 0  # wz-session-core --features <3> session_tables::tests::
+wz-session-core:session_tables::tests:::43253f51 0  # wz-session-core --features <1> session_tables::tests::
 wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678 0  # wz-session-core --features <1> session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other
 wz-session-core:session_tables::tests::a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names:c412d79b 0  # WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on wz-session-core --features <1> session_tables::tests::a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names
 wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b 0  # wz-session-core --features <1> session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone
