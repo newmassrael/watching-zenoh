@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A tool that holds itself to its memory budget hears a signal that comes as it enters a wait. Python runs a handler between two of its own instructions, so a SIGTERM that came after the interpreter's last look and before the wait began was marked and seen only when the wait was over: terminated.py of tool_memory_gate.py's selftest, which waits 900 s on a program, ran into the selftest's 300 s so. Deriving a landing's forms also says the most it held of its limit.
+'''
+changes = '''
+- tool_memory.py: the pipe to the watcher is the tool's wakeup descriptor, so the watcher reads each signal as it comes and sends SIGURG, which means nothing, until the tool says it has looked.
+- The watcher writes the most it read into a page the tool shares; nondefault_legs.py forms prints it, and that it is near from 3/4 of the limit on.
+'''
+verification = '''
+- The case is made, not waited for: C code raises SIGTERM and enters the wait with no look between. Without the step the tool waits past the selftest's limit; with it the tool ends 143 and its program with it.
+- tool_memory_gate.py --selftest passes, 97 cases, in 14 s; six mutations of the new code turn it red.
+- Not shown: that the landing's own run of 300 s was this case. Its log has the time out alone, and 1,750 runs with the signal at a random moment did not hit the window.
+- The static gates pass on the tip.
+'''
+carry = '''
+- The check after a landing does not name a derivation near its limit yet; it comes with the joined item of the forms.
+'''
