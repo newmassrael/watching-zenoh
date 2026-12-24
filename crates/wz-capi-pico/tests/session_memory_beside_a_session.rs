@@ -81,8 +81,8 @@ fn step(session: &z_owned_session_t) {
 /// Two sessions listen over one transport, each found waiting by a stream the program accepts on
 /// its listener. The one dropped gives its memory back then, whichever opened first, while the
 /// other is open and the transport the program's: nothing the transport keeps of its links holds
-/// it. Turned red by a wake kept with the row of a link its session let go, or handed out of
-/// another link's row in its place, whose count of the session no call gives back.
+/// it. Turned red by a run of rows the session's end leaves with the transport (`RowsLease`'s
+/// drop), whose keep is a count of the session's memory.
 #[test]
 fn a_dropped_sessions_memory_comes_back_beside_a_session_still_open() {
     check(|| {

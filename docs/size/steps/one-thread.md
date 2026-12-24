@@ -22,8 +22,10 @@ to one of two sets.
 A hand-in reaches a session's memory: it wakes the links' wake by a counted waker, and the end of the last count gives
 the memory back through the lock of the area it came from. A count kept with a load and a store would lose an update
 there, and an area's lock that is a flag would let two threads in. So a hand-in lets go of nothing: it wakes by the
-waker the link's row keeps, with the table's lock held, and leaves a run of rows it retired in the table for the
-library's next call (`wz_own::ONE_THREAD_LETS_GO`, `Performer::Program`).
+waker its side's slot goes on keeping, with the table's lock held, and leaves what it ended for the library's next call
+(`wz_own::ONE_THREAD_LETS_GO`, `Performer::Program`). What it ended is counted as due like every other thing of the
+table: the wakers of a link the session let go, and the run of rows that held its last one. A session's own release owes
+the wakers its links' slots keep, so none outlives the session with the transport.
 
 One door cannot keep that: the commit of a place lent to the program's stack (`app-transport-lend`) gives back what the
 place kept, on the thread that makes it. A build with it keeps its counts locked (`threads-let-go` of `wz-own`).
@@ -62,7 +64,11 @@ the host's locks: switched on over counts a hand-in lets go of, the library woul
 | a hand-in beside a step, from another thread | `files::hand_in_beside_a_step` |
 | the locked instructions of a put, batched and alone | `files::locked_instructions` |
 | a hand-in that lets go of no count and of no run | `a_program_call_wakes_with_a_count_it_does_not_let_go_of_in_one_thread`, `a_run_a_program_call_retires_goes_back_by_the_library_in_one_thread` |
-| a waker kept by its row, once, until the release | `a_wake_is_the_hosts_to_make_but_where_one_thread_lets_go` |
+| a waker kept by its side, once, until the release | `a_wake_is_the_hosts_to_make_but_where_one_thread_lets_go` |
+| the wakers of a link let go, back beside a link still held | `a_link_let_go_gives_its_wakers_back_beside_one_still_held` |
+| the waiter of a withdrawn run's last link, ended by a hand-in | `a_waiter_of_a_run_a_program_call_ends_goes_back_by_the_library_in_one_thread` |
+| no waker where the table's counts do not tell of it | `assert_counted` of `app_link_table`'s tests |
+| a dropped session's memory, beside a session still open | `session_memory_beside_a_session` |
 | a last commit beside a call of the library | `files::last_commit_beside_a_call` |
 | a lock that keeps threads out in every build | `a_threads_lock_keeps_a_thread_out_in_every_build` |
 | a mark of the send half, in both arms | `a_mark_of_the_send_half_reads_the_word_it_leaves_held` |

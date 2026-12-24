@@ -9,8 +9,8 @@ cases = ["pico-peer-coop"]
 owner = "one-drive-1220"
 # Locked instructions of a build of one thread, not bytes, read by files::locked_instructions of
 # wz-capi-pico: a put in an open batch 4 to 0, as the compared stack's, and one sent alone 16 to 8,
-# each of the 8 on a word the program's own threads reach. No image of the register is built for one
-# thread.
+# each of the 8 on a word the program's own threads reach. The verdict's nostd image is built for one
+# thread, and links no transport of the program's: its counts alone move.
 estimate = [0, 0]
 deletes = [
     "the locked counts of a session's memory in a build of one thread",
