@@ -311,7 +311,13 @@ pub(crate) unsafe fn retire_with(
             return vacant;
         }
         #[cfg(test)]
-        if crate::abi::counted_instead() {
+        if crate::abi::counted_instead(|| match live {
+            Live::Handle | Live::Bytes => true,
+            #[cfg(feature = "connectivity")]
+            Live::Parts => core::slice::from_raw_parts(obj, size)
+                .iter()
+                .any(|&byte| byte != 0),
+        }) {
             core::ptr::write_bytes(obj, 0, size);
             return crate::result::Z_OK;
         }
