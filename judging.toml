@@ -1,0 +1,30 @@
+value = "c1f7a59a090ff8f328f461fa6a0900f726b5db72"
+at = 1798156481
+
+[[prefixes]]
+items = [4026, 3968, 3970, 3978, 3982, 3983, 3986, 3988, 3990, 3991, 3992, 3993]
+verdict = "fail"
+said = "form:wz-capi-coop.151f5b26: first error: error: associated function `for_a_test` is never used --> crates/wz-capi-coop/src/engine/table_rows.rs:72:19"
+
+[[prefixes.units]]
+name = "form:wz-capi-coop.151f5b26"
+state = "fail"
+exit = 1
+tail = ["| ^^^^^^^^^^", "|", "= note: `-D dead-code` implied by `-D warnings`", "= help: to override `-D warnings` add `#[expect(dead_code)]` or `#[allow(dead_code)]`", "error: could not compile `wz-capi-coop` (lib test) due to 1 previous error", "preflight: first error: error: associated function `for_a_test` is never used --> crates/wz-capi-coop/src/engine/table_rows.rs:72:19"]
+
+[[prefixes]]
+items = [4026, 3968, 3970, 3978, 3982, 3983, 3986, 3988, 3990, 3991, 3992, 3993, 3994, 3995, 3996, 3999, 4001, 4003, 4005, 4014, 4017, 4018, 4020]
+verdict = "fail"
+said = "form:wz-capi-coop.151f5b26, form:wz-session-core.174eaebb: first error: error: associated function `for_a_test` is never used --> crates/wz-capi-coop/src/engine/table_rows.rs:72:19"
+
+[[prefixes.units]]
+name = "form:wz-capi-coop.151f5b26"
+state = "fail"
+exit = 1
+tail = ["| ^^^^^^^^^^", "|", "= note: `-D dead-code` implied by `-D warnings`", "= help: to override `-D warnings` add `#[expect(dead_code)]` or `#[allow(dead_code)]`", "error: could not compile `wz-capi-coop` (lib test) due to 1 previous error", "preflight: first error: error: associated function `for_a_test` is never used --> crates/wz-capi-coop/src/engine/table_rows.rs:72:19"]
+
+[[prefixes.units]]
+name = "form:wz-session-core.174eaebb"
+state = "fail"
+exit = 1
+tail = ["...", '5249 | assert_eq!(parts(kind, meta, head).kept_head(key), None, "{name}");', "| ----- borrow later used here", "For more information about this error, try `rustc --explain E0597`.", "error: could not compile `wz-session-core` (lib test) due to 1 previous error", "preflight: first error: error[E0597]: `stacked` does not live long enough --> crates/wz-session-core/src/session_actions/bundle_tests.rs:5235:40"]
