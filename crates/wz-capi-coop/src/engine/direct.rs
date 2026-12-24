@@ -7287,6 +7287,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_session_core::due_word::{wait_due_ms, DUE_READ_ANEW};
         let mut due_ms = wait_due_ms(&self.words.due_word.0);
         if due_ms == DUE_READ_ANEW {
+            cold_path();
             self.read_word();
             due_ms = wait_due_ms(&self.words.due_word.0);
         }
@@ -14241,6 +14242,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<RowStepped> {
         #[cfg(feature = "group")]
         if face.words.read.marks.kind() == RowKind::Group {
+            cold_path();
             return self
                 .group_turn(face, slot, walk, pass.now_us)
                 .map(RowStepped::Turned);
@@ -14250,6 +14252,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (due, owed) = if pass.marked {
             (false, true)
         } else {
+            cold_path();
             let read = face.site.facts().read();
             let due = self.step_due(face, pass);
             (due, self.step_owed(face, pass, read, due))
@@ -15591,6 +15594,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let due_us = if due_ms == u64::MAX {
             u64::MAX
         } else {
+            cold_path();
             self.epoch_us.saturating_add(due_ms.saturating_mul(1000))
         };
         #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -16098,6 +16102,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     pub(super) fn send_answers_owed(&self) {
         if self.answers_owed.owing_any() {
+            cold_path();
             self.send_owed_places();
         }
     }

@@ -34,6 +34,7 @@
 //! by `zext_transport_accepted`, which returns its handle. A handle is never reused.
 
 use core::ffi::{c_char, c_void, CStr};
+use core::hint::cold_path;
 
 use wz_capi_coop::program_port::{self, PortCalls};
 use wz_session_core::app_link_table::{AppLinkKind, DatagramFacts, DatagramMeta, InboundRefusal};
@@ -346,11 +347,13 @@ pub unsafe extern "C" fn zext_transport_received(
 ) -> ZResult {
     guarded(|| {
         let Some(transport) = transport_of(transport) else {
+            cold_path();
             return Z_ERR_NULL;
         };
         let bytes: &[u8] = if len == 0 {
             &[]
         } else if data.is_null() {
+            cold_path();
             return Z_ERR_NULL;
         } else {
             core::slice::from_raw_parts(data, len)
@@ -360,12 +363,18 @@ pub unsafe extern "C" fn zext_transport_received(
         } else {
             match CStr::from_ptr(source).to_str() {
                 Ok(text) => Some(text),
-                Err(_) => return Z_EINVAL,
+                Err(_) => {
+                    cold_path();
+                    return Z_EINVAL;
+                }
             }
         };
         match transport.received(link, bytes, source) {
             Ok(()) => Z_OK,
-            Err(refusal) => refusal_code(refusal),
+            Err(refusal) => {
+                cold_path();
+                refusal_code(refusal)
+            }
         }
     })
 }
