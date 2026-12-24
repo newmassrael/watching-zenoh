@@ -36,6 +36,7 @@
 //! (`Session::hand_stretch`), which ends before the next Push where a let-go is deferred, so one
 //! a callback defers runs as soon as that callback returned, as it does for a Push read otherwise.
 
+use core::hint::cold_path;
 use core::sync::atomic::Ordering;
 
 use super::*;
@@ -233,6 +234,7 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
         if let Some(frame) = last.known_by(rest, reliable, priority) {
             return Some((last, frame));
         }
+        cold_path();
         for (kept, at) in kept.iter().zip(0..) {
             if at == *found {
                 continue;
@@ -400,26 +402,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<()> {
         #[cfg(test)]
         self.takes.stretches.fetch_add(1, Ordering::Relaxed);
+        // The arms said cold (`cold_path`) lie behind the body, so that the lines a repeat passes hold
+        // what it runs.
         // Read before what it stands on: an event told after this is read between two Pushes, and
         // one told before it wrote what is asked below before it was told.
         let cut_at = self.runs_cut();
         if self.closed.load(Ordering::Acquire) || stops() {
+            cold_path();
             return None;
         }
         let reached_at = repeats.reached_at;
         if self.rows_moves() != reached_at {
+            cold_path();
             repeats.forget();
             return None;
         }
         let front = *left;
-        let (kept, frame) = repeats.find(front, reliable, priority)?;
+        let Some((kept, frame)) = repeats.find(front, reliable, priority) else {
+            cold_path();
+            return None;
+        };
         let mut sample = kept.push.sample();
-        let mut after = frame.behind(front, &mut sample)?;
-        let call = run.on(kept.row?, reached_at)?;
+        let Some(mut after) = frame.behind(front, &mut sample) else {
+            cold_path();
+            return None;
+        };
+        let Some(call) = kept.row.and_then(|row| run.on(row, reached_at)) else {
+            cold_path();
+            return None;
+        };
         // SAFETY: the call was begun on its row (`Self::begin_repeat`) and does not end before this
         // returns; nothing writes a row's record after it is declared.
         let entity = unsafe { call.row() };
         let Listener::Samples(row) = entity.callback() else {
+            cold_path();
             return None;
         };
         // One buffer holds every record of `rest`. Whether the pool keeps another free is asked once
@@ -460,11 +476,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let next = stretch_step(|sample| {
                 *left = after;
                 if alone || self.runs_cut() != cut_at {
+                    cold_path();
                     return false;
                 }
                 // A machine taken up by the row since hands the rest by its walk.
                 #[cfg(feature = "advanced")]
                 if !each_alone && row.column().is_some() {
+                    cold_path();
                     return false;
                 }
                 let Some(behind) = frame.next(after, sample) else {
@@ -481,6 +499,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
             #[cfg(feature = "advanced")]
             if each_alone {
+                cold_path();
                 let mut next = next;
                 loop {
                     self.hand_subscriber(entity, row, &sample);
@@ -506,6 +525,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached_at: usize,
     ) -> Option<SubscriberCall<Abi>> {
         if self.closed.load(Ordering::Acquire) {
+            cold_path();
             return None;
         }
         #[cfg(not(wz_pushes_apart))]
@@ -513,6 +533,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_pushes_apart)]
         let reading = self.published.read();
         if reading.moves() != reached_at {
+            cold_path();
             return None;
         }
         // SAFETY: the count was read unmoved with the read counted in, so no row was written or

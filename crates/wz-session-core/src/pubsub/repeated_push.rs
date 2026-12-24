@@ -337,6 +337,7 @@ fn payload_at(after: &[u8]) -> Option<(&[u8], &[u8])> {
         [short, ..] if short < 0x80 => (usize::from(short), 1),
         [low, high, ..] if high < 0x80 => (usize::from(low & 0x7F) | (usize::from(high) << 7), 2),
         _ => {
+            core::hint::cold_path();
             let (len, width) = crate::vle::read_vle_u64(after)?;
             (usize::try_from(len).ok()?, width)
         }

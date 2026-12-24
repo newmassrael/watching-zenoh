@@ -1362,6 +1362,8 @@ tail, and the bodies above go. V2 goes first: d9's cells of rxs-F1 lose on an at
 | the stretch | every message of one front in one delivery and one call. All of one front write the same parts, so nothing of one is left in the next |
 | the C sample's views | all are taken for unwritten between two messages, by one store. The encoding's view is written again where the program asks for it: telling that it need not be would ask a question of each message of every stretch |
 
+- The arms no repeat takes, in its hand and in the program's hand-in of a link's bytes (`received_meta`), are said cold
+  where they stand (`core::hint::cold_path`): they lie behind the body with no call and no body of their own.
 - It deletes `FrameRepeat::says_payload_alone`, `FrameRepeat::payload`, the delivery of one message they made, and the kept
   kind of a sample, which the body's header says.
 - What a link holds is not to grow: where the encoding's schema lies and its packed id take three bytes, within the padding.
