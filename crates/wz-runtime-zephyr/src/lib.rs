@@ -61,6 +61,8 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+// The socket calls, which a test build answers from a stack in memory.
+mod calls;
 pub mod core_clock;
 // The close of a socket descriptor, shared with the waits made on it from another thread.
 mod fd;

@@ -468,6 +468,8 @@ use wz_session_core::sample_kind::SampleKind;
 use crate::face_io::FaceIo;
 use crate::linkstate_interest::LinkstatepeerInterest;
 use crate::linkstate_pending::{PendingQueries, QueryFan};
+#[cfg(test)]
+use crate::route_cache::TEST_KEYS;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::link::LinkSubject;
 use wz_session_core::query_mode::QueryTarget;
@@ -518,6 +520,8 @@ mod peer_differential_tests;
 mod peer_network_tests;
 #[cfg(test)]
 mod policy_tests;
+#[cfg(test)]
+mod schedule_tests;
 mod shed;
 #[cfg(test)]
 mod shed_tests;
@@ -5563,14 +5567,15 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             .any(|face| face.runtime.actions.shm_admits(0))
     }
 
-    /// [`with_clock`](Self::with_clock) on the test's host clock (`test_engine::host_clock`).
+    /// [`with_clock_keyed`](Self::with_clock_keyed) on a clock that stands
+    /// (`test_engine::still_clock`), its tables under the tests' keys.
     #[cfg(test)]
     pub(crate) fn new(self_zid: Zid) -> Self {
-        Self::with_clock(self_zid, test_engine::host_clock())
+        Self::with_clock_keyed(self_zid, test_engine::still_clock(), TEST_KEYS)
     }
 
-    /// [`for_node_with_clock`](Self::for_node_with_clock) on the test's host clock
-    /// (`test_engine::host_clock`).
+    /// [`for_node_with_clock_keyed`](Self::for_node_with_clock_keyed) as [`new`](Self::new) is
+    /// made.
     #[cfg(test)]
     pub(crate) fn for_node(
         node_mode: WhatAmI,
@@ -5579,13 +5584,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
     ) -> Self {
-        Self::for_node_with_clock(
+        Self::for_node_with_clock_keyed(
             node_mode,
             self_zid,
-            test_engine::host_clock(),
+            test_engine::still_clock(),
             timestamping,
             policy,
             limits,
+            TEST_KEYS,
         )
     }
 
@@ -6004,7 +6010,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
 
     #[cfg(test)]
     fn peer(self_zid: Zid) -> Self {
-        Self::peer_with_clock(self_zid, test_engine::host_clock())
+        Self::peer_with_clock(self_zid, test_engine::still_clock())
     }
 
     /// The forwarder of a client node ([`for_node`](Self::for_node) at Client) with the shipped
@@ -6031,7 +6037,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             wz_node_time::node_clock::TimestampingEnabled::default(),
             &Self::resolve_policy(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
-            Self::draw_table_keys(),
+            TEST_KEYS,
         )
     }
 
@@ -18339,337 +18345,6 @@ mod tests {
         ));
     }
 
-    /// The test phase 3 could not write until the tables were one value under one guard: many
-    /// faces' threads into one router at once. Eight publisher faces forward 200 Puts each while a
-    /// ninth thread keeps registering, declaring on and deregistering a face of its own (a writer
-    /// among the readers); every Put reaches the subscriber, the count the data path keeps is
-    /// exact, and every thread finishes (a guard held across a write would wait for itself, so a
-    /// thread that does not report in a minute fails the test and does not hang it).
-    #[test]
-    fn many_faces_threads_route_into_one_router_at_once() {
-        const PUBLISHERS: u64 = 8;
-        const PUTS: usize = 200;
-        let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
-        let (subscriber, sink) = face(zid(0xCC), WIRE_CLIENT);
-        fwd.register(FaceId(0), &subscriber);
-        forward_one(&fwd, FaceId(0), declare_sub("demo/data"));
-        let mut publishers = Vec::new();
-        for p in 1..=PUBLISHERS {
-            let (actions, _sink) = face(zid(0xA0 + p as u8), WIRE_CLIENT);
-            fwd.register(FaceId(p), &actions);
-            publishers.push(FaceId(p));
-        }
-        sink.reset();
-        let (done, finished) = std::sync::mpsc::channel();
-        let mut threads = Vec::new();
-        for id in publishers {
-            let fwd = Arc::clone(&fwd);
-            let done = done.clone();
-            threads.push(std::thread::spawn(move || {
-                for _ in 0..PUTS {
-                    let put = wz_session_core::push_build::build_push_literal("demo/data", b"x")
-                        .expect("build push");
-                    forward_one(&fwd, id, NetworkMessage::Push(Box::new(put)));
-                }
-                done.send(()).expect("the test is waiting");
-            }));
-        }
-        {
-            let fwd = Arc::clone(&fwd);
-            let done = done.clone();
-            threads.push(std::thread::spawn(move || {
-                for round in 0..PUTS as u64 {
-                    let id = FaceId(100 + round % 4);
-                    let (actions, _sink) = face(zid(0xE0 + (round % 4) as u8), WIRE_CLIENT);
-                    fwd.register(id, &actions);
-                    forward_one(&fwd, id, declare_sub("demo/other"));
-                    fwd.deregister(id);
-                }
-                done.send(()).expect("the test is waiting");
-            }));
-        }
-        drop(done);
-        for _ in 0..threads.len() {
-            finished
-                .recv_timeout(Duration::from_secs(60))
-                .expect("every thread finishes: a thread that does not is waiting for a guard");
-        }
-        for t in threads {
-            t.join().expect("a thread of the router finishes");
-        }
-        let total = PUBLISHERS as usize * PUTS;
-        assert_eq!(fwd.data_seen(), total, "every Put was counted once");
-        assert_eq!(
-            sink.frame_count(),
-            total,
-            "every Put reached the subscriber's link"
-        );
-    }
-
-    /// Clears a flag when dropped, on every way out of the thread that holds it, so that the threads
-    /// that run while it is set stop also when that thread fails.
-    struct StopOnDrop(Arc<std::sync::atomic::AtomicBool>);
-
-    impl Drop for StopOnDrop {
-        fn drop(&mut self) {
-            self.0.store(false, std::sync::atomic::Ordering::Release);
-        }
-    }
-
-    /// A face that leaves while other faces' threads fan out to it (`docs/router-task-per-face.md`,
-    /// section 7, the first question), under the `rwlock` value. A fan-out reads its targets and
-    /// sends to them under one read guard of the tables, and `deregister` takes them for writing,
-    /// so the face's leaving waits for every fan-out that found it, and no fan-out that starts
-    /// after finds it: once `deregister` has returned, its link is given nothing more. Turned red
-    /// by a `deregister` that returns before the fan-outs that found the face are done.
-    #[test]
-    fn a_face_that_leaves_in_the_middle_of_a_fan_out_is_given_nothing_after_it_left_rwlock() {
-        a_face_that_leaves_in_the_middle_of_a_fan_out_is_given_nothing_after_it_left(
-            RoutingTableSharing::Rwlock,
-        );
-    }
-
-    /// The same guarantee under the `snapshot` value (`docs/router-table-snapshots.md`, section 5
-    /// item 3): a fan-out routes by the version it loaded, which may still hold the face, so
-    /// `deregister` publishes the tables without it and then waits until every version before is
-    /// let go. Turned red by a `deregister` that does not wait for that grace period
-    /// ([`TablesCell::synchronize`]).
-    #[test]
-    fn a_face_that_leaves_in_the_middle_of_a_fan_out_is_given_nothing_after_it_left_snapshot() {
-        a_face_that_leaves_in_the_middle_of_a_fan_out_is_given_nothing_after_it_left(
-            RoutingTableSharing::Snapshot,
-        );
-    }
-
-    /// Eight publisher faces forward Puts to `demo/data` without pause while a ninth thread, two
-    /// hundred times, registers a subscriber of `demo/data`, waits until the fan-out has written
-    /// to it, and deregisters it while the publishers go on: every round is a face leaving in the
-    /// middle of the fan-outs that target it. The face that stays receives every Put, the count is
-    /// exact, every thread finishes, and no face that left was written to after it left.
-    fn a_face_that_leaves_in_the_middle_of_a_fan_out_is_given_nothing_after_it_left(
-        sharing: RoutingTableSharing,
-    ) {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        const PUBLISHERS: u64 = 8;
-        const ROUNDS: u64 = 200;
-        let fwd = Arc::new(RouterForwarder::new(zid(0x01)).with_table_sharing(sharing));
-        assert_eq!(fwd.table_sharing(), sharing);
-        let (subscriber, sink) = face(zid(0xCC), WIRE_CLIENT);
-        fwd.register(FaceId(0), &subscriber);
-        forward_one(&fwd, FaceId(0), declare_sub("demo/data"));
-        let mut publishers = Vec::new();
-        for p in 1..=PUBLISHERS {
-            let (actions, _sink) = face(zid(0xA0 + p as u8), WIRE_CLIENT);
-            fwd.register(FaceId(p), &actions);
-            publishers.push(FaceId(p));
-        }
-        sink.reset();
-        let churning = Arc::new(AtomicBool::new(true));
-        let (done, finished) = std::sync::mpsc::channel();
-        let mut threads = Vec::new();
-        for id in publishers {
-            let (fwd, churning, done) = (Arc::clone(&fwd), Arc::clone(&churning), done.clone());
-            threads.push(std::thread::spawn(move || {
-                let mut sent = 0usize;
-                while churning.load(Ordering::Acquire) {
-                    let put = wz_session_core::push_build::build_push_literal("demo/data", b"x")
-                        .expect("build push");
-                    forward_one(&fwd, id, NetworkMessage::Push(Box::new(put)));
-                    sent += 1;
-                }
-                done.send(sent).expect("the test is waiting");
-            }));
-        }
-        // What each churned face's link had been given at the moment `deregister` returned.
-        let left = {
-            let (fwd, churning) = (Arc::clone(&fwd), Arc::clone(&churning));
-            std::thread::spawn(move || {
-                // The publishers stop when the churn ends, however it ends: a churn that failed an
-                // assertion must fail the test and not leave it publishing for ever.
-                let _stop = StopOnDrop(Arc::clone(&churning));
-                let mut left = Vec::new();
-                for round in 0..ROUNDS {
-                    let id = FaceId(100 + round % 4);
-                    let (actions, churned) = face(zid(0xE0 + (round % 4) as u8), WIRE_CLIENT);
-                    fwd.register(id, &actions);
-                    forward_one(&fwd, id, declare_sub("demo/data"));
-                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-                    while churned.frame_count() == 0 {
-                        assert!(
-                            std::time::Instant::now() < deadline,
-                            "round {round}: the fan-out never reached the face it was told of"
-                        );
-                        std::thread::yield_now();
-                    }
-                    fwd.deregister(id);
-                    let given = churned.frame_count();
-                    left.push((churned, given));
-                }
-                left
-            })
-        };
-        drop(done);
-        let mut total = 0;
-        for _ in 0..PUBLISHERS {
-            total += finished
-                .recv_timeout(Duration::from_secs(60))
-                .expect("every thread finishes: a thread that does not is waiting for a guard");
-        }
-        for t in threads {
-            t.join().expect("a publisher of the router finishes");
-        }
-        let left = left.join().expect("the churn finishes");
-        assert_eq!(fwd.data_seen(), total, "every Put was counted once");
-        assert_eq!(
-            sink.frame_count(),
-            total,
-            "the face that stayed was given every Put"
-        );
-        assert_eq!(left.len(), ROUNDS as usize);
-        for (round, (churned, given)) in left.iter().enumerate() {
-            assert_eq!(
-                churned.frame_count(),
-                *given,
-                "the face of round {round} was written to after it left"
-            );
-        }
-    }
-
-    /// The multicast ingress beside the faces' threads (`docs/router-task-per-face.md`, section 7,
-    /// the second question). Under a task per face the group's ingress, which the loop's own task
-    /// routes, is one producer more beside the faces' tasks, and the member set it elects its
-    /// gateway from is written by the loop while they route. The member set is a lock of its own,
-    /// read once per Put inside the read guard of the tables and written without them, so no order
-    /// of the two can wait on the other. Four publisher faces forward Puts without pause, a fifth
-    /// thread moves the member set between empty (this router the gateway) and a larger router
-    /// (another the gateway) without pause, and a sixth routes Puts of the group's ingress until it
-    /// has routed 200 and the election has gone both ways, so that the case under test happened:
-    /// every thread finishes, every Put of the group was put to the election once, and the client
-    /// subscriber is given every Put of both, because what the election decides is the mesh's copy
-    /// and not the local delivery.
-    #[cfg(feature = "router-multicast-faces")]
-    #[test]
-    fn the_multicast_ingress_routes_beside_the_faces_threads_while_its_member_set_moves() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        const PUBLISHERS: u64 = 4;
-        const PUTS: usize = 200;
-        let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
-        let (subscriber, sink) = face(zid(0xCC), WIRE_CLIENT);
-        fwd.register(FaceId(0), &subscriber);
-        forward_one(&fwd, FaceId(0), declare_sub("demo/data"));
-        let mut publishers = Vec::new();
-        for p in 1..=PUBLISHERS {
-            let (actions, _sink) = face(zid(0xA0 + p as u8), WIRE_CLIENT);
-            fwd.register(FaceId(p), &actions);
-            publishers.push(FaceId(p));
-        }
-        sink.reset();
-        let put = || {
-            wz_session_core::push_build::build_push_literal("demo/data", b"x").expect("build push")
-        };
-        // Everything but the ingress runs for as long as the ingress does.
-        let routing = Arc::new(AtomicBool::new(true));
-        let (done, finished) = std::sync::mpsc::channel();
-        let mut threads = Vec::new();
-        for id in publishers {
-            let (fwd, routing, done) = (Arc::clone(&fwd), Arc::clone(&routing), done.clone());
-            threads.push(std::thread::spawn(move || {
-                let mut sent = 0usize;
-                while routing.load(Ordering::Acquire) {
-                    forward_one(&fwd, id, NetworkMessage::Push(Box::new(put())));
-                    sent += 1;
-                }
-                done.send(sent).expect("the test is waiting");
-            }));
-        }
-        {
-            let (fwd, routing, done) = (Arc::clone(&fwd), Arc::clone(&routing), done.clone());
-            threads.push(std::thread::spawn(move || {
-                let larger = vec![0xFF; 16];
-                let mut round = 0usize;
-                while routing.load(Ordering::Acquire) {
-                    let members: &[Vec<u8>] = if round.is_multiple_of(2) {
-                        std::slice::from_ref(&larger)
-                    } else {
-                        &[]
-                    };
-                    fwd.set_mcast_group_members(members);
-                    round += 1;
-                }
-                done.send(0).expect("the test is waiting");
-            }));
-        }
-        let ingress = {
-            let (fwd, routing) = (Arc::clone(&fwd), Arc::clone(&routing));
-            std::thread::spawn(move || {
-                let _stop = StopOnDrop(routing);
-                let deadline = std::time::Instant::now() + Duration::from_secs(10);
-                let mut routed = 0usize;
-                while routed < PUTS
-                    || fwd.mcast_ingress_federated() == 0
-                    || fwd.mcast_ingress_suppressed() == 0
-                {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "the election did not go both ways while the member set moved \
-                         ({routed} routed)"
-                    );
-                    fwd.route_mcast_ingress(Priority::DEFAULT, true, &put(), None);
-                    routed += 1;
-                }
-                routed
-            })
-        };
-        drop(done);
-        let mut total = 0;
-        for _ in 0..threads.len() {
-            total += finished
-                .recv_timeout(Duration::from_secs(60))
-                .expect("every thread finishes: a thread that does not is waiting for a lock");
-        }
-        for t in threads {
-            t.join().expect("a thread of the router finishes");
-        }
-        let routed = ingress.join().expect("the ingress finishes");
-        assert_eq!(
-            fwd.mcast_ingress_federated() + fwd.mcast_ingress_suppressed(),
-            routed,
-            "every Put of the group was put to the election once"
-        );
-        assert_eq!(
-            sink.frame_count(),
-            total + routed,
-            "the subscriber was given every Put of the faces and of the group"
-        );
-    }
-
-    /// Calls of one hosted handler from different threads are serialized, as an `FnMut` needs: a
-    /// count the handler makes without a lock of its own is exact.
-    #[test]
-    fn a_hosted_handler_runs_one_call_at_a_time_across_threads() {
-        let hosted = Hosted::<_, TestLocks>::new(0usize);
-        let threads: Vec<_> = (0..8)
-            .map(|_| {
-                let hosted = Arc::clone(&hosted);
-                std::thread::spawn(move || {
-                    for _ in 0..2000 {
-                        assert!(hosted
-                            .call(|n| {
-                                let seen = *n;
-                                std::thread::yield_now();
-                                *n = seen + 1;
-                            })
-                            .is_some());
-                    }
-                })
-            })
-            .collect();
-        for t in threads {
-            t.join().expect("a caller thread finishes");
-        }
-        assert_eq!(hosted.call(|n| *n), Some(16_000));
-    }
-
     /// A call from inside the handler (it publishes into its own pattern) is refused and not
     /// waited for, and the handler is callable again once it has returned, also after a panic.
     #[test]
@@ -21702,7 +21377,7 @@ mod tests {
         use crate::interceptor::downsampling::{DownsamplingMessage, DownsamplingRule};
         use std::sync::atomic::Ordering;
         let (clock, now_us) = super::test_engine::scripted_clock();
-        let fwd = RouterForwarder::with_clock(zid(0x01), clock);
+        let fwd = RouterForwarder::with_clock_keyed(zid(0x01), clock, TEST_KEYS);
         let (a, _sink_a) = face(zid(0xAA), WIRE_ROUTER); // router source
         let (c, sink_c) = face(zid(0xCC), WIRE_ROUTER); // router subscriber (tree child)
         fwd.register(FaceId(0), &a);
@@ -29725,266 +29400,6 @@ mod tests {
         );
     }
 
-    /// A subscriber of the node's own session is the program's callback, and a callback may use
-    /// the session: declare a subscriber, undeclare it, publish. A put of the session is called
-    /// back on the thread that made it, and the route it made held the tables for reading, so a
-    /// callback that declared waited for the write lock from inside the read it held: the put never
-    /// returned and nothing else could declare on the node again. The callback is called once the
-    /// tables are released.
-    #[test]
-    fn a_callback_of_the_nodes_own_subscriber_may_declare_while_its_session_publishes() {
-        use wz_session_core::sink::SampleRef;
-        let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
-        let (done, finished) = std::sync::mpsc::channel::<()>();
-        let done = std::sync::Mutex::new(done);
-        let inner = Arc::clone(&fwd);
-        fwd.register_local_subscriber(
-            test_entity_id(),
-            "demo/outer/**",
-            Box::new(move |_sample: &SampleRef<'_>| {
-                inner.register_local_subscriber(
-                    test_entity_id(),
-                    "demo/inner/**",
-                    Box::new(|_: &SampleRef<'_>| {}),
-                );
-                let _ = done.lock().unwrap().send(());
-            }),
-        );
-        let publisher = Arc::clone(&fwd);
-        let put = std::thread::spawn(move || publisher.publish("demo/outer/x", b"1"));
-        assert!(
-            finished.recv_timeout(Duration::from_secs(5)).is_ok(),
-            "the callback came back from declaring on the session that called it"
-        );
-        assert!(put.join().expect("the put").is_ok());
-    }
-
-    /// The same for a query: a queryable of the session is the program's callback, and a callback
-    /// may declare on the node that called it. A query the session asks of its own queryable is
-    /// routed with the tables held for reading, and the callback was called inside that route.
-    #[test]
-    fn a_callback_of_the_nodes_own_queryable_may_declare_while_its_session_asks() {
-        use wz_session_core::query_sink::{QueryRef, ReplyOut};
-        use wz_session_core::sink::SampleRef;
-        let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
-        let (done, finished) = std::sync::mpsc::channel::<()>();
-        let done = std::sync::Mutex::new(done);
-        let inner = Arc::clone(&fwd);
-        fwd.host_queryable(
-            test_entity_id(),
-            "demo/q",
-            false,
-            Box::new(
-                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
-                    inner.register_local_subscriber(
-                        test_entity_id(),
-                        "demo/inner/**",
-                        Box::new(|_: &SampleRef<'_>| {}),
-                    );
-                    let _ = done.lock().unwrap().send(());
-                },
-            ),
-        );
-        let asking = Arc::clone(&fwd);
-        let asked = std::thread::spawn(move || {
-            let request = wz_session_core::request_build::build_request_query(
-                1,
-                wz_session_core::wire_key::WireKey::literal("demo/q").expect("a literal key"),
-            )
-            .expect("build request");
-            asking.local_get(&request);
-        });
-        assert!(
-            finished.recv_timeout(Duration::from_secs(5)).is_ok(),
-            "the callback came back from declaring on the node that asked it"
-        );
-        asked.join().expect("the query");
-    }
-
-    /// A query a face routes to a queryable of the session: its callback asks the node a query of
-    /// its own, whose queryable declares a subscriber, and then undeclares that queryable. Each
-    /// of those takes the tables, for reading or for writing, so each would wait for the read the
-    /// route of the face's query held if a callback were called inside it. Upstream routes a query
-    /// and lets its tables go before the faces are sent it
-    /// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `drop(rtables);`), and its session calls
-    /// the queryables once its own state is let go (`zenoh/src/api/session.rs` @ `drop(state);`).
-    #[test]
-    fn a_callback_of_the_nodes_own_queryable_may_ask_and_declare_while_a_face_routes_to_it() {
-        use wz_session_core::query_sink::{QueryRef, ReplyOut};
-        use wz_session_core::sink::SampleRef;
-        let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
-        let (client, _sink) = face(zid(0xAA), WIRE_CLIENT);
-        fwd.register(FaceId(0), &client);
-        fwd.tick();
-        let (inner_called, inner_heard) = std::sync::mpsc::channel::<()>();
-        let inner_called = std::sync::Mutex::new(inner_called);
-        let declaring = Arc::clone(&fwd);
-        let inner = test_entity_id();
-        fwd.host_queryable(
-            inner,
-            "demo/inner",
-            false,
-            Box::new(
-                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
-                    declaring.register_local_subscriber(
-                        test_entity_id(),
-                        "demo/declared/**",
-                        Box::new(|_: &SampleRef<'_>| {}),
-                    );
-                    let _ = inner_called.lock().unwrap().send(());
-                },
-            ),
-        );
-        let (outer_done, outer_finished) = std::sync::mpsc::channel::<bool>();
-        let outer_done = std::sync::Mutex::new(outer_done);
-        let asking = Arc::clone(&fwd);
-        fwd.host_queryable(
-            test_entity_id(),
-            "demo/outer",
-            false,
-            Box::new(
-                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
-                    let request = wz_session_core::request_build::build_request_query(
-                        2,
-                        wz_session_core::wire_key::WireKey::literal("demo/inner")
-                            .expect("a literal key"),
-                    )
-                    .expect("build request");
-                    asking.local_get(&request);
-                    let undeclared = asking.unhost_queryable(inner);
-                    let _ = outer_done.lock().unwrap().send(undeclared);
-                },
-            ),
-        );
-        let queryables = fwd.on_tables().tables.local_queryables.len();
-        let subscribers = fwd.on_tables().tables.local_subscribers.len();
-        let routing = Arc::clone(&fwd);
-        let routed = std::thread::spawn(move || {
-            let request = wz_session_core::request_build::build_request_query(
-                1,
-                wz_session_core::wire_key::WireKey::literal("demo/outer").expect("a literal key"),
-            )
-            .expect("build request");
-            forward_one(
-                &routing,
-                FaceId(0),
-                NetworkMessage::Request(Box::new(request)),
-            );
-        });
-        assert!(
-            inner_heard.recv_timeout(Duration::from_secs(5)).is_ok(),
-            "the queryable the callback asked was called and came back from declaring"
-        );
-        assert_eq!(
-            outer_finished.recv_timeout(Duration::from_secs(5)),
-            Ok(true),
-            "the callback came back from asking and undeclared the queryable it asked"
-        );
-        routed.join().expect("the route");
-        assert_eq!(
-            fwd.on_tables().tables.local_queryables.len(),
-            queryables - 1,
-            "the queryable the callback asked is undeclared"
-        );
-        assert_eq!(
-            fwd.on_tables().tables.local_subscribers.len(),
-            subscribers + 1,
-            "the subscriber the inner callback declared is held"
-        );
-    }
-
-    /// Two queries of the session on two threads at once, each to a queryable whose callback
-    /// declares: a callback is called with no guard of the tables held, so neither declaration
-    /// waits for the route of the other query.
-    #[test]
-    fn callbacks_of_the_nodes_own_queryables_on_two_threads_may_both_declare() {
-        use wz_session_core::query_sink::{QueryRef, ReplyOut};
-        use wz_session_core::sink::SampleRef;
-        let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
-        let (done, finished) = std::sync::mpsc::channel::<()>();
-        for key in ["demo/a", "demo/b"] {
-            let done = std::sync::Mutex::new(done.clone());
-            let inner = Arc::clone(&fwd);
-            fwd.host_queryable(
-                test_entity_id(),
-                key,
-                false,
-                Box::new(
-                    move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
-                        inner.register_local_subscriber(
-                            test_entity_id(),
-                            "demo/declared/**",
-                            Box::new(|_: &SampleRef<'_>| {}),
-                        );
-                        let _ = done.lock().unwrap().send(());
-                    },
-                ),
-            );
-        }
-        let askers: Vec<_> = [(1u32, "demo/a"), (2, "demo/b")]
-            .into_iter()
-            .map(|(rid, key)| {
-                let asking = Arc::clone(&fwd);
-                std::thread::spawn(move || {
-                    let request = wz_session_core::request_build::build_request_query(
-                        rid,
-                        wz_session_core::wire_key::WireKey::literal(key).expect("a literal key"),
-                    )
-                    .expect("build request");
-                    asking.local_get(&request);
-                })
-            })
-            .collect();
-        for _ in 0..2 {
-            assert!(
-                finished.recv_timeout(Duration::from_secs(5)).is_ok(),
-                "each callback came back from declaring"
-            );
-        }
-        for asker in askers {
-            asker.join().expect("the query");
-        }
-    }
-
-    /// The same for what a face sends: the callback of a subscriber of the session is called once
-    /// the guard the route of the message held is let go, and not inside it. A build that reads no
-    /// Put hands the subscriber none of what a face sends, so there is no call to make.
-    #[cfg(feature = "pubsub-put")]
-    #[test]
-    fn a_callback_of_the_nodes_own_subscriber_may_declare_while_a_face_routes_to_it() {
-        use wz_session_core::sink::SampleRef;
-        let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
-        let (client, _sink) = face(zid(0xAA), WIRE_CLIENT);
-        fwd.register(FaceId(0), &client);
-        fwd.tick();
-        let (done, finished) = std::sync::mpsc::channel::<()>();
-        let done = std::sync::Mutex::new(done);
-        let inner = Arc::clone(&fwd);
-        fwd.register_local_subscriber(
-            test_entity_id(),
-            "demo/outer/**",
-            Box::new(move |_sample: &SampleRef<'_>| {
-                inner.register_local_subscriber(
-                    test_entity_id(),
-                    "demo/inner/**",
-                    Box::new(|_: &SampleRef<'_>| {}),
-                );
-                let _ = done.lock().unwrap().send(());
-            }),
-        );
-        let routing = Arc::clone(&fwd);
-        let routed = std::thread::spawn(move || {
-            let push = wz_session_core::push_build::build_push_literal("demo/outer/x", b"1")
-                .expect("build push");
-            forward_one(&routing, FaceId(0), NetworkMessage::Push(Box::new(push)));
-        });
-        assert!(
-            finished.recv_timeout(Duration::from_secs(5)).is_ok(),
-            "the callback came back from declaring on the node that called it"
-        );
-        routed.join().expect("the route");
-    }
-
     /// A peer of the pin retracts a declaration by its id and sends the extension with the null
     /// key (id 0, no suffix), which reads as the empty string and names nothing. The node
     /// resolves it by the id the peer declared it under: a token the peer undeclared stays held,
@@ -34378,9 +33793,10 @@ mod tests {
     #[test]
     fn a_local_query_kept_past_its_deadline_is_told_the_timeout_then_its_end() {
         let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
-        let fwd = Arc::new(RouterForwarder::with_clock(
+        let fwd = Arc::new(RouterForwarder::with_clock_keyed(
             zid(0x01),
             clock_at(Arc::clone(&offset)),
+            TEST_KEYS,
         ));
         let kept = Arc::new(std::sync::Mutex::new(None));
         let keeper = kept.clone();
@@ -35811,7 +35227,8 @@ mod tests {
     fn the_tables_count_ticks_from_the_routers_build() {
         let built = Duration::from_secs(1);
         let offset = Arc::new(LockCell::<TestLocks, _>::new(built));
-        let router = RouterForwarder::with_clock(zid(0x01), clock_at(Arc::clone(&offset)));
+        let router =
+            RouterForwarder::with_clock_keyed(zid(0x01), clock_at(Arc::clone(&offset)), TEST_KEYS);
         let fwd = router.on_tables();
         assert_eq!(
             fwd.tick_at(1_000_000),
@@ -35843,8 +35260,8 @@ mod tests {
     fn each_router_hashes_under_keys_of_its_own() {
         use std::hash::BuildHasher;
         let key = "demo/**";
-        let a = RouterForwarder::new(zid(0x01));
-        let b = RouterForwarder::new(zid(0x01));
+        let [a, b] =
+            [(); 2].map(|()| RouterForwarder::with_clock(zid(0x01), test_engine::still_clock()));
         let (a, b) = (a.on_tables(), b.on_tables());
         assert_ne!(
             a.tables.keys.hash_one(key),
@@ -35866,11 +35283,12 @@ mod tests {
         use std::hash::BuildHasher;
         let key = "demo/**";
         let keys = RemoteKeyHasher::new(0x6b65_7930, 0x6b65_7931);
-        let session = RouterForwarder::with_clock_keyed(zid(0x01), test_engine::host_clock(), keys);
+        let session =
+            RouterForwarder::with_clock_keyed(zid(0x01), test_engine::still_clock(), keys);
         let node = RouterForwarder::for_node_with_clock_keyed(
             WhatAmI::Router,
             zid(0x02),
-            test_engine::host_clock(),
+            test_engine::still_clock(),
             wz_node_time::node_clock::TimestampingEnabled::default(),
             &wz_session_core::policy::SessionPolicy::defaults(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
@@ -35894,7 +35312,8 @@ mod tests {
         // ResponseFinal back to the querier (rid rewritten), freeing the entry.
         // Deterministic via the injected clock (a controllable offset).
         let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
-        let fwd = RouterForwarder::with_clock(zid(0x01), clock_at(Arc::clone(&offset)));
+        let fwd =
+            RouterForwarder::with_clock_keyed(zid(0x01), clock_at(Arc::clone(&offset)), TEST_KEYS);
         // R2889 — router mesh (751 rule 8b: no query relay within the peer region).
         let (a, sink_a) = face(zid(0xAA), WIRE_ROUTER); // querier
         let (c, sink_c) = face(zid(0xCC), WIRE_ROUTER); // queryable (never replies)
@@ -36135,7 +35554,8 @@ mod tests {
         // dispatcher/queries.rs:514) — the router must honor it, not its 10s
         // knob: a 5ms ext on an un-answered query is reaped at 5ms.
         let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
-        let fwd = RouterForwarder::with_clock(zid(0x01), clock_at(Arc::clone(&offset)));
+        let fwd =
+            RouterForwarder::with_clock_keyed(zid(0x01), clock_at(Arc::clone(&offset)), TEST_KEYS);
         // R2889 — router mesh (751 rule 8b: no query relay within the peer region).
         let (a, sink_a) = face(zid(0xAA), WIRE_ROUTER); // querier
         let (c, _sc) = face(zid(0xCC), WIRE_ROUTER); // queryable (never replies)
