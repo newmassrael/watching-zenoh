@@ -278,7 +278,8 @@
 
 # The same four as the zenoh-c ABI's doors (`wz_capi_c_*`): the unit tests of each module, which
 # a build made as the reference is compiles none of. The program's transport, clock, drive and step
-# make the simulated world the switch doors' tests open their sessions in.
+# make the simulated world the switch doors' tests open their sessions in, and with `stats` the
+# world's sessions count what their links carry (`link_options`).
 "wz-capi-c:*:ad9df26f" = "wz-capi-c|hook||"
 "wz-capi-c:*:ad9df26f app-transport" = ""
 "wz-capi-c:*:ad9df26f clock-source" = ""
@@ -292,6 +293,7 @@
 "wz-capi-c:*:ad9df26f rx-callback-offload" = ""
 "wz-capi-c:*:ad9df26f segment-sender" = ""
 "wz-capi-c:*:ad9df26f session-step" = ""
+"wz-capi-c:*:ad9df26f stats" = ""
 "wz-capi-c:*:ad9df26f supervision" = ""
 "wz-capi-c:*:ad9df26f switch-doors" = ""
 "wz-capi-c:*:ad9df26f time-base" = ""
