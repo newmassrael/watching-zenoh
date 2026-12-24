@@ -78,6 +78,10 @@
 //! A build whose every send ends in its call, and one of one face and one thread, keeps nothing of
 //! what its peers were told of its declarations and sends each change as it is made, as the cfg
 //! `wz_told_at_once` reads it.
+//! The engine's own tables whose rows no open writes (`src/engine/table_rows.rs`) are built as the
+//! cfg `wz_engine_tables` reads it, and their rows lie in the session's arena, apart from the fields
+//! the open writes, as the cfg `wz_rows_apart` reads it: where the block is the system's pages
+//! (`host-pages`) and the open reserves the arena in it.
 //!
 //! And of whether the build keeps the process's table of engines (`engine-rows`), through which
 //! an `EngineHandle` reaches an engine, as the metadata key `engine_rows` of
@@ -806,6 +810,7 @@ fn main() {
     // Reads from several threads lead and follow each other on the reader's seat where the read
     // steps each face under the face's locks (`src/engine/leader_seat.rs`): the one-lock form
     // steps every face under the session's lock, so its reads wait for the seat as one reader's do.
+    let mut pushes_apart = false;
     if set("CARGO_FEATURE_CONCURRENT_READS") && !one_lock {
         println!("cargo:rustc-cfg=wz_leaders");
         // The threads of a read team past its first own faces, each waiting on its own in a
@@ -829,6 +834,21 @@ fn main() {
         // keeps the one hand of a Push under the lock and no second copy of the lend.
         if set("CARGO_FEATURE_READ_TEAM") && set("CARGO_FEATURE_PUSH") {
             println!("cargo:rustc-cfg=wz_pushes_apart");
+            pushes_apart = true;
+        }
+    }
+    // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
+    // periodic jobs, the queries waited for, the lists published and the plans. Their rows lie
+    // apart from the fields the open writes where the session's block is the system's pages and an
+    // arena is reserved in it, which leaves them no page of a session that uses none.
+    println!("cargo:rustc-check-cfg=cfg(wz_engine_tables)");
+    println!("cargo:rustc-check-cfg=cfg(wz_rows_apart)");
+    let engine_tables =
+        plans || pushes_apart || set("CARGO_FEATURE_TICKER") || set("CARGO_FEATURE_REPLAY_CACHE");
+    if engine_tables {
+        println!("cargo:rustc-cfg=wz_engine_tables");
+        if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_HOST_PAGES") {
+            println!("cargo:rustc-cfg=wz_rows_apart");
         }
     }
     // A read of a session that takes no face past its dial role's, which no other read leads

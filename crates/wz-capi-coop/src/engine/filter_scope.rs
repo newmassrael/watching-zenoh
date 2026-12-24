@@ -268,6 +268,31 @@ impl<'k> Reach<'k> {
         }
     }
 
+    /// This reach of a snapshot of the tokens that asks `of`: narrowed to the face of the node it
+    /// addresses, as [`Self::of_query`] narrows a query; as it is where it addresses none.
+    #[cfg(feature = "get-to-peer")]
+    pub(super) fn of_snapshot(self, of: &wz_capi_port::GetOf<'_>) -> Self {
+        Self {
+            node: of.tokens_node().copied().or(self.node),
+            ..self
+        }
+    }
+
+    /// Whether a snapshot this reach is of takes the tokens of the session itself, the node `own`:
+    /// one addressed to no node, or to it.
+    #[cfg(wz_own_snapshot)]
+    pub(super) fn takes_own(self, own: &[u8]) -> bool {
+        #[cfg(feature = "get-to-peer")]
+        {
+            self.node.is_none_or(|node| node.as_slice() == own)
+        }
+        #[cfg(not(feature = "get-to-peer"))]
+        {
+            let _ = (self, own);
+            true
+        }
+    }
+
     /// Whether this reach is addressed to one node or to a set of nodes: a write or a get that
     /// goes to those nodes' faces alone. Never in a build that addresses neither.
     #[cfg(any(feature = "group", feature = "local-queryable"))]
@@ -657,6 +682,20 @@ mod query_tests {
         assert!(addressed.reaches_peer(|| Some(&node)));
         assert!(!addressed.reaches_peer(|| Some(&other)));
         assert!(!addressed.reaches_peer(|| None));
+        #[cfg(feature = "liveliness-get")]
+        {
+            use wz_session_core::reply_sink::DeadlineTold;
+            let tokens = |target_peer| {
+                Reach::every().of_snapshot(&wz_capi_port::GetOf::Tokens {
+                    timeout_ms: 0,
+                    told: DeadlineTold::Reply,
+                    target_peer,
+                })
+            };
+            assert!(tokens(Some(node)).reaches_peer(|| Some(&node)));
+            assert!(!tokens(Some(node)).reaches_peer(|| Some(&other)));
+            assert!(tokens(None).reaches_peer(|| unreachable!("a snapshot of every node")));
+        }
         let every = Reach::every().of_query(&QueryAsk::PLAIN);
         #[cfg(any(feature = "group", feature = "local-queryable"))]
         assert!(!every.addresses_a_node(), "CONTROL");

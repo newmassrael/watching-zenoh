@@ -182,7 +182,38 @@ pub enum GetOf<'a> {
         /// How a get its timeout ended is told: by zenoh's timeout reply before its end, or by
         /// its end alone.
         told: DeadlineTold,
+        /// The one node whose link the tokens are asked on, as a query's
+        /// (`QueryAsk::target_peer`); `None` for every link.
+        #[cfg(feature = "addressed-tokens")]
+        target_peer: Option<SessionZid>,
     },
+}
+
+impl GetOf<'_> {
+    /// Whether an order of this build may name the node its tokens are asked of, so an engine keeps
+    /// no reading of one where none can.
+    pub const TOKENS_NAME_A_NODE: bool = cfg!(feature = "addressed-tokens");
+
+    /// The tokens alive on the key, asked on every link the order names.
+    pub const fn tokens(timeout_ms: u32, told: DeadlineTold) -> Self {
+        Self::Tokens {
+            timeout_ms,
+            told,
+            #[cfg(feature = "addressed-tokens")]
+            target_peer: None,
+        }
+    }
+
+    /// The one node whose link a get of the tokens is asked on; `None` for one asked on every
+    /// link, for a query, whose own record names its node, and in a build whose orders name none.
+    #[inline(always)]
+    pub const fn tokens_node(&self) -> Option<&SessionZid> {
+        #[cfg(feature = "addressed-tokens")]
+        if let Self::Tokens { target_peer, .. } = self {
+            return target_peer.as_ref();
+        }
+        None
+    }
 }
 
 /// One get as the door the program called writes it, on its own frame, from what the program
@@ -851,6 +882,26 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     ) -> Option<Result<usize, crate::FanoutError>> {
         let _ = (filter, payload, facts, own);
         None
+    }
+
+    /// Whether a plan may stand for a write of write filter `filter`'s entity, read in one word with
+    /// nothing taken: what a door asks before it makes a body its entity lays something under, so
+    /// that a write no plan sends makes none for one. `true` is no promise, as the plan may be
+    /// forgotten since. The provided answer is `false`: an engine that keeps no plan.
+    #[cfg(feature = "push")]
+    fn may_be_kept(&self, filter: FilterId) -> bool {
+        let _ = filter;
+        false
+    }
+
+    /// Whether write filter `filter` holds back a bare write of its entity, which is then answered
+    /// `Suppressed` and counted as [`Self::publish_filtered`] counts one: what a door asks before it
+    /// makes a body for a write nobody receives. The provided answer is `false`, which leaves the
+    /// write to [`Self::publish_filtered`].
+    #[cfg(feature = "push")]
+    fn holds_back(&self, filter: FilterId) -> bool {
+        let _ = filter;
+        false
     }
 
     /// Publish what an entity holding write filter `filter` writes: the one entry a declared
