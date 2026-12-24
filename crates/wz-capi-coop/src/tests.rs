@@ -5426,12 +5426,20 @@ impl DatagramSocket for WatchedUdp {
         <host::UdpSocket as DatagramSocket>::set_receive_timeout(&self.0, ms)
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, host::NetError> {
-        <host::UdpSocket as DatagramSocket>::recv_waiting(&self.0, buf)
+    fn recv_waiting_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, host::NetError> {
+        <host::UdpSocket as DatagramSocket>::recv_waiting_by(&self.0, right, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, host::NetError> {
-        <host::UdpSocket as DatagramSocket>::try_recv(&self.0, buf)
+    fn try_recv_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, host::NetError> {
+        <host::UdpSocket as DatagramSocket>::try_recv_by(&self.0, right, buf)
     }
 
     fn lost_datagram(

@@ -296,8 +296,12 @@ impl StreamSocket for SteppingSocket {
         self.inner.wait_readable(timeout_ms);
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ZephyrNetError> {
-        self.inner.try_read(buf)
+    fn try_read_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, ZephyrNetError> {
+        self.inner.try_read_by(right, buf)
     }
 
     fn shutdown(&self) {

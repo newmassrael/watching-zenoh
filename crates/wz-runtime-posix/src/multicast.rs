@@ -898,7 +898,7 @@ impl Keeping {
     #[cfg(feature = "group-destinations")]
     fn try_recv<S: MulticastSocket>(
         &mut self,
-        socket: &S,
+        socket: &mut S,
         buf: &mut [u8],
     ) -> Result<Option<Received>, S::Error> {
         let got = socket.try_recv_to(buf)?.map(|arrival| self.judge(&arrival));
@@ -910,7 +910,7 @@ impl Keeping {
     #[cfg(feature = "group-destinations")]
     fn recv_waiting<S: MulticastSocket>(
         &mut self,
-        socket: &S,
+        socket: &mut S,
         buf: &mut [u8],
     ) -> Result<Option<Received>, S::Error> {
         let got = socket
@@ -945,7 +945,7 @@ impl Keeping {
     #[cfg(not(feature = "group-destinations"))]
     fn try_recv<S: MulticastSocket>(
         &mut self,
-        socket: &S,
+        socket: &mut S,
         buf: &mut [u8],
     ) -> Result<Option<Received>, S::Error> {
         let got = if S::COMPLETES_INTO_BUFFER {
@@ -963,7 +963,7 @@ impl Keeping {
     #[cfg(not(feature = "group-destinations"))]
     fn recv_waiting<S: MulticastSocket>(
         &mut self,
-        socket: &S,
+        socket: &mut S,
         buf: &mut [u8],
     ) -> Result<Option<Received>, S::Error> {
         let got = socket.recv_waiting(buf)?;
@@ -1453,7 +1453,7 @@ impl Burst {
     fn fill<S: MulticastSocket>(
         &mut self,
         keeping: &mut Keeping,
-        socket: &S,
+        socket: &mut S,
         buf: &mut [u8],
         width: usize,
         own: SocketAddr,
@@ -1591,7 +1591,7 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupReceive<S, L> {
     // of which carried the judgement of the datagram and of the failure.
     #[inline(never)]
     fn read_socket(&mut self, wait: bool) -> SocketRead {
-        let Some(socket) = &*self.read else {
+        let Some(socket) = &mut *self.read else {
             return SocketRead::Failed;
         };
         let buf = self.rx.as_mut_slice();
@@ -1783,7 +1783,7 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupReceive<S, L> {
     /// reader drops all it read: cut, another group's, or the group's own.
     fn read_socket(&mut self, wait: bool) -> Result<Option<Option<Held>>, S::Error> {
         let width = self.width();
-        let Some(socket) = &*self.read else {
+        let Some(socket) = &mut *self.read else {
             return Ok(None);
         };
         if S::RECEIVES_BURSTS {
@@ -3748,11 +3748,19 @@ mod tests {
                 false
             }
 
-            fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
+            fn recv_waiting_by(
+                &self,
+                _right: wz_runtime_coop::read_right::ReadRight<'_>,
+                _buf: &mut [u8],
+            ) -> Result<Option<Received>, PosixNetError> {
                 Ok(None)
             }
 
-            fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
+            fn try_recv_by(
+                &self,
+                _right: wz_runtime_coop::read_right::ReadRight<'_>,
+                _buf: &mut [u8],
+            ) -> Result<Option<Received>, PosixNetError> {
                 Ok(None)
             }
         }
@@ -4094,7 +4102,7 @@ mod tests {
         fn the_send_sockets_room_is_the_groups() {
             use wz_runtime_coop::session_drive::LinkWaits;
             let waits = crate::net::PosixWaits;
-            let peer =
+            let mut peer =
                 PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("a peer");
             let write = PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
                 .expect("a send socket");

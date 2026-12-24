@@ -372,7 +372,7 @@ fn a_full_handshake_table_leaves_the_next_connection_queued_on_the_port() {
 
     let m = Measurement::new();
     let ((), n) = m.count("two connections, one row", || {
-        let first = clients.dial(at).expect("the first connects");
+        let mut first = clients.dial(at).expect("the first connects");
         let second = clients.dial(at).expect("the second connects");
         let none: Result<Option<Driver>, _> = acceptor.accept();
         assert!(matches!(none, Ok(None)), "no request has arrived");

@@ -98,7 +98,7 @@ fn read(joined: &mut impl GroupReceive, within: Duration) -> Option<Vec<u8>> {
 
 /// The length of a datagram `socket` reads within [`SILENT_FOR`], or `None`. A failed read
 /// breaks the premise these legs rest on, that the read half has nothing to say.
-fn read_within_silent_for(socket: &UdpSocket) -> Option<usize> {
+fn read_within_silent_for(socket: &mut UdpSocket) -> Option<usize> {
     let mut buf = [0u8; 64];
     let deadline = Instant::now() + SILENT_FOR;
     while Instant::now() < deadline {
@@ -199,7 +199,7 @@ fn in_a_netns_a_dial_link_whose_route_is_removed_is_lost_at_its_next_write() {
     );
     let ns = NetnsPair::up("diallost", DIAL_HOST_CIDR, DIAL_PEER_CIDR);
     let peer = SocketAddr::from((DIAL_PEER_ADDR, 9));
-    let socket = UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+    let mut socket = UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
         .expect("a socket to dial across the veth from");
 
     // While the route stands a write goes, and nothing comes back: the link is quiet.
@@ -207,7 +207,7 @@ fn in_a_netns_a_dial_link_whose_route_is_removed_is_lost_at_its_next_write() {
         .send_to(peer, b"before")
         .expect("a write across the veth goes while the route stands");
     assert_eq!(
-        read_within_silent_for(&socket),
+        read_within_silent_for(&mut socket),
         None,
         "a link nobody answers is quiet"
     );
@@ -216,7 +216,7 @@ fn in_a_netns_a_dial_link_whose_route_is_removed_is_lost_at_its_next_write() {
 
     // The premise, again: the read half stays silent for the removal itself.
     assert_eq!(
-        read_within_silent_for(&socket),
+        read_within_silent_for(&mut socket),
         None,
         "removal must leave the read half silent"
     );

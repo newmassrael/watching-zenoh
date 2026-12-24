@@ -43,7 +43,7 @@ fn pair() -> (host::UdpSocket, host::UdpSocket) {
 
 /// The datagram `socket` has next, read into `buf`: one was sent to it before the call, which is
 /// what ends the wait.
-fn received(socket: &host::UdpSocket, buf: &mut [u8]) -> Received {
+fn received(socket: &mut host::UdpSocket, buf: &mut [u8]) -> Received {
     socket.wait_readable(-1);
     socket
         .try_recv(buf)
@@ -193,7 +193,7 @@ fn a_dialled_socket_hears_its_peer_alone_and_reads_a_refusal_as_a_lost_datagram(
     let stranger = host::UdpSocket::bind(LOOPBACK).expect("a stranger");
     let node = IpAddr::from([127, 0, 0, 1]);
     let to = peer.local();
-    let dialled = dial_socket::<host::UdpSocket>(
+    let mut dialled = dial_socket::<host::UdpSocket>(
         &(),
         node,
         to,
@@ -204,7 +204,7 @@ fn a_dialled_socket_hears_its_peer_alone_and_reads_a_refusal_as_a_lost_datagram(
     let mut buf = [0u8; 16];
     stranger.send_to(dialled.local(), b"stray").expect("sent");
     peer.send_to(dialled.local(), b"peer").expect("sent");
-    let got = received(&dialled, &mut buf);
+    let got = received(&mut dialled, &mut buf);
     assert_eq!((&buf[..got.len], got.from), (&b"peer"[..], to));
     assert_eq!(
         dialled.try_recv(&mut buf).expect("a receive"),
@@ -269,12 +269,12 @@ fn the_host_resolver_answers_a_name_with_its_addresses() {
 #[test]
 fn an_ipv6_datagram_is_taken_with_its_source() {
     let a = host::UdpSocket::bind(LOOPBACK_V6).expect("an IPv6 socket");
-    let b = host::UdpSocket::bind(LOOPBACK_V6).expect("a second IPv6 socket");
+    let mut b = host::UdpSocket::bind(LOOPBACK_V6).expect("a second IPv6 socket");
     assert_eq!(b.local().ip(), LOOPBACK_V6.ip());
     assert_ne!(b.local().port(), 0, "the locator must name a real port");
     a.send_to(b.local(), b"ping6").expect("a send");
     let mut buf = [0u8; 16];
-    let Received { len, from: src, .. } = received(&b, &mut buf);
+    let Received { len, from: src, .. } = received(&mut b, &mut buf);
     assert_eq!(&buf[..len], b"ping6");
     assert_eq!(src, a.local(), "the source is the sender's end");
 }
@@ -350,10 +350,10 @@ fn a_connected_socket_names_the_address_its_datagrams_leave_from() {
 
 #[test]
 fn a_datagram_sent_to_a_socket_is_taken_with_its_source() {
-    let (a, b) = pair();
+    let (a, mut b) = pair();
     a.send_to(b.local(), b"ping").expect("a send");
     let mut buf = [0u8; 16];
-    let Received { len, from: src, .. } = received(&b, &mut buf);
+    let Received { len, from: src, .. } = received(&mut b, &mut buf);
     assert_eq!(&buf[..len], b"ping");
     assert_eq!(
         src,
@@ -368,7 +368,7 @@ fn a_datagram_sent_to_a_socket_is_taken_with_its_source() {
 #[cfg(unix)]
 #[test]
 fn a_quiet_socket_answers_nothing_yet_both_ways_for_the_time_it_was_bound_with() {
-    let socket = host::UdpSocket::bind(LOOPBACK).expect("a socket");
+    let mut socket = host::UdpSocket::bind(LOOPBACK).expect("a socket");
     let mut buf = [0u8; 16];
     assert_eq!(socket.try_recv(&mut buf), Ok(None));
     let asked = Duration::from_millis(SERVICE_WAIT_MS as u64);
@@ -383,7 +383,7 @@ fn a_quiet_socket_answers_nothing_yet_both_ways_for_the_time_it_was_bound_with()
 
 #[test]
 fn a_queued_datagram_is_taken_without_waiting() {
-    let (a, b) = pair();
+    let (a, mut b) = pair();
     a.send_to(b.local(), b"now").expect("a send");
     // It ends at the datagram sent; then ask without waiting.
     b.wait_readable(-1);
@@ -403,7 +403,7 @@ fn a_queued_datagram_is_taken_without_waiting() {
 #[test]
 fn a_longer_receive_timeout_is_taken_and_a_datagram_still_ends_the_wait() {
     const HOUR_MS: c_int = 3_600_000;
-    let (a, b) = pair();
+    let (a, mut b) = pair();
     assert!(b.set_receive_timeout(HOUR_MS), "the kernel takes an hour");
     assert_eq!(receive_timeout(&b).as_millis(), HOUR_MS as u128);
     // It ends: the datagram is sent before the receive is asked.
@@ -426,8 +426,8 @@ fn a_longer_receive_timeout_is_taken_and_a_datagram_still_ends_the_wait() {
 fn the_kernel_drops_what_the_own_socket_sent_and_keeps_a_members() {
     let own = host::UdpSocket::bind(LOOPBACK).expect("the own socket");
     let member = host::UdpSocket::bind(LOOPBACK).expect("a member's socket");
-    let plain = host::UdpSocket::bind(LOOPBACK).expect("a socket with no filter");
-    let filtered = host::UdpSocket::bind(LOOPBACK).expect("a filtered socket");
+    let mut plain = host::UdpSocket::bind(LOOPBACK).expect("a socket with no filter");
+    let mut filtered = host::UdpSocket::bind(LOOPBACK).expect("a filtered socket");
     assert!(
         MulticastSocket::drop_sent_by(&filtered, own.local()),
         "the kernel takes the filter"
@@ -437,13 +437,13 @@ fn the_kernel_drops_what_the_own_socket_sent_and_keeps_a_members() {
         member.send_to(to, b"member").expect("a send");
     }
     let mut buf = [0u8; 16];
-    let Received { len, from, .. } = received(&plain, &mut buf);
+    let Received { len, from, .. } = received(&mut plain, &mut buf);
     assert_eq!(
         (&buf[..len], from),
         (&b"own"[..], own.local()),
         "CONTROL: the own datagram comes first"
     );
-    let Received { len, from, .. } = received(&filtered, &mut buf);
+    let Received { len, from, .. } = received(&mut filtered, &mut buf);
     assert_eq!(
         (&buf[..len], from),
         (&b"member"[..], member.local()),
@@ -462,18 +462,18 @@ fn the_kernel_drops_what_the_own_socket_sent_and_keeps_a_members() {
 /// anything but the kernel's flags, or that leaves it out.
 #[test]
 fn a_datagram_longer_than_the_buffer_is_told_cut_to_it() {
-    let (a, b) = pair();
+    let (a, mut b) = pair();
     a.send_to(b.local(), b"0123456789").expect("a send");
     a.send_to(b.local(), b"0123").expect("a send");
     let mut buf = [0u8; 4];
     assert_eq!(
-        received(&b, &mut buf),
+        received(&mut b, &mut buf),
         Received::cut_to(4, a.local()),
         "the longer datagram, cut to the buffer"
     );
     assert_eq!(&buf, b"0123");
     assert_eq!(
-        received(&b, &mut buf),
+        received(&mut b, &mut buf),
         Received::whole(4, a.local()),
         "one exactly as long as the buffer is whole"
     );
@@ -488,19 +488,19 @@ fn a_datagram_longer_than_the_buffer_is_told_cut_to_it() {
 #[test]
 fn a_datagram_past_the_zenoh_mtu_is_told_cut_and_one_of_it_is_whole() {
     let mtu = usize::from(wz_session_core::link::UDP_MAX_MTU);
-    let (a, b) = pair();
+    let (a, mut b) = pair();
     let mut buf = vec![0u8; wz_runtime_coop::udp_link::UDP_RX_CAPACITY];
     a.send_to(b.local(), &vec![7u8; mtu + 1])
         .expect("a datagram an IPv4 socket carries");
     assert_eq!(
-        received(&b, &mut buf),
+        received(&mut b, &mut buf),
         Received::cut_to(mtu, a.local()),
         "past the MTU"
     );
     a.send_to(b.local(), &vec![8u8; mtu])
         .expect("CONTROL: a datagram of the MTU");
     assert_eq!(
-        received(&b, &mut buf),
+        received(&mut b, &mut buf),
         Received::whole(mtu, a.local()),
         "CONTROL: the MTU's own length"
     );
@@ -522,7 +522,7 @@ fn binding_a_port_that_is_taken_is_a_bind_error() {
 #[cfg(windows)]
 #[test]
 fn an_unreachable_port_does_not_fail_the_senders_next_receive() {
-    let (a, b) = pair();
+    let (mut a, b) = pair();
     let told = std::net::UdpSocket::bind(LOOPBACK).expect("a socket the report is on for");
     told.set_nonblocking(true).expect("non-blocking");
     let mut buf = [0u8; 16];
@@ -541,7 +541,7 @@ fn an_unreachable_port_does_not_fail_the_senders_next_receive() {
     // It ends: the datagram is sent before the receive is asked.
     b.send_to(a.local(), b"after").expect("a send");
     assert_eq!(
-        received(&a, &mut buf),
+        received(&mut a, &mut buf),
         Received::whole(5, b.local()),
         "the report of the closed port is not a failed read"
     );

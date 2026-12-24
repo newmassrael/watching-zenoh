@@ -1855,6 +1855,47 @@ pub(crate) fn beside_a_retry_pause() {
     }
 }
 
+/// Hold in flight what each end of every stream made so far is sent, as [`Sim::break_every_stream`]
+/// does, where no borrow of the simulation reaches: inside what a test set beside a wait.
+// Called by the tests of owned faces alone (`tests::owned_faces`), built where they are.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "std"
+))]
+pub(super) fn break_streams_beside() {
+    let net = WORLD.with(World::net);
+    let mut state = net.state();
+    let made: Vec<usize> = state.streams.keys().copied().collect();
+    state.in_flight.extend(made);
+}
+
+/// How many wakes of the world's sessions are rung and not yet waited on, for a call made where the
+/// test's `Sim` is not reached.
+// Asked by the tests of owned faces alone (`tests::owned_faces`), built where they are.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "std"
+))]
+pub(super) fn wakes_rung() -> usize {
+    WORLD.with(|world| {
+        world.net.borrow().as_ref().map_or(0, |net| {
+            net.state().wakes.values().filter(|rung| **rung).count()
+        })
+    })
+}
+
 /// Let the other threads of a search run while the calling one waits, as a host does with a thread
 /// blocked in its wait. Without it a wait spends its bound step after step with every other thread
 /// ready, and each of those steps is one more place for the search to change threads.
@@ -2690,11 +2731,19 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         (false, timeout_us)
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketRefused> {
-        self.try_recv(buf)
+    fn recv_waiting_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, SocketRefused> {
+        self.try_recv_by(right, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketRefused> {
+    fn try_recv_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, SocketRefused> {
         Ok(self.net.take(self.local, buf))
     }
 
@@ -2920,7 +2969,11 @@ impl StreamSocket for SimStream {
         (room, clock.now_us().saturating_sub(from))
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, StreamReset> {
+    fn try_read_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, StreamReset> {
         let mut net = self.net.state();
         net.stream_reads += 1;
         if net.reset.contains(&self.id) {
@@ -2941,6 +2994,23 @@ impl StreamSocket for SimStream {
         fn room_wait(&self) -> Option<WaitOn> {
             Some(WaitOn::Socket(self.id))
         }
+    }
+}
+
+impl SimStream {
+    /// What waits at this end, read by a test that holds the stream shared: the world hands over
+    /// bytes it holds within the call, so no read is left with a system for another to meet.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn read_now(&self, buf: &mut [u8]) -> Result<Option<usize>, StreamReset> {
+        // SAFETY: the read ends within this call, in which no other read of the stream runs: the
+        // world's streams are reached under its one state.
+        let right = unsafe { wz_runtime_coop::read_right::ReadRight::of_one_socket() };
+        self.try_read_by(right, buf)
     }
 }
 
@@ -3034,7 +3104,7 @@ struct World {
     engines: RefCell<Vec<Handed>>,
     /// The steps made inside a wait of another session's call (`Sim::note_steps_inside`).
     #[cfg(all(feature = "router", debug_assertions))]
-    steps_inside: RefCell<Option<Vec<(OwnsLock, usize)>>>,
+    steps_inside: RefCell<Option<Vec<LocksAround>>>,
     /// The host each engine the simulation opened is on, by where the engine lies
     /// ([`engine_key`]): where what waits for it is read.
     hosts: RefCell<BTreeMap<usize, IpAddr>>,
@@ -3338,6 +3408,11 @@ enum Turned {
     },
 }
 
+/// The locks the thread held around a step of the world: whether each mark names its lock, and
+/// where each named lock lies.
+#[cfg(all(feature = "router", debug_assertions))]
+pub(super) type LocksAround = (bool, Vec<usize>);
+
 /// Step a session the world turns. Inside a wait of another session's call the step stands for one
 /// another thread of the program makes, so it runs with the marks of the locks that call holds set
 /// aside (`RankHeld::on_another_thread`): the marks are the thread's, and a step made on the
@@ -3350,13 +3425,13 @@ fn step_turned(step: &dyn Fn(), #[cfg(debug_assertions)] owns: &OwnsLock) {
         use wz_runtime_coop::sync::RankHeld;
         let mut held = Vec::new();
         let named = RankHeld::each_lock_held(|at| held.push(at));
+        #[cfg(feature = "router")]
+        WORLD.with(|world| {
+            if let Some(noted) = world.steps_inside.borrow_mut().as_mut() {
+                noted.push((named, held.clone()));
+            }
+        });
         if named && !held.is_empty() && !held.iter().any(|&at| owns(at)) {
-            #[cfg(feature = "router")]
-            WORLD.with(|world| {
-                if let Some(noted) = world.steps_inside.borrow_mut().as_mut() {
-                    noted.extend(held.iter().map(|&at| (Rc::clone(owns), at)));
-                }
-            });
             return RankHeld::on_another_thread(step);
         }
     }
@@ -5209,17 +5284,16 @@ impl Sim {
         })
     }
 
-    /// Note from here on each step of a session the world makes inside a wait of another session's
-    /// call (`step_turned`), until [`Self::steps_inside`] takes the notes.
+    /// Note from here on each step of a session the world makes (`step_turned`), as a call whose
+    /// wait turns the world does, until [`Self::steps_inside`] takes the notes.
     #[cfg(all(feature = "router", debug_assertions))]
     pub(super) fn note_steps_inside(&self) {
         WORLD.with(|world| *world.steps_inside.borrow_mut() = Some(Vec::new()));
     }
 
-    /// The steps noted since [`Self::note_steps_inside`]: for each lock the call around a step
-    /// held, which locks are the stepped session's and where that lock lies.
+    /// The steps noted since [`Self::note_steps_inside`]: the locks the call around each held.
     #[cfg(all(feature = "router", debug_assertions))]
-    pub(super) fn steps_inside(&self) -> Vec<(OwnsLock, usize)> {
+    pub(super) fn steps_inside(&self) -> Vec<LocksAround> {
         WORLD.with(|world| world.steps_inside.take().unwrap_or_default())
     }
 
@@ -5472,6 +5546,24 @@ impl Sim {
         let mut net = self.net.state();
         let made: Vec<usize> = net.streams.keys().copied().collect();
         net.in_flight.extend(made);
+    }
+
+    /// Carry what [`Self::break_every_stream`] held in flight, as two hosts whose path is whole
+    /// again.
+    // Called by the tests of owned faces alone (`tests::owned_faces`), built where they are.
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn mend_every_stream(&self) {
+        self.net.state().in_flight.clear();
+        WORLD.with(World::moved);
     }
 
     /// How often a link of the world waited for its own peer's input: each such wait leaves every
@@ -6014,6 +6106,34 @@ impl TurnedOwner {
     )
 ))]
 impl TeamSession {
+    /// A turn of the driven read the team is armed in, made where the test calls it: what the
+    /// driver of another worker does beside the call the test's thread is in.
+    // Made by the tests of owned faces alone (`tests::owned_faces`), built where they are.
+    #[cfg(all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn driver_beside(&self) -> impl Fn() -> DrivenTurn + 'static {
+        let (engine, run) = (self.engine.clone(), self.run);
+        move || engine.driven_turn(run, u32::MAX, &mut Vec::new())
+    }
+
+    /// A hold of the session, for a call that closes it from inside.
+    // Taken by the tests of owned faces alone, as `Self::driver_beside` is.
+    #[cfg(all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn engine_hold(&self) -> EngineHold<IpEngine> {
+        self.engine.clone()
+    }
+
     /// The one owner of the team, taken from the world for a thread of a search to turn
     /// ([`TurnedOwner::turn`]): the world turns none until it is given back
     /// ([`Self::give_owner_back`]).
@@ -6466,7 +6586,7 @@ impl ResponderInner {
     fn turn(&self) -> bool {
         let mut buffer = [0u8; 512];
         let mut moved = false;
-        while let Ok(Some(Received { len, from, .. })) = self.socket.try_recv(&mut buffer) {
+        while let Some(Received { len, from, .. }) = self.net.take(self.socket.local, &mut buffer) {
             moved = true;
             let header = buffer.get(..len).and_then(<[u8]>::first).copied();
             if header.map(|byte| byte & 0x1f) != Some(wz_codecs::wire_const::S_MID_SCOUT) {
@@ -7355,7 +7475,7 @@ fn a_command_given_to_a_stand_in_whose_session_ended_says_nothing() {
 fn a_socket_of_the_world_binds_sends_and_is_found_ready_by_its_wait() {
     let _sim = Sim::new(0x5eed_50c4);
     let at = SocketAddr::new(SESSION_HOST, 7_000);
-    let socket = SimUdpSocket::bind(at).expect("the address is free");
+    let mut socket = SimUdpSocket::bind(at).expect("the address is free");
     assert_eq!(socket.local(), at);
     assert_eq!(
         SimUdpSocket::bind(at).err(),
@@ -7436,7 +7556,7 @@ fn a_blocked_wait_ends_only_at_its_input_or_its_bound() {
     let sim = Sim::new(0x5eed_b10c);
     let clock = sim.clock();
     let at = SocketAddr::new(SESSION_HOST, 7_001);
-    let socket = SimUdpSocket::bind(at).expect("the address is free");
+    let mut socket = SimUdpSocket::bind(at).expect("the address is free");
     let sender = SimUdpSocket::bind(SocketAddr::new(SESSION_HOST, 0)).expect("a port of the range");
     let waits = SimWaits::default();
     let on = socket
@@ -7825,13 +7945,13 @@ fn a_stream_of_the_world_connects_carries_bytes_both_ways_and_reads_its_end() {
         matches!(listener.accepted(), Ok(None)),
         "CONTROL: nothing to take"
     );
-    let dialled = tcp.dial(at).expect("something listens there");
+    let mut dialled = tcp.dial(at).expect("something listens there");
     assert_eq!(
         waits.wait_ready(&mut on_listener, 0),
         1,
         "a connection waits on the listener"
     );
-    let accepted = listener
+    let mut accepted = listener
         .accepted()
         .expect("the listener is whole")
         .expect("the connection waits");
@@ -7917,7 +8037,7 @@ fn a_stream_whose_other_side_is_let_go_of_reads_its_end() {
     let tcp = SimTcpDial::on(SESSION_HOST);
     let at = SocketAddr::new(SESSION_HOST, 7447);
     let listener = tcp.listen(at).expect("the port is free");
-    let unheard = tcp.dial(at).expect("something listens there");
+    let mut unheard = tcp.dial(at).expect("something listens there");
     drop(listener);
     let mut buf = [0u8; 4];
     assert_eq!(
@@ -7928,7 +8048,7 @@ fn a_stream_whose_other_side_is_let_go_of_reads_its_end() {
     assert_eq!(unheard.write(b"x"), Err(StreamReset));
     let listener = tcp.listen(at).expect("the port is free again");
     let dialled = tcp.dial(at).expect("something listens there");
-    let accepted = listener
+    let mut accepted = listener
         .accepted()
         .expect("the listener is whole")
         .expect("the connection waits");
@@ -8519,14 +8639,14 @@ fn an_unread_end_and_an_untaken_connection_wait_for_their_readers() {
         0,
         "CONTROL: nothing waits"
     );
-    let dialled = tcp.dial(at).expect("something listens there");
+    let mut dialled = tcp.dial(at).expect("something listens there");
     assert_eq!(
         sim.net.waiting_on(SESSION_HOST),
         1,
         "the connection waits to be taken"
     );
     assert!(sim.net.state().waiting_at(at), "at the listener's address");
-    let accepted = listener
+    let mut accepted = listener
         .accepted()
         .expect("a listener of the world takes what waits")
         .expect("the dial waits at the listener");

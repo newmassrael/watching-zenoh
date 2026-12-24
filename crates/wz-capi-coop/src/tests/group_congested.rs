@@ -242,7 +242,7 @@ fn without_the_hold_a_chain_on_a_full_socket_waits_for_it_and_leaves_whole() {
                 |_| {},
             );
             let reader = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200));
-            let reader = SimUdpSocket::bind(SocketAddr::new(reader, GROUP_AT.port()))
+            let mut reader = SimUdpSocket::bind(SocketAddr::new(reader, GROUP_AT.port()))
                 .expect("a host of its own");
             reader.receive_group(GROUP_AT);
             sim.fill_group_for(GROUP_AT, FULL_FOR);
