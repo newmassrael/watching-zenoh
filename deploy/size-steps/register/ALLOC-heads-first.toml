@@ -1,0 +1,13 @@
+title = "every head the open writes in one run, the first rows after it, and the arrays past them"
+design = "docs/size/steps/tables-at-open.md"
+section = "6.12"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# The memory reading of two sessions is 49 pages at 705ac2c67ac where the reference holds 17, and
+# their two blocks hold 7,303 B not zero over 40 pages: each head lies beside its own array (section
+# 6.12 pairs each page with its part). The target is 17 pages or fewer for the two.
+# No estimate of bytes yet: it comes with the design.
+deletes = ["the state's, the engine's and a face row's heads apart from each other in the block"]
+after = ["ALLOC-link-rows"]

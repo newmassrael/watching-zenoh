@@ -14,7 +14,10 @@ owner = "alloc-open-1223"
 # one table's to take, whose row 0 ends the run. Which side a row of the arena lies on is read off
 # one answer (`ArenaPart::run`), the first of section 8.18's rules. The four images grow by it,
 # nostd 64, pdef 128, api 352 and ship 256 against bd451fe66a and no byte of RAM (48, 96, 200 and
-# 136 against 1c4cd2d0555), which the finished replacement repays.
+# 136 against 1c4cd2d0555), which the finished replacement repays. Read once by symbol in api: 407
+# in `SessionState::read_row`, of which 153 are `let_go_if_spent` taken into it, and 65 in
+# `faces::clear`. Where it is repaid: ALLOC-heads-first, which deletes the parting of this row by
+# hand as the layout parts every row; ALLOC-link-rows deletes bodies no image of the four carries.
 estimate = [64, 352]
 deletes = ["the written fields of a face's row apart from each other"]
 after = ["AO-block-rows"]

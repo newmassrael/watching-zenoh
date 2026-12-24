@@ -59,8 +59,8 @@ The new table is a table of flags (`BlockCells` in `byte_cells.rs`), and its cla
 enum of the two forms in a `wz_link_blocks` build and the plain `LentByteCells` elsewhere.
 
 The plan keeps the table's record and flags in its rows and leaves the cells out of the
-reservation, as `ArenaPlan::reserved_over` leaves out a program link's queues
-(`crates/wz-capi-coop/src/arena.rs:3015`); the lend of the table lends the flags alone.
+reservation, as `ArenaPlan::reserved_over` (`crates/wz-capi-coop/src/arena.rs`) leaves out the
+queues of a program's links past the first; the lend of the table lends the flags alone.
 
 A dial walk's look takes a transmit slot today where the plan laid no table for it
 (`ArenaPlan::lay_lookup`, `crates/wz-capi-coop/src/arena.rs:2825`); in a `wz_link_blocks`

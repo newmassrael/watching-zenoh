@@ -892,6 +892,86 @@ the answer: `PicoPlaces::laid` 632, `lay_peer_pools` 270, `TransportRows::laid` 
 `laid_runtime` 177, 1,300 together. Which part of them writes and which asks is not read yet; that
 reading is the first task of the next step, `AO-const-lends`.
 
+### 6.11 The links over a program's transport: their rows in the run, one queue in the block
+
+A session over a transport the program supplies keeps a table of its links: a row for each link and
+group it may hold and one of no queue for each endpoint it listens on, and for each of the first a
+queue of `APP_LINK_QUEUE_BYTES` that holds what the program handed in. The rows lay past every other
+row of the block, each written at the lend, and each link mapped its queue as it took its row.
+
+**What gives a page and what does not.** A queue takes a page wherever it lies, as its front alone is
+written: one of the block or one mapped apart, the count is the same. The pages come from two things:
+no row is written but the one a link takes, and the table lies in the run the open writes, ahead of
+the faces' rows, where its first rows end on a page the open writes anyway. Laying each link's row,
+claim and face beside one another in one stride was counted too and gives no page over tables that
+lie dense, for a dialler and for a listener, and is worse where links are many: a page holds seven
+rows of a dense table. So the tables stay dense and nothing states a stride.
+
+**The queue of the first link is the block's.** The open reserves it with the block, whichever
+memory the block is of, so the first link never finds a memory with none to give: what could be
+refused is refused at the open. The queues of the links past the first are the arena's last row. A
+memory that gives each link its own (`ArenaMemory::link_queues`, a host's pages) reserves none of
+them; one that does not (a program's memory, an arena laid out when the build is compiled) holds
+them all. A build for a target with no such pages lays rows and queues as one span, as before, so
+its RAM is what it was.
+
+**One door.** `Run::queue_at` gives a link its queue and `Run::queue_back` takes it back; the two
+know which of the places it is, and no caller does. `reserved_over` stays: a session whose memory the
+program supplies holds every queue in its block and one of the host's pages does not, and which of
+the two it is is known only at the open, so one plan states both ends. `queues_apart` is a cell of
+the memory report alone, as the report states what lies outside the block.
+
+**Read.** Two sessions joined over a program's transport, in the features and limits of the
+comparison, ten faces, release
+(`the_pages_of_two_sessions_over_a_programs_transport_measured`), pages held:
+
+| | before | after |
+|---|---:|---:|
+| the listener's block | 19 | 17 |
+| the dialler's block | 13 | 13 |
+| the two links' queues, mapped apart | 2 | 0 |
+| all | 34 | 30 |
+
+The dialler's queue takes the page its link's row left. The four images take no program's transport
+and carry none of it.
+
+**What it owes.** The queue of a link past the first is still mapped as the link comes, and a link
+refused one is refused then, with nothing taken and the session as it was. The form that owes
+nothing holds the number of links that keep a queue at once to a limit of its own, reserves that many
+at the open and refuses the next by the limit: at 262,144 B a queue, 1 MiB of addresses for 4 links,
+4 MiB for 16 and 16 MiB for 64. It is a promise of the settings, so it waits on the owner's ruling.
+
+### 6.12 Every head the open writes, then the first rows, then the arrays
+
+The memory reading of two sessions that open and join, at 705ac2c67ac in the form of several threads,
+is 49 pages, where the reference holds 17; in the form of one thread 43 and 14. The two blocks are 40
+of the 49 and hold 7,303 B that are not zero, 3,931 and 3,372. So nearly all of it is rounding, and
+each page is one part's head that lies beside its own array:
+
+| pages of a block | the head written there | what stands between it and the next |
+|---|---|---|
+| 0, 1 | the state's | the state's arrays |
+| 7 to 13 | the engine's fields, in seven places | the rows of its tables |
+| 15, 16 | the open's rows: records, runtime, texts, directory, places, claims, admission | the first face's row |
+| 25 to 29 | the row of the joined face and its link's parts | the parts of the row no one has used |
+| 1,668, 1,669, in the listener | the link's receive buffer and its transmit slot | the rows of every other face, the reassembly |
+| 1,748 to 1,750, and 249 in the dialler | the program's links' rows | gone with 6.11, one page for the queue left |
+| 2,380, 2,381, and 879, 880 in the dialler | the keys' arena: its table and its first key | every table of the application's |
+
+Page 175 of the dialler is a slot map's first free span; which part it belongs to is not read yet.
+
+**The rule.** The block lies in three runs: *every head an open writes, then the first row of each
+table a link or a face takes, then the arrays.* A part is not placed by hand. It states its head and
+its array apart, and the layout puts the one in the first run and the other in the last; `ArenaPart::run`
+answers for a part of one of the two. The state and the engine are parts like the rest, so their
+fields come before every array of theirs.
+
+**The target.** 17 pages or fewer for the two sessions in the measure above, where 6.11 leaves 45 by
+the four pages read there: four pages a block, which 3,931 B of heads allow with the first rows and
+the fronts of the buffers, the queue and the keys, and the rest of the process as it stands, its pool
+and its small mappings. The four is an estimate, and the step's design is to give each byte its place
+before any row moves.
+
 ## 7. The steps
 
 1. **ALLOC-1**: the axis's default and the three originals to `at-open`, the pico crate's default
@@ -904,7 +984,9 @@ reading is the first task of the next step, `AO-const-lends`.
 4. **AO-engine-tail**, **AO-image-hot** and **AO-face-head** (6.8), the first two steps of `docs/size/steps/listener-face-at-open.md`,
    stand on step 3 and keep to 6.7.
 5. **AO-const-plan** and then **AO-const-lends** (6.10), on step 3 and apart from step 4.
-6. **ALLOC-2**: section 4, after the reading of the release form.
+6. **ALLOC-link-rows** (6.11), and then **ALLOC-heads-first** (6.12), which takes what is left of
+   step 4 into its one rule.
+7. **ALLOC-2**: section 4, after the reading of the release form.
 
 Each step's tests are green on its own. `docs/size/steps/heap-native.md` stays as the record of how
 the on-use form was built; it describes no form of the tree once step 2 has landed.
