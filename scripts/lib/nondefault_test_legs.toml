@@ -10287,10 +10287,16 @@
 
 # The establishment's challenge and the handoff counters of the process's shared memory
 # (`wz-shm-host`'s `shm_auth_segment`, `session-extshm`): a segment reopened by its id, a chunk
-# valid until its peer acknowledges it, a band of counters leased and given back; and the
-# protocols a storage offers in the establishment (`shm_reader`).
+# kept until its peer acknowledges it, a band of counters leased and given back.
 "wz-shm-host:shm_auth_segment:::64318d31" = "wz-shm-host|hook|shm_auth_segment::|"
 "wz-shm-host:shm_auth_segment:::64318d31 session-extshm" = ""
+
+# The thread of its reactor beside the holds that keep it, under each schedule the model checker
+# searches (`model`).
+"wz-shm-host:shm_buffer::reactor_searches:::e3927ecf" = "wz-shm-host|hook|shm_buffer::reactor_searches::|"
+"wz-shm-host:shm_buffer::reactor_searches:::e3927ecf model" = ""
+
+# The protocols a storage offers in the establishment (`shm_reader`).
 "wz-shm-host:shm_reader::tests:::64318d31" = "wz-shm-host|hook|shm_reader::tests::|"
 "wz-shm-host:shm_reader::tests:::64318d31 session-extshm" = ""
 
