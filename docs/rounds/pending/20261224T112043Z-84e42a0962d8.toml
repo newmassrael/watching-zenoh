@@ -1,0 +1,29 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A document of settings costs less to read, and one that states no key ends before the keys are written. A policy's value is found by one search that compares as it reads; a letter of a member's name is one look-up; the policies short of a word are walked after the words. A policy or a limit is found by its id in one search a table kind, where eight readers each wrote it out. A session's limits are searched by an order of their ids that the compiler makes and proves, a byte a limit, halved at each step: at most seven rows are read where up to seventy-seven were.
+'''
+changes = '''
+- ValueNames::position is deleted, its readers ask ValueNames::place_of, which takes the place of a scan for the end of each id and then a comparison
+- a config's document that states no key and no listener entry returns after its check, its policies and limits kept
+- Lexer::member_name reads a set of 32 bytes, and PolicySet's walk reads the bytes past the last word one by one
+- PolicyEntry::place_in and LimitEntry::place_in replace the search written out in row_of, PolicySet::value_of, LimitSet::state, LimitSet::value_of, Provenance::origin, select_policy, FoundLimit::find and the runtime limits' lookup of a config
+- order_by_id makes the order of a table's ids in a constant; a table that bears one id twice, or holds more rows than a byte names, fails to compile
+- LimitEntry::place_by finds a session's limit by that order and stops at the row it matches
+- the look between two tokens of a document is json5_rows' own, so a build with no allocator holds the lexer without it
+'''
+verification = '''
+- instructions of a document in the open call of session 2, each counted: 9,511 on main, 8,189 at d52f9fdf917, 6,528 with RL-22, 6,056 with the ids searched in the tables' order and 5,726 with the limits' order halved, the form kept
+- the open call of session 2, counted: 71,460 with RL-22 and 70,660 with RL-23; the library: 1,520,720 B and 1,520,592 B, 1,520,432 B in the form not kept
+- the counts and the library's bytes are of b5880a8eb4e; the commit after it, which moves two helpers between modules, is not counted
+- rows read for a session's limit, reckoned over the 77 ids of a build with every capability: 39 on the mean and 77 at most before, 5.4 and 7 now
+- wz-session-core with all features: 172 and 26 tests of the filter policy_ passed at b5880a8eb4e, 63 of json5 passed at this tip
+- wz-capi-pico config_policy at b5880a8eb4e: 65 tests passed in the host form, 60 in the form of config-document, config-e2e, entity-link-table, gossip, key-wire-forms and session-groups
+- clippy exit 0 at this tip: wz-fuzz-session-slot, which had refused the two helpers as unused, wz-session-core with no default features and with all, wz-capi-pico default; at b5880a8eb4e also wz-capi-pico in the host form and wz-capi-coop default
+- images of b5880a8eb4e against main 404df62b5f2: nostd, pdef and api as they were, RAM as it was; no symbol moved, so these images hold no search by an id and do not weigh it
+- static gates of the lane's list exit 0 at this tip; fact_owner_gate --entities exits 1 and names no holder of this change
+- not run: the ship image, the whole test suites, the images and the count of the last commit
+'''
+carry = '''
+- 2,226 instructions of the document's reading over the 3,500 reckoned as its floor: the lexer's walk of a member and read_members are the next step
+- the policies' search by an id, which reads the table in its order because tables that are not the build's are handed to it
+'''
