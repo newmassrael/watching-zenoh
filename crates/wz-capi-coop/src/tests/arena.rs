@@ -272,13 +272,16 @@ fn the_queues_of_the_further_links_stay_the_last_row() {
         "the wake is a row"
     );
     let last: Vec<_> = plan.rows().map(|row| row.name).collect();
-    assert!(
-        last.ends_with(&[
+    // A build whose session takes no link beside the one it dials has no further link.
+    let queues: &[_] = if BESIDE_DIAL > 0 {
+        &[
             crate::arena::ArenaPart::FirstLinkQueue,
-            crate::arena::ArenaPart::FurtherLinkQueues
-        ]),
-        "{last:?}"
-    );
+            crate::arena::ArenaPart::FurtherLinkQueues,
+        ]
+    } else {
+        &[crate::arena::ArenaPart::FirstLinkQueue]
+    };
+    assert!(last.ends_with(queues), "{last:?}");
 }
 
 /// An open lays out what the stack its config chose asks, by that stack's shape alone: the wake's
