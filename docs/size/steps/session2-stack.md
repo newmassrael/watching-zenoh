@@ -779,6 +779,12 @@ recover, 5,936. They are one chain: the 13 innermost frames are the same, 5,568 
 The open owes 616 and the recover 280, so what is taken of the shared frames counts for both.
 S2Q-8 takes it from the frames no step writes, after S2Q-2b.
 
+At `78e6abb20fb`, with ST-8c, the open reads 5,824 B and the recover 5,488 **M**, and `begin_open` is
+448 B. S2Q-8 takes the link's row, whose memory `take_row` may map, before the frame that keeps the
+program's answer (`AppTransport::ask_open`), and has `AppLinks::begin` answer the dial whole, which
+`begin_on_side` made of three parts and then moved into the side's. What each frame falls to is not
+read. The open owes 168 and the recover none.
+
 The images of S2Q-7 with S2Q-6b and the answer's commit under them, at `ba48229aba9` against main
 `cbb475cae40`, which holds S2Q-3 and S2Q-6 **M**: nostd +1,040, pdef +1,648, api +1,648, ship +1,616,
 static RAM 0 in each. The symbols that hold them **M**:

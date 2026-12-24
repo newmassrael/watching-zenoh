@@ -1036,7 +1036,7 @@ four appear when the session is established and dropped when the node is stopped
 lists them on the pattern that covers them, one on a key that names one and none on a key nothing
 declared, and a restarted node declares them again
 (`wz_declared_token_zenohd_interop.rs`). The two examples are provisioned beside the others by
-`scripts/build-zenohd.sh`, which changes the key of the hosted zenohd cache.
+`scripts/build-zenohd.sh`.
 
 **Listen (landed, TCP).** `[[endpoint]] role = "listen"`, `locator = "tcp/<a.b.c.d>:<port>"` and
 `accepts = N` (1 to 4): the node binds that port and takes the connections that arrive, holding at

@@ -1023,3 +1023,85 @@ fn an_ask_socket_takes_the_hop_limit_and_loopback_it_is_set() {
         }
     ));
 }
+
+/// Whether the host loops the multicast datagrams of `socket` back to its own members, read of the
+/// kernel through a descriptor of this call's own for the socket, found by the port it alone holds.
+#[cfg(feature = "scout-survey")]
+fn loops_back(socket: &host::UdpSocket) -> bool {
+    use std::os::fd::{BorrowedFd, RawFd};
+
+    use wz_runtime_coop::udp_link::DatagramSocket;
+
+    let at = socket.local();
+    std::fs::read_dir("/dev/fd")
+        .expect("the process's descriptors")
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<RawFd>().ok())
+        .filter_map(|fd| {
+            // SAFETY: the borrow lasts for the call, which duplicates the descriptor or answers
+            // an error where another thread closed it.
+            let held = unsafe { BorrowedFd::borrow_raw(fd) };
+            held.try_clone_to_owned().ok().map(UdpSocket::from)
+        })
+        .find(|held| held.local_addr().is_ok_and(|bound| bound == at))
+        .expect("the socket is among the process's descriptors")
+        .multicast_loop_v4()
+        .expect("the socket's loopback is read")
+}
+
+/// An ask socket is looped back as the session's `multicast-loopback` policy says, each value the
+/// build holds: `os-default` leaves the socket as the system makes one. Turned red by a socket
+/// left on the system's loopback whatever the policy, or by the two values set the other way round.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn an_ask_socket_is_looped_back_as_its_sessions_policy_says() {
+    use wz_session_core::policy::SessionPolicy;
+
+    let made = loops_back(&member_socket());
+    for value in [
+        MulticastLoopback::OsDefault,
+        MulticastLoopback::On,
+        MulticastLoopback::Off,
+    ] {
+        let mut policy = SessionPolicy::defaults();
+        if policy.select_multicast_loopback(value).is_err() {
+            continue;
+        }
+        let socket = member_socket();
+        let sockets = AskSockets {
+            interface: None,
+            ttl: None,
+            loopback: policy.multicast_loopback(),
+        };
+        assert!(takes_options(&socket, &sockets));
+        let expected = match value {
+            MulticastLoopback::OsDefault => made,
+            MulticastLoopback::On => true,
+            MulticastLoopback::Off => false,
+        };
+        assert_eq!(loops_back(&socket), expected, "{value:?}");
+    }
+}
+
+/// The sockets a survey of a plan asks by are the plan's interfaces and hop limit and the session's
+/// loopback policy, and no value of the build. Turned red by any of the three left at its default.
+#[cfg(all(feature = "scout-survey", feature = "open-plan"))]
+#[test]
+fn a_plans_ask_sockets_are_its_own_and_its_sessions() {
+    use wz_open_plan::scouting_plan::ScoutingPlan;
+    use wz_open_plan::zenoh_config::ZenohNodeConfig;
+    use wz_session_core::policy::SessionPolicy;
+
+    let mut node = ZenohNodeConfig::default();
+    node.scout_multicast_interface = Some(String::from("lo"));
+    node.scout_multicast_ttl = Some(4);
+    let plan = ScoutingPlan::for_scout(&node, WHAT).expect("a plan");
+    for value in [MulticastLoopback::On, MulticastLoopback::Off] {
+        let mut policy = SessionPolicy::defaults();
+        if policy.select_multicast_loopback(value).is_err() {
+            continue;
+        }
+        let sockets = sockets_of(&plan, &policy);
+        assert_eq!((sockets.interface, sockets.ttl), (Some("lo"), Some(4)));
+        assert_eq!(sockets.loopback, value);
+    }
+}

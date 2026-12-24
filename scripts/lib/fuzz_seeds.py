@@ -417,8 +417,9 @@ def derived(target: str) -> list[bytes]:
         heads = (bytes(8), bytes([1, 4, 1, 0, 0, 1, 1, 0]), bytes([0, 255, 3, 0, 1, 2, 2, 0]))
         return [heads[n % len(heads)] + c for n, c in enumerate(captures())]
     if target == "live":
-        # The six ways of opening a handle (`Feed`), in turn.
-        return [bytes([n % 2, n % 6, 0, 128, 1, 1, 0, 0x44]) + c for n, c in enumerate(captures())]
+        # The six ways of opening a handle (`Feed`) in turn, each round of them under the next of
+        # the declarations (`DECLARATIONS`, eight), from the second on.
+        return [bytes([n % 2, n % 6, 0, 128, 1, 1 + n // 6 % 7, 0, 0x44]) + c for n, c in enumerate(captures())]
     if target in INGRESS or target == "pico_transport":
         heads = INGRESS_HEADS[target]
         return [heads[n % len(heads)] + stream for n, stream in enumerate(ingress_streams())]
