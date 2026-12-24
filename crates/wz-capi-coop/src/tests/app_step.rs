@@ -857,9 +857,9 @@ fn short(session: &Driven, steps: usize) -> [usize; 2] {
     core::array::from_fn(|at| after[at] - before[at])
 }
 
-/// A token of `engine` on [`KEY`], under the id its retraction names.
+/// A token of `engine` on [`KEY`], the row its undeclaration names.
 #[cfg(feature = "liveliness")]
-fn lives(engine: &Engine) -> u64 {
+fn lives(engine: &Engine) -> wz_capi_port::EntityRow {
     engine
         .declare_entity_on_wire(
             KEY,
@@ -875,7 +875,8 @@ fn lives(engine: &Engine) -> u64 {
 /// `false` for one that went.
 #[cfg(feature = "liveliness")]
 fn watches(engine: &Engine) -> Arc<Mutex<Vec<bool>>> {
-    use wz_capi_port::{LivelinessSample, LivelinessSampleKind, LivelinessSink};
+    use wz_capi_port::LivelinessSink;
+    use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
     let heard: Arc<Mutex<Vec<bool>>> = Arc::default();
     let into = Arc::clone(&heard);
     engine
