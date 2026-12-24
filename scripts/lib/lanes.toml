@@ -1707,6 +1707,14 @@ cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
+id = "E19"
+fn = "layer_e19_zenoh_on_the_cooperative_engine"
+class = "E"
+tier = "postsubmit"
+cadence = "change"
+reason = "its sessions meet over the host's loopback and a multicast group on it, which the key does not hold"
+
+[[lane]]
 id = "F"
 fn = "layer_f_codec_footprint"
 class = "D"
