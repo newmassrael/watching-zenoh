@@ -6,11 +6,11 @@
 //!
 //! The gate Layer Z of `scripts/run-ci.sh` runs, as
 //! `scripts/wz-verify.sh store_reason_citation_gate`. It is the port of the script of the same
-//! name, whose output it gave byte for byte; that script is deleted, and the rule and the budgets
-//! are this file's. The reasons are classified by the upstream citation
-//! anchor gate's own scanner ([`scan`]) and their root-less residue by its residue functions, so
-//! the two gates read one grammar: a second classifier would measure itself. The budgets are this
-//! gate's own, over the store alone.
+//! name, whose output it gave byte for byte; that script is deleted, and the rule is this file's. The reasons are classified by the upstream citation
+//! anchor gate's own scanner ([`scan`]) and counted by its own [`tallies`], so the two gates read one grammar: a
+//! second classifier would measure itself. A claim that does not resolve is red; the claims with no
+//! anchor are counted over the store alone, and a landing that raises main's count is refused
+//! (`Gate::counts`).
 //!
 //! The resolving arm always runs, against the checkout that declares the pinned version
 //! ([`pinned`]); none found is a failure, not a skip, since the form arm alone would pass a claim
@@ -35,13 +35,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
-use wz_corpus::{py, Tracer};
+use wz_corpus::{py, Corpus, Tracer};
 
-use crate::gate::{standard_main, Context, Gate, Origin, Reads, Report};
+use crate::gate::{standard_main, Context, Gate, Origin, Reads, Report, Tallies, Tally, NO_BASE};
 use crate::gates::upstream_citation_anchor_gate::{
-    own_directory_names, pinned, residue_ratchet_report, rootless_candidate_teachers,
-    rootless_locations, rootless_residue_by_segment, scan, segment_occurrences_by_file,
-    tracked_files, ByFile, Cited, Counts, Finding, Pin, FIXTURES, ROOTLESS_SEGMENTS,
+    own_directory_names, pinned, prose_files, rootless_locations, scan, tallies, tracked_files,
+    Cited, Counts, Finding, Pin, FIXTURES, ROOTLESS_SEGMENTS,
 };
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -84,65 +83,6 @@ const DEBT_PREFIX: &str = "debt-";
 /// stopped making claims.
 pub const MIN_REASONS: usize = 40;
 
-// Every ratchet is held in both directions: above its budget a commit wrote a form the owner's
-// rule forbids (repair the citation, never the budget); below it a commit repaired one, and the
-// budget follows it down in the same commit, so it can only shrink.
-
-/// Line-form upstream claims.
-pub const LINE_BUDGET: usize = 20;
-/// Bare upstream paths, with neither a line nor a needle.
-pub const BARE_BUDGET: usize = 6;
-/// Claims that do not resolve at the pin.
-pub const FINDINGS_BUDGET: usize = 0;
-/// Root-less line-form claims.
-pub const ROOTLESS_LINE_BUDGET: usize = 66;
-/// Root-less bare paths.
-pub const ROOTLESS_BARE_BUDGET: usize = 9;
-/// Root-less lines past the end of the file they name at the pin.
-pub const ROOTLESS_STALE_LINE_BUDGET: usize = 16;
-/// The residue, one row per undeclared candidate segment: rows make a movement attributable to
-/// the segment that moved, which one sum cannot. A row that reaches zero is deleted.
-pub const ROOTLESS_RESIDUE_BY_SEGMENT: [(&str, usize); 17] = [
-    ("auth", 1),
-    ("dispatcher", 9),
-    ("establishment", 20),
-    ("ext", 4),
-    ("router", 1),
-    ("storages_mgt", 7),
-    ("unicast", 11),
-    ("universal", 3),
-    ("zenoh-backend-traits", 3),
-    ("zenoh-codec", 13),
-    ("zenoh-config", 8),
-    ("zenoh-link-commons", 1),
-    ("zenoh-link-serial", 1),
-    ("zenoh-link-udp", 1),
-    ("zenoh-link-ws", 4),
-    ("zenoh-protocol", 4),
-    ("zenoh-util", 1),
-];
-/// Root-less line + bare + residue: a declaration moves an occurrence between the three and
-/// leaves this alone, while a new citation raises it.
-pub const ROOTLESS_TOTAL_BUDGET: usize = 167;
-
-/// The residue rows as the ratchet reads them.
-fn residue_budget() -> BTreeMap<String, usize> {
-    ROOTLESS_RESIDUE_BY_SEGMENT
-        .iter()
-        .map(|(seg, n)| (seg.to_string(), *n))
-        .collect()
-}
-
-/// The root-less residue with its provenance: per-segment counts, the reason files whose rooted
-/// citations taught each candidate segment, and the reason files holding each segment's tokens.
-/// The last two let a refusal say where an exposure came from.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Residue {
-    pub by_segment: BTreeMap<String, usize>,
-    pub teachers: BTreeMap<String, Vec<String>>,
-    pub by_file: ByFile,
-}
-
 /// `live_reasons`: every atom's live reason, the preset and debt namespaces left out, a blank
 /// reason left out.
 pub fn live_reasons(store: &Value) -> Result<BTreeMap<String, String>, String> {
@@ -173,7 +113,11 @@ pub fn live_reasons(store: &Value) -> Result<BTreeMap<String, String>, String> {
 
 /// The reasons of the store of the tree at `cx`.
 fn store_reasons(cx: &Context) -> Result<BTreeMap<String, String>, String> {
-    let corpus = cx.corpus().map_err(|e| e.to_string())?;
+    reasons_of(cx.corpus().map_err(|e| e.to_string())?)
+}
+
+/// The reasons of the store `corpus` holds.
+fn reasons_of(corpus: &Corpus) -> Result<BTreeMap<String, String>, String> {
     match corpus.json(STORE).map_err(|e| e.to_string())? {
         Some(store) => live_reasons(store),
         None => Err(format!("{STORE} is not a file of the tree")),
@@ -182,7 +126,7 @@ fn store_reasons(cx: &Context) -> Result<BTreeMap<String, String>, String> {
 
 /// `grade`: the reasons classified by the anchor gate's scanner, resolved against `pin` with every
 /// axis on (the root-less locations included, without which the removal marker and the root-less
-/// axis go unresolved while the run still reads as whole), and the residue with its provenance.
+/// axis go unresolved while the run still reads as whole), and the claims with no anchor counted.
 ///
 /// `own_dirs` is the tracked tree's directory names: the reasons have no directories of their own,
 /// and without them `src/` and `tests/` would read as upstream candidates.
@@ -190,7 +134,15 @@ pub fn grade(
     reasons: &BTreeMap<String, String>,
     pin: &Pin,
     own_dirs: &HashSet<String>,
-) -> (Counts, Vec<Finding>, Residue) {
+) -> (Counts, Vec<Finding>, Tallies) {
+    let files = cited(reasons);
+    let locations = rootless_locations(pin);
+    let (counts, findings) = scan(&files, Some(pin), Some(&locations));
+    (counts, findings, tallies(&files, own_dirs))
+}
+
+/// The reasons as the anchor gate's scanner reads files, each under its atom's name.
+fn cited(reasons: &BTreeMap<String, String>) -> Vec<Cited> {
     // Each atom is one file; two atoms whose names write the same file read the later text twice.
     let mut written: HashMap<String, &str> = HashMap::new();
     let mut rels = Vec::with_capacity(reasons.len());
@@ -199,29 +151,20 @@ pub fn grade(
         written.insert(rel.clone(), text);
         rels.push(rel);
     }
-    let files: Vec<Cited> = rels
-        .iter()
+    rels.iter()
         .map(|rel| Cited::new(rel, written[rel]))
-        .collect();
-    let locations = rootless_locations(pin);
-    let (counts, findings) = scan(&files, Some(pin), Some(&locations));
-    let residue = Residue {
-        by_segment: rootless_residue_by_segment(&files, own_dirs),
-        teachers: rootless_candidate_teachers(&files, own_dirs),
-        by_file: segment_occurrences_by_file(&files),
-    };
-    (counts, findings, residue)
+        .collect()
 }
 
 /// `_verdict`: what one run prints and its exit code. `reasons` is the population, `pin_found`
-/// whether a checkout at the pin was found, `findings` each finding as printed.
+/// whether a checkout at the pin was found, `findings` each finding as printed, `unanchored` the
+/// claims with no anchor.
 pub fn verdict(
     reasons: usize,
     pin_found: bool,
     counts: &Counts,
     findings: &[String],
-    residue: &Residue,
-    findings_budget: usize,
+    unanchored: &Tallies,
 ) -> Report {
     let mut report = Report::default();
     if reasons < MIN_REASONS {
@@ -242,147 +185,30 @@ pub fn verdict(
         return report;
     }
     report.out(format!(
-        "store-reason-citations: {reasons} live atom reason(s) -- {} anchored, {} line-form \
-         (budget {LINE_BUDGET}), {} bare (budget {BARE_BUDGET}), {} marked @ REMOVED, {} marked \
-         @ ABSENT, {} unresolved (budget {findings_budget})",
+        "store-reason-citations: {reasons} live atom reason(s) -- {} anchored, {} marked \
+         @ REMOVED, {} marked @ ABSENT, {} unresolved",
         counts.anchored,
-        counts.line,
-        counts.bare,
         counts.gone,
         counts.absent,
         findings.len(),
     ));
-    let rl_line = counts.rootless_line;
-    let rl_bare = counts.rootless_bare;
-    let rl_stale = counts.rootless_stale_line;
-    let rl_residue: usize = residue.by_segment.values().sum();
-    let residue_rows = residue_budget();
-    let residue_total: usize = residue_rows.values().sum();
-    let rl_total = rl_line + rl_bare + rl_residue;
+    let counted: Vec<String> = unanchored
+        .iter()
+        .map(|(name, tally)| format!("{} {name}", tally.total()))
+        .collect();
     report.out(format!(
-        "store-reason-citations: root-less line {rl_line} (budget {ROOTLESS_LINE_BUDGET}), \
-         root-less bare {rl_bare} (budget {ROOTLESS_BARE_BUDGET}), root-less stale line \
-         {rl_stale} (budget {ROOTLESS_STALE_LINE_BUDGET})"
-    ));
-    report.out(format!(
-        "store-reason-citations: root-less residue {rl_residue} (budget {residue_total}) under \
-         candidate segments no declaration covers; {rl_total} root-less in all (budget \
-         {ROOTLESS_TOTAL_BUDGET}) -- declaring a segment moves an occurrence between these, it \
-         never changes the total"
+        "store-reason-citations: claims with no anchor -- {}; {} root-less line(s) past the end \
+         of the file they name. {NO_BASE}.",
+        counted.join(", "),
+        counts.rootless_stale_line,
     ));
 
-    let mut failed = false;
-    for (name, got, budget) in [
-        ("line", counts.line, LINE_BUDGET),
-        ("bare", counts.bare, BARE_BUDGET),
-    ] {
-        if got == budget {
-            continue;
-        }
-        failed = true;
-        if got > budget {
-            report.out(format!(
-                "FAIL: {got} {name}-form citation(s), budget {budget}. This commit ADDED one. \
-                 Upstream claims carry no line numbers (owner, 2026-09-01): write it as `path` \
-                 @ `needle`; never raise the budget."
-            ));
-        } else {
-            report.out(format!(
-                "FAIL: {got} {name}-form citation(s), budget {budget}. This commit REMOVED one, \
-                 which is the direction we want: lower {}_BUDGET to {got} in this same commit so \
-                 the ratchet holds.",
-                name.to_uppercase()
-            ));
-        }
-    }
-    for (label, got, budget, constant) in [
-        (
-            "root-less line-form",
-            rl_line,
-            ROOTLESS_LINE_BUDGET,
-            "ROOTLESS_LINE_BUDGET",
-        ),
-        (
-            "root-less bare-form",
-            rl_bare,
-            ROOTLESS_BARE_BUDGET,
-            "ROOTLESS_BARE_BUDGET",
-        ),
-        (
-            "root-less stale-line",
-            rl_stale,
-            ROOTLESS_STALE_LINE_BUDGET,
-            "ROOTLESS_STALE_LINE_BUDGET",
-        ),
-    ] {
-        if got == budget {
-            continue;
-        }
-        failed = true;
-        if got > budget {
-            report.out(format!(
-                "FAIL: {got} {label} citation(s), budget {budget}. This commit ADDED one (or \
-                 taught a new candidate segment). Write the citation with its root, in the \
-                 `path` @ `needle` form; never raise the budget."
-            ));
-        } else {
-            report.out(format!(
-                "FAIL: {got} {label} citation(s), budget {budget}. This commit REMOVED one, \
-                 which is the direction we want: lower {constant} to {got} in this same commit \
-                 so the ratchet holds."
-            ));
-        }
-    }
-    let row_reports = residue_ratchet_report(
-        &residue_rows,
-        &residue.by_segment,
-        &residue.teachers,
-        &residue.by_file,
-        &ROOTLESS_SEGMENTS,
-        "ROOTLESS_RESIDUE_BY_SEGMENT",
-    );
-    if !row_reports.is_empty() {
-        failed = true;
+    if findings.is_empty() {
+        report.out("store-reason-citations OK");
+    } else {
+        report.code = 1;
         report.out(format!(
-            "FAIL: the root-less residue is {rl_residue} against a budget of {residue_total}, \
-             and {} segment(s) moved:",
-            row_reports.len()
-        ));
-        for row in &row_reports {
-            report.out(format!("    - {row}"));
-        }
-    }
-    if rl_total != ROOTLESS_TOTAL_BUDGET {
-        failed = true;
-        if rl_total > ROOTLESS_TOTAL_BUDGET {
-            report.out(format!(
-                "FAIL: {rl_total} root-less occurrence(s) in all, budget {ROOTLESS_TOTAL_BUDGET}. \
-                 Declaring a segment cannot move this number -- an occurrence only leaves the \
-                 residue for a bucket -- so a rise is a token that was WRITTEN or EXPOSED (a \
-                 rooted citation of a directory nothing had cited with its root makes it a \
-                 candidate and brings the tokens already under it into the count). The \
-                 per-segment lines above say which. Give each token its root, in the `path` @ \
-                 `needle` form; never raise this budget."
-            ));
-        } else {
-            report.out(format!(
-                "FAIL: {rl_total} root-less occurrence(s) in all, budget {ROOTLESS_TOTAL_BUDGET}. \
-                 This commit REMOVED one: a citation was given its root or marked @ REMOVED. \
-                 Lower ROOTLESS_TOTAL_BUDGET to {rl_total} in this same commit so the ratchet \
-                 holds."
-            ));
-        }
-    }
-    if findings.len() != findings_budget {
-        failed = true;
-        let moved = if findings.len() > findings_budget {
-            "ADDED"
-        } else {
-            "REMOVED"
-        };
-        report.out(format!(
-            "FAIL: {} claim(s) do not resolve at the pin, budget {findings_budget}. This commit \
-             {moved} one.",
+            "FAIL: {} claim(s) do not resolve at the pin.",
             findings.len()
         ));
         for finding in findings {
@@ -396,11 +222,6 @@ pub fn verdict(
              citation.",
         );
     }
-    if failed {
-        report.code = 1;
-    } else {
-        report.out("store-reason-citations OK");
-    }
     report
 }
 
@@ -410,16 +231,8 @@ pub fn check(cx: &Context) -> Report {
         Ok(reasons) => reasons,
         Err(message) => return Report::refused(message),
     };
-    let unmeasured = |reasons: usize| {
-        verdict(
-            reasons,
-            false,
-            &Counts::default(),
-            &[],
-            &Residue::default(),
-            FINDINGS_BUDGET,
-        )
-    };
+    let unmeasured =
+        |reasons: usize| verdict(reasons, false, &Counts::default(), &[], &Tallies::new());
     if reasons.len() < MIN_REASONS {
         return unmeasured(reasons.len());
     }
@@ -432,16 +245,9 @@ pub fn check(cx: &Context) -> Report {
         Ok(files) => own_directory_names(&files),
         Err(message) => return Report::refused(message),
     };
-    let (counts, findings, residue) = grade(&reasons, &pin, &own_dirs);
+    let (counts, findings, unanchored) = grade(&reasons, &pin, &own_dirs);
     let shown: Vec<String> = findings.iter().map(Finding::repr).collect();
-    verdict(
-        reasons.len(),
-        true,
-        &counts,
-        &shown,
-        &residue,
-        FINDINGS_BUDGET,
-    )
+    verdict(reasons.len(), true, &counts, &shown, &unanchored)
 }
 
 pub struct StoreReasonCitation;
@@ -472,6 +278,11 @@ impl Gate for StoreReasonCitation {
 
     fn selftest(&self, cx: &Context) -> Report {
         selftest(cx.tracer())
+    }
+
+    fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
+        let own_dirs = own_directory_names(&prose_files(tree));
+        Some(reasons_of(tree).map(|reasons| tallies(&cited(&reasons), &own_dirs)))
     }
 
     /// The script runs the check when it is given no mode at all, which is how the pre-push hook
@@ -571,8 +382,16 @@ impl Run {
     }
 }
 
-/// One bucket of the scanner's eight, or the residue's sum as `rootless_undeclared`.
-fn bucket(counts: &Counts, residue: &Residue, key: &str) -> usize {
+/// The tokens `unanchored` counts under segments no declaration covers.
+fn residue(unanchored: &Tallies) -> usize {
+    let of = unanchored
+        .iter()
+        .filter(|(name, _)| name.starts_with("root-less `"));
+    of.map(|(_, tally)| tally.total()).sum()
+}
+
+/// One bucket of the scanner's eight, or [`residue`] as `rootless_undeclared`.
+fn bucket(counts: &Counts, unanchored: &Tallies, key: &str) -> usize {
     match key {
         "anchored" => counts.anchored,
         "line" => counts.line,
@@ -582,13 +401,13 @@ fn bucket(counts: &Counts, residue: &Residue, key: &str) -> usize {
         "rootless_stale_line" => counts.rootless_stale_line,
         "gone" => counts.gone,
         "absent" => counts.absent,
-        "rootless_undeclared" => residue.by_segment.values().sum(),
+        "rootless_undeclared" => residue(unanchored),
         _ => 0,
     }
 }
 
 /// One reason graded alone, as the atom `fixture-atom`.
-fn grade_one(fx: &Fx, reason: &str, own: &[&str]) -> (Counts, Vec<Finding>, Residue) {
+fn grade_one(fx: &Fx, reason: &str, own: &[&str]) -> (Counts, Vec<Finding>, Tallies) {
     let reasons = BTreeMap::from([("fixture-atom".to_string(), reason.to_string())]);
     let own: HashSet<String> = own.iter().map(|d| d.to_string()).collect();
     grade(&reasons, &fx.pin, &own)
@@ -740,11 +559,11 @@ fn classifier_rows(run: &mut Run, fx: &Fx) {
         },
     ];
     for case in cases {
-        let (counts, findings, residue) = grade_one(fx, &case.reason, &case.own);
+        let (counts, findings, unanchored) = grade_one(fx, &case.reason, &case.own);
         let ok = case
             .want
             .iter()
-            .all(|(key, count)| bucket(&counts, &residue, key) == *count)
+            .all(|(key, count)| bucket(&counts, &unanchored, key) == *count)
             && findings.len() == case.findings;
         let name = case.name;
         run.row(name, ok, || {
@@ -755,7 +574,7 @@ fn classifier_rows(run: &mut Run, fx: &Fx) {
                     format!(
                         "{}: {}",
                         py::py_repr_str(key),
-                        bucket(&counts, &residue, key)
+                        bucket(&counts, &unanchored, key)
                     )
                 })
                 .collect();
@@ -783,22 +602,25 @@ fn provenance_rows(run: &mut Run, fx: &Fx) {
     let none = HashSet::new();
     let (_, _, before) = grade(&BTreeMap::from([tokens.clone()]), &fx.pin, &none);
     let (_, _, after) = grade(&BTreeMap::from([tokens, teach]), &fx.pin, &none);
+    let after = after.get(&format!("root-less `{CRATE}`"));
     let rows = [
         (
             "tokens with no rooted citation of their directory are not residue",
-            before.by_segment.is_empty(),
+            residue(&before) == 0,
         ),
         (
             "one teaching citation in ANOTHER atom exposes both tokens",
-            after.by_segment == BTreeMap::from([(CRATE.to_string(), 2)]),
+            after.is_some_and(|tally| tally.total() == 2),
         ),
         (
             "the residue names the atom whose citation taught the segment",
-            after.teachers.get(CRATE) == Some(&vec!["atom-teacher.txt".to_string()]),
+            after.is_some_and(|tally| tally.repair.contains("(atom-teacher.txt)")),
         ),
         (
             "the residue names the atom holding the exposed tokens",
-            after.by_file.get(CRATE) == Some(&BTreeMap::from([("atom-tokens.txt".to_string(), 2)])),
+            after.is_some_and(|tally| {
+                tally.held == BTreeMap::from([("atom-tokens.txt".to_string(), 2)])
+            }),
         ),
     ];
     for (name, ok) in rows {
@@ -806,298 +628,53 @@ fn provenance_rows(run: &mut Run, fx: &Fx) {
     }
 }
 
-/// A population on its budgets, and the residue moved on its largest row.
-struct Clean {
-    reasons: usize,
-    counts: Counts,
-    residue: Residue,
-    big_seg: &'static str,
+/// The verdict over a population of claims that all resolve but `findings`, one of them with no
+/// anchor.
+fn verdict_of(findings: &[&str]) -> Report {
+    let counts = Counts {
+        anchored: 3,
+        line: 1,
+        gone: 1,
+        rootless_stale_line: 2,
+        ..Counts::default()
+    };
+    let line = Tally {
+        held: BTreeMap::from([("an-atom.txt".to_string(), 1)]),
+        repair: String::new(),
+    };
+    let findings: Vec<String> = findings.iter().map(|f| f.to_string()).collect();
+    let unanchored = Tallies::from([("line-form".to_string(), line)]);
+    verdict(MIN_REASONS + 5, true, &counts, &findings, &unanchored)
 }
 
-impl Clean {
-    fn new() -> Clean {
-        let mut big_seg = ROOTLESS_RESIDUE_BY_SEGMENT[0];
-        for row in ROOTLESS_RESIDUE_BY_SEGMENT {
-            if row.1 > big_seg.1 {
-                big_seg = row;
-            }
-        }
-        Clean {
-            reasons: MIN_REASONS + 5,
-            counts: Counts {
-                anchored: 3,
-                line: LINE_BUDGET,
-                bare: BARE_BUDGET,
-                gone: 1,
-                rootless_line: ROOTLESS_LINE_BUDGET,
-                rootless_bare: ROOTLESS_BARE_BUDGET,
-                rootless_stale_line: ROOTLESS_STALE_LINE_BUDGET,
-                ..Counts::default()
-            },
-            residue: Residue {
-                by_segment: residue_budget(),
-                ..Residue::default()
-            },
-            big_seg: big_seg.0,
-        }
-    }
-
-    /// The residue with its largest row moved by `delta`, which a removal cannot take to zero.
-    fn moved(&self, delta: isize) -> Residue {
-        let mut rows = residue_budget();
-        let row = rows.entry(self.big_seg.to_string()).or_default();
-        *row = row.saturating_add_signed(delta);
-        Residue {
-            by_segment: rows,
-            ..Residue::default()
-        }
-    }
-
-    /// The verdict over these counts and this residue, on the module's findings budget.
-    fn verdict(&self, counts: &Counts, residue: &Residue) -> Report {
-        verdict(
-            self.reasons,
-            true,
-            counts,
-            &findings(FINDINGS_BUDGET),
-            residue,
-            FINDINGS_BUDGET,
-        )
-    }
-}
-
-/// `counts` with the bucket `key` set to `value`.
-fn with(mut counts: Counts, key: &str, value: usize) -> Counts {
-    match key {
-        "line" => counts.line = value,
-        "rootless_line" => counts.rootless_line = value,
-        "rootless_bare" => counts.rootless_bare = value,
-        "rootless_stale_line" => counts.rootless_stale_line = value,
-        _ => unreachable!("no row moves the bucket {key}"),
-    }
-    counts
-}
-
-/// As many findings as `n`, each printed as its name.
-fn findings(n: usize) -> Vec<String> {
-    (0..n).map(|i| format!("f{i}")).collect()
-}
-
-/// Every ratchet refuses a move in either direction, and a run on every budget passes; each
-/// verdict prints what it prints.
-fn ratchet_rows(run: &mut Run) {
-    let clean = Clean::new();
-    let on_budget = findings(FINDINGS_BUDGET);
-    let down = verdict(
-        clean.reasons,
-        true,
-        &clean.counts,
-        &on_budget,
-        &clean.residue,
-        on_budget.len() + 1,
-    );
-    run.shown(&down);
-    let name = "a REMOVED unresolved claim FAILs (ratchet down)";
-    run.row(name, down.code == 1, || format!("{name}: rc={}", down.code));
-
-    let mut extra = findings(FINDINGS_BUDGET);
-    extra.push("extra".to_string());
-    let mut rows: Vec<(String, Report, u8)> = vec![
+/// A claim that does not resolve fails and one with no anchor does not; each verdict prints what it
+/// prints.
+fn verdict_rows(run: &mut Run) {
+    let none = Tallies::new();
+    let rows = [
         (
-            "a collapsed population FAILs".to_string(),
-            verdict(
-                1,
-                false,
-                &Counts::default(),
-                &[],
-                &clean.residue,
-                FINDINGS_BUDGET,
-            ),
+            "a collapsed population FAILs",
+            verdict(1, true, &Counts::default(), &[], &none),
             1,
         ),
         (
-            "no checkout declaring the pin FAILs (not a skip)".to_string(),
-            verdict(
-                clean.reasons,
-                false,
-                &Counts::default(),
-                &[],
-                &clean.residue,
-                FINDINGS_BUDGET,
-            ),
+            "no checkout declaring the pin FAILs (not a skip)",
+            verdict(MIN_REASONS, false, &Counts::default(), &[], &none),
             1,
         ),
         (
-            "on-budget returns 0".to_string(),
-            clean.verdict(&clean.counts, &clean.residue),
+            "a claim with no anchor is counted and not refused",
+            verdict_of(&[]),
             0,
         ),
-        (
-            "a line-form citation ADDED FAILs".to_string(),
-            clean.verdict(&with(clean.counts, "line", LINE_BUDGET + 1), &clean.residue),
-            1,
-        ),
-        (
-            "a line-form citation REMOVED FAILs (ratchet down)".to_string(),
-            clean.verdict(&with(clean.counts, "line", LINE_BUDGET - 1), &clean.residue),
-            1,
-        ),
-        (
-            "an ADDED unresolved claim FAILs".to_string(),
-            verdict(
-                clean.reasons,
-                true,
-                &clean.counts,
-                &extra,
-                &clean.residue,
-                FINDINGS_BUDGET,
-            ),
-            1,
-        ),
+        ("an unresolved claim FAILs", verdict_of(&["f0"]), 1),
     ];
-    for (key, budget) in [
-        ("rootless_line", ROOTLESS_LINE_BUDGET),
-        ("rootless_bare", ROOTLESS_BARE_BUDGET),
-        ("rootless_stale_line", ROOTLESS_STALE_LINE_BUDGET),
-    ] {
-        for (word, moved) in [("ADDED", budget + 1), ("REMOVED", budget - 1)] {
-            rows.push((
-                format!("a {word} {key} occurrence FAILs"),
-                clean.verdict(&with(clean.counts, key, moved), &clean.residue),
-                1,
-            ));
-        }
-    }
-    for (word, delta) in [("ADDED", 1), ("REMOVED", -1)] {
-        rows.push((
-            format!("a {word} residue occurrence FAILs"),
-            clean.verdict(&clean.counts, &clean.moved(delta)),
-            1,
-        ));
-    }
     for (name, report, want) in rows {
         run.shown(&report);
-        run.row(&name, report.code == want, || {
+        run.row(name, report.code == want, || {
             format!("{name}: rc={} want {want}", report.code)
         });
     }
-}
-
-/// The summary names every root-less measurement, so an axis nobody looks at cannot read as a
-/// clean one.
-fn summary_rows(run: &mut Run) {
-    let clean = Clean::new();
-    let shown = clean.verdict(&clean.counts, &clean.residue).stdout;
-    for needle in [
-        "root-less line",
-        "root-less bare",
-        "root-less stale",
-        "root-less residue",
-        "root-less in all",
-    ] {
-        let quoted = py::py_repr_str(needle);
-        run.row(
-            &format!("the summary prints {quoted}"),
-            shown.contains(needle),
-            || format!("the summary never prints {quoted}"),
-        );
-    }
-}
-
-/// A declaration moves one occurrence from the residue into a declared bucket: the per-bucket
-/// ratchets fire and the total stays silent. A new citation raises the residue alone, and the
-/// total fires on its own account.
-fn conservation_rows(run: &mut Run) {
-    let clean = Clean::new();
-    let mut counts = clean.counts;
-    counts.rootless_line = ROOTLESS_LINE_BUDGET + 1;
-    let declared = clean.verdict(&counts, &clean.moved(-1));
-    run.row(
-        "a declaration-shaped move leaves the total silent",
-        declared.code == 1 && !declared.stdout.contains("in all, budget"),
-        || {
-            format!(
-                "a declaration-shaped move fired the total (rc={})",
-                declared.code
-            )
-        },
-    );
-    let written = clean.verdict(&clean.counts, &clean.moved(1));
-    run.row(
-        "a new root-less citation fires the total",
-        written.code == 1 && written.stdout.contains("in all, budget"),
-        || "a new root-less citation did not fire the total".to_string(),
-    );
-}
-
-/// What the refusal says about an exposure: a segment with no row, taught by one atom and held by
-/// another, is named with both.
-fn exposure_rows(run: &mut Run) {
-    let clean = Clean::new();
-    let mut by_segment = residue_budget();
-    by_segment.insert(CRATE.to_string(), 2);
-    let exposed = Residue {
-        by_segment,
-        teachers: BTreeMap::from([(CRATE.to_string(), vec!["atom-teacher.txt".to_string()])]),
-        by_file: BTreeMap::from([(
-            CRATE.to_string(),
-            BTreeMap::from([("atom-tokens.txt".to_string(), 2)]),
-        )]),
-    };
-    let report = clean.verdict(&clean.counts, &exposed);
-    let segment = format!("NEW candidate segment `{CRATE}`");
-    for (what, needle) in [
-        ("names the exposed segment", segment.as_str()),
-        (
-            "names the atom whose citation taught it",
-            "atom-teacher.txt",
-        ),
-        (
-            "names the atom holding the tokens, with the count",
-            "atom-tokens.txt x2",
-        ),
-        ("says the repair is a fixed point", "fixed point"),
-        ("says the total can be moved by exposure", "EXPOSED"),
-    ] {
-        run.row(
-            &format!("the exposure refusal {what}"),
-            report.code == 1 && report.stdout.contains(needle),
-            || format!("the exposure refusal never {what} (rc={})", report.code),
-        );
-    }
-}
-
-/// `repr` of a list of strings.
-fn list_repr(items: &[&str]) -> String {
-    let shown: Vec<String> = items.iter().map(|item| py::py_repr_str(item)).collect();
-    format!("[{}]", shown.join(", "))
-}
-
-/// The residue table carries no row at zero and no row of a declared segment.
-fn table_rows(run: &mut Run) {
-    let dead: Vec<&str> = ROOTLESS_RESIDUE_BY_SEGMENT
-        .iter()
-        .filter(|(_, n)| *n == 0)
-        .map(|(seg, _)| *seg)
-        .collect();
-    let mut double: Vec<&str> = ROOTLESS_RESIDUE_BY_SEGMENT
-        .iter()
-        .map(|(seg, _)| *seg)
-        .filter(|seg| ROOTLESS_SEGMENTS.contains(seg))
-        .collect();
-    double.sort_unstable();
-    double.dedup();
-    run.row(
-        "the residue table carries no dead row",
-        dead.is_empty() && double.is_empty(),
-        || {
-            format!(
-                "residue table carries dead rows: zero {}, declared {}",
-                list_repr(&dead),
-                list_repr(&double)
-            )
-        },
-    );
 }
 
 /// `selftest`: the classifier rows over a fake pin, then the verdict rows.
@@ -1114,11 +691,7 @@ pub fn selftest(tracer: &Tracer) -> Report {
             ))
         }
     }
-    ratchet_rows(&mut run);
-    summary_rows(&mut run);
-    conservation_rows(&mut run);
-    exposure_rows(&mut run);
-    table_rows(&mut run);
+    verdict_rows(&mut run);
     let mut report = run.report;
     if run.failures > 0 {
         report.out(format!(
@@ -1166,30 +739,51 @@ mod tests {
     }
 
     #[test]
-    fn every_ratchet_refuses_a_move_in_either_direction() {
-        let run = rows(ratchet_rows);
-        assert_eq!(run.report.stdout.matches("  selftest ok    ").count(), 15);
-        holds(run);
+    fn a_claim_that_does_not_resolve_fails_and_one_with_no_anchor_is_counted() {
+        holds(rows(verdict_rows));
     }
 
     #[test]
-    fn summary_prints_every_rootless_measurement() {
-        holds(rows(summary_rows));
-    }
-
-    #[test]
-    fn a_declaration_moves_no_total_and_a_new_citation_does() {
-        holds(rows(conservation_rows));
-    }
-
-    #[test]
-    fn exposure_refusal_names_the_segment_and_both_atoms() {
-        holds(rows(exposure_rows));
-    }
-
-    #[test]
-    fn residue_table_has_no_dead_row() {
-        holds(rows(table_rows));
+    fn counts_name_the_atom_that_holds_each_claim_with_no_anchor() {
+        let n = Names::new();
+        let store = |reasons: serde_json::Value| {
+            let store = serde_json::json!({ "inventory_entries": reasons });
+            (STORE.to_string(), store.to_string())
+        };
+        let held = |files: Vec<(String, String)>| {
+            let tallies = GATE
+                .counts(&Corpus::in_memory(files))
+                .expect("the gate holds counts")
+                .expect("the store reads");
+            let held = tallies.into_iter().map(|(name, tally)| (name, tally.held));
+            held.filter(|(_, held)| !held.is_empty())
+                .collect::<Vec<_>>()
+        };
+        let of = |name: &str, atom: &str, n: usize| {
+            (name.to_string(), BTreeMap::from([(atom.to_string(), n)]))
+        };
+        let line = format!("See {}:3 and {}:4.", n.lives, n.lives);
+        let teach = format!("The surface is `{}` @ `needle_here`.", n.lives);
+        let token = format!("Compare {}.", n.residue);
+        let reasons = serde_json::json!({
+            "a": {"reason": line}, "b": {"reason": teach}, "c": {"reason": token},
+            "debt-d": {"reason": line},
+        });
+        let residue = format!("root-less `{CRATE}`");
+        // Red when a debt's reason is counted, or an atom's claims are the store's.
+        assert_eq!(
+            held(vec![store(reasons.clone())]),
+            [of("line-form", "a.txt", 2), of(&residue, "c.txt", 1)]
+        );
+        // Red when a directory of the tree itself is read as one of the upstream's.
+        let own = (format!("crates/{CRATE}/lib.rs"), String::new());
+        assert_eq!(
+            held(vec![store(reasons), own]),
+            [of("line-form", "a.txt", 2)]
+        );
+        // Red when a tree with no store counts as one whose reasons claim nothing.
+        let none = Corpus::in_memory([("docs/a.md", "prose\n")]);
+        assert!(matches!(GATE.counts(&none), Some(Err(_))));
     }
 
     #[test]
@@ -1199,47 +793,31 @@ mod tests {
         assert!(report
             .stdout
             .ends_with("store-reason-citations selftest OK\n"));
-        assert_eq!(report.stdout.matches("  selftest ok    ").count(), 46);
+        assert_eq!(report.stdout.matches("  selftest ok    ").count(), 22);
     }
 
     #[test]
-    fn on_budget_the_verdict_prints_its_summary_and_passes() {
-        let clean = Clean::new();
-        let report = clean.verdict(&clean.counts, &clean.residue);
+    fn the_verdict_prints_what_it_counted_and_that_it_holds_it_to_nothing() {
+        let report = verdict_of(&[]);
         assert_eq!(report.code, 0);
-        let lines: Vec<&str> = report.stdout.lines().collect();
-        assert_eq!(lines.len(), 4, "{}", report.stdout);
         assert_eq!(
-            lines[0],
+            report.stdout,
             format!(
-                "store-reason-citations: 45 live atom reason(s) -- 3 anchored, {LINE_BUDGET} \
-                 line-form (budget {LINE_BUDGET}), {BARE_BUDGET} bare (budget {BARE_BUDGET}), 1 \
-                 marked @ REMOVED, 0 marked @ ABSENT, 0 unresolved (budget {FINDINGS_BUDGET})"
+                "store-reason-citations: 45 live atom reason(s) -- 3 anchored, 1 marked @ REMOVED, 0 \
+                 marked @ ABSENT, 0 unresolved\nstore-reason-citations: claims with no anchor -- 1 \
+                 line-form; 2 root-less line(s) past the end of the file they name. {NO_BASE}.\n\
+                 store-reason-citations OK\n"
             )
         );
-        assert!(lines[2].contains(&format!(
-            "{ROOTLESS_TOTAL_BUDGET} root-less in all (budget {ROOTLESS_TOTAL_BUDGET})"
-        )));
-        assert_eq!(lines[3], "store-reason-citations OK");
     }
 
     #[test]
     fn a_finding_is_printed_with_the_repair_advice() {
-        let clean = Clean::new();
-        let mut shown = findings(FINDINGS_BUDGET);
-        shown.push("Finding(where='a.txt', detail='gone')".to_string());
-        let report = verdict(
-            clean.reasons,
-            true,
-            &clean.counts,
-            &shown,
-            &clean.residue,
-            FINDINGS_BUDGET,
-        );
+        let report = verdict_of(&["Finding(where='a.txt', detail='gone')"]);
         assert_eq!(report.code, 1);
-        assert!(report
-            .stdout
-            .contains("This commit ADDED one.\n    - Finding(where='a.txt', detail='gone')\n"));
+        assert!(report.stdout.contains(
+            "FAIL: 1 claim(s) do not resolve at the pin.\n    - Finding(where='a.txt', detail='gone')\n"
+        ));
         assert!(report
             .stdout
             .ends_with("stale GRADING: re-grade the atom, do not edit the citation.\n"));

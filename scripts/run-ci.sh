@@ -4326,6 +4326,10 @@ layer_c0_test_discipline() {
     # crates and the libraries' features that reach them, read off the manifests, only falling.
     _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
     _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
+    # What compares the counts of a landing with main's tip (scripts/lib/held_counts.py, gate 1o of the push
+    # hook): the comparison, the rows that allow a rise and their filing, on fixture trees.
+    _runci_leg held_counts.selftest -- python3 scripts/lib/held_counts.py --selftest
+    _runci_leg held_counts --after held_counts.selftest -- python3 scripts/lib/held_counts.py --check
     # Each value wz declares has a basis beside it or a row of the owed table, which only shrinks
     # (docs/design/neutral-basis.md): the gate's own cases, then the tree.
     _runci_leg neutral_basis_gate.selftest -- python3 scripts/lib/neutral_basis_gate.py --selftest
@@ -6380,11 +6384,8 @@ layer_c0_test_discipline() {
     # It needs a GATE rather than a sweep because a sweep fixes today's count
     # and the next lane wired starts it again: the claim is prose in a JSON
     # store, the fact it asserts lives in a YAML workflow, and nothing read
-    # both. Ships with a ratchet (a COUNT, not a per-atom allowance table) that
-    # fails in BOTH directions -- above admits a new leak, below leaves the
-    # ratchet up after a repair. Enforcement MEASURED, three probes: budget one
-    # low reds the "rose" arm, one high reds the "left up" arm, and an empty
-    # claim population reds the subject-moved guard.
+    # both. It says the claims that are false and a landing that adds one is
+    # refused (held_counts.py); an empty claim population is a failure.
     _runci_leg lane_locality_claim_gate -- bash scripts/wz-verify.sh lane_locality_claim_gate
     # R2241 (unregistered open-debt item 581) — an upstream claim must still
     # MEAN something after upstream moves. `CLAUDE.md` asks for `file:line` on
@@ -6402,9 +6403,9 @@ layer_c0_test_discipline() {
     # Three buckets, every occurrence in exactly one, and anything the scanner
     # cannot place is a FAIL rather than a skip: ANCHORED (`path` @ `needle`,
     # both halves resolved against the pinned checkout), LINE (the old form,
-    # ratcheted), BARE (a path with neither, ratcheted separately). Both
-    # ratchets are checked in BOTH directions, so a commit that adds one reds
-    # and a commit that removes one has to lower the budget with it.
+    # counted), BARE (a path with neither, counted separately). A
+    # landing that adds one of either is refused (held_counts.py); no number of
+    # them is written.
     #
     # ⛔ It refuses rather than passing when it cannot measure: no pinned
     # checkout, a population of zero, or an ANCHORED population of zero (which
@@ -6413,8 +6414,7 @@ layer_c0_test_discipline() {
     # Enforcement MEASURED by mutation on the real tree, and the first attempt
     # FOUND A DEFECT: breaking an anchor's needle came back green because the
     # anchor spanned two comment lines and the separator could not step over
-    # `/// `. With that fixed, breaking a needle reds and names it, and adding
-    # a single new `path:line` citation reds on the budget.
+    # `/// `. With that fixed, breaking a needle reds and names it.
     #
     # ⚠ THE FORM ARM ONLY, and the split is measured rather than chosen. The
     # hosted C0 jobs (`ci`, `validate-codegen`) provision no zenoh source --
@@ -6423,7 +6423,7 @@ layer_c0_test_discipline() {
     # every hosted run under its own "cannot measure" rule. R2241 wired it that
     # way and R2242 split it. Scanning this tree against the pin and against an
     # empty directory gives IDENTICAL counts and 6 findings versus 385: the
-    # classification and the budgets need no upstream source, every finding
+    # classification and the counts need no upstream source, every finding
     # needs one. The resolution arm runs in Layer Z, which builds zenohd; this
     # run PRINTS that deferral so a green form arm cannot be read as "every
     # citation resolves".
@@ -6587,8 +6587,8 @@ layer_c0s_test_lane_discipline() {
     _runci_leg lane_feature_membership_gate --after lane_feature_membership_gate.selftest -- bash scripts/wz-verify.sh lane_feature_membership_gate
     _runci_leg nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --selftest
     _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --check
-    # The modules of unsafe code the interpreter reads none of may only fall (Layer Vmiri's units
-    # are made from the same reading).
+    # Every module of unsafe code is read (Layer Vmiri's units are made from the same reading), and those the
+    # interpreter reads none of are said; a landing that adds one is refused (held_counts.py).
     _runci_leg miri_inventory.selftest -- python3 scripts/lib/miri_inventory.py --selftest
     _runci_leg miri_inventory --after miri_inventory.selftest -- python3 scripts/lib/miri_inventory.py --check
     # No combinator that may drop its argument unkept (`then_some`, `unwrap_or`, ...) builds a holder,
@@ -14502,13 +14502,12 @@ layer_c1co_pico_client_dials_a_listener() {
             "${WZ_TEST_ARGS[@]}"
     done
     # A fifth leg: the cooperative client that scouts. A `z_open` that names no locator looks for
-    # one over the engine's own window, and finds nobody on a group nobody answers
-    # (`crates/wz-capi-pico/tests/open_scouts_for_a_locator.rs`).
-    wz_test_args wz-capi-pico open_scouts_for_a_locator
+    # one and finds nobody on a group nobody answers, on a time base of the test's
+    # (`crates/wz-capi-pico/src/scout_world.rs`).
     _runci_leg scout-os-host -- _runci_guarded_test "C1co scout os-host" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,link-udp,link-tcp,scout,object-pool" \
-        "${WZ_TEST_ARGS[@]}"
+        --features "os-host,link-udp,link-tcp,scout,time-base" \
+        --lib scout_world::
     # A sixth: the observation plane's instruments hosted by the cooperative engine with no task
     # (the supervision instrument). The supervisor and the event log are the node's and not a
     # session's (`wz-capi-port`'s `observation`), so the two door tests run here, one test each,
@@ -15832,7 +15831,7 @@ layer_c1m_session_lwip() {
     # listener takes them on, over loopback sockets (its unit tests and its `tests/system`).
     _runci_leg posix-tcp-seam -- _runci_guarded_test "C1m posix tcp seam" \
         cargo test -p wz-runtime-posix --lib --test wz_runtime_posix_system \
-        stream:: --quiet
+        stream:: --no-fail-fast --quiet
     # The host's multicast seam (`wz_runtime_posix::group`): the receivers of one host share the
     # group's port, a group that is not one is not joined, a member sends from a port of its own
     # with the hop limit it was given, and a released transport is silent. The fifth test of the
@@ -17927,7 +17926,7 @@ layer_c1bs_live_capture() {
     _runci_leg clippy-packet-socket-alltargets.tap -- \
         _c1bs_cargo clippy -p wz-packet-socket --features tap --all-targets --quiet -- -D warnings
     _runci_leg unprivileged -- _runci_guarded_test "C1bs live_capture unprivileged" \
-        cargo test -p wz-packet-socket --features tap --lib --test wz_packet_socket_system live_capture:: --quiet
+        cargo test -p wz-packet-socket --features tap --lib --test wz_packet_socket_system live_capture:: --no-fail-fast --quiet
     _runci_leg reexport -- _c1bs_reexport
     _runci_leg locate-test-binary -- _c1bs_locate_bin
     # The legs that read through the privilege lean on this one; with no way to hold it they
@@ -24031,11 +24030,8 @@ layer_z_zenohd_interop() {
     # form-only mode on purpose -- a store citation that merely parses tells you
     # nothing the census did not already say.
     #
-    # The budgets it carries are INHERITED debt seeded at what the command
-    # printed, the shape LINE_BUDGET was seeded in above. Seven of the ten
-    # unresolved claims are STALE GRADINGS rather than citation defects: five
-    # atoms graded against 1.5.0 while the tree pins 1.10.0, whose subjects
-    # upstream has since restructured away. Those are re-graded a round each.
+    # A claim that does not resolve is red here; the claims with no anchor are
+    # said, and a landing that adds one is refused (held_counts.py).
     _runci_leg store-reason-citation.selftest -- bash scripts/wz-verify.sh store_reason_citation_gate --selftest
     _z_store_reason_citation() {
         if ! bash scripts/wz-verify.sh store_reason_citation_gate --check; then
@@ -30056,6 +30052,20 @@ layer_e18_zenoh_family_conformance() {
     _runci_leg zenoh-api-admin-get-beside-declarations -- _runci_guarded_test "Layer E18 (differential, zenoh admin get beside declarations)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_api_admin_get_beside_declarations
+    # The four files that open sessions, on the engine the default build does not select: the same
+    # package built with `engine-coop` alone, its tests and their controls the ones above.
+    _runci_leg zenoh-api-session.coop -- _runci_guarded_test "Layer E18 (differential, zenoh session open and close, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_session
+    _runci_leg zenoh-api-peer-publisher-before-router.coop -- _runci_guarded_test "Layer E18 (differential, zenoh peer publisher before a router, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_peer_publisher_before_router
+    _runci_leg zenoh-api-client-admin-space.coop -- _runci_guarded_test "Layer E18 (differential, zenoh client admin space, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_client_admin_space
+    _runci_leg zenoh-api-admin-get-beside-declarations.coop -- _runci_guarded_test "Layer E18 (differential, zenoh admin get beside declarations, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_admin_get_beside_declarations
     _runci_leg zenoh-ts-stack-stamp -- _runci_guarded_test "Layer E18 (differential, zenoh timestamp stack stamp)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_ts_stack_stamp

@@ -42,7 +42,7 @@ use crate::erased_socket::HoldsSocket;
 use crate::ip_link::{PlacesStream, WrappedShape};
 use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::session_drive::{
-    BodyPlace, DialBegun, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
+    BodyPlace, KeepDial, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
     SessionLinks, WaitOn,
 };
 use crate::stream_link::{DialPeer, StreamFlow, StreamListen, StreamSocket, Taken};
@@ -505,9 +505,10 @@ where
     fn begin_initiator_in(
         &self,
         to: Locator,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<S::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        self.begin_initiator_for(to, DialPeer::NONE, place)
+    ) -> Result<(), LinkOpenError> {
+        self.begin_initiator_for(to, DialPeer::NONE, keep, place)
     }
 
     // A `quic/` dial checks the server by the host name its endpoint names, as a `tls/` one does.
@@ -515,16 +516,19 @@ where
         &self,
         to: Locator,
         peer: DialPeer<'_>,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<S::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+    ) -> Result<(), LinkOpenError> {
         match to.as_quic() {
             Some(at) => self
                 .dial::<S>(at, peer)
-                .map(|dial| DialBegun::Pending(QuicLinksDial::Quic(dial))),
-            None => self
-                .links
-                .begin_initiator_for(to, peer, place)
-                .map(|begun| begun.map(QuicLinksDial::Links)),
+                .map(|dial| keep.keep(QuicLinksDial::Quic(dial))),
+            None => self.links.begin_initiator_for(
+                to,
+                peer,
+                |dial| keep.keep(QuicLinksDial::Links(dial)),
+                place,
+            ),
         }
     }
 

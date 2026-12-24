@@ -1,0 +1,29 @@
+title = "a Query's datagram in a pool's buffer or a stream's place is left there and taken once"
+design = "docs/size/steps/session2-stack.md"
+section = "9.7"
+status = "branch"
+branch = "s2-b-place-1225"
+change = "Ice6311c3a0b595c47443eb4d09b67b1364c7cba8"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Read at S2Q-10 (15052d5b094), one thread, against main 98c14191105: session 2 peaks at 5,504 B for 6,376,
+# under the compared library's 5,656, and a query answered costs 293 more, for its link is still asked to
+# receive three times and not two. S2Q-10 left the datagram only in a buffer of the link's own, and the
+# session measured reads into the pool its links share, whose buffer went back as the receive ended.
+# The images, read at 1ed936bb6de with S2Q-10 under it against main 4023e06d37b, which holds S2Q-9:
+# nostd +128, pdef +416, api +416, static RAM 0 in each. Less what S2Q-10 read alone (+176, +256, +256) this
+# step is the figures below. By the symbols in pdef: StreamFlow::let_go_lent 87, the walk's two calls of
+# it 20 more, and the receive's end, which gives the buffer back only where the batch was not left.
+# What pays the +128, +416 and +416 back is S2Q-9, landed before it: with it S2Q-10 read -912, -1008 and
+# -1008, so the three steps of the call after the receive come to -960, -848 and -848.
+# The instructions of the step are not read yet.
+measured = ["nostd=-48", "pdef=+160", "api=+160"]
+estimate = [-60, 170]
+deletes = [
+    "the second lend of a datagram that ended in a Query, where a pool or the stream holds it",
+]
+adds = [
+    "SessionDatagramLink::let_go_lent and FaceRx::let_go, by which a session done with it says so",
+]
+after = ["S2Q-10"]

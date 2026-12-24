@@ -1,0 +1,17 @@
+title = "the seat of a program's read handed to the read by a last call"
+design = "docs/size/steps/turn-work.md"
+section = "5"
+status = "branch"
+branch = "st-rx3"
+change = "I0523916b7215d8e079253729ae51f18d4c435c48"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Step 1 of 4 of ST-RX3. Judged on the stack of the one-thread form: the frame of the door, 80 B as painted at
+# 69c8dff1743, stands under no turn it calls.
+estimate = [-100, 100]
+deletes = [
+    "read_seated",
+    "the frame of read_direct under the read's turn",
+]
+after = ["ST-RX2"]
