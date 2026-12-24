@@ -122,8 +122,6 @@ use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{
     kernel_params, LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RowLink,
 };
-#[cfg(feature = "queryable")]
-use wz_session_core::driver_loop::AskPlace;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(wz_push_runs)]
 use wz_session_core::driver_loop::RepeatSink;
@@ -274,6 +272,8 @@ pub(super) use row_site::RowSite;
 // at its place's first face or its group's join.
 #[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
 use wz_runtime_coop::once_rows::OnceRows;
+#[cfg(feature = "queryable")]
+use wz_session_core::driver_loop::AskPlace;
 #[cfg(feature = "group")]
 use wz_session_core::response_sink::FaceSink;
 use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
