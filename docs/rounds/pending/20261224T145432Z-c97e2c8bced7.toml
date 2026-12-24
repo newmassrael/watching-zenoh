@@ -1,0 +1,40 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What a session of the zenoh-c ABI opens is tested in the simulated world: the sessions meet in it and read its clock, and no test of the nine files that left opens a socket, waits for a second thread's timing or reads the host's clock to reach its verdict. 18 pending modules of the three C crates stand where 30 stood, by the count the retired table made.
+
+62 tests are new or renamed where 75 stood in the crate. Where two tests held one fact, one is left, but for the two of the fragmented put that an open debt's citation keeps over sockets for now: the parallel faces' file is gone, its facts held by the engine's own tests of its read teams and driven teams, and the open over a connect the host leaves unanswered is held by wz-capi-coop's redial tests, which run it against a port that answers no connect.
+
+The times are the program's. A client's connect budget, a peer's wait for an endpoint, the delay a router's open is held for and a scout's survey are read on a clock that only the calls' own looks move, so the time a call returned at says which clock it read, however slow the host. Each is held to between one of its span and two, not to its exact length.
+
+A shared memory provider of the program is judged under the model checker, in every order of its two callers, and its blocking allocation is released at an ask of it where the test slept before.
+
+Writing the tests found a defect in the product. An asynchronous shared memory allocation starts a thread, and a host that gives none panicked inside the standard library's spawn; the panic was answered as an argument that does not fit. It is answered as unavailable now, and the caller's context is let go of in the call.
+'''
+changes = '''
+- wz-capi-c src/shm.rs: z_shm_provider_alloc_gc_defrag_async and z_precomputed_layout_threadsafe_alloc_gc_defrag_async answer Z_EUNAVAILABLE where the host starts no thread, call no callback and delete the context in the call; the thread is the role zext-shmalloc
+- wz-capi-c src/session/coop_engine/tests: connect_set, fragmentation, group, program_time, roles, segment_put, shared_memory and snapshot are new modules in the simulated world; advanced, matching, one_transport, puts, queries and tokens take more tests from sockets
+- wz-capi-c tests/it/files: connect_retry_open, gossip_introduces, group_roundtrip, multicast_endpoints, node_advanced, node_group, parallel_faces_roundtrip, session_roles and time_base_open are removed, what they held is in those modules or in a twin; segment_sender_roundtrip keeps what is not about a session, and fragmentation_roundtrip keeps the chain test an open debt cites with the batch test above it
+- wz-capi-c src/shm.rs, foreign_backend_tests: the two callers and the async allocations of a program's provider run under the model checker
+- wz-host-test-support src/still_clock.rs: a clock of its reader moves by a step with each read, so a wait that only reads the clock ends without host time
+- scripts/lib/nondefault_test_legs.toml: seven legs that named removed tests leave, three name the roles in a build with a peer and no router node, the roles in a build with a router node and no peer, and the shared memory sessions
+- deploy/test-sets/removed.toml: 134 names layer C1cq had run say where their fact is held, 50 of this change and 84 of names that left earlier, two of those renamed by other changes
+- docs/zenoh-logic-as-sce-kinds/files.md: eight rows for the new test modules
+'''
+verification = '''
+- on 1755ac6cdf4, whose sources of the crate are those of 622765c2677, the tip handed over, which has main 377c806f10f and the two-tree layer count in it: 163 library tests of wz-capi-c with shared memory on, by the names of the changed modules and of its shared memory, passed; 194 of the engine's sessions and the world without it, passed, 4 ignored that were ignored before
+- on 1755ac6cdf4: the roles in their two narrow builds, 5 and 7 tests, passed
+- on 622765c2677: the two tests left in fragmentation_roundtrip, passed; clippy of wz-capi-c, all targets and warnings denied, exit 0 by default and with shared memory and the legs' features. On 1755ac6cdf4: clippy of wz-host-test-support, exit 0
+- on 622765c2677: the static gates and the ported gates a lane may run, exit 0, but for two: prose_feature_gate.py is refused to this lane by the machine's guard and its port in wz-verify exits 0; the entity-holders census, read on 1755ac6cdf4, exits 1 with 5 of 10 entities in one place, as before, and this change adds no type that holds an entity
+- red by mutation, on commits thrown away since: every test this change adds or changes was seen red for the reason it states, among them the two spellings of the refused allocation, once by a refusal answered as a thread that runs and once by a context nobody lets go of
+- some tests were green under the first mutant aimed at them and were repaired until it turned them red
+- the Windows chain debt: the Platform run 51463411527 at 23e561254 passed the 4 MB chain on windows-latest; five package jobs of that run are red and were not read
+- not run: the whole suites, Layer C1bnl, Layer C1cq, sizes, the land preflight
+'''
+carry = '''
+- Of wz-capi-c, the files about the host itself go to crates/wz-capi-c/tests/system: the zenohd interop files, the listener's authentication, the link kinds, the scouting files and the client that dials a listener. put_cost is a measurement and goes to benches.
+- wz-capi-c src/session/coop_engine.rs tests: those of the host's links go to the same place and the rest to the simulated world.
+- The four scout modules of wz-capi-pico are with this lane now: src/scout.rs tests, open_scouts_for_a_locator, scout_group and scout_window_storage.
+- wz-capi-c tests/it/files/fragmentation_roundtrip.rs: its two tests are held in the simulated world too, and leave with the reason of the open debt on the Windows chain, whose replacement text is written.
+- wz-capi-core src/drive.rs tests, but for the one of an open that dialled a peer, which is another lane's.
+- A plain peer answers a client's liveliness get without its other clients' tokens; the lane of the gets fixes it.
+'''
