@@ -572,10 +572,10 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
 }
 
 /// A publish with options of a publisher whose plan its declare made is written from the plan's
-/// head when the options leave it a plain put: each counts as planned and reaches the router.
-/// CONTROL: the same publish made by no publisher (`publish_on_wire_all`), and one whose options
-/// carry an attachment, are written from their parts and still sent. Turned red by a publish that
-/// does not take its publisher's plan, or by one that takes it for a put that is not plain.
+/// head, whether the options leave it a plain put or bring an attachment, which is written after
+/// that head: each counts as planned and reaches the router. CONTROL: the same publish made by no
+/// publisher (`publish_on_wire_all`) is written from its parts and still sent. Turned red by a
+/// publish that does not take its publisher's plan, or by one with a body that does not.
 #[cfg(not(feature = "shared-key-ids"))]
 #[test]
 fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
@@ -628,6 +628,11 @@ fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
         assert!(engine
             .publish_on_wire_all("demo/y", &wire, b"v", &options)
             .is_ok());
+        assert_eq!(
+            planned(&engine),
+            before,
+            "CONTROL: no publisher's plan, no head"
+        );
         let attached = PublishOptions::put().with_attachment(b"a");
         assert!(matches!(
             engine.publish_filtered(
@@ -638,9 +643,9 @@ fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
             FilteredPut::Sent(Ok(_))
         ));
         assert_eq!(
-            planned(&engine),
-            before,
-            "CONTROL: no publisher's plan, and a put that is not plain, take no head"
+            planned(&engine) - before,
+            1,
+            "a publish with a body is written after its publisher's head"
         );
         sim.reads_until(&engine, "the router to receive every publish", || {
             router.seen(|s| s.pushes) == 4
