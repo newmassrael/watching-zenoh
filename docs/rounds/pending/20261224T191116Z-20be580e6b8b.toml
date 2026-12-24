@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+bx judges main's forms after each landing by itself now: bx.toml declares the set, whose plan is this repository's, and names it in [land] after. bx keeps the answers and hands them to the next plan. It also returns an item that conflicts with main when it finds the conflict, where it only wrote it down before.
+'''
+changes = '''
+- bx.toml: [checks.postsubmit-forms], in the fleet's lowest band; [land] after and early = "return".
+- postsubmit_forms.py --plan: a tree of which no form was read, or a lane the reader gave no unit, is a failure and not the answer that nothing is to be judged, which would move the next turn's range past what nobody judged.
+- A form's line asks bx to keep its pass; a lane's does not, since its verdict hangs on the tools of its machine.
+'''
+verification = '''
+- postsubmit_forms.py --selftest passes, 86 cases, eight of them new: every unit answered is exit 0 and no line; a failed reader, a lane without a unit, a base the clone lacks and a tree without a form each end 2 with no line. Five changes of the new lines, each made alone, are red. The static gates pass, and the queue's own reader of bx.toml takes the file (pre-commit).
+- Not run: the plan over this repository, and a turn.
+'''
+carry = '''
+- scripts/land.sh still starts the older turn of the same units after each submission, until ten landings are read to have had bx's.
+- The time and memory of a plan over this repository are not measured; up to four run at once beside the integrator.
+'''
