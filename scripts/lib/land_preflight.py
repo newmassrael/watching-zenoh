@@ -24,7 +24,9 @@ before submission: nothing of them has to wait for the integrator.
      no conflict: the integrator takes main's copy and derives it again. A row table of the notes
      (`doc_rows.CLOSED`) whose merged copy carries an id finding (`doc_rows.made_findings`) its
      first parent does not, a name each side gave a row of its own at two places above all, is a
-     conflict too: git merges those rows cleanly, and doc_rows leaves them to the merged tree;
+     conflict too: git merges those rows cleanly, and doc_rows leaves them to the merged tree. So is a
+     cargo manifest the merge leaves unread where its first parent's was read (`_manifests_made`): a
+     dependency each side added at a place of its own is there twice, and cargo builds nothing of the tree;
   2. the queue: the open items ahead that change a path the item changes, in the queue's order, are
      merged one by one onto the tip the ones before them made (an item that conflicts there would be
      returned, and is left out and named), and the item is merged onto the tip the last one made. An
@@ -431,7 +433,8 @@ class Report:
     #: the paths the generator of out/** reads that the item changes, where nothing shows it takes them
     ungenerated: list[str] = field(default_factory=list)
     #: what doc_rows finds of the row ids of each path a merge made here that its first parent does
-    #: not hold (_rows_made): a conflict git's merge cannot show
+    #: not hold (_rows_made), and why a manifest a merge made is not read (_manifests_made): conflicts
+    #: git's merge cannot show
     rows: dict[str, list[str]] = field(default_factory=dict)
     #: the tip the item is merged onto last (main's, or the queue's), and the tree of that merge
     onto: str = ""
@@ -471,7 +474,11 @@ class Report:
                            "conflicts and land again; or now: git fetch origin "
                            f"{ref} && git merge FETCH_HEAD, resolve only the conflicts, and land with "
                            f"--land-after {item.id}")
-        if any(c.path in self.rows for c in [*self.main, *self.queue]):
+        shown = [c.path for c in [*self.main, *self.queue] if c.path in self.rows]
+        if any(_is_manifest(p) for p in shown):
+            out.append("  to land it: git merges the manifest without a conflict, and cargo reads no key or table "
+                       "twice: merge the other side, keep one of the two in the merge, and land again")
+        if any(not _is_manifest(p) for p in shown):
             out.append("  to land it: git merges those rows without a conflict, and the merged tree carries "
                        "their id twice or one taken past the file's closed ids: give the item's row a name "
                        "no other row of the file carries (scripts/lib/doc_rows.py), move its citations in "
@@ -616,7 +623,7 @@ def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
 
     def merge(p1: str, p2: str) -> tuple[str, set[str]]:
         tree, conflicted = _merge(root, land, p1, p2, max(0.0, ends - stages.clock()))
-        rows = _rows_made(root, p1, tree, conflicted)
+        rows = {**_rows_made(root, p1, tree, conflicted), **_manifests_made(root, p1, tree, conflicted)}
         report.rows.update(rows)
         return tree, {p for p in conflicted | set(rows) if not landing_writes(derives, p)}
 
@@ -791,6 +798,35 @@ def _rows_made(root: Path, before: str, tree: str, conflicted: set[str]) -> dict
         made = made_findings(path, _file_at(root, before, path) or "", after, closed_ids(ROW_FILES[path]))
         if made:
             out[path] = made
+    return out
+
+
+def _is_manifest(path: str) -> bool:
+    return path.rpartition("/")[2] == "Cargo.toml"
+
+
+def _manifests_made(root: Path, before: str, tree: str, conflicted: set[str]) -> dict[str, list[str]]:
+    """The cargo manifests that `tree`, a merge onto `before`, leaves unread where `before` did not,
+    each path with why; a path git left in conflict is git's to tell. Two sides that add one key at two
+    places of a file merge cleanly, and every build of that workspace then ends before it starts."""
+    import lane_graph  # noqa: PLC0415 -- its reader, for a merge that changes a manifest alone
+
+    changed = _text(root, "diff-tree", "-r", "-z", "--no-renames", "--name-only", f"{before}^{{tree}}", tree,
+                    "--", ":(glob)**/Cargo.toml")
+
+    def unread(text: str) -> str:
+        try:
+            lane_graph.read_toml(text)
+        except lane_graph.TomlError as err:
+            return str(err)
+        return ""
+
+    out: dict[str, list[str]] = {}
+    for path in (p for p in changed.split("\0") if p and p not in conflicted):
+        after = _file_at(root, tree, path)
+        why = "" if after is None else unread(after)
+        if why and not unread(_file_at(root, before, path) or ""):
+            out[path] = [f"cargo does not read it: {why}"]
     return out
 
 
@@ -1547,6 +1583,33 @@ def selftest() -> int:
                r.lines())
         r = preflight(root, row_a, row_c, [], {})
         expect("CONTROL: a row of another name lands after it", not r.refused(), r.lines())
+        # A dependency two items add to one manifest at two places (2026-12-24, a dev-dependency each
+        # lane wrote beside its own neighbours): git merges them cleanly. Red when the merged manifest, which
+        # cargo does not read, is not returned as a conflict of the second.
+        manifest = "crates/one/Cargo.toml"
+
+        def crate(first: str = "", last: str = "") -> str:
+            return ('[package]\nname = "one"\nversion = "0.1.0"\n\n[dev-dependencies]\n' + first
+                    + "".join(f'd{i} = "1"\n' for i in range(8)) + last)
+
+        at(main)
+        dep0 = fx.commit({manifest: crate()})
+        dep_a = fx.commit({manifest: crate(first='support = { path = "../support" }\n')})
+        at(dep0)
+        dep_b = fx.commit({manifest: crate(last='support = { path = "../support" }\n')})
+        at(dep0)
+        dep_c = fx.commit({manifest: crate(last='other = "1"\n')})
+        r = preflight(root, dep_a, dep_b, [], {})
+        expect("a dependency the merge leaves twice in a manifest is a conflict, and is said",
+               r.refused() and [(c.path, c.item) for c in r.main] == [(manifest, None)]
+               and any("cargo does not read it: line 15: key 'support' given twice" in ln for ln in r.lines())
+               and any("keep one of the two" in ln for ln in r.lines())
+               and not any("give the item's row a name" in ln for ln in r.lines()), r.lines())
+        r = preflight(root, dep0, dep_b, [item(22, dep_a)], {})
+        expect("behind the first in the queue, it conflicts with that item too",
+               r.refused() and [(c.path, c.item.seq if c.item else None) for c in r.queue] == [(manifest, 22)], r.lines())
+        r = preflight(root, dep_a, dep_c, [], {})
+        expect("CONTROL: another dependency at that place lands", not r.refused(), r.lines())
         # Red when what main carries already is charged to an item beside it.
         at(rows0)
         taken = fx.commit({census_slice: census(first="| 233 | x |\n", second="| 233 | y |\n")})
