@@ -471,13 +471,10 @@ impl AppTransport {
         f(&self.port)
     }
 
-    /// Whether the calling thread is inside a call into the program of a bound transport: a
-    /// call back into the session from there would re-enter what made the call.
-    pub fn in_program_call(&self) -> bool {
-        if self.thread.is_none() {
-            return false;
-        }
-        let word = self.caller();
+    /// Whether the thread whose word is `word`, the calling one's as its caller read it, is inside a
+    /// call into the program of a bound transport: a call back into the session from there would
+    /// re-enter what made the call. Never for a transport given no reader, which marks no call.
+    pub fn in_program_call(&self, word: usize) -> bool {
         word != 0 && self.calling.load(Ordering::Relaxed) == word && self.is_bound()
     }
 
@@ -1799,27 +1796,30 @@ mod tests {
     fn a_call_into_the_program_is_marked_for_its_length() {
         let (_, transport) = bindable();
         assert!(
-            !transport.call(|_| transport.in_program_call()),
+            !transport.call(|_| transport.in_program_call(transport.caller())),
             "CONTROL: not bound, no mark read"
         );
         let word = transport.bind_drive().expect("binds");
-        assert!(transport.call(|_| transport.in_program_call()));
+        assert!(transport.call(|_| transport.in_program_call(transport.caller())));
         assert!(
-            transport.call(|_| transport.call(|_| transport.in_program_call())),
+            transport.call(|_| transport.call(|_| transport.in_program_call(transport.caller()))),
             "nested"
         );
         assert!(
             transport.call(|_| {
                 let _ = transport.call(|_| 0u8);
-                transport.in_program_call()
+                transport.in_program_call(transport.caller())
             }),
             "a nested call's return leaves the outer one marked"
         );
-        assert!(!transport.in_program_call(), "the mark goes with the call");
+        assert!(
+            !transport.in_program_call(transport.caller()),
+            "the mark goes with the call"
+        );
         let elsewhere = transport.call(|_| {
             std::thread::scope(|scope| {
                 scope
-                    .spawn(|| transport.in_program_call())
+                    .spawn(|| transport.in_program_call(transport.caller()))
                     .join()
                     .expect("the other thread")
             })
@@ -1830,7 +1830,7 @@ mod tests {
         }));
         assert!(unwound.is_err());
         assert!(
-            !transport.in_program_call(),
+            !transport.in_program_call(transport.caller()),
             "an unwound call leaves no mark"
         );
         transport.release_drive(word);
@@ -1982,7 +1982,8 @@ mod tests {
         fn send(&self, _link: LinkHandle, _bytes: &[u8]) -> ProgramSend {
             let marked = self.0.transport.get().is_some_and(|place| {
                 // SAFETY: the transport this port is called by, which stands for the call.
-                unsafe { place.hold() }.is_some_and(|transport| transport.in_program_call())
+                unsafe { place.hold() }
+                    .is_some_and(|transport| transport.in_program_call(transport.caller()))
             });
             self.0.marked.lock().unwrap().push(marked);
             if self.0.unwind.load(std::sync::atomic::Ordering::Relaxed) {
@@ -2030,7 +2031,10 @@ mod tests {
         probe.answers.lock().unwrap().push(ProgramSend::Wrote(3));
         assert_eq!(transport.send_once(link, b"abcdef"), Sent::Took(3));
         assert_eq!(probe.marked.lock().unwrap().as_slice(), [true]);
-        assert!(!transport.in_program_call(), "the mark goes with the call");
+        assert!(
+            !transport.in_program_call(transport.caller()),
+            "the mark goes with the call"
+        );
 
         let elsewhere = std::thread::scope(|scope| {
             scope
@@ -2063,7 +2067,7 @@ mod tests {
         }));
         assert!(unwound.is_err());
         assert!(
-            !transport.in_program_call(),
+            !transport.in_program_call(transport.caller()),
             "an unwound send leaves no mark"
         );
 

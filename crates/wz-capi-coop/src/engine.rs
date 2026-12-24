@@ -497,6 +497,8 @@ mod aggregation;
 mod faces_added;
 #[cfg(feature = "listen")]
 use faces_added::AddedFaces;
+#[cfg(feature = "liveliness-to-self")]
+use pinned::HeldKeys;
 // A peer's gossip: the session's core under its lock, and what its answers are carried out by;
 // its rows are laid out by the session's plan (`crate::arena`).
 #[cfg(feature = "gossip")]
@@ -1201,7 +1203,7 @@ pub struct StepReport {
     pub next_due_ms: u32,
     /// How many links carry the session: each face whose link is up and each group it joined
     /// ([`Session::links_up`]).
-    pub faces_up: usize,
+    pub faces_up: u16,
     /// How many writes were refused for want of a link since the last report
     /// ([`Session::write_unlinked`]).
     pub writes_not_sent: u32,
@@ -1605,7 +1607,10 @@ pub struct NodeAsk {
 pub enum NodeAsk {}
 
 /// What [`CoopConfig::liveliness_to_self`] holds: the session's own tokens are told to its own
-/// liveliness subscribers and answer its own liveliness gets (`liveliness-to-self`).
+/// liveliness subscribers and answer its own liveliness gets (`liveliness-to-self`), and a
+/// subscriber is told of a key once however many faces hold a token on it, as zenoh's tables tell a
+/// session: its `Put` when the first comes and its `Delete` when the last goes. zenoh-pico's
+/// session, which states none, tells each token a peer declares.
 #[cfg(feature = "liveliness-to-self")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LivelinessToSelf;
@@ -6799,7 +6804,6 @@ fn hosted_as<C>(ask: &ListenerAsk<C>) -> Option<(Locality, router_role::HostAs)>
             Locality::Any,
             router_role::HostAs::Liveliness {
                 history: ask.history(),
-                heard: Default::default(),
             },
         )),
         _ => None,
@@ -8630,8 +8634,9 @@ struct UpFacts {
     /// (`SessionLinkActions::meets_remote_as_peer_hat`), `None` for a peer whose role never
     /// arrived: what decides whether the link's replay is ended with the `DeclareFinal` of the
     /// initial interest, which a build that listens or answers Interests sends, and whether the
-    /// peer's own initial declarations end with one (`wz_capi_port::LinkFacts::synced`).
-    #[cfg(any(wz_initial_final, feature = "link-facts"))]
+    /// peer's own initial declarations end with one (`wz_capi_port::LinkFacts::synced`), which a
+    /// peer's open waits for (`AddedFaces::connectors_told`).
+    #[cfg(any(wz_initial_final, feature = "link-facts", feature = "open-plan"))]
     peer_hat: Option<bool>,
     /// Whether the link's establishment had this session answer the InitSyn
     /// (`SessionLinkActions::link_accepted`): a session that takes no link off a port dials all.
@@ -8769,7 +8774,7 @@ impl UpFacts {
             client_south: actions.holds_client_south(),
             #[cfg(any(feature = "gossip", feature = "admin-space"))]
             remote_bound: peer.remote_bound,
-            #[cfg(any(wz_initial_final, feature = "link-facts"))]
+            #[cfg(any(wz_initial_final, feature = "link-facts", feature = "open-plan"))]
             peer_hat: actions.meets_as_peer_hat(&peer),
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: actions.link_accepted(),
@@ -12819,7 +12824,8 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     fn publish_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
 
     /// [`Self::publish_verdicts_at`] where the verdicts stand at other inputs: every filter's
-    /// verdict judged and written, and the inputs kept as what they stand at.
+    /// verdict judged and written, and the inputs kept as what they stand at. A session that keeps no
+    /// write filter and has no word of a gone one published has none to judge.
     fn write_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
 
     /// Install the session's gate ([`Self::key_gate`]) on its tables, where a peer's message, a
@@ -13022,6 +13028,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // the session is as the last hold left it, which the take's type holds (`deciding::Fresh`).
         #[cfg(all(feature = "push", not(wz_prepared_puts)))]
         let forget = self.engine.plans_at.replace(Some(inputs.plans)) != Some(inputs.plans);
+        if tables.keeps_no_write_filter() && published.verdicts.none_written() {
+            return;
+        }
         // What the faces' peers declare reaches the router and not the session once the router
         // speaks for it: the router routes each write by its own tables, and no filter holds
         // anything back. Under `write-filter-scope = off` the deployment's peers declare nothing.
@@ -17281,6 +17290,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.engine.transport.links.places_mut(&mut core.faces);
     }
 
+    /// Whether the write filter `id` holds back, as its word was last published, and what the
+    /// verdicts were last published at stands: what a test of a let-go reads. Under the lock,
+    /// uncounted as a take.
+    #[cfg(all(feature = "push", test))]
+    pub(crate) fn verdict_published(&self, id: FilterId) -> (Option<bool>, bool) {
+        let held = self.lock();
+        let core = &held.0;
+        (
+            row_of(id).and_then(|filter| self.verdicts.holds_back(filter)),
+            core.engine.verdicts_at.get() == Some(core.verdict_inputs()),
+        )
+    }
+
     /// How often a put looked its write filter's row up since the open (`Self::filter_row`):
     /// what a test of the cost of a put through a filter counts. Read under the lock, uncounted as
     /// a take.
@@ -19760,7 +19782,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The id of the session's own token this declares, told to its own liveliness subscribers
         // once the declaration stands, where the ABI tells them (`Self::hand_own_token`).
         #[cfg(feature = "liveliness-to-self")]
-        let mut own_token: Option<u64> = None;
+        let mut own_token = None;
+        // The keys alive that a liveliness subscriber with history is declared among, where the
+        // session is told of keys (`Self::tell_history`).
+        #[cfg(feature = "liveliness-to-self")]
+        let mut known = None;
         // Whether the entity is a subscriber standing on an aggregate, which the router does not
         // host, and the aggregate's row made with it, which it does.
         #[cfg(all(feature = "router", feature = "open-plan"))]
@@ -19915,7 +19941,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "liveliness-to-self")]
             if row.table == DeclaredTable::Tokens && core.engine.config.liveliness_to_self.is_some()
             {
-                own_token = Some(u64::from(declared.id));
+                let id = u64::from(declared.id);
+                #[cfg(feature = "router")]
+                let counted = self.counts_own_token(id, Some(key));
+                #[cfg(not(feature = "router"))]
+                let counted = false;
+                if !counted {
+                    own_token = Some((id, core.key_holders(key, Some(registry::TokenAt::Own(id)))));
+                }
+            }
+            #[cfg(all(feature = "liveliness", feature = "router"))]
+            if interest {
+                self.counts_liveliness_subscriber(row, key, history);
+            }
+            #[cfg(feature = "liveliness-to-self")]
+            if interest && history {
+                known = core.known_keys(u64::from(declared.id));
             }
             #[cfg(feature = "liveliness")]
             if let Some(handle) = row.handle().filter(|_| interest && !history) {
@@ -19979,13 +20020,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 router_role::HostAs::Subscriber,
             );
         }
+        #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
+        if made.0.table == DeclaredTable::Tokens {
+            self.hand_own_token_counted();
+        }
         #[cfg(feature = "liveliness-to-self")]
-        if let Some(token_id) = own_token {
-            self.hand_own_token(LivelinessSample {
-                kind: LivelinessSampleKind::Put,
-                keyexpr: key,
-                token_id,
-            });
+        if let Some((token_id, holders)) = own_token {
+            self.hand_own_token(
+                LivelinessSample {
+                    kind: LivelinessSampleKind::Put,
+                    keyexpr: key,
+                    token_id,
+                },
+                holders,
+            );
         }
         if self.counted_locally(made.0.table) {
             self.tell_matching(matched);
@@ -19994,8 +20042,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "liveliness")]
         let word = match made.0.table {
             DeclaredTable::LivelinessSubscribers => {
-                self.liveliness_subscriber_declared(Declared { id: word }, history)?
-                    .id
+                self.liveliness_subscriber_declared(
+                    Declared { id: word },
+                    history,
+                    #[cfg(feature = "liveliness-to-self")]
+                    known,
+                )?
+                .id
             }
             _ => word,
         };
@@ -20066,7 +20119,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The session's own token this retracts, by id and key, told to its own liveliness
         // subscribers once the lock is let go where the ABI tells them (`Self::hand_own_token`).
         #[cfg(feature = "liveliness-to-self")]
-        let mut own_token: Option<u64> = None;
+        let mut own_token = None;
+        // Whether that token was counted with the router's, which tell of its going.
+        #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
+        let mut counted = false;
+        #[cfg(all(feature = "liveliness-to-self", not(feature = "router")))]
+        let counted = false;
         #[cfg(feature = "liveliness-to-self")]
         let mut own_key =
             wz_session_core::bounded::PlacedText::<{ caps::MAX_KEYEXPR_BYTES }>::new();
@@ -20089,10 +20147,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if let Some(token) =
                         token.filter(|token| own_key.push_str(token.key().as_str()).is_ok())
                     {
-                        own_token = Some(u64::from(token.id()));
+                        let id = u64::from(token.id());
+                        let but = Some(registry::TokenAt::Own(id));
+                        own_token = Some((id, core.key_holders(own_key.as_str(), but)));
                     }
                 }
                 let removed = core.undo(row, word, Going::Told, joins, legs);
+                #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
+                if let (Some((id, _)), Ok(Ok((Some(_), _)))) = (&own_token, &removed) {
+                    counted = self.counts_own_token(*id, None);
+                }
                 unsent = legs.retraction_unsent(core.engine.config.whatami);
                 #[cfg(all(feature = "router", feature = "open-plan"))]
                 retired.extend(core.engine.aggregation.take_retired());
@@ -20175,18 +20239,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wz_capi_port::Retraction::Closed
                 }
             };
+        #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
+        if counted {
+            self.hand_own_token_counted();
+        }
         #[cfg(feature = "liveliness-to-self")]
-        if let Some(token_id) = own_token.filter(|_| {
-            matches!(
-                retraction,
-                wz_capi_port::Retraction::Retracted | wz_capi_port::Retraction::Unsent
-            )
+        if let Some((token_id, holders)) = own_token.filter(|_| {
+            !counted
+                && matches!(
+                    retraction,
+                    wz_capi_port::Retraction::Retracted | wz_capi_port::Retraction::Unsent
+                )
         }) {
-            self.hand_own_token(LivelinessSample {
-                kind: LivelinessSampleKind::Delete,
-                keyexpr: own_key.as_str(),
-                token_id,
-            });
+            self.hand_own_token(
+                LivelinessSample {
+                    kind: LivelinessSampleKind::Delete,
+                    keyexpr: own_key.as_str(),
+                    token_id,
+                },
+                holders,
+            );
         }
         if self.counted_locally(row.table) {
             self.tell_matching(matched);
@@ -21933,17 +22005,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand `sample` to the liveliness subscriber `row` is the record of, a call of it begun, made
     /// where this engine hands the call: a side row's is walked through the column of the row its
-    /// route names, a callback's handed to it, through the leg `leg` names where the token came
-    /// through one, neither once the subscriber was undeclared (`retired`): no call follows a
-    /// liveliness subscriber's undeclaration.
+    /// route names, a callback's handed to it, neither once the subscriber was undeclared
+    /// (`retired`): no call follows a liveliness subscriber's undeclaration.
     #[cfg(feature = "liveliness")]
     pub(super) fn tell_token(
         &self,
         row: &LivelinessRow<Abi>,
         retired: bool,
         sample: LivelinessSample<'_>,
-        leg: Option<u64>,
     ) {
+        #[cfg(feature = "advanced")]
         use wz_capi_port::PortLiveliness as _;
         use wz_session_core::callbacks::LivelinessCallback as _;
         if retired {
@@ -21958,10 +22029,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             return;
         }
-        match leg {
-            Some(leg) => row.sink.hand_through(leg, sample),
-            None => row.sink.hand(sample),
-        }
+        row.sink.hand(sample);
     }
 }
 
@@ -23050,6 +23118,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         declared: Declared<EntityRow>,
         history: bool,
+        #[cfg(feature = "liveliness-to-self")] known: Option<pinned::KnownKeys>,
     ) -> Result<Declared<EntityRow>, DeclareRefusal> {
         let gone = DeclareRefusal::Entity(Declined::Closed);
         // The row is a liveliness subscriber's, named by its handle's bits.
@@ -23060,7 +23129,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // on this thread, one at a time, with the session let go of while each is handed. A token
         // a peer's answer repeats is not handed again: the first declaration of an id wins.
         if history {
-            self.tell_history(handle);
+            self.tell_history(
+                handle,
+                #[cfg(feature = "liveliness-to-self")]
+                known,
+            );
             self.planned(|core, legs| core.ask_liveliness_subscriber(handle, legs))
                 .ok_or(gone)?;
         }
@@ -25076,8 +25149,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(())
             };
         }
-        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut direct::StepRead::default()))
-            .map(|_| ())
+        let mut at = direct::StepRead::default();
+        direct::took_nothing(self.read_for_program(NO_STEP_BOUND_US, &mut at)).map(|_| ())
     }
 
     /// The session's [`Self::read`], answering what it came to ([`ReadTook`]), the most any
@@ -25094,7 +25167,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.told_link_up() {
             return Ok(ReadTook::NoLink);
         }
-        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut direct::StepRead::default()))
+        let mut at = direct::StepRead::default();
+        direct::took_nothing(self.read_for_program(NO_STEP_BOUND_US, &mut at))
             .map(direct::Took::read)
     }
 
@@ -25130,14 +25204,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if Session::read_task_is_running(self) {
             return Err(StepRefused::ReadTaskRuns);
         }
-        // Before the seat and a walk of the rows: most steps of a program find nothing.
-        #[cfg(any(feature = "listen", feature = "group"))]
-        if most_ms == 0 && self.stands_quiet(at) {
-            return Ok(());
-        }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();
-        self.read_within(most_ms, at).map(|_| ())
+        self.read_for_program(step_bound_us(most_ms), at)
+            .map(|_| ())
     }
 
     /// The session's [`SessionDrive::hold_transmit`].
@@ -26704,19 +26774,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// [`SessionDrive::read`] with its wait for input bounded by `most_ms` as well as by the
-    /// config's ([`CoopConfig::idle_wait_ms`]): a step the program makes with the bound it gives
-    /// ([`SessionDrive::step_once`]), which enters the read here (`step_bound_us`); the read task
-    /// and `zp_read` read with no bound of their own ([`NO_STEP_BOUND_US`]).
-    // The read steps its faces itself (`direct`).
-    fn read_within(
-        &self,
-        most_ms: u32,
-        at: &mut direct::StepRead,
-    ) -> Result<direct::Took, StepRefused> {
-        self.read_direct(step_bound_us(most_ms), at)
-    }
-
     /// Sit in the reader's seat for a read that waits at most `most_us` microseconds
     /// (`SessionDrive::read`): a read that finds the seat taken answers at once and reads nothing
     /// (`seat::ReaderSeat::sit`), the reader in it reading the links. In a session whose reads lead
@@ -27634,7 +27691,7 @@ mod up_facts_tests {
             client_south: false,
             #[cfg(any(feature = "gossip", feature = "admin-space"))]
             remote_bound: None,
-            #[cfg(any(wz_initial_final, feature = "link-facts"))]
+            #[cfg(any(wz_initial_final, feature = "link-facts", feature = "open-plan"))]
             peer_hat: None,
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: false,

@@ -109,6 +109,7 @@ impl StreamSocket for Conn {
 
 /// A dial whose every connection is `net`, but one to [`REFUSING`]; `V6` false is a stack with
 /// no IPv6.
+#[derive(Clone)]
 struct Dial<const V6: bool = true>(Rc<Net>);
 
 const REFUSING: u16 = 9;
@@ -442,6 +443,38 @@ fn a_tcp_dial_of_a_ws_stack_is_the_stacks_own() {
         "zenoh's length, not a WebSocket's frame"
     );
     assert!(net.written().is_empty());
+}
+
+static CLONED_RX: ByteCells<512, 2> = ByteCells::new();
+static CLONED_TX: ByteCells<256, 2> = ByteCells::new();
+
+/// A node's host and its dialler each have the stack by value, over a dial and a source that are
+/// counted and not copied: a clone dials the same network, keyed by the same source, into the same
+/// tables, and waits as long for a connection. Turned red by a clone that needs every part to be
+/// `Copy`, which does not build, or by one that forgets the dialler's wait.
+#[test]
+fn a_clone_of_a_ws_stack_dials_the_same_network_into_the_same_tables() {
+    let clock = Clock::default();
+    let net = Net::new(&clock);
+    let mut host =
+        IpStack::<NoDatagram, Dial>::new(NODE, &CLONED_RX, &CLONED_TX, Dial(Rc::clone(&net)))
+            .with_ws(Source(Rc::clone(&clock)));
+    host.hold_dials_to(2_500);
+    let mut dialler = host.clone();
+    assert_eq!(dialler.ip.dial_wait_ms, 2_500);
+    let first: Link = host.bind(Locator::ws(ROUTER)).expect("the host's link");
+    let one = net.written();
+    let second: Link = dialler
+        .bind(Locator::ws(ROUTER))
+        .expect("the dialler's link");
+    assert_eq!(
+        net.written(),
+        [one.clone(), one].concat(),
+        "the clone wrote the request its source keys, on the same network"
+    );
+    assert_eq!(CLONED_TX.in_use(), 2, "both dials claim from one table");
+    drop((first, second));
+    assert_eq!(CLONED_TX.in_use(), 0);
 }
 
 static QUEUE_RX: ByteCells<512, 2> = ByteCells::new();
