@@ -747,8 +747,13 @@ fn each_repeat_names_the_receive_buffer_its_payload_lies_in() {
             "CONTROL: all but the first are repeats"
         );
         let heads = heads.lock().unwrap();
-        assert!(heads[0].is_some(), "CONTROL: a Push read names its buffer");
-        assert!(heads[1].is_some());
+        // A pool with no other buffer free lends none on: the one link of one thread's.
+        assert_eq!(
+            heads[0].is_some(),
+            cfg!(feature = "threads"),
+            "CONTROL: a Push read names its buffer where another is free"
+        );
+        assert_eq!(heads[1].is_some(), heads[0].is_some());
         assert!(
             heads[1..9].iter().all(|head| *head == heads[1]),
             "one frame's"
