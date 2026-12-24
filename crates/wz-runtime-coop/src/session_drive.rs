@@ -3413,9 +3413,10 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 
     /// [`Self::open_initiator_in`], begun without waiting for the link's connection to be made: a
     /// link made at once is written in `place`, and a dial left under way is handed to `keep`,
-    /// whose holder asks it again ([`PendingDial::poll_in`]) until its link is made or refused, so a dial that is slow to be answered or refused (a stream's connect) does not
-    /// hold whoever holds the session meanwhile. The default makes the link here, as
-    /// [`Self::open_initiator_in`] does, which is the answer of a stack whose dials do not wait.
+    /// whose holder asks it again ([`PendingDial::poll_in`]) until its link is made or refused, so
+    /// a dial that is slow to be answered or refused (a stream's connect) does not hold whoever
+    /// holds the session meanwhile. The default makes the link here, as [`Self::open_initiator_in`]
+    /// does, which is the answer of a stack whose dials do not wait.
     fn begin_initiator_in(
         &self,
         to: Locator,
@@ -3981,7 +3982,8 @@ pub trait PendingDial<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::l
     const NAMES_ANSWER: bool = false;
 }
 
-/// The dial of a stack whose dials do not wait: every link it begins is made in the call, so no dial of it is ever left under way, and none is made.
+/// The dial of a stack whose dials do not wait: every link it begins is made in the call, so no
+/// dial of it is ever left under way, and none is made.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub struct Dialled<B, N = crate::link_cells::OneTask>(
     core::convert::Infallible,

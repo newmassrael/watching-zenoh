@@ -694,8 +694,9 @@ where
 }
 
 /// Begin a link at `to`, an address of `peer`, over the stack `on` names, the first of two or the
-/// second, its dial handed to `keep` as the side it is on. Every dial over two stacks begins each address
-/// here, one that begins and one passed on, so the choice of the side is all its callers hold.
+/// second, its dial handed to `keep` as the side it is on. Every dial over two stacks begins each
+/// address here, one that begins and one passed on, so the choice of the side is all its callers
+/// hold.
 #[inline(never)]
 fn begin_on_side<N, A, B>(
     on: Result<&A, &B>,
