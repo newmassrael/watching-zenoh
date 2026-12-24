@@ -226,16 +226,18 @@ fn main() {
     println!("cargo:rerun-if-changed={}", lwip_inc.display());
     println!("cargo:rerun-if-env-changed=TARGET");
     println!("cargo:rerun-if-env-changed=WZ_LWIP_PORT");
+    // The libclang the bindings are read with, for one who chooses it.
+    println!("cargo:rerun-if-env-changed=LIBCLANG_PATH");
 
     let mut bindgen_builder = bindgen::Builder::default()
         .header(wrapper.to_str().expect("wrapper.h path utf8"))
         .clang_arg(format!("-I{}", port_inc.display()))
         .clang_arg(format!("-I{}", lwip_inc.display()))
-        // Avoid layout tests — bindgen emits #[test]s by default that
-        // assume Rust knows the C struct size at compile time; with
-        // packed lwIP structs on some configs these can be flaky. The
-        // FFI ABI is still respected; only the auto-test is dropped.
-        .layout_tests(false)
+        // bindgen's assertions of each type's size, alignment and offsets stay on. They are the
+        // one thing that tells a misread header from a read one: a bindgen older than the libclang
+        // it loads can take a type for an incomplete one and write it as a single byte, which
+        // compiles, and a program that keeps such a type by value gives lwIP less room than it
+        // writes.
         // R311az-3b — no_std-compatible bindings.
         //
         // src/lib.rs has `#![cfg_attr(target_os = "none", no_std)]` so
@@ -344,15 +346,11 @@ fn main() {
         // R2390 (transport-multicast) — the netif CARRIER seam, bound as the
         // two `shim.c` entry points rather than as lwIP symbols.
         //
-        // The first attempt allowlisted `netif_set_link_up` / `_down` plus the
-        // `netif_list` var and walked the struct from Rust. Gate 2h caught it:
-        // in the port a non-default feature build selects, bindgen emits
-        // `netif` as an OPAQUE type whose only field is `_address`, so reading
-        // `.flags` / `.next` does not compile there. Both halves are C macros
-        // anyway (`netif_is_link_up` over `flags`; `NETIF_FOREACH`, whose
-        // expansion depends on `LWIP_SINGLE_NETIF`), so C is where they belong
-        // -- and the macro is then the SSOT for the flag bit instead of a
-        // literal spelled on the Rust side with nothing to catch its drift.
+        // Both halves are C macros (`netif_is_link_up` over `flags`;
+        // `NETIF_FOREACH`, whose expansion depends on `LWIP_SINGLE_NETIF`), so C
+        // is where they belong -- and the macro is then the SSOT for the flag bit
+        // instead of a literal spelled on the Rust side with nothing to catch its
+        // drift.
         .allowlist_function("wz_lwip_any_link_up")
         .allowlist_function("wz_lwip_set_all_links")
         // R2835 — the Ethernet netif seam (`shim.c`): the netif's fields and
