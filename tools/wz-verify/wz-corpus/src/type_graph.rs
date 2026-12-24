@@ -440,14 +440,7 @@ impl TypeGraph {
             assocs: HashMap::new(),
             kept: std::sync::OnceLock::new(),
         };
-        // Every file of the crates is parsed over the workers first; each is there when asked.
-        let sources: Vec<_> = read
-            .iter()
-            .flat_map(|dir| corpus.rust_sources(&format!("crates/{dir}/src")))
-            .collect();
-        corpus.par_map(&sources, |file| {
-            file.shapes().is_ok() && file.syntax().is_ok()
-        });
+        graph.parse_ahead(corpus, &read);
         for dir in &read {
             graph.read_crate(corpus, dir)?;
         }
@@ -455,6 +448,34 @@ impl TypeGraph {
         graph.place_assocs();
         graph.read_releases(corpus)?;
         Ok(graph)
+    }
+
+    /// Parse over the workers each file the module trees of `dirs` reach, level by level, so each is
+    /// there when [`TypeGraph::read_crate`] asks; one only a test build declares is not parsed. What
+    /// does not parse is read again there, which names it.
+    fn parse_ahead(&self, corpus: &Corpus, dirs: &BTreeSet<String>) {
+        let mut level: BTreeSet<String> = dirs
+            .iter()
+            .filter_map(|dir| self.crates.get(dir)?.root.clone())
+            .collect();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        while !level.is_empty() {
+            let files: Vec<_> = level.iter().filter_map(|path| corpus.file(path)).collect();
+            let below = corpus.par_map(&files, |file| {
+                if file.read_items().is_err() {
+                    return Vec::new();
+                }
+                let decls = file.syntax().map_or(&[][..], |syntax| syntax.mod_decls());
+                decls
+                    .iter()
+                    .filter(|decl| !decl.test_only)
+                    .filter_map(|decl| modules::resolve(corpus, file.path(), decl))
+                    .collect()
+            });
+            seen.append(&mut level);
+            level = below.into_iter().flatten().collect();
+            level.retain(|path| !seen.contains(path));
+        }
     }
 
     /// The crates whose module trees were read, by directory.
@@ -1278,9 +1299,14 @@ impl TypeGraph {
             owning: false,
             via: None,
         };
+        // A type with no parameter of its own has no use to find, and an alias that names a whole
+        // engine with its policies is the longest walk of all: only the last walk asks them.
+        let generic: Vec<DefId> = (0..self.defs.len())
+            .filter(|&id| !self.defs[id].params.is_empty())
+            .collect();
         loop {
             let mut changed = false;
-            for id in 0..self.defs.len() {
+            for &id in &generic {
                 walker.owner = id;
                 walker.out = Walk::default();
                 for (field, shape) in self.shapes_of(id).enumerate() {
@@ -2005,9 +2031,21 @@ impl TypeGraph {
                         .is_some_and(|name| traits.contains(name))
                 })
         };
+        // By the last segment of its name, which is what a projection asks it by.
+        let mut named: HashMap<&str, Vec<DefId>> = HashMap::new();
+        for &assoc in &assocs {
+            let name = self.defs[assoc]
+                .name
+                .rsplit("::")
+                .next()
+                .unwrap_or_default();
+            named.entry(name).or_default().push(assoc);
+        }
         let matching = |asked: &Projected| -> Vec<DefId> {
-            assocs
-                .iter()
+            named
+                .get(asked.suffix.trim_start_matches(">::"))
+                .into_iter()
+                .flatten()
                 .copied()
                 .filter(|&given| gives(given, asked))
                 .collect()
@@ -3111,6 +3149,16 @@ mod tests {
             held_with(&g, "a::Slots", &["a::Slots"]),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn a_type_named_before_the_ones_it_reads_through_is_walked_again_as_they_are_known() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub struct Outer { m: Mid<Row> }\npub struct Mid<T> { i: In<T> }\n\
+             pub struct In<T> { v: Deep<T> }\npub struct Deep<T> { t: T }\npub struct Row { v: u32 }\n",
+        )]);
+        assert_eq!(held(&g, "a::Outer"), ["m a::Mid Value", "m a::Row Value"]);
     }
 
     #[test]
