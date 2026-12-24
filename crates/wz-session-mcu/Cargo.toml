@@ -356,7 +356,12 @@ wz-codecs = { path = "../wz-codecs", default-features = false }
 # run its transports through, and the action counters a failed handshake's assertion prints
 # (`action-trace`). The tests select every value of a policy, which `policy-selection` keeps in
 # its domain for the test build alone.
+#
+# And `codec-keep-alive`: a session's first keep-alive tick ends as it is established, so under
+# `transport-keepalive` each of two sessions a test runs is sent a KeepAlive at once, and one that
+# does not read it ends its link. Every image that sends one reads one.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "codec-keep-alive",
     "session-unicast-accept",
     "accept-cookie",
     "lifecycle-contract",
