@@ -139,8 +139,9 @@
 # endpoint, as zenoh-pico does.
 "z_open 0 scene-endless-link-timeout" = "stronger crates/wz-integration-tests/tests/system/files/pico_link_timeout_twice_and_diff.rs::a_link_timeout_is_kept_or_its_endpoint_refused"
 
-# A number is kept: with `tout=400` an idle read the program makes waits 406 ms on zenoh-pico. In a
-# session a thread of the library reads, it reaches nothing a program or a peer sees.
+# A number is kept: with `tout=400` an idle read the program makes waits 404 to 407 ms on zenoh-pico
+# and 400 ms on wz. In a session a thread of the library reads, it reaches nothing a program or a
+# peer sees.
 "z_open 0 scene-stated-link-timeout" = "compared crates/wz-integration-tests/tests/system/files/pico_link_timeout_twice_and_diff.rs::a_link_timeout_is_kept_or_its_endpoint_refused"
 
 # zenoh-pico waits by what strtoul makes of the text: 255 ms for "250ms", and no end for "abc", "-1"
