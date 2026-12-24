@@ -15777,6 +15777,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The retraction of the entity `id` of `kind`, naming `names` beside its id as the
     /// session's `retraction-naming` settled it ([`Self::retraction_names`]), written from its
     /// parts and sent: the one write of a live retraction and of one the session owes.
+    // Out of line: the key it names lies in this frame whole, which the sends of the declarations,
+    // told by the same body as the retractions, would stand on.
     #[cfg(all(
         feature = "declare-undeclare",
         any(
@@ -15785,6 +15787,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "declare-token"
         )
     ))]
+    #[inline(never)]
     fn write_retraction(
         &self,
         kind: DeclaredKind,

@@ -563,6 +563,8 @@ impl AppTransport {
     ///
     /// On a thread that may not call the program ([`Self::may_call`]) only the wakes are
     /// performed: the closes and drained stay due for the drive thread ([`Self::settle`]).
+    // Out of line: a send's frame holds none of what is due.
+    #[inline(never)]
     pub fn perform(&self, effects: Effects) {
         if effects.is_empty() {
             return;
@@ -662,7 +664,9 @@ impl AppTransport {
     /// Offer the program `bytes` on `link` once, as far as it takes them now, a send the table
     /// answers a retry of made again. The gate and the thread's leave to call are one hold of the
     /// table, and the answer another, so a send is two crossings; the call under way is marked
-    /// between them with no hold. On a thread that may not call the program nothing of the link is
+    /// between them with no hold. What an answer left due, which few do, is taken in a hold of its
+    /// own ([`Self::perform`]), so nothing of it lies on the frame the program's send stands on.
+    /// On a thread that may not call the program nothing of the link is
     /// marked and the program is not called ([`Sent::NotHere`]).
     pub fn send_once(&self, link: LinkHandle, bytes: &[u8]) -> Sent {
         let word = self.caller();
@@ -682,8 +686,11 @@ impl AppTransport {
             let mark = marks.then(|| CallMark::of(&self.calling, word));
             let answer = self.port.send(link, bytes);
             drop(mark);
-            let step =
-                self.held_then_performed(|table| table.send_answered(ticket, bytes.len(), answer));
+            let (step, effects) =
+                self.with(|table| table.send_answered(ticket, bytes.len(), answer));
+            if !effects.is_empty() {
+                self.perform(effects);
+            }
             match step {
                 SendStep::Retry => {}
                 SendStep::Wrote(taken) => return Sent::Took(taken),
