@@ -1333,7 +1333,7 @@ read. The next reading that parts code lines from data lines says which.
 stretch takes any part, and an encoding with no time before it is of the front; V3, the Push read whole reads its body by the
 tail, and the bodies above go. V2 goes first: d9's cells of rxs-F1 lose on an attachment, all options and a batch of deletions.
 
-**V2, as it is built** (`rxs-V2`), not measured yet:
+**V2, as it is built** (`rxs-V2`), its cells in one thread measured and won (the row says them):
 
 | part | what it is |
 |---|---|
