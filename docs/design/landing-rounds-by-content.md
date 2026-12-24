@@ -52,11 +52,16 @@ of a single item that chain held 47.8 s of work and took 401.8 s, to write the t
 
 ## 3. The forms: running side by side, not reuse
 
-A form's key was compared on five consecutive landings: each form asked at a landing, against the
-same form on the next main. Of 114 forms 110 had other inputs and would run again. Keyed by what
-the compiler opens alone, without the files a test reads when it runs, 109 would. A landing's forms
+A form's key was compared on ten consecutive landings: each form asked at a landing, against the
+same form on the next main. Of 258 forms 248 had other inputs and would run again. Keyed by what
+the compiler opens alone, without the files a test reads when it runs, 246 would. A landing's forms
 are chosen because its change reaches them, and 15 of the 25 rounds moved the session core. So no
 declaration of inputs makes the judgment short; what can is running the forms at once.
+
+The ten that could have been kept were not either: bx keeps no pass of a unit that read outside its
+inputs, and every form's run looked for files of the account (cargo's, clippy's and git's
+configuration, and python's own packages). The runner is started isolated (`python3 -I`), which
+ends python's; the others are looked for by the tools themselves, and bx is to answer for them.
 
 The step is a target directory for each of a few forms (`shape_runner.py`, a commit of its own), so
 they exclude nothing. The work of the round above is 755 s, so four at once cannot take less than
