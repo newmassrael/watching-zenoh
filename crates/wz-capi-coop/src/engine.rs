@@ -13617,7 +13617,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         if !stands {
             return;
         }
-        for key in held_back.into_iter().flatten() {
+        // None is held back where the tables keep nothing of what a face was told.
+        let held_back = held_back
+            .into_iter()
+            .filter(|_| CoopTables::<Abi>::TOLD_KEPT);
+        for key in held_back.flatten() {
             if let Some(key) = tables_mut(&mut self.app).tell_keyexpr(key) {
                 self.announce(DeclaredRow::of(key), false, legs);
             }

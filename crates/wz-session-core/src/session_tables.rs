@@ -5600,6 +5600,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // the declaration found by it; a key is made only once the table has room for its row, so
         // a refusal is counted where the caller is refused for it alone.
         let mut lookup = KeyMaker::lookup(&self.keys, key);
+        let holds_local = self.holds_local();
         // The row's count is read once, by the hold taken of it: a row stands with a holder, since
         // a holder at its address never lets go of the last hold (`KeyexprCount::release_shared`)
         // and a retraction takes the row out of every lookup, and a count that holds none even so
@@ -5632,7 +5633,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         handle,
                         id: row.id(),
                         new: false,
-                        told: row.told(),
+                        told: !holds_local || row.told(),
                         at: row.held_at(),
                     })
                 }
@@ -5678,7 +5679,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             handle,
             id,
             new: true,
-            told: row.told(),
+            told: !holds_local || row.told(),
             at: row.held_at(),
         })
     }
@@ -5775,6 +5776,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     // table's lookup of its row again.
     #[inline(never)]
     pub fn tell_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprHandle> {
+        if !self.holds_local() {
+            return None;
+        }
         let row = self.keyexpr(handle)?;
         if row.told() {
             return None;
@@ -5790,6 +5794,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             KeyexprStage::Local => None,
             _ => self.tell_keyexpr(handle),
         }
+    }
+
+    /// Whether a declaration of these tables may stand [`KeyexprStage::Local`] as another entity
+    /// names it: where each waits for its first entity, and where what each face was told is kept,
+    /// so that one is held back for a later telling ([`Self::untell_keyexprs`]). Known as the build is
+    /// made where neither can be, whose declarations then read no row for it.
+    #[inline(always)]
+    pub(super) fn holds_local(&self) -> bool {
+        Self::TOLD_KEPT || self.keyexpr_rules.made() == KeyexprStage::Local
     }
 
     /// Whether the peers are told a key declared again again (`redeclared-key-announce`).

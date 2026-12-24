@@ -552,7 +552,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         let own_row = taken.or_else(|| {
             let (handle, row) = self.keyexpr_row_at(own)?;
-            Some((handle, row.held_at(), row.told()))
+            let told = !self.holds_local() || row.told();
+            Some((handle, row.held_at(), told))
         });
         // Found once where the caller's key names both by one.
         let named = stated.named(key);
@@ -560,7 +561,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             true => own_row.map(|(handle, _, told)| (handle, told)),
             false => self
                 .keyexpr_row_at(named)
-                .map(|(handle, row)| (handle, row.told())),
+                .map(|(handle, row)| (handle, !self.holds_local() || row.told())),
         };
         let form = KeyForm {
             prefix: match stated.announced {
