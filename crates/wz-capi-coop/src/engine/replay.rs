@@ -1518,7 +1518,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(true) => {
                         told = true;
                         if ReplayPacing::FINAL_IN_BURST_REACHABLE {
-                            sent = sent.saturating_add(1 + usize::from(key.is_some()));
+                            sent = sent
+                                .saturating_add(1)
+                                .saturating_add(usize::from(key.is_some()));
                         }
                         return Wrote::Took;
                     }
