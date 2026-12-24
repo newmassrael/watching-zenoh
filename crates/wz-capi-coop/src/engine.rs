@@ -379,6 +379,8 @@ use open::{image_block_layout, lend_session, LentBeside, OpenPlaces};
 // The parts of a session's image, printed by a measurement.
 #[cfg(all(test, feature = "std"))]
 pub(crate) mod image_layout;
+#[cfg(all(test, feature = "std", wz_push_runs))]
+pub(crate) use push::repeats::compared_here;
 // Which faces an entity's set of links reaches, and the slot each face is numbered by.
 mod link_sets;
 // Which faces and groups a write or a get goes to, by its set of links and its write filter.
@@ -1203,7 +1205,7 @@ pub struct StepReport {
     pub next_due_ms: u32,
     /// How many links carry the session: each face whose link is up and each group it joined
     /// ([`Session::links_up`]).
-    pub faces_up: usize,
+    pub faces_up: u16,
     /// How many writes were refused for want of a link since the last report
     /// ([`Session::write_unlinked`]).
     pub writes_not_sent: u32,
@@ -3080,6 +3082,12 @@ pub struct Session<
     #[cfg(all(test, feature = "std"))]
     sites: LockSites,
     wait_before_drop_us: u64,
+    /// The pool of the links' receive buffers, which a Push read where its frame lies is found in,
+    /// so a subscriber that keeps its payload takes a share of the buffer ([`RxShares::cell_of`]).
+    /// Written by the open and read with no take of the session's lock. Held only where the session
+    /// lends its links the pool: a link whose buffers are its own shares none.
+    #[cfg(all(feature = "push", wz_links_lent))]
+    rx_shares: RxShares,
     /// The count the name of each send that waits for room with nothing held is taken from
     /// (`Self::chain_sender`).
     #[cfg(not(wz_links_wait))]
@@ -3904,7 +3912,7 @@ pub(crate) struct Takes {
     /// Interest's, the kinds whose planes the session core reads.
     pub(crate) record_entries: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
     /// The Declares handed to their entry with room to lend a peer's token in
-    /// (`DirectSink::declare`).
+    /// (`DirectSink::declare_token`).
     #[cfg(feature = "liveliness")]
     pub(crate) token_rooms: core::sync::atomic::AtomicUsize,
     /// Set by a test so that every read finds the one link holding input, whatever the link holds
@@ -8295,12 +8303,6 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// them where they lie.
     #[cfg(wz_on_use)]
     rooms: OwnPlaced<LinkRooms<L::Waits>>,
-    /// The pool of the links' receive buffers, which a Push read where its frame lies is found in,
-    /// so a subscriber that keeps its payload takes a share of the buffer (`FaceWires::payload_cell`).
-    /// Held only where the session lends its links the pool: a link whose buffers are its own
-    /// shares none.
-    #[cfg(wz_links_lent)]
-    rx_shares: wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>,
     /// The session's one entropy source, which every draw of the session goes through: its zid,
     /// the cookie key of each dial and, through each link's handshake binding (a handle on it,
     /// cloned per link), the cookie nonce and challenges of each handshake it accepts.
@@ -8484,18 +8486,45 @@ fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
     FaceRec::facts(place)?.peer
 }
 
-/// The head of the buffer of the links' receive pool `pool` that `payload` lies in, as
-/// [`FaceWires::payload_cell`] names it: one body for a read under the session's hold and for one that
-/// keeps the pool's handle apart from it.
+/// The pool of the links' receive buffers as a read asks it, off the session's lock, which buffer a
+/// payload lies in.
 #[cfg(all(feature = "push", wz_links_lent))]
-fn payload_cell_in(
-    pool: &wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>,
-    payload: &[u8],
-) -> Option<wz_session_core::byte_cells::PayloadCell> {
-    if payload.is_empty() || pool.in_use() >= pool.capacity() {
-        return None;
+struct RxShares(wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>);
+
+#[cfg(all(feature = "threads", wz_one_lock, any(wz_pushes_apart, wz_push_runs)))]
+compile_error!("the session's one lock keeps the counts a read off that lock asks (RxShares)");
+
+// SAFETY: compiled where the counts are one task's cells, and stated by the compiler where they are
+// atomic. Threads under one lock ask the pool with that lock held, as they claim of it and let go
+// to it: no form of theirs hands a Push off the lock (the `compile_error` above). A build without
+// `threads` steps its links, which claim and let go, and hands their Pushes on its one thread.
+#[cfg(all(
+    feature = "push",
+    wz_links_lent,
+    not(all(feature = "threads", not(wz_one_lock)))
+))]
+unsafe impl Send for RxShares {}
+// SAFETY: as `Send` above.
+#[cfg(all(
+    feature = "push",
+    wz_links_lent,
+    not(all(feature = "threads", not(wz_one_lock)))
+))]
+unsafe impl Sync for RxShares {}
+
+#[cfg(all(feature = "push", wz_links_lent))]
+impl RxShares {
+    /// The head of the buffer of the pool that `payload` lies in, for a subscriber that keeps the
+    /// payload to take a share of the buffer rather than copy it: named only while the pool keeps
+    /// another buffer free, so the links can read on while the payload is kept, and `None` for an
+    /// empty payload or one that lies in no buffer of the pool.
+    fn cell_of(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell> {
+        let Self(pool) = self;
+        if payload.is_empty() || pool.in_use() >= pool.capacity() {
+            return None;
+        }
+        pool.payload_cell(payload.as_ptr())
     }
-    pool.payload_cell(payload.as_ptr())
 }
 
 /// The parts of the coop engine's session state, each `()` where the build leaves it out, the
@@ -12559,13 +12588,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// A face's wire as the session reads it: the links up, established or answering, and the Router a
 /// face's fragments rejoin in.
 trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    /// The head of the receive buffer `payload` lies in, for a subscriber that keeps the payload to
-    /// take a share of the buffer rather than copy it: named only while the pool keeps another
-    /// buffer free, so the links can read on while the payload is kept, and `None` for an empty
-    /// payload or one that lies in no buffer of the pool.
-    #[cfg(all(feature = "push", wz_links_lent))]
-    fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell>;
-
     /// Whether `reach`, which asks the peer (`Reach::asks_peer`), takes its write to the node at the
     /// far end of `face`, whose row is `row`: one it names, behind no gate closed as the write was
     /// decided. The one reading of a face's node for a write or a get, which every walk of the
@@ -12648,11 +12670,6 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     FaceWires<L, C, Abi> for EngineState<L, C, Abi>
 {
-    #[cfg(all(feature = "push", wz_links_lent))]
-    fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell> {
-        payload_cell_in(&self.engine.rx_shares, payload)
-    }
-
     // Compiled where a walk of every face reads it; the duties of each link walk every link that
     // is established (`Self::established_wires_at`).
     #[cfg(any(all(test, feature = "std"), wz_walks_up_wires))]
@@ -15834,8 +15851,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             port_wake: _,
                         #[cfg(any(feature = "time-base", feature = "threads"))]
                             wake: _,
-                        #[cfg(wz_links_lent)]
-                            rx_shares: _,
                         entropy: _,
                         #[cfg(all(feature = "resource-snapshot", feature = "group"))]
                             retired_groups: _,
@@ -16399,6 +16414,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     sites: _,
                 rooms: _,
                 wait_before_drop_us: _,
+                #[cfg(all(feature = "push", wz_links_lent))]
+                    rx_shares: _,
                 held_drop: _,
                 #[cfg(feature = "push")]
                     droppable: _,
@@ -25134,8 +25151,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(())
             };
         }
-        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut direct::StepRead::default()))
-            .map(|_| ())
+        let mut at = direct::StepRead::default();
+        direct::took_nothing(self.read_for_program(NO_STEP_BOUND_US, &mut at)).map(|_| ())
     }
 
     /// The session's [`Self::read`], answering what it came to ([`ReadTook`]), the most any
@@ -25152,7 +25169,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.told_link_up() {
             return Ok(ReadTook::NoLink);
         }
-        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut direct::StepRead::default()))
+        let mut at = direct::StepRead::default();
+        direct::took_nothing(self.read_for_program(NO_STEP_BOUND_US, &mut at))
             .map(direct::Took::read)
     }
 
@@ -25188,14 +25206,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if Session::read_task_is_running(self) {
             return Err(StepRefused::ReadTaskRuns);
         }
-        // Before the seat and a walk of the rows: most steps of a program find nothing.
-        #[cfg(any(feature = "listen", feature = "group"))]
-        if most_ms == 0 && self.stands_quiet(at) {
-            return Ok(());
-        }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();
-        self.read_within(most_ms, at).map(|_| ())
+        self.read_for_program(step_bound_us(most_ms), at)
+            .map(|_| ())
     }
 
     /// The session's [`SessionDrive::hold_transmit`].
@@ -26762,19 +26776,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// [`SessionDrive::read`] with its wait for input bounded by `most_ms` as well as by the
-    /// config's ([`CoopConfig::idle_wait_ms`]): a step the program makes with the bound it gives
-    /// ([`SessionDrive::step_once`]), which enters the read here (`step_bound_us`); the read task
-    /// and `zp_read` read with no bound of their own ([`NO_STEP_BOUND_US`]).
-    // The read steps its faces itself (`direct`).
-    fn read_within(
-        &self,
-        most_ms: u32,
-        at: &mut direct::StepRead,
-    ) -> Result<direct::Took, StepRefused> {
-        self.read_direct(step_bound_us(most_ms), at)
-    }
-
     /// Sit in the reader's seat for a read that waits at most `most_us` microseconds
     /// (`SessionDrive::read`): a read that finds the seat taken answers at once and reads nothing
     /// (`seat::ReaderSeat::sit`), the reader in it reading the links. In a session whose reads lead

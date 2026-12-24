@@ -5064,6 +5064,13 @@ impl At {
         Some(Self(offset as u32))
     }
 
+    /// Where the row after `sum` bytes of its section lies, in the arena's body where `body` says
+    /// so: `sum` is a sum of spans ([`Arena::span`]), so on [`ARENA_ALIGN`] with nothing to judge.
+    pub const fn after(sum: u32, body: bool) -> Self {
+        debug_assert!((sum as usize).is_multiple_of(ARENA_ALIGN), "a sum of spans");
+        Self((sum & !(ARENA_ROUND_UP as u32)) | if body { IN_BODY } else { 0 })
+    }
+
     /// The same offset into the arena's body.
     pub const fn in_body(self) -> Self {
         Self(self.0 | IN_BODY)
@@ -6351,6 +6358,10 @@ mod tests {
         assert_eq!(At::laid(0), Some(At::START));
         assert_eq!(At::laid(ARENA_ALIGN).map(At::offset), Some(ARENA_ALIGN));
         assert_eq!(At::laid(ARENA_ALIGN + 1), None, "off the alignment");
+        for (sum, body) in [(0, false), (0, true), (48, false), (!15, true)] {
+            let at = At::after(sum, body);
+            assert_eq!((at.offset(), at.is_body()), (sum as usize, body));
+        }
         assert_eq!(At::laid(u32::MAX as usize + 1), None, "past 32 bits");
         assert_eq!(At::START.past(1).offset(), ARENA_ALIGN);
         assert_eq!(At::START.past(0).offset(), 0);

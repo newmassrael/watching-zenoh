@@ -419,14 +419,16 @@ fn main() {
         println!("cargo:rustc-cfg=wz_one_send_place");
     }
     // The Pushes of one publisher on one link are handed as a run, known by their bytes
-    // (`src/engine/push/repeats.rs`), in a build that names `push-runs`, where a read task beside
-    // the program's calls steps a host's faces with the session's lock let go of. How a send holds
-    // its face (`face_places`, `send_lock`) is nothing to a run. Only where the session core's
+    // (`src/engine/push/repeats.rs`), in a build that names `push-runs`, where a step hands a link's
+    // records with nothing of the session held: a read task's beside the program's calls, but under
+    // the one lock, and every step of a build of one thread. How a send holds its face
+    // (`face_places`, `send_lock`) is nothing to a run. Only where the session core's
     // walk hands the records it knows by their bytes (`DEP_WZ_SESSION_CORE_WALK_REPEATS`): one that
     // counts each record on its way hands none, and a run would never be kept.
     println!("cargo:rerun-if-env-changed={WALK_REPEATS}");
+    let steps_free = !threads || face_places || send_lock;
     let walk_repeats = std::env::var(WALK_REPEATS).is_ok_and(|hands| hands == "1");
-    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && (face_places || send_lock) && walk_repeats {
+    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && steps_free && walk_repeats {
         println!("cargo:rustc-cfg=wz_push_runs");
     }
     // A bare put sent as the last take of its filter's kept it, with nothing of the session taken but

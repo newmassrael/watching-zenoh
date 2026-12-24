@@ -1,0 +1,8 @@
+summary = '''
+The single-threaded profiles that turn every extension on (host-peer-all-st, host-peer-ext-admin-st)
+carry `push-runs` too, as their multi-threaded ones do: in the program's own reads, a subscriber is
+handed the same samples in the same order as before, for less time per message. No function, type or
+value a program uses changes.
+'''
+change = "addition"
+turns_on = ["push-runs"]

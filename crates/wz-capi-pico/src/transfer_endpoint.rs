@@ -108,14 +108,12 @@ use binding::zext_transfer_binding_options_t;
     feature = "connectivity"
 ))]
 mod port {
+    use alloc::boxed::Box;
+    use core::ffi::c_void;
+
     use wz_app_frame::transfer_endpoint::Outcome;
 
     pub(super) use crate::abi::z_view_keyexpr_t;
-    pub(super) use crate::connectivity::{
-        z_closure_transport_event, z_loaned_transport_event_t, z_owned_closure_transport_event_t,
-        z_owned_transport_events_listener_t, z_transport_event_kind, z_transport_event_transport,
-        z_transport_zid,
-    };
     pub(super) use crate::door_reads::{Clock, TimeBaseLoan};
     // A core of an earlier minor version leaves both facts as the zeroed struct had them: off,
     // which refuses the binding as a session that carries neither.
@@ -124,15 +122,17 @@ mod port {
     pub(super) use crate::keyexpr::z_view_keyexpr_from_substr;
     pub(super) use crate::pubsub::{
         z_closure_sample, z_loaned_sample_t, z_owned_closure_sample_t, z_owned_subscriber_t,
-        Z_SAMPLE_KIND_DELETE,
     };
     pub(super) use crate::result::ZEXT_ERR_POLICY_OFF as POLICY_OFF;
     pub(super) use crate::session::z_loaned_session_t;
 
     use crate::abi::z_owned_bytes_t;
     use crate::connectivity::{
-        z_closure_transport_event_move, z_declare_transport_events_listener,
-        z_transport_events_listener_move, z_undeclare_transport_events_listener,
+        z_closure_transport_event, z_closure_transport_event_move,
+        z_declare_transport_events_listener, z_loaned_transport_event_t,
+        z_owned_closure_transport_event_t, z_owned_transport_events_listener_t,
+        z_transport_event_kind, z_transport_event_transport, z_transport_events_listener_move,
+        z_transport_zid, z_undeclare_transport_events_listener,
     };
     use crate::ext_interface::zext_interface_bytes_view;
     use crate::keyexpr::z_view_keyexpr_loan;
@@ -142,7 +142,7 @@ mod port {
     };
     use crate::pubsub::{
         z_closure_sample_move, z_declare_subscriber, z_sample_payload, z_subscriber_move,
-        z_undeclare_subscriber,
+        z_undeclare_subscriber, Z_SAMPLE_KIND_DELETE,
     };
     use crate::result::{ZResult, Z_OK};
     use crate::zid::z_id_t;
@@ -174,29 +174,67 @@ mod port {
         z_undeclare_subscriber(z_subscriber_move(subscriber));
     }
 
-    /// Declare `listener` of the session's transports, handing it `closure`.
+    /// A watch of the session's transports ([`watch_closed`]), which stops as it is let go of.
+    pub(super) struct ClosedWatch(z_owned_transport_events_listener_t);
+
+    impl Drop for ClosedWatch {
+        fn drop(&mut self) {
+            // SAFETY: a listener this ABI declared, or the gravestone, which the undeclaration
+            // takes as done.
+            unsafe {
+                z_undeclare_transport_events_listener(z_transport_events_listener_move(
+                    &mut self.0,
+                ));
+            }
+        }
+    }
+
+    /// Tell `told` the node of each transport of the session that closes from now on, until the
+    /// watch is let go of; `Err` with the code of the declaration refused, `told` let go of.
+    /// `told` is called across the C boundary, so it does not unwind.
     ///
     /// # Safety
     /// `session` is a loaned session.
-    pub(super) unsafe fn declare_listener(
+    pub(super) unsafe fn watch_closed<F: Fn(z_id_t) + Send + Sync + 'static>(
         session: &z_loaned_session_t,
-        listener: &mut z_owned_transport_events_listener_t,
-        closure: &mut z_owned_closure_transport_event_t,
-    ) -> ZResult {
-        z_declare_transport_events_listener(
+        told: F,
+    ) -> Result<ClosedWatch, ZResult> {
+        let mut closure: z_owned_closure_transport_event_t = core::mem::zeroed();
+        // The closure door refuses only a null closure.
+        z_closure_transport_event(
+            &mut closure,
+            Some(on_transport::<F>),
+            Some(on_told_drop::<F>),
+            Box::into_raw(Box::new(told)).cast::<c_void>(),
+        );
+        let mut watch = ClosedWatch(core::mem::zeroed());
+        let declared = z_declare_transport_events_listener(
             session,
-            listener,
-            z_closure_transport_event_move(closure),
+            &mut watch.0,
+            z_closure_transport_event_move(&mut closure),
             core::ptr::null(),
-        )
+        );
+        if declared == Z_OK {
+            Ok(watch)
+        } else {
+            Err(declared)
+        }
     }
 
-    /// Undeclare `listener`, leaving the gravestone, which a second undeclaration takes as done.
-    ///
-    /// # Safety
-    /// `listener` is one this ABI declared, or the gravestone.
-    pub(super) unsafe fn undeclare_listener(listener: &mut z_owned_transport_events_listener_t) {
-        z_undeclare_transport_events_listener(z_transport_events_listener_move(listener));
+    /// A transport of the session opened or closed.
+    unsafe extern "C" fn on_transport<F: Fn(z_id_t)>(
+        event: *mut z_loaned_transport_event_t,
+        context: *mut c_void,
+    ) {
+        if z_transport_event_kind(event) == Z_SAMPLE_KIND_DELETE {
+            let told = &*context.cast_const().cast::<F>();
+            told(z_transport_zid(z_transport_event_transport(event)));
+        }
+    }
+
+    /// The listener's drop: let go of what it told.
+    unsafe extern "C" fn on_told_drop<F>(context: *mut c_void) {
+        drop(Box::from_raw(context.cast::<F>()));
     }
 
     /// The node at the far end of the link `sample` came over; `None` for a sample of the
