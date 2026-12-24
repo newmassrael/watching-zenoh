@@ -15,7 +15,11 @@
 //!   before it is held ([`TablesHold::synchronize`](crate::tables_hold::TablesHold::synchronize)),
 //!   and not before: until then the face lies in it, and no other is put there.
 //!
-//! Seats are made as faces come up, in runs each twice as long as the one before.
+//! Seats are made as faces come up, in runs each twice as long as the one before. A run is made once
+//! and let go with [`FaceSeats`] itself, which every version of the tables and every seat not given
+//! back yet hold: where a seat was is memory of a seat for as long as anything reads the tables, and
+//! no name of one outlives it but a route kept for an alias, which is served only by the memo it
+//! was read from ([`AliasRoutes`](super::held_route::AliasRoutes)).
 
 use std::cell::UnsafeCell;
 use std::ptr::NonNull;
@@ -83,6 +87,7 @@ struct FreeSeats<W> {
 
 /// Every seat of a router.
 pub(super) struct FaceSeats<F: FaceIo, L: RouterEngine> {
+    /// Each made once and never taken out: a seat's address is good until these are dropped.
     runs: [OnceLock<Run<F, L>>; RUNS],
     free: L::Lock<FreeSeats<L::Wake>>,
 }
@@ -228,7 +233,103 @@ impl<F: FaceIo, L: RouterEngine> LeftSeat<F, L> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::table_sharing_pair_tests::{bring, client, declare_sub, zid};
+    use super::super::test_session::TestRouter;
+    use super::super::*;
     use super::*;
+
+    const KEY: &str = "demo/seat";
+    const SUBSCRIBES: FaceId = FaceId(1);
+    const PUBLISHES: FaceId = FaceId(2);
+    const COMES: FaceId = FaceId(3);
+
+    /// A route read before its face left is good for as long as the tables it was read from are
+    /// held: the Put sent by it goes to the face that left, whose seat no other face has yet. Once
+    /// they are let go the seat is the next face's, and the Put routed then reaches nobody. Turned
+    /// red by a seat given on, or a run of seats let go, while a version names it.
+    #[test]
+    fn a_route_read_before_its_face_left_reaches_it_while_its_tables_are_held() {
+        let fwd = TestRouter::new(zid(0x01)).with_table_sharing(RoutingTableSharing::Snapshot);
+        let ((leaving, left), (coming, came)) = (client(zid(0xAA)), client(zid(0xAC)));
+        fwd.register(SUBSCRIBES, &leaving);
+        fwd.register(PUBLISHES, &client(zid(0xAB)).0);
+        bring(&fwd, SUBSCRIBES, declare_sub(KEY));
+        left.reset();
+        let seat = |id| fwd.on_tables().tables.faces.seat_of(&id);
+
+        let on = fwd.on_tables();
+        let route = on.client_leg(on.tables.owner_broker(CLIENTS_REGION), KEY, false);
+        let before = seat(SUBSCRIBES).expect("the subscriber is held");
+        assert_eq!(route[..], [before]);
+        let (_, gone) = fwd.on_tables_mut().deregister(SUBSCRIBES);
+        let push = wz_session_core::push_build::build_push_literal(KEY, b"x").expect("a push");
+        let carrier = SharedCarrier::new(
+            wz_session_core::encoded_push::RelayPush::leaf(&push, KEY).expect("a literal key"),
+        );
+        // SAFETY: `on` holds the tables the route was read from.
+        let sent = unsafe {
+            let all = |_| Some(&carrier);
+            on.fan_out_to_held_faces(CLIENTS_REGION, &route, true, Priority::DEFAULT, false, all)
+        };
+        assert_eq!((sent, left.frame_count()), (1, 1), "by the route held");
+        drop(on);
+
+        fwd.tables.synchronize();
+        // SAFETY: the write that took the face out is published and every read before it has ended.
+        unsafe { gone.expect("the face had a seat").give_back() };
+        fwd.register(COMES, &coming);
+        assert_eq!(seat(COMES), Some(before), "CONTROL: the seat is given on");
+        came.reset();
+        bring(&fwd, PUBLISHES, NetworkMessage::Push(Box::new(push)));
+        assert_eq!((left.frame_count(), came.frame_count()), (1, 0));
+    }
+
+    /// The route a publisher's face keeps for an alias stands after its subscriber left, naming a
+    /// seat that is another face's by then, and is not served: the Put that names the alias reaches
+    /// neither. Turned red by a kept leg served without a look at the memo it was read from.
+    #[test]
+    fn a_route_kept_for_an_alias_is_not_followed_to_the_seats_next_face() {
+        for sharing in [RoutingTableSharing::Rwlock, RoutingTableSharing::Snapshot] {
+            let fwd = TestRouter::new(zid(0x01)).with_table_sharing(sharing);
+            let ((leaving, left), (coming, came)) = (client(zid(0xAA)), client(zid(0xAC)));
+            fwd.register(SUBSCRIBES, &leaving);
+            fwd.register(PUBLISHES, &client(zid(0xAB)).0);
+            bring(&fwd, SUBSCRIBES, declare_sub(KEY));
+            let alias = wz_session_core::lent_control::LentDeclaration::Keyexpr {
+                mapping_id: core::num::NonZero::new(5).expect("a keyexpr id"),
+                suffix: KEY,
+            };
+            let alias = alias
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
+                .expect("an alias");
+            bring(&fwd, PUBLISHES, NetworkMessage::Declare(Box::new(alias)));
+            let put = || {
+                let push = wz_session_core::push_build::build_push_aliased(5, None, b"x");
+                bring(
+                    &fwd,
+                    PUBLISHES,
+                    NetworkMessage::Push(Box::new(push.expect("a push"))),
+                );
+            };
+            left.reset();
+            put();
+            put();
+            assert_eq!(left.frame_count(), 2);
+            let served = fwd.on_tables().alias_legs().0;
+            assert_eq!(served, 1, "CONTROL: the second by the leg kept");
+
+            let seat = |id| fwd.on_tables().tables.faces.seat_of(&id);
+            let before = seat(SUBSCRIBES);
+            fwd.deregister(SUBSCRIBES);
+            fwd.register(COMES, &coming);
+            assert_eq!(seat(COMES), before, "CONTROL: the seat is given on");
+            came.reset();
+            put();
+            assert_eq!(fwd.on_tables().alias_legs().0, served, "{}", sharing.id());
+            assert_eq!((left.frame_count(), came.frame_count()), (2, 0));
+        }
+    }
 
     /// Every seat has a place of its own, one after the other through runs each twice as long.
     /// Turned red by a run that starts in the one before, or that leaves places of it out.
