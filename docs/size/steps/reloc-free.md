@@ -419,7 +419,7 @@ the caller once per implementor:
 | trait | implementors here | B | form | step |
 |---|---|---:|---|---|
 | `InterestAnswer` | `LinkAnswer`, `MemberAnswer` | 144 | thin callee; the reach an enum | RL-8b |
-| `KeyexprOut` | `ComposeHold`, `BoundedString` | 120 | enum | RL-8b |
+| `KeyexprOut` | a row, `BoundedString` | 120 | enum | RL-8b |
 | `LinkReport` | `ReportOut` | 64 | thin callee (`ReportRef`) | RL-8b |
 | `ClockSources` | `ClockRegistry` | 48 | thin callee; the standing by its own address | RL-8b |
 | `StepClock` | `GroupClock` | 40 | thin callee | RL-8b |
