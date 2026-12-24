@@ -8,7 +8,7 @@
 //! peer, read where the link holds it (the receive in place and its lent record walk) and
 //! rejoined in the cell's own reassembly table.
 //!
-//! Input: one byte of arguments, then the units (`wz_fuzz_ingress_common::units`).
+//! Input: one byte of arguments, then the units (`wz_host_test_support::fed_input::units`).
 //!
 //! | byte | argument |
 //! |------|----------|
@@ -31,9 +31,7 @@ use std::cell::{Cell, UnsafeCell};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use libfuzzer_sys::fuzz_target;
-use wz_fuzz_ingress_common::{
-    advance_ms, handshake_replies, now_us, units, CountingAlloc, Window, BATCH,
-};
+use wz_host_test_support::fed_input::{advance_ms, now_us, units, CountingAlloc, Window};
 use wz_runtime_coop::session_drive::{
     PumpSlots, SessionDatagramLink, SessionDriveConfig, SessionRole,
 };
@@ -54,6 +52,7 @@ use wz_session_core::signing_key::SigningKey;
 use wz_session_core::slot_observer::{DefaultSinks, ObserverCell, Requesters};
 use wz_session_core::WhatAmI;
 use wz_session_mcu::app_layer::{dispatch_slot, NoReplies, SlotApp};
+use wz_session_wire_fixtures::opening::{handshake_replies, BATCH};
 
 #[global_allocator]
 static ALLOC: CountingAlloc = CountingAlloc;
@@ -84,8 +83,8 @@ std::thread_local! {
         .expect("the runtime cell is started once");
 }
 
-/// The time the harness moves (`wz_fuzz_ingress_common::now_us`), never set back: the runtime
-/// outlives each input.
+/// The time the harness moves (`wz_host_test_support::fed_input::now_us`), never set back: the
+/// runtime outlives each input.
 #[derive(Clone, Copy)]
 struct Clock;
 
