@@ -1616,7 +1616,10 @@ inputs = [
     "mnemosyne.toml",
     "scripts/file-round.sh",
     "scripts/append-round.sh",
-    "scripts/lib/**",
+    "scripts/wz-verify.sh",
+    "scripts/lib/*.py",
+    "scripts/lib/*.sh",
+    "scripts/lib/tool_budgets.toml",
     "deploy/gate-landings.toml",
 ]
 outputs = ["docs/.atomic/workspace.atomic.json", "docs/.atomic/ledger/segment-*.json",
@@ -2109,7 +2112,7 @@ local = "never"
 # filed on the candidate, with the numbers the register and the store give them there, and the
 # derived commit carries the fixed message below. The message states no number because the register
 # and the store are the places that know them; nothing here reads a number from a commit subject.
-# The two write disjoint files. `file-round` writes the gate headers under scripts/lib, which
+# The two write disjoint files. `file-round` writes `deploy/gate-landings.toml`, which
 # `abi-file` reads, so `abi-file` runs after it (bx RFC 0029, 4.8); `file-round` reads nothing
 # `abi-file` writes, so the order has one direction. `regen-codegen` derives `out/**` from the SCXML
 # sources, whole; it reads nothing another derive writes, and only a candidate that changes what it
