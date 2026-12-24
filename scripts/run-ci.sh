@@ -17885,8 +17885,8 @@ layer_c1bs_live_capture() {
         # directories between the profile and the name are cargo's layout.
     _c1bs_locate_bin() {
         bin="$(cd crates && cargo test -p wz-packet-socket --features tap \
-            --lib --no-run --message-format=short 2>&1 \
-            | grep -oE 'target/debug/[^ ()]+/wz_packet_socket-[a-f0-9]+' | tail -1)"
+            --test wz_packet_socket_system --no-run --message-format=short 2>&1 \
+            | grep -oE 'target/debug/[^ ()]+/wz_packet_socket_system-[a-f0-9]+' | tail -1)"
         if [[ -z "$bin" ]]; then
             echo "  C1bs FAIL: could not locate the built test binary" >&2
             return 1
@@ -17953,28 +17953,19 @@ layer_c1bs_live_capture() {
     _runci_leg clippy-packet-socket-alltargets.tap -- \
         _c1bs_cargo clippy -p wz-packet-socket --features tap --all-targets --quiet -- -D warnings
     _runci_leg unprivileged -- _runci_guarded_test "C1bs live_capture unprivileged" \
-        cargo test -p wz-packet-socket --features tap --lib live_capture:: --quiet
+        cargo test -p wz-packet-socket --features tap --lib --test wz_packet_socket_system live_capture:: --quiet
     _runci_leg reexport -- _c1bs_reexport
     _runci_leg locate-test-binary -- _c1bs_locate_bin
     # The legs that read through the privilege lean on this one; with no way to hold it they
     # decline, and the build of the command line still runs.
     _runci_leg net-raw --after locate-test-binary -- _c1bs_choose_runner
-    # BOTH ignored tests: the real socket read AND the flood measurement. The
-    # measurement does not gate on its rate -- a throughput number on a shared
-    # runner is noise -- but it RUNS, so the figure in the module docs has a
-    # second run behind it instead of being a sentence someone typed once.
-    # SERIALIZED, and measured: run in parallel these two failed 3 of 8 times.
-    # They share the loopback interface -- the flood's 20 000 packets arrive on
-    # the other test's tap and push its probe packet past the search budget -- so
-    # this is resource coupling, not flakiness to retry away.
+    # BOTH ignored tests: the real socket read and the tap that fell behind. They share the
+    # loopback interface and take turns at it by a lock of their own file.
     _runci_leg privileged-tap --after net-raw -- \
-        _runci_guarded_test "C1bs privileged tap" "${runner[@]}" "$bin" live_capture::tests:: \
-        --ignored --nocapture --test-threads=1
+        _runci_guarded_test "C1bs privileged tap" "${runner[@]}" "$bin" files::live_capture:: \
+        --ignored --nocapture
     _runci_leg build-analyze -- _c1bs_cargo build -p wz-analyze --quiet
     _runci_leg live-command-line --after net-raw,build-analyze -- _c1bs_live
-    # The flood's measurement (`live tap: ...`) is in the lane log already: the
-    # privileged leg's output streams there (`_runci_guarded_test`), and a number
-    # nobody sees is a number nobody checks.
     _runci_legs_close
 }
 

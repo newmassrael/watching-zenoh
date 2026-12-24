@@ -5389,6 +5389,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "wz-capture",
+ "wz-host-test-support",
  "wz-session-core",
 ]
 
