@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A key named by an alias and a suffix is composed in one room the session keeps, and the room is lent by its type. It was 264 bytes on the stack of every declaration the receive thread reads, beside a second room of the session that a mark guarded and a pointer reached; the room is now a field of the session's observer, borrowed for one record, so two compositions at once do not compile and the mark and the pointer are deleted. This step pays back the bytes step 7 of the replacement DRX cost and closes the replacement for judgement.
+'''
+changes = '''
+- crates/wz-session-core/src/slot_observer.rs, pubsub.rs, pubsub/in_place.rs: the room is the observer's last field, of its policy's type, and each reader is lent it by one borrow
+- crates/wz-session-core/src/wireexpr_resolve.rs, bounded.rs, key_arena.rs, peer_tables.rs: ComposeHold, SessionRoom, ComposeInSession and KeySpace::compose_room are deleted; a policy names a room of one row or the frame
+- crates/wz-capi-coop/src/engine/registry.rs: a token claimed by a get is looked up once; admit_own_token and admit_routed_token are one body, which the walk of the known tokens hands its place to
+- crates/wz-capi-coop/src/engine/registry.rs, region.rs: a Declare is read in the place its hold is taken to; the key space stands first in its region
+- docs/size/steps/decl-receive.md: section 5.7, the room's forms, who asks for it, the frames and the images; section 8 with step 7's measured stack
+- deploy/size-steps: DRX-8 filed on its branch and pending
+'''
+verification = '''
+- cargo test by name on c770730130f, none failed: wz-session-core with every feature ran 77, and in the form of lent sends ran 60; wz-capi-coop in the many-thread form ran 42 and in the one-thread form 11; the crate zenoh on the cooperative engine ran 2
+- cargo clippy --all-targets with warnings denied on c770730130f, exit 0: wz-session-core default, every feature and the form of lent sends; wz-capi-coop default, the many-thread form and the one-thread form
+- Size on c770730130f over main 377c806f10f: pdef -560, api -416, nostd +16 of alignment, all text; static RAM 0 in each
+- Frames read off those images: a Declare's chain to the end of its planes 1,280 to 1,104 bytes, a token's 1,616 to 1,472, the static rows' dispatch 528 to 272
+- Static gates on 66ac62ff6e3, which adds to c770730130f records and no code: 18 exit 0, and the four that read prose and rows again on the tip after it; the holders' verdict exits 1 on entities this branch adds none to
+- Step 7 as measured on main: the one-thread stack of the two phases that read declarations 3,816 to 3,032 and 3,672 to 2,888 bytes
+- On 7f44c743d4f, which merges the known tokens' one walk (87abc12af12) and folds its admission into this step's one body: cargo test by name of wz-capi-coop ran 55 in the many-thread form and 20 in the one-thread form, none failed; clippy --all-targets of the many-thread form exit 0. The images were not read again on it
+'''
+carry = '''
+- The image of static rows alone reads 16 bytes of text more, all alignment: one body is 2 bytes more, one 2 bytes less. The second has two instructions more, one of which every Declare runs: the address of the room.
+- The instruction counts and the stack of this step are read off machine code and not measured over a run; the measuring lane has not run it.
+- The stack of a token's own chain is not measured; by the frames it is 1,472 bytes to the end of its planes, 144 less.
+- The many-thread subscriber declaration of the second session loses its first-level cache cell by 4 to 24 misses over twenty layouts; that session declares, so no body of steps 7 and 8 runs there.
+- A token still goes out as two messages, its key and itself; one message is the next step.
+'''
