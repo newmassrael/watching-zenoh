@@ -8562,8 +8562,9 @@ mod interest_ids;
 mod stats_registry;
 #[cfg(feature = "push")]
 mod step;
-// The session's warnings, as the tests that read them do.
+// The session's warnings and its links', as the tests that read them do.
 #[cfg(any(
+    feature = "push",
     feature = "query",
     all(feature = "liveliness-get", feature = "open-plan")
 ))]

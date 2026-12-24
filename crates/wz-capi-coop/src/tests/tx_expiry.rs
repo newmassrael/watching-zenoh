@@ -354,6 +354,66 @@ fn a_blocking_put_past_its_deadline_is_refused_and_every_answered_put_arrives() 
     });
 }
 
+/// A blocking put lost as its wait for room ends is told once on the link target, with what becomes
+/// of its session: closed, with no Close written to the peer that takes nothing, not one it reads
+/// once it reads again, as upstream deletes the transport and queues no frame
+/// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `tl.pipeline.mark_disabled();`), or kept
+/// under `tx-expiry-keeps-session`. CONTROL: nothing is told before the puts. Turned red by an
+/// expiry that settles in silence (`SessionLinkActions::settle_blocking_expiry`), or by a Close
+/// sent behind it.
+#[test]
+fn a_blocking_put_lost_for_want_of_room_is_told_on_the_link_target() {
+    use super::warnings;
+    warnings::keep();
+    each_seed(|seed| {
+        for (keeps, ends) in [(false, "the session closes"), (true, "the session is kept")] {
+            // The end of the links of a world before this one is told of too.
+            warnings::take_of_links();
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let publisher = publisher(
+                &sim,
+                TxQueueConf {
+                    expiry_keeps_session: keeps,
+                    ..keeping(None)
+                },
+            );
+            sim.rest(&publisher);
+            assert_eq!(
+                warnings::take_of_links(),
+                [""; 0],
+                "CONTROL (keeps: {keeps})"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            let mut told = Vec::new();
+            for _ in 0..PUT_AT_MOST {
+                let _ = publisher.publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    b"stalled",
+                    &blocking(),
+                );
+                told = warnings::take_of_links();
+                if !told.is_empty() {
+                    break;
+                }
+            }
+            assert!(
+                matches!(told.as_slice(), [text] if text.ends_with(ends)),
+                "one warning that says {ends:?}: {told:?}"
+            );
+            if keeps {
+                assert!(!SessionDrive::is_closed(&*publisher), "the session is kept");
+                continue;
+            }
+            sim.steps_until_closed(&publisher, "the expiry to close the session");
+            sim.give_room(STAND_IN_AT);
+            sim.turns_to_rest();
+            assert!(!peer.read_a_close(), "the peer read a Close");
+        }
+    });
+}
+
 /// The same with `tx-no-progress-deadline` beside it, whose window ends the put first: refused
 /// once the window is spent and before the whole wait is. Turned red by a blocking put's wait that
 /// reads the whole wait alone and not the window.

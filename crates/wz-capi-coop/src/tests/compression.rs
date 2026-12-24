@@ -101,6 +101,42 @@ fn compressible() -> Vec<u8> {
     b"a batch compresses this, ".repeat(24)
 }
 
+/// Each end's Init names what it offers in ascending order of the extensions' ids, as upstream's
+/// encoder writes them (`commons/zenoh-codec/src/transport/init.rs` @ `// Extensions`): the
+/// compression offer, staged at the open, ahead of the patch level the session is made with. Turned
+/// red by a chain written in the order its entries were staged.
+#[cfg(all(
+    feature = "listen",
+    feature = "connectivity",
+    not(feature = "tx-lend-only")
+))]
+#[test]
+fn an_inits_offers_stand_in_ascending_order_of_their_ids() {
+    use wz_session_core::inbound::{parse_inbound, InboundFrame};
+    each_seed(|seed| {
+        let tap = tapped_exchange(compressing, b"x", seed);
+        for (named, stream) in [("InitSyn", &tap.towards), ("InitAck", &tap.from)] {
+            let units = units(stream).expect("each unit is behind its length");
+            let Ok(InboundFrame::Init {
+                is_ack, extensions, ..
+            }) = parse_inbound(units[0])
+            else {
+                panic!("the first unit is no {named}");
+            };
+            assert_eq!(is_ack, named == "InitAck");
+            let ids: Vec<u8> = extensions.iter().map(|ext| ext.ext_id()).collect();
+            assert!(
+                ids.contains(&0x06) && ids.contains(&0x07),
+                "CONTROL: the {named} carries the compression offer and the patch level: {ids:?}"
+            );
+            assert!(
+                ids.is_sorted_by(|one, next| one < next),
+                "the {named}'s ids ascend: {ids:?}"
+            );
+        }
+    });
+}
+
 /// On a link both ends of which offered compression, every unit each end writes after the two of
 /// its handshake is a batch behind its header: each inflates, the client's put among them, and the
 /// put's bytes are on the stream only compressed. The CONTROL is the same exchange between ends

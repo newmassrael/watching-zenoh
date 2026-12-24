@@ -335,6 +335,59 @@ impl TimeSource for StillClock {
     }
 }
 
+/// A clock, in microseconds, that only the test that made it moves.
+#[cfg(any(
+    all(
+        feature = "paced-window",
+        feature = "codec-push",
+        target_has_atomic = "ptr"
+    ),
+    all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    )
+))]
+struct HandClock(Arc<AtomicU64>);
+
+#[cfg(any(
+    all(
+        feature = "paced-window",
+        feature = "codec-push",
+        target_has_atomic = "ptr"
+    ),
+    all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    )
+))]
+impl TimeSource for HandClock {
+    fn now_monotonic_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst) / 1000
+    }
+
+    fn now_monotonic_us(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn sleep(&self, _ms: u64) -> impl Future<Output = ()> + Send + '_ {
+        core::future::ready(())
+    }
+
+    fn timeout<F>(
+        &self,
+        _ms: u64,
+        fut: F,
+    ) -> impl Future<Output = Result<F::Output, TimeoutElapsed>> + Send + '_
+    where
+        F: Future + Send + 'static,
+        F::Output: Send,
+    {
+        NeverExpires(Box::pin(fut))
+    }
+}
+
 /// A link that takes every write and counts what the session asked of it.
 #[derive(Default)]
 struct CountingLink {
@@ -11528,8 +11581,8 @@ mod link_stamps {
         );
     }
 
-    /// A link with a writer queue that has written nothing yet, and a carriage of its own for
-    /// best-effort frames, handed each frame as bytes (`wz_emits_bytes`).
+    /// A link with a writer queue, and a carriage of its own for best-effort frames, handed each
+    /// frame as bytes (`wz_emits_bytes`).
     #[cfg(all(
         feature = "transport-keepalive",
         feature = "link-wire-reports",
@@ -11539,6 +11592,9 @@ mod link_stamps {
     struct QueuedLink {
         /// How many writes the session handed the link.
         written: core::sync::atomic::AtomicUsize,
+        /// How long ago its writer last finished a write, in milliseconds: `None` while it wrote
+        /// nothing.
+        wrote_ms_ago: std::sync::Mutex<Option<u64>>,
     }
 
     #[cfg(all(
@@ -11566,7 +11622,7 @@ mod link_stamps {
         }
 
         fn ms_since_wire_write(&self) -> Option<u64> {
-            None
+            *self.wrote_ms_ago.lock().expect("the last write")
         }
 
         fn carries_apart(&self, class: crate::reliability::Reliability) -> bool {
@@ -11653,6 +11709,53 @@ mod link_stamps {
             link.written.load(Ordering::SeqCst),
             before + 2,
             "one keepalive on the link and one on its companion"
+        );
+    }
+
+    /// The silence of a link that queues its writes counts from the last write its writer
+    /// finished, an elapsed time put on the session's clock: the keepalive falls due an interval
+    /// after that write, whatever tick it came in. CONTROL: before any write the due counts from
+    /// the tick. Turned red by a due that reads the tick alone, or that takes the link's elapsed
+    /// time for a time of the session's clock.
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    ))]
+    #[test]
+    fn a_queued_links_silence_counts_from_the_write_it_last_finished() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use alloc::sync::Arc;
+        use core::sync::atomic::{AtomicU64, Ordering};
+        let now_us = Arc::new(AtomicU64::new(1_000_000));
+        let link = Arc::new(QueuedLink::default());
+        let sink: Arc<dyn crate::link::BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            super::SessionLinkActions::<super::PlainRuntime, super::HandClock>::new_generic(
+                sink,
+                super::params(),
+                super::HandClock(Arc::clone(&now_us)),
+            )
+            .expect("the heap has room");
+        actions.enter_established();
+        actions.link.arm_keepalive();
+        assert_eq!(
+            crate::drive::check_keepalive_deadline(&*actions, 1_000),
+            K::Emitted,
+            "the opening tick ends at the establishment"
+        );
+        let interval = actions.keepalive_interval_ms();
+        assert_eq!(
+            crate::drive::keepalive_wake_deadline(&*actions),
+            Some(1_000 + interval),
+            "CONTROL: nothing written yet"
+        );
+        now_us.store(1_500_000, Ordering::SeqCst);
+        *link.wrote_ms_ago.lock().expect("the last write") = Some(200);
+        assert_eq!(
+            crate::drive::keepalive_wake_deadline(&*actions),
+            Some(1_300 + interval),
+            "an interval after the write that ended at 1300"
         );
     }
 }
@@ -15217,6 +15320,56 @@ mod room_ask {
         assert_eq!(actions.room_ask(), RoomAsk::Spent);
     }
 
+    /// A blocking sender's wait for its link's room, asked ahead of its send
+    /// (`SessionLinkActions::wait_for_wire_room`), settles nothing: a link with none answers that
+    /// the wait was spent, and the send then made as one whose wait was spent settles the expiry,
+    /// which closes the session. Once that close is ordered the wait asks the link nothing. Neither
+    /// writes a byte. CONTROL: a link with room is sent to, and closes nothing. Turned red by a wait
+    /// that answers room on a full link, or by an expiry the wait settles as well.
+    #[cfg(feature = "declare-keyexpr")]
+    #[test]
+    fn a_wait_for_room_ahead_of_a_send_leaves_its_expiry_to_the_spent_send() {
+        let roomy = session(&RoomLink::new(true));
+        assert!(
+            roomy.wait_for_wire_room(Priority::DEFAULT),
+            "CONTROL: a link with room is sent to"
+        );
+        assert!(!roomy.congestion_close_ordered(), "CONTROL");
+
+        let link = RoomLink::new(false);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let mut params = params();
+        params.tx_queue.expiry_keeps_session = false;
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        assert!(
+            !actions.wait_for_wire_room(Priority::DEFAULT),
+            "the wait was spent"
+        );
+        assert!(
+            !actions.congestion_close_ordered(),
+            "the wait settles nothing"
+        );
+        actions.set_room_ask(RoomAsk::Spent);
+        actions
+            .send_declare_keyexpr(1, "home/k")
+            .expect("a session that closes tells its sender nothing");
+        assert!(
+            actions.congestion_close_ordered(),
+            "the send whose wait was spent settles the expiry"
+        );
+        let asked = link.asked();
+        assert!(!asked.is_empty(), "CONTROL: the link was asked for room");
+        assert!(
+            actions.wait_for_wire_room(Priority::DEFAULT),
+            "a send behind an ordered close answers for itself"
+        );
+        assert_eq!(link.asked(), asked, "and its wait asks the link nothing");
+        assert!(link.sent().is_empty(), "nothing was written");
+    }
+
     /// A session whose sends end in their call asks as one that waits, whatever way its owner
     /// names: a put its link has no room for waits its whole wait there and is answered as that
     /// wait's drop, and none is handed back to a sender that never comes back. Turned red by
@@ -18589,35 +18742,6 @@ mod linkstate_list_send {
 ))]
 mod paced_window {
     use super::*;
-
-    /// A clock, in microseconds, that only the test that made it moves.
-    struct HandClock(Arc<AtomicU64>);
-
-    impl TimeSource for HandClock {
-        fn now_monotonic_ms(&self) -> u64 {
-            self.0.load(Ordering::SeqCst) / 1000
-        }
-
-        fn now_monotonic_us(&self) -> u64 {
-            self.0.load(Ordering::SeqCst)
-        }
-
-        fn sleep(&self, _ms: u64) -> impl Future<Output = ()> + Send + '_ {
-            core::future::ready(())
-        }
-
-        fn timeout<F>(
-            &self,
-            _ms: u64,
-            fut: F,
-        ) -> impl Future<Output = Result<F::Output, TimeoutElapsed>> + Send + '_
-        where
-            F: Future + Send + 'static,
-            F::Output: Send,
-        {
-            NeverExpires(Box::pin(fut))
-        }
-    }
 
     /// An established session of `link` whose window batches, over a clock of its own, which comes
     /// back beside it; `state` is asked of the session before it is established.

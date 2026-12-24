@@ -170,6 +170,71 @@ fn a_links_messages_rejoin_in_its_own_buffers_each_whole_once() {
     assert_eq!(engine.faces_up(), 1, "the link stays up");
 }
 
+/// The bound a session states on a rejoined message (`LinkRxConf::max_message_size`) is its own
+/// receive's: of two linked sessions, the one of the smaller bound sends a message past it, which
+/// the other rejoins, and ends the same message sent to it, hearing the next. Neither closes.
+/// CONTROL: the message is longer than the links' batch, and lies between the two bounds. Turned red
+/// by a send refused by its session's receive bound, or a rejoin that reads no bound or the
+/// build's.
+#[cfg(feature = "connectivity")]
+#[test]
+fn two_sessions_answer_one_message_each_by_its_own_receive_bound() {
+    use super::transport_mode::{dialler, hear, listener};
+    use wz_capi_port::WireKey;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::session_init_params::LinkRxConf;
+
+    const BATCH: u16 = 64;
+    const SMALL: usize = 100;
+    const LARGE: usize = 4_096;
+    let long = [0x5a; 200];
+    const { assert!(200 > BATCH as usize && SMALL < 200 && 200 < LARGE) };
+    let bounded = |max_message_size| {
+        super::client_config().with(|config| CoopConfig {
+            batch_size: BATCH,
+            link_rx: LinkRxConf {
+                max_message_size,
+                ..config.link_rx
+            },
+            ..config
+        })
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (small, endpoint) = listener(&sim, bounded(SMALL));
+        let large = dialler(&sim, &small, &endpoint, bounded(LARGE));
+        let by_small = hear(&small, "demo/**");
+        let by_large = hear(&large, "demo/**");
+        sim.turns_to_rest();
+        for (from, payload) in [
+            (&small, long.as_slice()),
+            (&large, long.as_slice()),
+            (&large, b"short".as_slice()),
+        ] {
+            from.publish_on_wire_all(
+                "demo/bound",
+                &WireKey::literal(),
+                payload,
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a put the link carries");
+        }
+        sim.turns_to_rest();
+        let heard = |by: &super::transport_mode::Heard| -> Vec<Vec<u8>> {
+            let by = by.lock().unwrap();
+            by.iter().map(|(_, payload)| payload.clone()).collect()
+        };
+        assert_eq!(heard(&by_large), [long.to_vec()], "within the larger bound");
+        assert_eq!(
+            heard(&by_small),
+            [b"short".to_vec()],
+            "past the smaller, and the message after it"
+        );
+        assert_eq!((small.faces_up(), large.faces_up()), (1, 1));
+    });
+}
+
 /// A fragment lost, doubled or overtaken by the next takes with it what the session's rules say
 /// and nothing more: the link stays up, no message is handed on torn, and the message after the
 /// next is always whole. Under zenoh-pico's rules (`drop`, `end`) the message it befell goes, but
