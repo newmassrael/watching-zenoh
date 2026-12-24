@@ -5534,15 +5534,17 @@ unsafe fn kept_write(
             })
         }
     };
-    let sent = if kind == SampleKind::Put {
+    let held = if kind == SampleKind::Put {
         // SAFETY: the caller's.
-        let sent = unsafe { held_payload(payload) }?.lend_run(send)?;
+        Some(unsafe { held_payload(payload) }?)
+    } else {
+        None
+    };
+    let sent = ByteBuf::lend_run(held, send)?;
+    if held.is_some() {
         // SAFETY: the caller's payload, let go of once: its bytes were read above and not kept.
         unsafe { crate::bytes::z_bytes_drop(payload) };
-        sent
-    } else {
-        send(&RunRef::EMPTY)?
-    };
+    }
     #[cfg(test)]
     send_rows::keep();
     if let Some(stated) = stated {
@@ -5616,7 +5618,9 @@ fn put_pieces(
     held: &ByteBuf,
     facts: &FilterFacts,
 ) -> Option<Result<usize, FanoutError>> {
-    held.lend_run(|run| engine.publish_kept_own(filter, run, facts, &WriteOwn::NONE))
+    ByteBuf::lend_run(Some(held), |run| {
+        engine.publish_kept_own(filter, run, facts, &WriteOwn::NONE)
+    })
 }
 
 /// The payload a put moves in, read where the program holds it; `None` for a null place or one that

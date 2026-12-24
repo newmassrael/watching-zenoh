@@ -1023,21 +1023,30 @@ impl ByteBuf {
         }
     }
 
-    /// Lend `f` the payload as one run read where its pieces lie, joining none of them.
+    /// Lend `f` the payload `held` as one run read where its pieces lie, joining none of them; the
+    /// empty run for none, a delete's. `f` is called in one place, so its body is built once
+    /// however the payload lies.
     #[inline(always)]
     pub(crate) fn lend_run<R>(
-        &self,
+        held: Option<&Self>,
         f: impl FnOnce(&wz_session_core::byte_run::RunRef<'_>) -> R,
     ) -> R {
         use wz_session_core::byte_run::{Rest, RunRef};
-        // One piece is lent with no walker made of it.
-        if let Some(bytes) = self.flat() {
-            return f(&RunRef::of(bytes));
-        }
-        let walk = PieceWalk(self.piece_bufs());
-        let rest = Rest::walked(&walk);
-        // A put's run holds a rest in every build (`PUT_REST`).
-        f(&RunRef::along(&[], &rest).unwrap_or(RunRef::EMPTY))
+        let (walk, rest);
+        let run = match held {
+            None => RunRef::EMPTY,
+            Some(held) => match held.flat() {
+                // One piece is lent with no walker made of it.
+                Some(bytes) => RunRef::of(bytes),
+                None => {
+                    walk = PieceWalk(held.piece_bufs());
+                    rest = Rest::walked(&walk);
+                    // A put's run holds a rest in every build (`PUT_REST`).
+                    RunRef::along(&[], &rest).unwrap_or(RunRef::EMPTY)
+                }
+            },
+        };
+        f(&run)
     }
 
     /// How many bytes the payload is, over all its pieces (pico `z_bytes_len`).
