@@ -174,6 +174,12 @@ pub fn ms_until_unix(at_unix: u64, wall: WallClock) -> u64 {
     }
 }
 
+/// Whether the build links a stream that may hold its input in places of its own
+/// (`StreamSocket::HOLDS_INPUT`). The receive asks it before each thing it does for such a stream, as
+/// a constant the compiler drops the rest by before it lays the body out: a build without one keeps
+/// the body it has.
+const PLACED_READS: bool = cfg!(feature = "placed-reads");
+
 /// Input a stream holds in a place of its own, lent to its link to read where it lies
 /// (`StreamSocket::hold_input`).
 #[derive(Debug)]
@@ -3612,7 +3618,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// (`StreamSocket::HOLDS_INPUT`).
     #[inline(always)]
     fn reads_in_place(&self) -> bool {
-        self.datagram().is_none() && self.stream_socket().holds_its_input()
+        PLACED_READS && self.datagram().is_none() && self.stream_socket().holds_its_input()
     }
 
     /// Whether the link's last read found its pool dry and it is dry still: it reads nothing its
@@ -3682,7 +3688,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         // Only the batch the front answered lies in no place whole: what follows it is read where
         // it lies.
-        if self.reads_in_place() {
+        if PLACED_READS && self.reads_in_place() {
             return need.min(bytes.len());
         }
         #[cfg(feature = "session-unicast-accept")]
@@ -3735,20 +3741,21 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         //
         // Input that lies in the stream's places is read there with no buffer: `bytes` are then what
         // was held of them last, none before the first ask.
-        let mut start = self.rx.spent.get();
-        let mut held = self.rx.held.get();
-        let mut in_place = start == held && self.reads_in_place();
-        let (mut bytes, mut holders) = if in_place {
-            start = 0;
-            held = 0;
-            (Default::default(), None)
+        let mut in_place =
+            PLACED_READS && self.reads_in_place() && self.rx.spent.get() == self.rx.held.get();
+        let view = if PLACED_READS && in_place {
+            self.rx.spent.set(0);
+            self.rx.held.set(0);
+            Some((Default::default(), None))
         } else {
-            match buf.bytes_watched() {
-                Some(view) => view,
-                None => return false,
-            }
+            buf.bytes_watched()
+        };
+        let Some((mut bytes, mut holders)) = view else {
+            return false;
         };
         let mut pooled = holders.is_some();
+        let mut start = self.rx.spent.get();
+        let mut held = self.rx.held.get();
         // Whether the stack may hold more than the buffer took, as the last read left it
         // (`Behind`), until this receive's own read says.
         let mut more = self.rx.behind.get().more();
@@ -3800,7 +3807,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 // answers the same.
                 #[cfg(feature = "handshake-sieve")]
                 Front::TooLong
-                    if in_place && self.stream().is_some_and(|state| state.reads_through) =>
+                    if PLACED_READS
+                        && in_place
+                        && self.stream().is_some_and(|state| state.reads_through) =>
                 {
                     unit = Front::Partial {
                         need: STREAM_BATCH_LENGTH_BYTES,
@@ -3853,7 +3862,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     // The part of a batch at a place's end is taken into the buffer, and the place
                     // let go of. With no buffer free it stays where it lies, read again by the next
                     // receive.
-                    if in_place && start < held {
+                    if PLACED_READS && in_place && start < held {
                         (bytes, holders) = match buf.bytes_watched() {
                             Some(view) => view,
                             None => break None,
@@ -3866,7 +3875,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     }
                     // Nothing before the part of a batch is lent any more: it moves to the front,
                     // so the rest is read behind it and the whole batch fits where it lies.
-                    if start > 0 && !in_place {
+                    if start > 0 && !(PLACED_READS && in_place) {
                         // A payload may keep bytes of a lent batch below `start`, which a move
                         // or a start-over at the front would write: the part goes to another
                         // buffer of the pool instead, read where it was asked again once one is
@@ -3903,16 +3912,23 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         held = held.wrapping_sub(start);
                         start = 0;
                     }
-                    let (asked, read) = if in_place {
-                        // What was held is read to its end, empty batches alone.
-                        if held > 0 {
-                            bytes = Default::default();
-                            self.stream_socket().let_go_input(held);
-                            start = 0;
-                            held = 0;
-                        }
-                        let input = self.stream_socket().hold_input();
-                        let read = input.map(|input| {
+                    // What was held in a place is read to its end, empty batches alone.
+                    if PLACED_READS && in_place && held > 0 {
+                        bytes = Default::default();
+                        self.stream_socket().let_go_input(held);
+                        start = 0;
+                        held = 0;
+                    }
+                    // A place has no room asked of it, so none is ever read full: the stream itself
+                    // tells of what it holds past the place (`holds_unread`).
+                    let room = if PLACED_READS && in_place {
+                        usize::MAX
+                    } else {
+                        self.room_end(bytes, held, need, pooled)
+                    };
+                    let asked = room.saturating_sub(held);
+                    let read = if PLACED_READS && in_place {
+                        self.stream_socket().hold_input().map(|input| {
                             input.map(|input| {
                                 // SAFETY: let go of here alone, before the next hold and as the
                                 // receive ends, and `bytes` is not reached past either: the next
@@ -3920,13 +3936,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                                 bytes = unsafe { input.bytes() };
                                 bytes.len()
                             })
-                        });
-                        // The stream itself tells of what it holds past this (`holds_unread`).
-                        (usize::MAX, read)
+                        })
                     } else {
-                        let room = self.room_end(bytes, held, need, pooled);
-                        let into = bytes.get_mut(held..room).unwrap_or_default();
-                        (into.len(), self.read_room(into, pooled))
+                        self.read_room(bytes.get_mut(held..room).unwrap_or_default(), pooled)
                     };
                     match read {
                         Ok(Some(0)) => {
@@ -3935,7 +3947,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                             wz_session_core::diag_debug!(
                                 target: wz_session_core::diag::LINK_TARGET,
                                 "closed-by-peer decided at the receive's read: 0 bytes into a room \
-                                 of {asked}, {held} held of a part that needs {need}"
+                                 of {}, {held} held of a part that needs {need}",
+                                room.saturating_sub(held)
                             );
                             self.end(LostCause::PeerClosed);
                             break None;
@@ -3984,7 +3997,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // a pooled buffer goes back for any link to read into. The facts of a part of a batch are
         // this link's (`held`, `spent`), so its buffer stays its own while one is there; no read
         // is posted into it (`Self::read_room`).
-        if in_place {
+        if PLACED_READS && in_place {
             // The callback returned, so the stream may write over what was read: let go of now, not
             // at the next receive, so a stream whose link keeps up finds the place free.
             if held > 0 {
