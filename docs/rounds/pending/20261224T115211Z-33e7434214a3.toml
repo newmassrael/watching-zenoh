@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session's last time given is its node clock's last stamp, one word advanced by one compare-and-swap: a stamp the clock made is the session's time as it is, and is not learned again. A session whose node holds no clock, or one given a history clock, keeps a word of its own. The promise kept is zenoh-pico's own (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_timestamp_new(z_timestamp_t *ts`; a time past the last one given, else that one plus one, refused past the greatest) beside the node clock's own, a time past every time it absorbed. The order `vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @ `Z_CONSOLIDATION_MODE_MONOTONIC: It guarantees` states is that of monotonic query consolidation, which this keeps as a consequence.
+'''
+changes = '''
+- crates/wz-session-core/src/hlc.rs: HlcCore::give gives a wall clock's reading from the clock's one word
+- crates/wz-node-time/src/node_clock.rs: a node's clock gives a time by its word and tells its last one
+- crates/wz-capi-pico/src/last_timestamp.rs, pubsub.rs, history_storage.rs: a program's and a publisher's stamps are given by the node clock's word; the lock of the session's last time is taken by a session with a history clock alone; SessionTime::give_learned and order_data_stamp are deleted
+- crates/wz-ext-pubsub/src/advanced_publisher.rs: a sample's time is read once
+- tests: two searches of the model checker, stamps beside a learned time and beside a history clock being set, run in a leg of the nondefault-tests gate
+- docs/size/steps/put-locks.md section 8 and deploy/size-steps/register/TS-1.toml: the read-modify-writes of a stamp, 8 before and 3 after, and the four images, each measured; deploy/size-steps/pending/TS-1.toml
+'''
+verification = '''
+- tip 33e7434214a over b68b6f2cda1, which holds the queued LC-7 c9be81af05e and so main a7f89afbc80; the commits past b68b6f2cda1 are the size records and the design note alone
+- on b68b6f2cda1: wz-capi-pico in the model form, one_session_time_tests and last_timestamp, 16 passed (pc6); 14 static gates and 4 wz-verify gates rc 0
+- on 454799013e8, before the queued LC-7 was merged: wz-session-core with model hlc::tests 10 passed (pc2); wz-node-time time-hlc and clock-source node_clock 40 passed; wz-capi-pico advanced, advanced-node-clock and clock-source history 6 passed (pc6)
+- on cbfc3c67f11: wz-capi-pico --lib time 51 passed; wz-ext-pubsub with advanced-publisher the one test of a node without a clock 1 passed; clippy rc 0 of wz-capi-pico (default, advanced, with the node clock and the clock source), wz-node-time, wz-ext-pubsub with advanced-publisher and wz-session-core with model
+- read-modify-writes counted on b68b6f2cda1 in a build of threads, 8 B, a clock registered: a stamp's own 8 before and 3 after, a stamped put's 50 and 43 with LC-7's one among them; instructions of a stamped put 6,863 and 6,703 against the compared stack's 10,483, and 7,462 and 7,316 in a build of one thread
+- flash of b1a5a24961c against its base c9be81af05e, both measured by one toolchain: nostd 183,775 to 183,743, pdef 359,315 to 359,251, api 445,909 to 445,925, ship 544,646 to 544,678 bytes; RAM unchanged in each
+- fact_owner_gate --entities rc 1 on b68b6f2cda1
+- not measured: a stamp's cycles
+- not run here: the check that sources/features/wz-session-core.scxml is the manifest's model, which the queue writes on its candidate
+'''
+carry = '''
+- A registered clock's lock stays, two of the three read-modify-writes a stamp costs a program that registers one: unregistering promises that no read of the clock runs afterwards. A gathered stamped put costs more instructions than the compared stack's, as a message with options is not sent from its publisher's kept plan.
+'''
