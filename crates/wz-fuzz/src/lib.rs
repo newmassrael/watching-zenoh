@@ -302,10 +302,18 @@ pub const SELECTORS: &[&str] = &[
     "flow == 1",
 ];
 
-/// Declarations a door is handed beside the fuzzer's own.
+/// Declarations a door is handed beside the fuzzer's own. A committed input
+/// names one by its place, so a new one goes at the end.
+///
+/// The last four name the formats besides text that read a payload where its
+/// fragments lie, over every key, so a capture of any keys reaches them.
 pub const DECLARATIONS: &[&str] = &[
     "",
     "demo/**=protobuf",
     "demo/**=protobuf\ndemo/a=json",
     "not a declaration",
+    "**=cbor",
+    "#record=id:u8,x:rest\n**=record",
+    "#@syn_msgs/msg/Any.msg=\"uint8 id\\nuint8[] x\"\n**=cdr@syn_msgs/msg/Any",
+    "#@any.proto=\"syntax = \\\"proto3\\\"; package syn; message Any { Any any = 1; bytes data = 2; string text = 3; uint32 number = 4; }\"\n**=protobuf@syn.Any",
 ];

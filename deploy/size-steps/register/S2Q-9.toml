@@ -1,0 +1,28 @@
+title = "a Query is handed to a queryable once its link's receive has returned"
+design = "docs/size/steps/session2-stack.md"
+section = "9.4"
+status = "branch"
+branch = "s2-b-1224b"
+change = "I6a3eb5b8bbc211727c9d2ddaef6326c5307074cb"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# The step called B, the call after the receive, in the design of the answer. The frames it moves, of
+# the one-thread form, a query answered in its callback, 6,616 B at S2Q-7 (1353706b82f):
+# walk_lending_requests 480, OnUnit 368, receive 320 and take_held 192 to 0; walk_read 192 to about 432,
+# which holds the ask's place; request 752 to about 880, in the one hand of a Request. That is about
+# 5,624, 32 under the 5,656 of S2's target, an estimate: the stack is not read yet.
+# Read at cff2245b4f3 with S2Q-7 and S2Q-6b, against their main a7f89afbc80: nostd -48, pdef +128,
+# api +128, ship +192, static RAM 0 in each. Those two alone were +1040, +1648, +1648 and +1616 over main
+# cbb475cae40, so this step takes about 1088, 1520, 1520 and 1424 of that back.
+estimate = [-1520, -1080]
+deletes = [
+    "the receive's four frames under the callback of a Query whose datagram its link keeps",
+    "a Request unfolded in pin_request for a host that pins its queries, beside the ask's own",
+    "the hand of a Request left, written in each walk's lend; the projection of a lent Query",
+    "the slot profile's taking of asks, whose dispatch goes back to the view until it pins",
+]
+adds = [
+    "AskPlace, one place a host's walk leaves a Request in; EventSink::ask_place and hand_asked",
+]
+after = ["S2Q-7", "S2Q-6b"]

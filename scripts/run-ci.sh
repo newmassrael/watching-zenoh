@@ -3801,11 +3801,18 @@ layer_c0_test_discipline() {
     # The deterministic test layer (docs/deterministic-tests.md section 5). A unit test is a
     # function of its script and its seed: a test module of the covered crates reaches no wall
     # clock, host socket, thread of its own, host entropy or process, directly or through the
-    # helpers it takes from another test module, unless its row of
-    # docs/deterministic-tests/system-layer.tsv declares it with a reason. A row whose module
-    # moved to the simulated world is stale.
+    # helpers it takes from another test module; one whose subject is the host lives in its crate's
+    # tests/system. That no other came to reach one is the landing's to say, against the main it lands
+    # on (pre-push gate 1g): here the tree is read, and how many are left is told.
     _runci_leg deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --selftest
     _runci_leg deterministic_test_layer_gate --after deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --check
+    # What a test may do on the host it reaches (docs/design/flake-zero.md section 5.4): it waits
+    # through one guard, and a module of the system layer's place reads no clock, sleeps, bounds no
+    # wait, reads no log line as readiness and writes or hands back no port outside it. That no
+    # crate gained such a site is the landing's to say, against the main it lands on (pre-push gate
+    # 1n): here the verdict is this tree's alone.
+    _runci_leg host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --selftest
+    _runci_leg host_test_rule_gate --after host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --check
     # The emulator's clock (docs/deterministic-tests.md section 12): QEMU starts only through
     # scripts/qemu-arm.sh, which runs a guest with no host peer on a clock that counts its
     # instructions and keeps a guest with one from running ahead of the host's clock.
@@ -6204,8 +6211,12 @@ layer_c0_test_discipline() {
     # makes a half copy read as stale, pruning and the source view against a
     # temporary store; `check` derives this tree's layout and reads no binary, so
     # it grades the same on a host with no oracle as on one with four.
-    _runci_leg oracle_store.selftest -- python3 scripts/lib/oracle_store.py selftest
-    _runci_leg oracle_store.check --after oracle_store.selftest -- python3 scripts/lib/oracle_store.py check
+    # Before it, what an oracle is made of (scripts/lib/zenohd_recipe.json): the steps a build runs
+    # are the steps in the store's key, and build-zenohd.sh holds no command that makes a product.
+    _runci_leg zenohd_recipe.selftest -- python3 scripts/lib/zenohd_recipe.py --selftest
+    _runci_leg zenohd_recipe.check --after zenohd_recipe.selftest -- python3 scripts/lib/zenohd_recipe.py --check
+    _runci_leg oracle_store.selftest -- python3 scripts/lib/oracle_store.py --selftest
+    _runci_leg oracle_store.check --after oracle_store.selftest -- python3 scripts/lib/oracle_store.py --check
     # The test fixtures (scripts/lib/fixtures.py): the store, its keys and the networks on a tree the
     # selftest makes, then the declaration held to this tree, and every test's door to a network of
     # its own to naming its test, which is how the planner gives that test's lane the stack.
@@ -6685,33 +6696,19 @@ layer_c0ld_lane_digests() {
 #
 # docs/design/flake-zero.md, 5.2. A test of the simulated world is a function of its seed
 # (`each_seed`, crates/wz-capi-coop/src/tests/sim.rs), so its verdict may move with nothing else.
-# The lane runs the world's tests, the modules of crates/wz-capi-coop/src/tests that
-# docs/deterministic-tests/system-layer.tsv names in no row (what the deterministic-test-layer
-# gate holds to reach no clock, socket, thread or entropy of the host), three times: under the
-# fixed seeds on one test thread, under them again on the harness's pool, and under sixteen
-# seeds more, named in WZ_SIM_SEEDS. A test red in any run is the finding, and its message names
+# The lane runs the world's tests, the modules of crates/wz-capi-coop/src/tests that reach no
+# clock, socket, thread or entropy of the host (simulated_world_modules, with the
+# deterministic-test-layer gate's reading), three times: under the fixed seeds on one test thread,
+# under them again on the harness's pool, and under sixteen seeds more, named in WZ_SIM_SEEDS. A test red in any run is the finding, and its message names
 # the seed it failed under; the line the lane prints first replays the third run.
 #
-# The further seeds are drawn from the crate's own sources and the table, which the lane's key
-# holds, so the verdict stays a function of that key (class D) and each change of the crate tries
+# The further seeds are drawn from the crate's own sources, which the lane's key holds, so the verdict stays a function of that key (class D) and each change of the crate tries
 # seeds no run tried before; nothing is drawn from the wall clock or the run.
-_runci_c1det_world_filters() {
-    local file name
-    for file in crates/wz-capi-coop/src/tests/*.rs; do
-        if ! awk -F '\t' -v path="$file" '$1 == path { found = 1 } END { exit !found }' \
-            docs/deterministic-tests/system-layer.tsv; then
-            name="${file##*/}"
-            printf 'tests::%s::\n' "${name%.rs}"
-        fi
-    done
-}
-
 _runci_c1det_seeds() {
     local digest round
     digest="$( (cd crates/wz-capi-coop &&
         find . -type f \( -name '*.rs' -o -name Cargo.toml \) -print | LC_ALL=C sort |
-        xargs sha256sum
-        sha256sum ../../docs/deterministic-tests/system-layer.tsv) | sha256sum)" || return 1
+        xargs sha256sum) | sha256sum)" || return 1
     digest="${digest%% *}"
     for round in 0 1 2 3; do
         printf '%s:%s' "$digest" "$round" | sha256sum |
@@ -6720,15 +6717,10 @@ _runci_c1det_seeds() {
 }
 
 layer_c1det_simulated_world_seeds() {
-    local seeds line
+    local seeds modules
     local -a filters=()
-    while IFS= read -r line; do
-        filters+=("$line")
-    done < <(_runci_c1det_world_filters)
-    if (( ${#filters[@]} == 0 )); then
-        echo "  C1det FAIL: no module of crates/wz-capi-coop/src/tests is out of the table's rows"
-        return 1
-    fi
+    modules="$(bash scripts/wz-verify.sh simulated_world_modules)" || return 1
+    mapfile -t filters <<<"$modules"
     if ! seeds="$(_runci_c1det_seeds)" || [[ -z "$seeds" ]]; then
         echo "  C1det FAIL: the seeds could not be drawn from the crate's sources"
         return 1
@@ -15910,9 +15902,10 @@ layer_c1m_session_lwip() {
         cargo test -p wz-runtime-coop --features session-slot \
         --lib ip_stack:: --quiet
     # The host's TCP seam (`wz_runtime_posix::stream`): the connection a dial makes and the port a
-    # listener takes them on, over loopback sockets.
+    # listener takes them on, over loopback sockets (its unit tests and its `tests/system`).
     _runci_leg posix-tcp-seam -- _runci_guarded_test "C1m posix tcp seam" \
-        cargo test -p wz-runtime-posix --lib stream:: --quiet
+        cargo test -p wz-runtime-posix --lib --test wz_runtime_posix_system \
+        stream:: --quiet
     # The host's multicast seam (`wz_runtime_posix::group`): the receivers of one host share the
     # group's port, a group that is not one is not joined, a member sends from a port of its own
     # with the hop limit it was given, and a released transport is silent. The fifth test of the
@@ -17939,8 +17932,8 @@ layer_c1bs_live_capture() {
         # directories between the profile and the name are cargo's layout.
     _c1bs_locate_bin() {
         bin="$(cd crates && cargo test -p wz-packet-socket --features tap \
-            --lib --no-run --message-format=short 2>&1 \
-            | grep -oE 'target/debug/[^ ()]+/wz_packet_socket-[a-f0-9]+' | tail -1)"
+            --test wz_packet_socket_system --no-run --message-format=short 2>&1 \
+            | grep -oE 'target/debug/[^ ()]+/wz_packet_socket_system-[a-f0-9]+' | tail -1)"
         if [[ -z "$bin" ]]; then
             echo "  C1bs FAIL: could not locate the built test binary" >&2
             return 1
@@ -18007,28 +18000,19 @@ layer_c1bs_live_capture() {
     _runci_leg clippy-packet-socket-alltargets.tap -- \
         _c1bs_cargo clippy -p wz-packet-socket --features tap --all-targets --quiet -- -D warnings
     _runci_leg unprivileged -- _runci_guarded_test "C1bs live_capture unprivileged" \
-        cargo test -p wz-packet-socket --features tap --lib live_capture:: --quiet
+        cargo test -p wz-packet-socket --features tap --lib --test wz_packet_socket_system live_capture:: --quiet
     _runci_leg reexport -- _c1bs_reexport
     _runci_leg locate-test-binary -- _c1bs_locate_bin
     # The legs that read through the privilege lean on this one; with no way to hold it they
     # decline, and the build of the command line still runs.
     _runci_leg net-raw --after locate-test-binary -- _c1bs_choose_runner
-    # BOTH ignored tests: the real socket read AND the flood measurement. The
-    # measurement does not gate on its rate -- a throughput number on a shared
-    # runner is noise -- but it RUNS, so the figure in the module docs has a
-    # second run behind it instead of being a sentence someone typed once.
-    # SERIALIZED, and measured: run in parallel these two failed 3 of 8 times.
-    # They share the loopback interface -- the flood's 20 000 packets arrive on
-    # the other test's tap and push its probe packet past the search budget -- so
-    # this is resource coupling, not flakiness to retry away.
+    # BOTH ignored tests: the real socket read and the tap that fell behind. They share the
+    # loopback interface and take turns at it by a lock of their own file.
     _runci_leg privileged-tap --after net-raw -- \
-        _runci_guarded_test "C1bs privileged tap" "${runner[@]}" "$bin" live_capture::tests:: \
-        --ignored --nocapture --test-threads=1
+        _runci_guarded_test "C1bs privileged tap" "${runner[@]}" "$bin" files::live_capture:: \
+        --ignored --nocapture
     _runci_leg build-analyze -- _c1bs_cargo build -p wz-analyze --quiet
     _runci_leg live-command-line --after net-raw,build-analyze -- _c1bs_live
-    # The flood's measurement (`live tap: ...`) is in the lane log already: the
-    # privileged leg's output streams there (`_runci_guarded_test`), and a number
-    # nobody sees is a number nobody checks.
     _runci_legs_close
 }
 
@@ -20393,17 +20377,11 @@ _runci_zenoh_c_fixture() {
     fi
 }
 
-# A zenohd product a lane reads is absent although the lane asked for its fixture. Only a router
-# built from crates.io (ZENOHD_FORCE_CRATES_IO=1, a choice of the caller's) lacks the plugins and
-# examples by design, so there the absence is a decline with that reason; anywhere else the
-# declaration and the recipe disagree, which fails the lane.
+# A zenohd product a lane reads is absent although the lane asked for its fixture: the declaration
+# and the recipe disagree, which fails the lane.
 _zenohd_fixture_lacks() {
-    if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" == 1 ]]; then
-        _z_unavailable "$1 (ZENOHD_FORCE_CRATES_IO=1: a crates.io zenohd carries no plugin and no example)" || return 1
-        return 0
-    fi
     echo "  FAIL — $1 is absent although its zenohd fixture was asked for" \
-         "(scripts/lib/fixtures.toml and scripts/build-zenohd.sh disagree, or a variable names it)" >&2
+         "(scripts/lib/fixtures.toml and scripts/lib/zenohd_recipe.json disagree, or a variable names it)" >&2
     return 1
 }
 
@@ -23148,7 +23126,7 @@ layer_msr_measurements() {
     _runci_leg admission-writes -- _runci_guarded_test "Msr admission-writes" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
         --lib -- \
-        router_forward::table_sharing_tests::the_writes_of_an_admission_measured_against_the_faces_already_up \
+        router_forward::table_sharing_tests::benches::the_writes_of_an_admission_measured_against_the_faces_already_up \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg puts-routed -- _runci_guarded_test "Msr puts-routed" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
@@ -23163,17 +23141,17 @@ layer_msr_measurements() {
     _runci_leg routes-index-scan -- _runci_guarded_test "Msr routes-index-scan" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
         --lib -- \
-        router_forward::table_sharing_tests::the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan \
+        router_forward::table_sharing_tests::benches::the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg face-lookups -- _runci_guarded_test "Msr face-lookups" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
         --lib -- \
-        router_forward::table_sharing_tests::the_face_lookups_of_a_delivery_measured_against_the_faces_held \
+        router_forward::table_sharing_tests::benches::the_face_lookups_of_a_delivery_measured_against_the_faces_held \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg face-declarations -- _runci_guarded_test "Msr face-declarations" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
         --lib -- \
-        router_forward::table_sharing_tests::the_declarations_of_one_face_measured_against_their_count \
+        router_forward::table_sharing_tests::benches::the_declarations_of_one_face_measured_against_their_count \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg client-declarations -- _runci_guarded_test "Msr client-declarations" \
         cargo test --release -p zenoh --lib -- \
@@ -23181,35 +23159,35 @@ layer_msr_measurements() {
         --exact --ignored --nocapture --test-threads=1
     _runci_leg unchanged-heads -- _runci_guarded_test "Msr unchanged-heads" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::what_leaving_out_the_unchanged_heads_saves \
+        tests::benches::what_leaving_out_the_unchanged_heads_saves \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg row-facts-bytes -- _runci_guarded_test "Msr row-facts-bytes" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::where_a_row_facts_rows_bytes_go \
+        tests::benches::where_a_row_facts_rows_bytes_go \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg since-step -- _runci_guarded_test "Msr since-step" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::measure_since_step_cost_against_handle_size \
+        tests::benches::measure_since_step_cost_against_handle_size \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg selection-since-step -- _runci_guarded_test "Msr selection-since-step" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::measure_selection_since_step_cost_against_handle_size \
+        tests::benches::measure_selection_since_step_cost_against_handle_size \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg live-door -- _runci_guarded_test "Msr live-door" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::measure_live_door_costs_at_a_large_holding \
+        tests::benches::measure_live_door_costs_at_a_large_holding \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg live-steps -- _runci_guarded_test "Msr live-steps" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::measure_live_steps_over_many_flows \
+        tests::benches::measure_live_steps_over_many_flows \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg frames-four-times -- _runci_guarded_test "Msr frames-four-times" \
         cargo test -p wz-capture --lib -- \
-        agg::tests::m4_the_cost_of_walking_the_same_frames_four_times \
+        agg::tests::benches::m4_the_cost_of_walking_the_same_frames_four_times \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg keyexpr-matchers -- _runci_guarded_test "Msr keyexpr-matchers" \
         cargo test -p wz-keyexpr-match --lib -- \
-        tests::the_matchers_measured_on_the_shapes_a_router_meets \
+        tests::benches::the_matchers_measured_on_the_shapes_a_router_meets \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg status-get-loop -- _runci_guarded_test "Msr status-get-loop" \
         cargo test -p wz-session-mcu --features adminspace-fixed --lib -- \
@@ -23975,12 +23953,11 @@ PY
     # The host's group links that read where each datagram was sent (`wz-runtime-posix`'s
     # `group-destinations`): two links on one port each read their own group's datagram, and a
     # link whose socket also joined another group drops that group's, each judged beside its
-    # unjudged twin that reports what the host hands over. A scouting window's group socket
-    # (`scout-group-socket`) reads its group and not a datagram sent to the host.
+    # unjudged twin that reports what the host hands over.
     _runci_leg group-links-on-one-port-read-their-own-groups -- _runci_guarded_test "M group links on one port read their own groups" \
         cargo test -p wz-runtime-posix \
-        --features host-multicast,group-destinations,scout-group-socket --lib -- \
-        --ignored --test-threads=1 multicast::tests:: scouting::host_group_tests::
+        --features host-multicast,group-destinations --lib -- \
+        --ignored --test-threads=1 multicast::tests::
     # The host's multicast seam (`wz_runtime_posix::group`): a datagram one member sends reaches
     # another with the sender's own port, both members bound to one shared port of the group.
     _runci_leg a-member-s-datagram-reaches-another-from-its-own-port -- _runci_guarded_test "M a member's datagram reaches another from its own port" \
@@ -26196,8 +26173,7 @@ layer_z_zenohd_interop() {
     # R311y392 — wz <-> zenohd UNIXPIPE cross-impl, BOTH directions (leg a: wz
     # dials zenohd's UnicastPipeListener; leg b: zenohd's UnicastPipeClient dials
     # wz's multi-client acceptor). Needs a UNIXPIPE-ENABLED zenohd — a SEPARATE
-    # source-only oracle (stock zenohd omits transport_unixpipe; crates.io cannot
-    # add it), built via `ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh` to
+    # oracle (stock zenohd omits transport_unixpipe), built via `ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh` to
     # target/zenohd-unixpipe/. Gated on its presence: a job that provisioned it runs
     # the legs; absent + WZ_Z_REQUIRE => FAIL (the proof must run in the required
     # job, ci.yml provisions it), absent otherwise => skip. The demo carries
@@ -26283,10 +26259,7 @@ layer_z_zenohd_interop() {
         _runci_leg zenohd-vsock.present -- _zenohd_fixture_lacks "the vsock zenohd ($zenohd_vsock)"
     fi
     # R311y501 (§5.26) — wz's REST bridge vs the REAL zenoh-plugin-rest. Needs
-    # the REST plugin cdylib, which only a SOURCE build produces (as for the
-    # storage-manager plugin below). MUST precede that leg: its plugin-absent
-    # branch `return 0`s out of the whole lane, so anything after it is dead on
-    # a crates.io-only zenohd.
+    # the REST plugin cdylib.
     #
     # --test-threads=1 for per-zenohd isolation, as every other leg in this
     # lane.
@@ -26320,13 +26293,11 @@ layer_z_zenohd_interop() {
         _runci_leg rest-plugin.present -- _zenohd_fixture_lacks "the REST plugin ($rest_plugin)"
     fi
     # R311wo (A10) — wz<->zenohd storage-manager REPLICATION interop. Needs the
-    # storage-manager plugin cdylib (built + installed by build-zenohd.sh from a
-    # checkout); SKIP if absent (a crates.io-only zenohd has no plugin .so).
+    # storage-manager plugin cdylib, which its fixture makes.
     local plugin="${WZ_STORAGE_MANAGER_SO:-$WZ_ARTIFACTS/target/zenohd/libzenoh_plugin_storage_manager.so}"
     _z_storage_manager() {
         [[ -f "$plugin" ]] && return 0
-        _zenohd_fixture_lacks "the storage-manager plugin ($plugin)" || return 1
-        _runci_leg_absent
+        _zenohd_fixture_lacks "the storage-manager plugin ($plugin)"
     }
     _runci_leg storage-manager -- _z_storage_manager
     wz_test_args wz-integration-tests wz_zenohd_storage_replication
@@ -30404,10 +30375,6 @@ _qa_zenohd_prereqs() {
         return 1
     fi
     if [[ ! -f "$(dirname "$zenohd")/libzenoh_plugin_rest.so" ]]; then
-        # Only a crates.io router (ZENOHD_FORCE_CRATES_IO=1, the caller's choice) has no plugin.
-        if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" == 1 ]]; then
-            _qa_unavailable "$label" "the REST plugin is not beside a crates.io zenohd" && return 10 || return 1
-        fi
         echo "  $label FAIL — the REST plugin is not beside $zenohd although its fixture was asked for" >&2
         return 1
     fi

@@ -92,6 +92,13 @@ features = [
     "Wdk_Storage_FileSystem",
 ]
 
+# The tests whose subject is the host itself, its sockets, waits, clock and entropy, as one
+# executable named after the crate: a run of several packages prints a test by its executable's name
+# alone (`scripts/lib/test_sets.py`).
+[[test]]
+name = "wz_runtime_posix_system"
+path = "tests/system/main.rs"
+
 # A test build of this crate links the runtime with neither `single-context` nor a program's
 # image glue (`posix_image_no_heap!`), so the runtime's critical sections need an implementation in the
 # test binary: critical-section's std one, as the runtime's own tests take. A Linux linker drops
@@ -106,6 +113,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # The network a group test enters for itself (`enter_network`): the group tests of `multicast` need
 # a multicast route, which a network of their own gives them wherever they run.
 wz-codegen-build = { path = "../wz-codegen-build" }
+# The one place a test of the host waits for what the host does (`stall::until`). It names no engine,
+# so the test build's features are the crate's own.
+wz-host-test-support = { path = "../wz-host-test-support" }
 
 # The configurations this crate has, which Layers C1bf and C1bz build in place of
 # `--all-features` (`scripts/lib/doc_feature_sets.py`). `session-slot` names

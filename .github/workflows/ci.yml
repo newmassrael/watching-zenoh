@@ -3315,31 +3315,23 @@ jobs:
           path: |
             target/zenohd
             target/zenohd-build/zenoh-src
-          # Keyed on the BUILD SCRIPT's content too, not just the version: a cache once
-          # populated without the storage-manager plugin (a run that fell back to the
-          # crates.io path) would otherwise strand that proof behind a green SKIP for as
-          # long as the key lives. Change the script, get a fresh cache.
+          # Keyed on the RECIPE too, not just the version: it holds every command that
+          # makes the router and every file it leaves, and the store keys its products
+          # by the same steps, so an entry is what this tree would build. The text of
+          # build-zenohd.sh is in no key: it picks the source and takes the lock.
           #
           # The `-src` token is load-bearing and NOT decoration: `actions/cache`
           # re-saves only on a miss, so widening `path` under the OLD key would
           # restore binary-only entries forever and red the assert below on every
           # run. Widening a cached path and moving its key are one edit.
-          # R2647 — the key is bound to the ENSURE script too. Two reasons, and
-          # the second is why this is not a one-off bump: it abandons the
-          # entries measured poisoned (they answered `1211779c` under a key
-          # naming 1.10.1), and it keeps the key moving with the logic that
-          # decides whether a restore is acceptable, so a future change to that
-          # decision cannot be masked by a cache written under the old one.
-          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
 
       - name: Build zenohd 1.10.2 + the storage-manager plugin (cache miss only)
         if: steps.zenohd-cache.outputs.cache-hit != 'true'
         # build-zenohd.sh takes the SOURCE path on every machine (a shallow clone of
-        # the pinned tag when no tree it has names the pin), never crates.io unless
-        # asked. That matters: `cargo install` yields the router BINARY but not the
-        # storage-manager cdylib, and without the plugin Layer Z's storage-replication
-        # leg SKIPs — green, and never executed. Only a source tree produces the
-        # plugin. Cold cost is one build; the cache makes it ~zero thereafter.
+        # the pinned tag when no tree it has names the pin): only a source tree
+        # produces the plugins and the examples the lanes below run.
+        # Cold cost is one build; the cache makes it ~zero thereafter.
         run: bash scripts/build-zenohd.sh
 
       - name: Assert zenohd + the storage plugin + the zenoh-ext oracles are present
@@ -3405,10 +3397,9 @@ jobs:
           # `--upstream` arm on Layer Z assuming the lane that builds zenohd has
           # the zenoh source; on a cache HIT the build step is skipped entirely,
           # so the source never existed and the arm exited 2 on four consecutive
-          # pushes. The cache key hashes scripts/build-zenohd.sh, so entries made
-          # before that script learned to install this cannot be restored -- but
-          # asserting it is what makes that reasoning checkable instead of
-          # merely believed.
+          # pushes. The cache key hashes the recipe that installs it, so an entry
+          # without it cannot be restored -- but asserting it is what makes that
+          # reasoning checkable instead of merely believed.
           test -f target/zenohd/zenoh-cargo-metadata.json \
             || { echo "::error::zenoh-cargo-metadata.json missing — Layer Z's capability census has no denominator and cannot grade the feature table"; exit 1; }
           # R2242 (open-debt item 581) — the upstream-citation gate's RESOLUTION
@@ -3945,7 +3936,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: target/zenohd-unixpipe
-          key: zenohd-unixpipe-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
+          key: zenohd-unixpipe-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
 
       - name: Build the unixpipe-enabled zenohd (cache miss only)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && (steps.zenohd-unixpipe-cache.outputs.cache-hit != 'true') }}
@@ -4022,7 +4013,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: target/zenohd-vsock
-          key: zenohd-vsock-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
+          key: zenohd-vsock-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
 
       - name: Build the vsock-enabled zenohd (cache miss only)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && (steps.zenohd-vsock-cache.outputs.cache-hit != 'true') }}
@@ -4065,7 +4056,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: target/zenohd-shm
-          key: zenohd-shm-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
+          key: zenohd-shm-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
 
       - name: Build the shared-memory zenohd and its four examples (cache miss only)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && (steps.zenohd-shm-cache.outputs.cache-hit != 'true') }}
@@ -4113,7 +4104,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: target/zenohd-stats
-          key: zenohd-stats-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
+          key: zenohd-stats-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
 
       - name: Build the stats-enabled zenohd (cache miss only)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && (steps.zenohd-stats-cache.outputs.cache-hit != 'true') }}

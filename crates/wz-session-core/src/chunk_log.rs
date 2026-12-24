@@ -469,4 +469,32 @@ mod tests {
         assert_eq!(log.front(), held.first());
         assert_eq!(log.back(), held.last());
     }
+
+    /// A release leaves every item still held where it was pushed to, so what it costs does not
+    /// follow how much the log holds. CONTROL: the released items are the oldest, one a release.
+    /// Turned red by a log whose release shifts the items behind the one released.
+    #[test]
+    fn a_release_moves_no_item_still_held() {
+        let mut log = ChunkLog::new();
+        for n in 0..(3 * CHUNK_ITEMS) {
+            log.push_back(n);
+        }
+        let place = |log: &ChunkLog<usize>, at: usize| log.get(at).map(core::ptr::from_ref);
+        let placed: Vec<_> = (0..log.len()).map(|at| place(&log, at)).collect();
+        for released in 0..(2 * CHUNK_ITEMS + 7) {
+            assert_eq!(log.pop_front(), Some(released), "CONTROL");
+            // The next to go, one a chunk past it and the newest.
+            for at in [
+                released + 1,
+                released + 1 + CHUNK_ITEMS / 2,
+                placed.len() - 1,
+            ] {
+                assert_eq!(
+                    place(&log, at - released - 1),
+                    placed[at],
+                    "item {at} after {released} went"
+                );
+            }
+        }
+    }
 }

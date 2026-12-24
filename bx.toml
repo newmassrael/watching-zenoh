@@ -727,11 +727,11 @@ network = "allow"
 keep = false
 
 # THE NAMED TESTS OF ONE CRATE, ON WINDOWS: `WZ_WIN_TEST="crate=NAME tests=NAME,NAME" bx --command
-# windows-crate-test`, whose every key scripts/lib/windows_crate_test.py holds to what the tree has; it
-# is no command line. It declares no `memory`, which would promise that the build sizes itself to what it
-# is given: cargo does not, and what a run needs is its crate's, so bx reads it from the runs. Windows
-# kills nothing at a run's limit, it refuses the memory, and a compiler refused it may say only that it
-# found a "metadata stub" of `core`.
+# windows-crate-test`, the library's or those of one `[[test]]` (`target=NAME`), whose every key
+# scripts/lib/windows_crate_test.py holds to what the tree has; it is no command line. It declares no
+# `memory`, which would promise that the build sizes itself to what it is given: cargo does not, and what
+# a run needs is its crate's, so bx reads it from the runs. Windows kills nothing at a run's limit, it
+# refuses the memory, and a compiler refused it may say only that it found a "metadata stub" of `core`.
 [commands.windows-crate-test]
 platform = "windows"
 run = "python -I scripts/lib/windows_crate_test.py --run"
@@ -1929,6 +1929,7 @@ inputs = [
     "scripts/lib/z8_expectation_gate.py",
     "scripts/lib/z8_upstream_suite.py",
     "scripts/lib/zenoh_c_archive_arm.py",
+    "scripts/lib/zenohd_recipe.py",
     "scripts/lib/pico_header_arms.toml",
     "scripts/lib/tool_budgets.toml",
     "scripts/requirements-kconfig.txt",
@@ -2412,8 +2413,7 @@ paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_
           "scripts/lib/c1cn_census_weights.tsv", "scripts/lib/c1cs_case_weights.tsv",
           "scripts/lib/verdict_leg_killers.tsv", "scripts/lib/z8_row_weights.tsv",
           "docs/deterministic-tests/python-nondeterministic.tsv", "docs/deterministic-tests/python-system-layer.tsv",
-          "docs/deterministic-tests/system-layer.tsv",
-          "docs/deterministic-tests/wall-clock-lines.tsv", "tools/wz-verify/retired-scripts.tsv",
+          "tools/wz-verify/retired-scripts.tsv",
           "deploy/test-sets/pending", "docs/test-legs/owed.toml"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
