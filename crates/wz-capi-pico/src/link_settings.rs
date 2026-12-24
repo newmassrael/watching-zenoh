@@ -862,7 +862,7 @@ mod tests {
     /// What `z_open`'s reading of `cfg` answers.
     fn read(cfg: &ConfigState) -> Result<(), OpenRefused> {
         let mut stated = Stated::OPENING;
-        read_open(cfg, stated.at()).map(|_| ())
+        read_open(cfg, &open_config(cfg), stated.at()).map(|_| ())
     }
 
     /// The default fills every member with the session's own, no further than the program's

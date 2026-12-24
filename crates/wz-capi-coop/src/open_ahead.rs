@@ -121,10 +121,13 @@ impl<'a> ReadPlaces<'a> {
 #[inline(always)]
 pub fn read_into<T>(ahead: Option<OpenAhead>, mut place: impl FnMut(ReadPlaces<'_>) -> T) -> T {
     #[cfg(wz_open_ahead)]
-    if let Some(mut ahead) = ahead {
-        let placed = place(ahead.places());
-        if !ahead.asked_another() {
-            return placed;
+    {
+        let mut ahead = ahead;
+        if let Some(taken) = &mut ahead {
+            let placed = place(taken.places());
+            if !taken.asked_another() {
+                return placed;
+            }
         }
     }
     #[cfg(not(wz_open_ahead))]

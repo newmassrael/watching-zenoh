@@ -1776,7 +1776,8 @@ mod tests {
     /// What the open's reading answers for `config`, before any engine is asked.
     fn read_open_of(config: &Config) -> Result<(), crate::session::OpenRefused> {
         let mut stated = crate::config_limits::Stated::OPENING;
-        crate::session::read_open(config.state(), stated.at()).map(|_| ())
+        let open = crate::session::open_config(config.state());
+        crate::session::read_open(config.state(), &open, stated.at()).map(|_| ())
     }
 
     /// A config whose zid is derived from the node's address and that gives the open no address
@@ -1933,7 +1934,8 @@ mod tests {
                 Z_OK
             );
             let mut stated = crate::config_limits::Stated::OPENING;
-            match crate::session::read_open(config.state(), stated.at()) {
+            let open = crate::session::open_config(config.state());
+            match crate::session::read_open(config.state(), &open, stated.at()) {
                 Ok(reading) => (reading.policy, stated.limits),
                 Err(refused) => panic!("the open reads the config: {refused:?}"),
             }
