@@ -412,8 +412,8 @@ struct NetState {
     /// The ends each multicast group's datagrams reach (`SimUdpSocket::receive_group`).
     members: BTreeMap<SocketAddr, BTreeSet<SocketAddr>>,
     /// The hosts the resolver of the world answers, each with its addresses in the order it answers
-    /// them (`Sim::name_host`).
-    named: BTreeMap<String, Vec<IpAddr>>,
+    /// them, behind how many askings it answers with none first (`Sim::name_host_after`).
+    named: BTreeMap<String, (usize, Vec<IpAddr>)>,
     streams: BTreeMap<usize, StreamEnd>,
     listeners: BTreeMap<usize, Listening>,
     /// How often the network has moved: a datagram sent or taken, a connection made, taken or
@@ -2588,8 +2588,15 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
     ) -> usize {
         uncounted(|| {
             let net = WORLD.with(World::net);
-            let state = net.state();
-            let said = state.named.get(name.host()).map_or(&[][..], Vec::as_slice);
+            let mut state = net.state();
+            let said: &[IpAddr] = match state.named.get_mut(name.host()) {
+                Some((0, hosts)) => hosts,
+                Some((unanswered, _)) => {
+                    *unanswered -= 1;
+                    &[]
+                }
+                None => &[],
+            };
             found
                 .iter_mut()
                 .zip(said)
@@ -3754,10 +3761,17 @@ impl Sim {
     /// Have the world's resolver answer `name` with `hosts`, in that order.
     #[cfg(feature = "listen-host-names")]
     pub(super) fn name_host(&self, name: &str, hosts: &[IpAddr]) {
+        self.name_host_after(0, name, hosts);
+    }
+
+    /// [`Self::name_host`] by a resolver that answers the first `unanswered` askings with no
+    /// address, as a host's does until its network is up.
+    #[cfg(feature = "listen-host-names")]
+    pub(super) fn name_host_after(&self, unanswered: usize, name: &str, hosts: &[IpAddr]) {
         self.net
             .state()
             .named
-            .insert(name.to_owned(), hosts.to_vec());
+            .insert(name.to_owned(), (unanswered, hosts.to_vec()));
     }
 
     /// What the open of `config` over the engine's own IP links on the session's host was
