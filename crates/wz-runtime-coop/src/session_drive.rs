@@ -766,7 +766,9 @@ pub const LOOK_US: u64 = 1_000;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 #[inline]
 pub fn wait_ms(timeout_us: u64) -> u32 {
-    u32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(u32::MAX)
+    // Rounded up by the sum: a quotient and its remainder are two divisions for one answer, and a
+    // bound the sum stops short of is past a `u32` either way.
+    u32::try_from(timeout_us.saturating_add(999) / 1_000).unwrap_or(u32::MAX)
 }
 
 /// What an entry holds to read, as its stack tells it without a wait ([`LinkWaits::holds`]). An
@@ -8253,6 +8255,33 @@ mod wait_ms_tests {
         assert_eq!(wait_ms(1_500), 2);
         assert_eq!(wait_ms(LOOK_US), 1, "a look is a millisecond");
         assert_eq!(wait_ms(u64::MAX), u32::MAX, "past a u32, its most");
+    }
+}
+
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
+mod wait_ms_tests {
+    use super::wait_ms;
+
+    /// A bound is waited for whole: rounded up to the millisecond, nothing for none, and the most a
+    /// `u32` holds for any past it, the largest bound among them. Turned red by a bound rounded
+    /// down, or a sum that wraps.
+    #[test]
+    fn a_bound_is_rounded_up_to_the_millisecond_and_held_to_a_word() {
+        let most = u64::from(u32::MAX) * 1_000;
+        for (us, ms) in [
+            (0, 0),
+            (1, 1),
+            (999, 1),
+            (1_000, 1),
+            (1_001, 2),
+            (most - 1, u32::MAX),
+            (most, u32::MAX),
+            (most + 1, u32::MAX),
+            (u64::MAX - 999, u32::MAX),
+            (u64::MAX, u32::MAX),
+        ] {
+            assert_eq!(wait_ms(us), ms, "{us} us");
+        }
     }
 }
 

@@ -965,6 +965,62 @@ fn a_read_of_a_session_that_waits_makes_its_wait_though_a_step_found_nothing() {
     );
 }
 
+/// A step made inside a callback the session's own put runs reads nothing: with nothing there it ends
+/// as any step does, and where a peer's sample came it is told a read is under way and hands the
+/// sample to no callback inside another; the next step hands it out. The CONTROL is that next step.
+/// Turned red by a door that turns a marked row whose reader is a callback (`Session::read_seated`
+/// asked nothing), or that looks where nothing is there.
+#[test]
+fn a_step_inside_the_callback_of_the_sessions_own_put_reads_nothing() {
+    let world = World::reading_for(0);
+    let heard = world.subscribed();
+    let answers: Arc<Mutex<Vec<_>>> = Arc::default();
+    let (told, session) = (
+        Arc::clone(&answers),
+        EngineHold::downgrade(&world.subject.engine),
+    );
+    world
+        .subject
+        .engine
+        .declare_entity_on_wire(
+            "demo/own",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::SessionLocal,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    if let Some(engine) = session.upgrade() {
+                        told.lock().unwrap().push(engine.step_once(0));
+                    }
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    let own = || {
+        world
+            .subject
+            .engine
+            .publish_on_wire_all(
+                "demo/own",
+                &WireKey::literal(),
+                &[1],
+                &PublishOptions::put().with_locality(Locality::SessionLocal),
+            )
+            .expect("a put to the session itself");
+    };
+    world.settles("the declarations to cross", |_| true);
+    let _ = world.subject.step();
+    own();
+    world.peers[0].put(&[7]);
+    own();
+    assert!(heard.lock().unwrap().is_empty(), "read by no callback");
+    let answers = answers.lock().unwrap();
+    assert_eq!(answers.len(), 2, "CONTROL: each put ran the callback");
+    assert_eq!(answers[1], Err(wz_capi_port::StepRefused::ReadUnderWay));
+    let _ = world.subject.step();
+    assert_eq!(*heard.lock().unwrap(), [7], "CONTROL: the next step reads");
+}
+
 /// The steps of `session` that turned the rows their door found marked, and those that asked its
 /// links' stack.
 #[cfg(not(feature = "quic"))]

@@ -8106,6 +8106,12 @@ impl Took {
     }
 }
 
+/// How many links a step's report tells of `links` that are up: as many as its field counts.
+#[cfg(any(feature = "group", not(any(feature = "listen", feature = "group"))))]
+fn told_links(links: usize) -> u16 {
+    u16::try_from(links).unwrap_or(u16::MAX)
+}
+
 /// The `read` of a caller that takes a read beside another's as one that took nothing: the read
 /// task's, the open's and the program's `zp_read`. A step is told of it (`Session::step_once`).
 pub(super) fn took_nothing(read: Result<Took, StepRefused>) -> Result<Took, SessionClosed> {
@@ -9625,8 +9631,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// are read off each row; every other writer beside the seat holds the session's lock,
     /// which leaves the session's due (`SessionDue`), or says what it moved (`Self::stirred`). A
     /// read that sits meanwhile clears what was left before it moves anything, and it is read once
-    /// more after all the rest (`QuietKept::stands`). A read from a callback reads nothing, and
-    /// is told apart by its own way (`Self::read_seated`); reads that lead and follow each other
+    /// more after all the rest (`QuietKept::stands`). A read from a callback is not told apart
+    /// here: with nothing there it reads nothing as any other does, a read's own callback finds
+    /// what was left cleared, and one with something there is refused past the door
+    /// (`Self::read_seated`). Reads that lead and follow each other
     /// step rows with nobody in the seat.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
@@ -9647,10 +9655,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         let bits = self.rooms.waits().marks() & marks;
-        if self.stirred.is_stirred()
-            || self.closed.load(Ordering::Acquire)
-            || self.deliveries.delivers_here()
-        {
+        if self.stirred.is_stirred() || self.closed.load(Ordering::Acquire) {
             return false;
         }
         let mut due_us = kept_us.min(self.session_due_us());
@@ -9670,7 +9675,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let now_us = self.due.now_us();
         let left_us = due_us.saturating_sub(now_us);
-        if left_us == 0 || !self.quiet.stands(kept_us) {
+        // Only another thread's read moves what was kept since it was read here.
+        if left_us == 0 || (cfg!(feature = "threads") && !self.quiet.stands(kept_us)) {
             return false;
         }
         if bits != 0 {
@@ -14128,11 +14134,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// made. A step that found nothing left how long nothing is due (`StepRead::left_us`), and no row
     /// is read again for it.
     #[cfg(any(feature = "listen", feature = "group"))]
-    pub(crate) fn report_read(&self, read: StepRead) -> (u32, Option<usize>) {
+    pub(crate) fn report_read(&self, read: StepRead) -> (u32, Option<u16>) {
         if self.closed.load(Ordering::Acquire) {
             return (u32::MAX, None);
         }
-        let links = usize::from(self.due.links.load(Ordering::Acquire));
+        let links = self.due.links.load(Ordering::Acquire);
         if let Some(left_us) = read.left_us {
             return (
                 wz_runtime_coop::session_drive::wait_ms(left_us),
@@ -14147,7 +14153,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             (
                 held.0.groups_hold_input(self.unread_rows(NONE_LENT)),
-                links.saturating_add(super::groups_up(&held.0.faces)),
+                links.saturating_add(told_links(super::groups_up(&held.0.faces))),
                 0,
             )
         } else {
@@ -14173,7 +14179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`StepReport::next_due_ms`] as a read's wait reads it, 0 with input held, else the earliest of
     /// the faces' dues and the session's own; and how many links are up, `None` once it closed.
     #[cfg(not(any(feature = "listen", feature = "group")))]
-    pub(crate) fn report_read(&self, _read: StepRead) -> (u32, Option<usize>) {
+    pub(crate) fn report_read(&self, _read: StepRead) -> (u32, Option<u16>) {
         let due_us = (!self.holds_input()).then(|| self.due_us_unheld());
         let Some(mut held) = self.live() else {
             return (due_us.map_or(0, |_| u32::MAX), None);
@@ -14182,7 +14188,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let due_ms = due_us.map_or(0, |due_us| {
             wz_runtime_coop::session_drive::wait_ms(held.0.left_us(due_us))
         });
-        (due_ms, Some(Self::links_up_in(&held.0)))
+        (due_ms, Some(told_links(Self::links_up_in(&held.0))))
     }
 
     /// The faces' due a step's report bounds the session's own by
