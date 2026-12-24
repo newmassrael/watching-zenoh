@@ -6679,8 +6679,9 @@ pub(crate) mod open_ahead_tests {
     }
 
     /// A session that dials two places asks another block than the one taken for its kind, and is
-    /// opened of its config read again apart. Turned red by an open that refuses it, or by
-    /// one that takes its block beside the first.
+    /// opened of its config read again apart, where the build lays a session out from its config; a
+    /// build whose regions are every session's has one block for both. Turned red by an open that
+    /// refuses it, or by one that takes its block beside the first.
     #[cfg(feature = "link-tcp")]
     #[test]
     fn a_session_of_another_block_is_read_again_apart() {
@@ -6688,7 +6689,13 @@ pub(crate) mod open_ahead_tests {
             (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
             (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7448"),
         ];
-        assert_eq!(placed(&two), (None, vec![true, false]));
+        let reads: &[bool] = if cfg!(wz_config_lays_out) {
+            &[true, false]
+        } else {
+            &[true]
+        };
+        let (refused, seen) = placed(&two);
+        assert_eq!((refused, seen.as_slice()), (None, reads));
     }
 
     /// A session of limits of its own is read again apart where they size its block, and once where
