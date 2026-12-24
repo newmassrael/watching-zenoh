@@ -930,7 +930,7 @@ asked by none after it.
 
 | layer | the form | estimate | owner | goes |
 |---|---|---:|---|---|
-| the door | one word that every writer beside the seat raises. A step that finds it down compares the clock with the kept due and answers; one that finds a mark sits at once and asks nothing else. The thread is asked for once a step and handed down | 240 | ST-8 | `stands_quiet`'s walk of the rows, `refuses_step` and `delivers_here` as questions of their own |
+| the door | the questions are asked once a step. A word that every writer beside the seat raises would bring it to 240, and is not built: each send would pay for it, and the send cells would lose | 590 | ST-8 | `refuses_step` and `delivers_here` as questions of their own |
 | the turn | a row holds one word of what it owes; none owed, the read follows at once. Its facts are written where the read changed them, and the look after the turn is that comparison | 300 | RXS | the five questions in `row_turn` and `walk`, `ReadyRows` on this path, `answer_put_off`, the second `input_held` |
 | the hand-in and the link's read, no new door | the ring is the read's window (2.10): the length is read at its front and the batch handed where it lies | 455 | GET, DECL-rx, RXS | `RxRing::take_into`, `read_stream`'s copy, the pool's claim a message |
 | the same, with the lent door below | the bytes are written once, by the stack | 420 | RXS | `RxRing::push` for a program that uses it |
@@ -939,14 +939,37 @@ asked by none after it.
 | the key | a key's facts are not read where the row's pattern is the same text; the view's places are written once | 320 | DECL-rx, RXS | `KeyFacts::of` on this path, the view's default |
 | the hand-out | one subscriber, one sample: the call follows the pin | 270 | DECL-rx, RXS | the walk's kind asked again in `call_pinned`, `Deliveries::enter` and `leave` for the reader's own thread |
 | the simulator | | 285 | | |
-| **sum** | | **2,370** | | |
+| **sum** | | **2,720** | | |
 
-**What the sum says.** 2,750 less is an estimate, and the steps measured so far gave about half of theirs. At
-half, the message costs about 3,745: 76 more than the target. So the replacement wins only if more than 53% of it
-comes true, and it is not shown to win. Without the record's part, 665, it needs 70% of the rest.
+**What the sum says.** The replacement wins only if more than 60% of its estimate comes true: 2,400 less is
+estimated, 1,451 is needed. The steps measured so far gave about half of theirs. At half, the message costs about
+3,920, which is 251 more than the target, so it is not shown to win. Without the record's part, 665, it needs 84%
+of the rest.
+
+The step that finds nothing comes before the message, and the scene's program calls it; the target is called at the
+same time. Nothing in it is to be changed.
 Code lines: 384 now, and the target's misses are 228 to 243. The record and the turn hold 153 of them.
 
-**The record, if the generator does not change.** One walk stays, so wz can cut only what stands beside it: read with
+**The record's straight read exists in the generator, past wz's pin.** A frame is read by an admission its caller
+names (`read_frame_by`). By the document's own rules the known entries are read where they lie and an entry is judged
+before it is moved; by a set named at run time the chains go through the walker, as now. How wz takes it:
+
+- **Where it is called.** `read_push` alone at first: a Push, its Put or Del and their entries. The rules are the
+  document's wherever `ChainRules::adds_body_rules` is false. In a build without `ext-body-rules` that is known when
+  compiled, so one read is built. In one with it the policy names the set at run time, so that build keeps the walker:
+  building both reads would pay for both.
+- **What is declared hot.** `HOT_DECODE_CODECS` in `xtask/src/main.rs` names `push` already, and what it reaches,
+  `msg_put` and `ext_entry`, is hot at those places. The generated tree is one for every image, so an image cannot
+  turn a codec's heat off. What an image can choose is the admission, by a type named under a `cfg`: the four images
+  keep the walker, unless they are measured to shrink.
+- **What else moves.** A kept entry whose body the document names becomes that body's view: the source info of a Put, a
+  Del and a Query, a Response's responder, the key of an undeclaration. Their readers in wz read an entry's bytes now.
+- **What is left to the generator.** An entry is still moved after it is read, and a chain's keeping is closed out of
+  line. A length of two bytes is read in place there already.
+
+It is measured on a branch that is thrown away, and wz's pin does not move for it.
+
+**The record, if the pin does not move.** One walk stays, so wz can cut only what stands beside it: read with
 no set of rules on the cursor and judge each entry shown in the hook the reads already have. That takes
 `admit_judged` and `judge_entry_body`, 146, and adds about 30. It also puts the rules of the entries in wz's hook
 beside the documents that state them, two places for one fact, so it is written here and not recommended. The rest,
@@ -958,8 +981,7 @@ same general walk, so it should cost what the QoS entry costs, about 430, and it
 serves both chains.
 
 **A length of two bytes** costs 36 in `read_vle_inner` from 64 to 1,024 B, and 9 in the target. The first byte is read
-in place and every longer length by a loop out of line. A second byte read in place is a change of its own, ready to
-be asked of the generator.
+in place and every longer length by a loop out of line. The generator past wz's pin reads the second in place too.
 
 **The lent door: a place to receive into.** This is a door of the ABI, and the owner's to decide. No code is made.
 
@@ -995,6 +1017,26 @@ buffer; that is the form the lent door gives here.
 - **RAM.** The row's count fits in the 4 bytes `accepted_order` gives up (2.10). The window a link takes beside its
   ring is still taken, for a batch no run can hold, until the ring's least length is shown to spare it.
 
+### 2.18 The turn of a marked row asks once (rxs-O)
+
+d9 split the inlined chains of `22299b8a538`: of `read_direct`'s 381 nearly all is spent finding which row to read, and
+of `row_turn`'s 256 `walk` holds 60 and the word of the read's facts 23.
+
+| asked now | the change |
+|---|---|
+| the marked entries are read into a set of rows, then every row made is asked whether it is in the set | the look that keeps the marks keeps apart those of a port or a dial; the entries' own rows are turned, with no set |
+| the session's due is read once to know whether it came and once for how long is left | once |
+| the turn asks whether a look is owed, and its caller asks the same after it | the turn alone: one that made no look found none owed |
+| the row's entry count is read before and after the turn | not at all: only a look places a link or lets one go |
+| the facts are packed by seven branches, taken apart for the look, and compared three times | packed with none, read off the word, and compared once |
+| whether the thread delivers is asked at the door and again as the read sits | at the door, where the door found the marks |
+| the places of the threads that deliver are read at each asking | only while a delivery is counted in |
+| what the link owed ends its wait before the read and after it | after it only where it still owed before |
+
+Estimated at 120 to 160 of the 637 from the door's answer to the read. Not measured yet. The reader keeps 4 bytes more,
+beside a byte that left room for them. What the turn still holds after it is its frame: `turn_marked`, `row_turn` and
+the link's read each save and restore their own registers.
+
 ## 3. Axis 1: the read of the link
 
 ### 3.1 What the simulator's wz reads through
@@ -1027,7 +1069,11 @@ application link's.
 
 ### 3.3 The structure
 
-**Step rxs-L1.** A stream link of the program's transport takes the program's bytes into the
+**Step rxs-L1, as it is built,** moves a ring's bytes in one copy where they lie straight; the second copy of an
+empty rest is gone from `RxRing::push` and `take_into`. The copy itself is taken out by rxs-R (2.10), which reads
+the batch where it lies in the ring. What follows is the form first drawn for it and not built.
+
+A stream link of the program's transport takes the program's bytes into the
 room of the link's stream buffer, where the framing reads them. The ring keeps only what does not
 fit, and a datagram, whose bounds it keeps. This is one copy, as zenoh-pico's read is.
 

@@ -1,0 +1,12 @@
+title = "the turn of a marked row asks each fact once, and turns the rows its entries name"
+design = "docs/size/steps/rx-session.md"
+section = "2.18"
+status = "branch"
+branch = "rxs-turn-1224"
+change = "Ic5ea727dbd08d2f779b7cb2812ddd7e6cb6c72f3"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on instructions (note 2.18). Estimated at 120 to 160 of a receive of 8 B. Not measured yet.
+deletes = ["the set of rows a marked turn gathered", "the second look at what a row is owed", "the second reading of the session's due"]
+after = ["rxs-S"]

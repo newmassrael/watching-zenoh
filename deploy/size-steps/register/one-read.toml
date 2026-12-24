@@ -1,3 +1,5 @@
+# It wins receive/8 only if more than 60% of what its layers are estimated to give comes true: 1,451 of
+# 2,400 instructions (rx-session.md 2.17). The steps measured so far gave about half of theirs.
 title = "one read: the pump, the wait, the receive and the look, one body each, as zenoh-pico's read task"
 design = "docs/design/one-read.md"
 section = "6"
