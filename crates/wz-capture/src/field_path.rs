@@ -933,13 +933,25 @@ pub(crate) struct RecordAt<'e> {
     pub(crate) span: Option<(usize, usize)>,
     /// `None` where the selector names no path ([`crate::filter::Filter::reads_tree`]).
     envelope: Option<&'e FrameEnvelope>,
+    /// How many bytes of the record's payload the row was read without
+    /// (`PassiveFrame::payload_unread_of`).
+    pub(crate) unread: usize,
 }
 
 impl<'e> RecordAt<'e> {
-    /// The record at `span`, inside `envelope` (`None` for a selector that
-    /// reads no tree).
-    pub(crate) fn new(span: Option<(usize, usize)>, envelope: Option<&'e FrameEnvelope>) -> Self {
-        Self { span, envelope }
+    /// Record `record` of `frame`, at `span`, inside `envelope` (`None` for a
+    /// selector that reads no tree).
+    pub(crate) fn new(
+        frame: &wz_session_core::passive::PassiveFrame,
+        record: usize,
+        span: Option<(usize, usize)>,
+        envelope: Option<&'e FrameEnvelope>,
+    ) -> Self {
+        Self {
+            span,
+            envelope,
+            unread: frame.payload_unread_of(record),
+        }
     }
 
     /// The record's tree, or `None` where the selector reads none or the

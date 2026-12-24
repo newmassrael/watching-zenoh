@@ -1,0 +1,15 @@
+title = "a document's text walked once, and a policy found by an order made at build"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.5"
+status = "branch"
+branch = "open-members-2-1224"
+change = "I4719b21255fa6ec335e141b1b0f4d8686a3e39fe"
+families = ["text", "rest"]
+cases = ["*"]
+owner = "relocation"
+# The walk of the text is about 2,300 of the 5,726 instructions a document takes at b5880a8eb4e, and
+# the search of a policy 445. Measured: not yet.
+deletes = [
+    "json5_rows::next_member and the steps of a member spelled out in the tree's builder and the skip",
+    "PolicyEntry::place_in, the search of the policies' rows in their order",
+]

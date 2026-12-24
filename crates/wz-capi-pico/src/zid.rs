@@ -194,8 +194,7 @@ pub unsafe extern "C" fn z_info_zid(zs: *const z_loaned_session_t) -> z_id_t {
 /// (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @
 /// `* Fetches Zenoh IDs of all connected routers.`) and zenoh lists them
 /// (`zenoh/src/api/builders/info.rs` @ `self.runtime.get_zids(WhatAmI::Router)`). zenoh-pico's body
-/// lists by the session's own role instead, so a client's link to a peer is told as a router
-/// (`vendor/zenoh-pico/src/api/api.c` @ `if (_Z_RC_IN_VAL(zs)->_mode != Z_WHATAMI_CLIENT) {`).
+/// lists by the session's own role: the cell `z_info_routers_zid 0 scene-client-of-a-peer`.
 #[no_mangle]
 pub unsafe extern "C" fn z_info_routers_zid(
     zs: *const z_loaned_session_t,
@@ -208,9 +207,9 @@ pub unsafe extern "C" fn z_info_routers_zid(
 /// node it holds a link to that announced any other role than a router, and every member of the
 /// groups it joined, whatever role the session's own is, as pico's header promises
 /// (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @
-/// `* Fetches Zenoh IDs of all connected peers.`). zenoh-pico's body tells a client of none
-/// (`vendor/zenoh-pico/src/api/api.c` @ `if (_Z_RC_IN_VAL(zs)->_mode != Z_WHATAMI_PEER) {`). A
-/// client that dialled the session is told here, as zenoh-pico tells it.
+/// `* Fetches Zenoh IDs of all connected peers.`), a client that dialled the session among them.
+/// zenoh-pico's body lists by the session's own role: the cell
+/// `z_info_peers_zid 0 scene-client-of-a-peer`.
 #[no_mangle]
 pub unsafe extern "C" fn z_info_peers_zid(
     zs: *const z_loaned_session_t,

@@ -838,49 +838,42 @@ fn a_bare_put_whose_levels_change_before_its_take_is_not_plain() {
     });
 }
 
-/// As [`a_bare_put_whose_levels_change_before_its_take_is_not_plain`], of a put its plan stands
-/// for where every face shares the send lock: one whose levels change while it waits for that
-/// lock is not sent from the plan. Turned red by a kept put that does not judge again once it holds
-/// the lock (`Session::put_prepared`).
-#[cfg(all(feature = "threads", wz_send_lock))]
+/// Where every face shares the send lock a bare put is judged before it takes that lock, and the
+/// plan it finds may be kept by a put of other levels: it is not sent from that plan, and its door
+/// makes it by a take, which reads the levels as they stand. CONTROL: a put of the levels the plan
+/// was kept by is sent from it. Turned red by a kept put sent whatever it was judged by
+/// (`Session::put_prepared`).
+#[cfg(wz_send_lock)]
 #[test]
-fn a_kept_put_whose_levels_change_before_the_send_lock_leaves_its_plan() {
+fn a_put_judged_by_other_levels_than_its_plans_is_left_to_a_take() {
     use wz_session_core::qos::CongestionControl;
-    use wz_session_core::session_tables::FilterFacts;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
-        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
-        assert!(engine.prepared_stands(filter), "the put before is kept");
-        let session: &IpEngine = &engine;
-        for changed in [false, true] {
-            let facts = FilterFacts::zero();
-            let send_with = |congestion| {
-                facts
-                    .word()
-                    .store(levels_under(congestion).to_bits(), Ordering::SeqCst);
+        let (hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
+        for (kept, other) in [
+            (CongestionControl::Drop, CongestionControl::Block),
+            (CongestionControl::Block, CongestionControl::Drop),
+        ] {
+            engine.keep_write_filter_plain(filter, Some((levels_under(kept), wire.declared())));
+            let put = |congestion| {
+                let facts = crate::tests::facts_of(levels_under(congestion));
+                engine.publish_kept(filter, b"v", facts)
             };
-            send_with(CongestionControl::Block);
-            let put = std::thread::scope(|scope| {
-                let judged = session.takes.rides.load(Ordering::SeqCst);
-                session
-                    .holding_the_send_lock(|| {
-                        let putting = scope.spawn(|| session.publish_kept(filter, b"v", &facts));
-                        while session.takes.rides.load(Ordering::SeqCst) == judged {
-                            std::thread::yield_now();
-                        }
-                        if changed {
-                            send_with(CongestionControl::Drop);
-                        }
-                        putting
-                    })
-                    .join()
-                    .expect("the putting thread ends")
-            });
-            let sent = if changed { None } else { Some(Ok(0)) };
-            assert_eq!(put, sent, "changed: {changed}");
+            assert_eq!(put(kept), None, "no plan is kept yet");
+            assert_eq!(
+                engine.publish_filtered(
+                    filter,
+                    b"v",
+                    wz_capi_port::FilteredWrite::Bare(crate::tests::facts_of(levels_under(kept)))
+                ),
+                FilteredPut::Sent(Ok(0)),
+            );
+            assert!(engine.prepared_stands(filter), "the put before is kept");
+            assert_eq!(put(other), None, "kept by {kept:?}, judged by {other:?}");
+            assert_eq!(put(kept), Some(Ok(0)), "CONTROL: kept by {kept:?}");
         }
     });
 }
@@ -2713,12 +2706,13 @@ mod searches {
     use wz_session_core::qos::CongestionControl;
 
     /// Puts of one publisher on two threads while one of them has its prepared put forgotten and
-    /// kept again: whichever thread reads the slot and whichever writes it, each is alone there
-    /// under the puts' lock, so no put is sent from a slot half written, and every put reaches the
-    /// router once. The CONTROL is that among the schedules a put beside the other thread's was
-    /// sent as prepared and one took the session. Turned red by a read (`Session::put_prepared`) or
-    /// a keep (`Session::put_on_faces`) of a prepared put under no lock of theirs, at which the
-    /// slots name both threads (`HeldPuts`, in a build with the model checker).
+    /// kept again: a read beside the keep finds the slot being written and its put takes the
+    /// session, so no put is sent from a slot half written, and every put reaches the router once.
+    /// The CONTROL is that among the schedules a put beside the other thread's was sent as
+    /// prepared and one took the session. Turned red by a read that finds no put and sends none
+    /// (`Session::put_prepared`), or by a keep that leaves the slots as if one were being written
+    /// (`HeldPuts::keep`); that a read is of one put whole is the slots' own search
+    /// (`filter_verdicts::held`).
     #[test]
     fn a_put_beside_one_that_keeps_its_slot_again_reads_no_slot_half_written() {
         use std::sync::atomic::AtomicUsize;
