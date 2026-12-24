@@ -341,20 +341,27 @@ wz_home_path_scan() {
     fi
 
     local outside=0 outside_lines="" store_count=0
-    local f hits
+    local f hits named rc=0
+    # One reading of every tracked file as it lies in the checkout, a binary's too: a program started
+    # for each of them took a push most of a minute.
+    named="$(git -C "$root" grep --no-recurse-submodules --text -c -F -e "$HOME")" || rc=$?
+    if (( rc > 1 )); then
+        echo "  home-paths FAIL: the tracked files could not be read" >&2
+        return 2
+    fi
     while IFS= read -r f; do
-        [[ -f "$root/$f" ]] || continue
-        hits="$(grep -cF "$HOME" "$root/$f" 2>/dev/null || true)"
-        [[ -n "$hits" && "$hits" != "0" ]] || continue
+        [[ -n "$f" ]] || continue
+        hits="${f##*:}"
+        f="${f%:*}"
         # The ledger is the main file and the segments it is sealed into (mnemosyne
         # Round 1344): one append-only record across files, under one ceiling.
         if [[ "$f" == "$store" || "$f" == docs/.atomic/ledger/*.json ]]; then
             store_count=$((store_count + hits))
         else
             outside=$((outside + hits))
-            outside_lines+="    $f:$(grep -nF "$HOME" "$root/$f" | cut -d: -f1 | head -3 | tr '\n' ' ')"$'\n'
+            outside_lines+="    $f:$(grep -anF "$HOME" "$root/$f" | cut -d: -f1 | head -3 | tr '\n' ' ')"$'\n'
         fi
-    done <<<"$tracked"
+    done <<<"$named"
 
     if (( outside > 0 )); then
         echo "  home-paths FAIL: $outside tracked line(s) name this machine's home directory"

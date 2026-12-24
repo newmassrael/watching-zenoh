@@ -212,7 +212,7 @@ What stands of the old path:
 | `RegionKind`, `REGION_KINDS`, `KIND_PLACES`, `preset_layouts`, `PRESET_REGIONS` (1,968 B of rodata in api), `TransportRows::laid` | step 6, not done |
 | the config's fields copied by `engine_of` | the row `cfg-L1` |
 | `OpenReading` | its folding grows the image (section 2) |
-| the other holders of a session's state | `fact_owner_gate --entities` reads the session RED: 24 holders, its owner one of them, and the same 24 before step 7 |
+| the other holders of a session's state | `fact_owner_gate` reads the session RED: 24 holders, its owner one of them, and the same 24 before step 7 |
 | the refusals 3, 5 and 7 of section 3, asked at run time | ruled to move into the build; not written |
 | the open's large values made in a frame and moved | the rows `OP-S1` to `OP-S3`, stack steps (`open-placement.md` 5) |
 

@@ -12736,6 +12736,61 @@ mod router_link_weight_flag_tests {
 }
 
 #[cfg(test)]
+mod start_window_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn window(flags: &[&str]) -> Result<Option<Duration>, String> {
+        let args: Vec<String> = ["--peer", "tcp/127.0.0.1:0"]
+            .iter()
+            .chain(flags)
+            .map(|word| (*word).to_owned())
+            .collect();
+        parse_start_window(&args)
+    }
+
+    /// A peer waits for its dials for upstream's 500 ms, or for the delay it is told, and one told
+    /// `connect_scouted` false waits for nobody whatever the delay.
+    #[test]
+    fn a_window_is_the_delay_unless_the_peer_waits_for_nobody() {
+        for (flags, expected) in [
+            (&[][..], Some(Duration::from_millis(500))),
+            (
+                &["--connect-scouted", "true"],
+                Some(Duration::from_millis(500)),
+            ),
+            (&["--scouting-delay", "40"], Some(Duration::from_millis(40))),
+            (&["--scouting-delay", "0"], Some(Duration::ZERO)),
+            (&["--connect-scouted", "false"], None),
+            (
+                &["--scouting-delay", "40", "--connect-scouted", "false"],
+                None,
+            ),
+        ] {
+            assert_eq!(window(flags), Ok(expected), "{flags:?}");
+        }
+    }
+
+    /// A value neither flag takes is refused by its flag and never read as the default.
+    #[test]
+    fn a_malformed_value_is_refused_by_its_flag() {
+        for (flag, value) in [
+            ("--scouting-delay", "soon"),
+            ("--scouting-delay", "-1"),
+            ("--scouting-delay", ""),
+            ("--connect-scouted", "yes"),
+            ("--connect-scouted", ""),
+        ] {
+            let refused = window(&[flag, value]).expect_err("no such value");
+            assert!(
+                refused.starts_with(&format!("{flag}: `{value}` is ")),
+                "{refused}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod connect_retry_tests {
     use super::*;
 

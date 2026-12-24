@@ -2086,8 +2086,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the router is owed at `now_us`, taken under the session's lock `tick_us` (the
     /// session's `EngineHalf::router_tick_us`) by its bookkeeping
     /// (`direct::Session::serve_session`), which carries it out once the lock is let go of
-    /// (`Self::carry_router`): a tick taken moves the next a period on, so the due the hold leaves
-    /// as it lets go is the next tick's.
+    /// (`Self::carry_router`): a tick taken moves the next a period on from its own due
+    /// (`wz_session_core::dues::next_due`), so the due the hold leaves as it lets go is the next
+    /// tick's.
     pub(super) fn router_turn(&self, tick_us: &mut u64, now_us: u64) -> RouterTurn {
         let Some(role) = self.router.get() else {
             return RouterTurn::default();
@@ -2097,7 +2098,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let woken = role.owed.woken.load(Ordering::Acquire);
         let ticks = now_us >= *tick_us;
         if ticks {
-            *tick_us = now_us.saturating_add(role.period_us);
+            *tick_us = wz_session_core::dues::next_due(*tick_us, now_us, role.period_us);
         }
         RouterTurn { woken, ticks }
     }

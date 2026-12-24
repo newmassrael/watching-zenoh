@@ -2406,8 +2406,8 @@ pub(super) fn answer_link<
 /// Answer `asked` through `sink`, its face's actions, whose link is `link`, from `start`
 /// ([`answer_link`]): whether the aggregated subscribers were declared by its kept row's id. What
 /// is left of it is kept in `owed`, written where it is kept, where the link had no room, and
-/// `owed` is left empty where nothing is left. Where another send holds its face's place
-/// (`held_off`), nothing is written and it is kept from `start`, waiting for that place.
+/// `owed` is left empty where nothing is left. With no `sink`, another send holding its face's
+/// place, nothing is written and it is kept from `start`, waiting for that place.
 // One body for an Interest answered as it is read and for one kept owed behind another's answer.
 #[cfg(feature = "interest-answer")]
 #[inline(never)]
@@ -2419,19 +2419,18 @@ pub(super) fn answer_link_from<
     asked: &LinkInterest<'_>,
     start: AnswerProgress,
     link: FaceLink,
-    sink: &S,
+    sink: Option<&S>,
     owed: &mut Option<OwedAnswer>,
-    #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
 ) -> bool {
-    #[cfg(all(wz_plans, wz_face_places))]
-    if held_off {
+    let Some(sink) = sink else {
         if OwedAnswer::keep_link(owed, asked, start) {
+            #[cfg(wz_place_waits)]
             if let Some(owed) = owed {
                 owed.wait_place(true);
             }
         }
         return false;
-    }
+    };
     let (told_kept, stopped) = answer_link(tables, asked, start, link, sink);
     match stopped {
         // A key the session composed fits the buffer it is kept in.
@@ -2554,7 +2553,7 @@ pub(super) struct OwedAnswer {
     /// Whether a linked peer's answer waits for its face's send place, which another send held as
     /// the read came to write it: the read waits on nothing of the link for it until the place's
     /// holder wakes it (`FaceSite::tell_reader_or_next`). Its room is not what it waits for.
-    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    #[cfg(all(feature = "interest-answer", wz_place_waits))]
     waits_place: bool,
     /// The member whose Interest a group's answer answers ([`Self::asked_by`]), kept where the
     /// build's domain holds `answer-once`, for the next Interest of that member's id to be known.
@@ -2649,7 +2648,7 @@ impl OwedAnswer {
             #[cfg(feature = "interest-answer")]
             kept: None,
             progress,
-            #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+            #[cfg(all(feature = "interest-answer", wz_place_waits))]
             waits_place: false,
             asker: [0; ANSWER_ONCE_ALLOWED as usize],
         });
@@ -2777,7 +2776,7 @@ impl OwedAnswer {
             key_text: KeyexprBuf::new(),
             kept: asked.kept,
             progress,
-            #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+            #[cfg(all(feature = "interest-answer", wz_place_waits))]
             waits_place: false,
             #[cfg(feature = "group")]
             asker: [0; ANSWER_ONCE_ALLOWED as usize],
@@ -2797,13 +2796,13 @@ impl OwedAnswer {
     }
 
     /// The answer, waiting for its face's send place where `waits`, its room otherwise.
-    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    #[cfg(all(feature = "interest-answer", wz_place_waits))]
     pub(super) fn wait_place(&mut self, waits: bool) {
         self.waits_place = waits;
     }
 
     /// Whether the answer waits for its face's send place ([`Self::wait_place`]).
-    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    #[cfg(all(feature = "interest-answer", wz_place_waits))]
     pub(super) fn waits_place(&self) -> bool {
         self.waits_place
     }
