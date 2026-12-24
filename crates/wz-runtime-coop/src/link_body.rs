@@ -629,6 +629,10 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.close_turn(now_us))
     }
 
+    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
+        on_flow!(self, flow => flow.read_out_turn(now_us, waits))
+    }
+
     fn leave_lent(&self) -> bool {
         on_flow!(self, flow => flow.leave_lent())
     }

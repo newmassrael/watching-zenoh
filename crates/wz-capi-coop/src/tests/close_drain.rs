@@ -263,3 +263,53 @@ fn a_link_whose_lease_ran_out_is_closed_waiting_for_nothing() {
         }
     });
 }
+
+/// A close that waits for its stream's room holds nothing of the session at the wait, so a peer
+/// whose reader needs the session first is read: the hold is the thread's mark of a session's lock.
+/// A read made meanwhile leaves the link to the close, which writes the put it owes. CONTROL: the
+/// close waited for the room. Turned red by a drain made under the session's lock
+/// (`Session::drain_links`), and by a read that lets go of a link the close still writes
+/// (`Session::close_row`).
+#[cfg(all(wz_runtime_link_owes, feature = "listen", feature = "threads"))]
+#[test]
+fn a_close_waits_for_room_with_nothing_held_and_a_read_beside_it_lets_go_of_no_link() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, WireDialect::Zenoh, WhatAmI::Peer);
+        sim.withhold_room(STAND_IN_AT);
+        assert!(put(&engine, 0).is_ok(), "CONTROL: the put accepted");
+        assert!(engine.owes_write(), "CONTROL: the stream owes the put");
+        let held = Rc::new(Cell::new(None));
+        let beside_read = Rc::new(Cell::new((false, 0)));
+        let left = beside_read.clone();
+        let (finds, reads) = (held.clone(), engine.clone());
+        sim.beside_withheld_room(move || {
+            let any_held = wz_platform::sync::SessionHeld::any_here();
+            finds.set(Some(any_held));
+            if !any_held {
+                // A read beside the wait finds the session closed, and one past that look, at its
+                // rows as the close began, leaves the link to the close.
+                let read = SessionDrive::step_once(&*reads, 0);
+                let let_go = reads.let_go_links();
+                left.set((read.is_err() && !let_go, reads.links_held()));
+            }
+            room_again(STAND_IN_AT);
+        });
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            held.get(),
+            Some(false),
+            "seed {seed:#x}: whether the session is held at the close's wait"
+        );
+        assert_eq!(
+            beside_read.get(),
+            (true, 1),
+            "seed {seed:#x}: a read beside the wait refused, and the links left to the close"
+        );
+        sim.turns_to_rest();
+        assert_eq!(heard(&router), 1, "seed {seed:#x}: the put owed written");
+    });
+}

@@ -216,7 +216,7 @@ impl<P: StreamSocket, N: CountKind> WsDialing<P, N> {
             self.filled = Some(0);
         }
         let mut filled = self.filled.unwrap_or(0);
-        let read = read_answer(&self.stream, self.rx.bytes(), &mut filled, &self.key);
+        let read = read_answer(&mut self.stream, self.rx.bytes(), &mut filled, &self.key);
         self.filled = Some(filled);
         read
     }
@@ -322,7 +322,7 @@ impl<P: StreamSocket, N: CountKind> WsAccepting<P, N> {
     /// One step of the server's handshake, without waiting: what followed the client's head
     /// once its request is read and answered, `None` while it has not all arrived.
     fn step(&mut self) -> Option<Result<usize, LinkOpenError>> {
-        answer_request(&self.stream, self.rx.bytes(), &mut self.filled)
+        answer_request(&mut self.stream, self.rx.bytes(), &mut self.filled)
     }
 }
 

@@ -1120,6 +1120,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/quic_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/quic_link/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/raweth_group.rs` | S5 | |
+| `crates/wz-runtime-coop/src/read_right.rs` | S5 | |
 | `crates/wz-runtime-coop/src/reassembly_rx.rs` | S5 | |
 | `crates/wz-runtime-coop/src/runtime_impl.rs` | S5 | |
 | `crates/wz-runtime-coop/src/serial_link.rs` | S5 | |
@@ -1200,6 +1201,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-posix/src/windows/ws.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows_arith.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows_marks.rs` | S9 | |
+| `crates/wz-runtime-posix/src/windows_packets.rs` | S9 | |
 | `crates/wz-runtime-posix/src/ws.rs` | S9 | |
 | `crates/wz-runtime-tokio/src/accept_loop.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/accept_loop/discovered_links.rs` | S4 | |

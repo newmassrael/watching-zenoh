@@ -106,7 +106,7 @@ fn chain_listener(
 }
 
 /// Send a batch as the stream link writes one and read its echo back.
-fn echo_through<S: StreamSocket>(stream: &S) {
+fn echo_through<S: StreamSocket>(stream: &mut S) {
     stream.write_all(b"\x04\x00ping").expect("the batch leaves");
     let mut got = Vec::new();
     let mut buf = [0u8; 16];
@@ -131,7 +131,7 @@ fn accept_of<L: StreamListen>(network: &Network, listener: &L) -> Option<L::Stre
 
 /// What the rustls client of `Network::ping` does, from the listener's side: read four bytes,
 /// echo them, and read to the end of the session.
-fn serve_echo<S: StreamSocket>(stream: &S) {
+fn serve_echo<S: StreamSocket>(stream: &mut S) {
     let mut buf = [0u8; 16];
     let mut seen = 0;
     for _ in 0..200 {
@@ -160,7 +160,7 @@ fn a_chain_dial_verifies_the_server_and_offers_no_credential_zid() {
     let served = network.serve(server_config(&server, None));
     let port = served.port;
 
-    let stream = chain_dial(&network, &authority, true, None)
+    let mut stream = chain_dial(&network, &authority, true, None)
         .dial(at(port))
         .expect("the chain verifies, and the address is in the certificate");
     assert_eq!(stream.peer_zid(), Some(server.zid()));
@@ -169,7 +169,7 @@ fn a_chain_dial_verifies_the_server_and_offers_no_credential_zid() {
         None,
         "a router's zid is its own, not its key's: the chain was the proof"
     );
-    echo_through(&stream);
+    echo_through(&mut stream);
     stream.shutdown();
     assert_eq!(
         served.ended().expect("served"),
@@ -197,11 +197,11 @@ fn each_end_names_its_peer_by_the_common_name_of_its_end_certificate() {
     let server = authority.issue_named(ExtendedKeyUsagePurpose::ServerAuth, "router.example");
     let served = network.serve(server_config(&server, None));
     let port = served.port;
-    let stream = chain_dial(&network, &authority, true, None)
+    let mut stream = chain_dial(&network, &authority, true, None)
         .dial(at(port))
         .expect("the chain verifies");
     assert_eq!(common_names(&stream), ["router.example"]);
-    echo_through(&stream);
+    echo_through(&mut stream);
     stream.shutdown();
     served.ended().expect("served");
 
@@ -213,21 +213,21 @@ fn each_end_names_its_peer_by_the_common_name_of_its_end_certificate() {
         listener.local().port(),
         client_config(&authority, Some(&client)),
     );
-    let stream = accept_of(&network, &listener).expect("the vouched client");
+    let mut stream = accept_of(&network, &listener).expect("the vouched client");
     assert_eq!(common_names(&stream), ["device-7"]);
-    serve_echo(&stream);
+    serve_echo(&mut stream);
     good.ended().expect("the client served");
 
     let open = chain_listener(&network, &server, None)
         .listen(at(0))
         .expect("the port opens");
     let bare = network.ping(open.local().port(), client_config(&authority, None));
-    let stream = accept_of(&network, &open).expect("a verified client");
+    let mut stream = accept_of(&network, &open).expect("a verified client");
     assert!(
         common_names(&stream).is_empty(),
         "no client certificate was asked for"
     );
-    serve_echo(&stream);
+    serve_echo(&mut stream);
     bare.ended().expect("the client verified");
 }
 
@@ -253,10 +253,10 @@ fn a_chain_dial_checks_the_name_only_when_asked() {
 
     let served = network.serve(server_config(&named_otherwise, None));
     let port = served.port;
-    let stream = chain_dial(&network, &authority, false, None)
+    let mut stream = chain_dial(&network, &authority, false, None)
         .dial(at(port))
         .expect("no name check, as pico's default");
-    echo_through(&stream);
+    echo_through(&mut stream);
     stream.shutdown();
     served.ended().expect("served");
 }
@@ -283,11 +283,11 @@ fn a_chain_dial_of_a_host_name_checks_the_certificate_against_that_name() {
     let served = network.serve(server_config(&named, None));
     let port = served.port;
     let endpoint = format!("tls/router.invalid:{port}");
-    let stream = chain_dial(&network, &authority, true, None)
+    let mut stream = chain_dial(&network, &authority, true, None)
         .dial_for(at(port), DialPeer::of(&endpoint))
         .and_then(|begun| made_within(begun, DIAL_MS))
         .expect("the certificate covers the name the endpoint writes");
-    echo_through(&stream);
+    echo_through(&mut stream);
     stream.shutdown();
     served.ended().expect("served");
 
@@ -305,11 +305,11 @@ fn a_chain_dial_of_a_host_name_checks_the_certificate_against_that_name() {
     let served = network.serve(server_config(&named, None));
     let port = served.port;
     let endpoint = format!("tls/elsewhere.invalid:{port}");
-    let stream = chain_dial(&network, &authority, false, None)
+    let mut stream = chain_dial(&network, &authority, false, None)
         .dial_for(at(port), DialPeer::of(&endpoint))
         .and_then(|begun| made_within(begun, DIAL_MS))
         .expect("with the check off the name's mismatch alone is forgiven");
-    echo_through(&stream);
+    echo_through(&mut stream);
     stream.shutdown();
     served.ended().expect("served");
 
@@ -388,10 +388,10 @@ fn a_mutual_dial_presents_its_chain_and_a_policy_missing_a_half_is_unsupported()
 
     let served = network.serve(server_config(&server, Some(&authority)));
     let port = served.port;
-    let stream = chain_dial(&network, &authority, true, Some(&client))
+    let mut stream = chain_dial(&network, &authority, true, Some(&client))
         .dial(at(port))
         .expect("a router that requires a client chain takes one");
-    echo_through(&stream);
+    echo_through(&mut stream);
     stream.shutdown();
     assert_eq!(
         served.ended().expect("served").as_deref(),
@@ -424,14 +424,14 @@ fn a_chain_listener_presents_its_chain_and_a_rustls_client_verifies_it() {
     let port = listener.local().port();
     let client = network.ping(port, client_config(&authority, None));
 
-    let stream = accept_of(&network, &listener).expect("a verified client");
+    let mut stream = accept_of(&network, &listener).expect("a verified client");
     assert_eq!(
         stream.peer_zid(),
         None,
         "no client certificate was asked for"
     );
     assert_eq!(stream.peer_credential_zid(), None);
-    serve_echo(&stream);
+    serve_echo(&mut stream);
     client.ended().expect("the client verified");
 }
 
@@ -461,9 +461,9 @@ fn a_mutual_listener_requires_the_clients_chain_and_is_not_wedged_by_a_refused_o
     }
 
     let good = network.ping(port, client_config(&authority, Some(&client)));
-    let stream = accept_of(&network, &listener).expect("the vouched client");
+    let mut stream = accept_of(&network, &listener).expect("the vouched client");
     assert_eq!(stream.peer_zid(), Some(client.zid()));
-    serve_echo(&stream);
+    serve_echo(&mut stream);
     good.ended().expect("the client served");
 }
 
@@ -528,8 +528,8 @@ fn a_peer_that_stalls_or_speaks_junk_is_dropped_and_the_next_is_served() {
 
     // Neither wedged it, and a served client is not a drop.
     let client = network.ping(port, client_config(&authority, None));
-    let stream = accept_of(&network, &listener).expect("a real client");
-    serve_echo(&stream);
+    let mut stream = accept_of(&network, &listener).expect("a real client");
+    serve_echo(&mut stream);
     client.ended().expect("the client verified");
     assert_eq!(listener.dropped(), 2, "a served client is not counted");
 }
@@ -618,7 +618,7 @@ fn a_pinned_listener_names_the_client_by_the_zid_of_its_key() {
         .expect("the client's configuration");
     let client = network.ping(port, Arc::new(config));
 
-    let stream = accept_of(&network, &listener).expect("a pinned client");
+    let mut stream = accept_of(&network, &listener).expect("a pinned client");
     let named = zid_from_spki_der(&key.public_key_der());
     assert_eq!(stream.peer_zid(), Some(named));
     assert_eq!(
@@ -626,7 +626,7 @@ fn a_pinned_listener_names_the_client_by_the_zid_of_its_key() {
         Some(named),
         "a pinned stream's key is the peer's credential"
     );
-    serve_echo(&stream);
+    serve_echo(&mut stream);
     client.ended().expect("the client served");
 }
 

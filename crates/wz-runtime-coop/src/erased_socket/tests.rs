@@ -18,6 +18,12 @@ type Journal = Rc<RefCell<Vec<(&'static str, &'static str)>>>;
 
 use core::cell::RefCell;
 
+/// The right to read the socket a test holds alone.
+fn own() -> crate::read_right::ReadRight<'static> {
+    // SAFETY: made for one read of the test's own socket, over before the next is made.
+    unsafe { crate::read_right::ReadRight::of_one_socket() }
+}
+
 fn at(port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
 }
@@ -88,7 +94,11 @@ impl StreamSocket for Probe {
         self.note("wait_readable");
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+    fn try_read_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, Broken> {
         self.note("try_read");
         match buf.first_mut() {
             Some(first) => {
@@ -160,11 +170,19 @@ impl DatagramSocket for Port {
         true
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Broken> {
-        self.try_recv(buf)
+    fn recv_waiting_by(
+        &self,
+        right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, Broken> {
+        self.try_recv_by(right, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Broken> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, Broken> {
         self.journal.borrow_mut().push((self.name, "try_recv"));
         match buf.first_mut() {
             Some(first) => {
@@ -219,11 +237,19 @@ impl DatagramSocket for SealedPort {
         match *self {}
     }
 
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, Broken> {
+    fn recv_waiting_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, Broken> {
         match *self {}
     }
 
-    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, Broken> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, Broken> {
         match *self {}
     }
 }
@@ -295,7 +321,7 @@ fn each_call_reaches_the_socket_it_was_made_for() {
     assert_eq!(a.write(b"0123456789"), Ok(3));
     assert_eq!(b.write(b"0123456789"), Ok(5));
     let mut buf = [0u8; 4];
-    assert_eq!(b.try_read(&mut buf), Ok(Some(1)));
+    assert_eq!(b.try_read_by(own(), &mut buf), Ok(Some(1)));
     assert_eq!(buf[0], 5);
     a.wait_readable(1);
     b.shutdown();
@@ -312,7 +338,10 @@ fn each_call_reaches_the_socket_it_was_made_for() {
 
     assert_eq!(p.local(), Some(at(9)));
     assert_eq!(p.send_to(at(1), b"x"), Ok(()));
-    assert_eq!(p.try_recv(&mut buf), Ok(Some(Received::whole(1, at(9000)))));
+    assert_eq!(
+        p.try_recv_by(own(), &mut buf),
+        Ok(Some(Received::whole(1, at(9000))))
+    );
     assert_eq!(buf[0], 9);
     p.wait_readable(1);
     assert!(p.times_out() && p.can_set_receive_timeout());
@@ -374,11 +403,11 @@ fn a_socket_that_reads_in_the_call_posts_nothing() {
     let p = ErasedSocket::<Place>::datagram(port("p", 9, &journal, &drops)).expect(HELD);
     let mut buf = [0u8; 4];
     // SAFETY: the socket reads in the call, so no read stays posted into `buf`.
-    assert_eq!(unsafe { a.read_posted(&mut buf) }, Ok(Some(1)));
+    assert_eq!(unsafe { a.read_posted_by(own(), &mut buf) }, Ok(Some(1)));
     assert_eq!(buf[0], 3);
     // SAFETY: as above, for a receive.
     assert_eq!(
-        unsafe { p.recv_posted(&mut buf) },
+        unsafe { p.recv_posted_by(own(), &mut buf) },
         Ok(Some(Received::whole(1, at(9000))))
     );
     assert_eq!(buf[0], 9);
@@ -439,12 +468,15 @@ fn a_failure_carries_the_cause_its_socket_names_and_the_other_flow_is_refused() 
 
     assert_eq!(datagram.write(b"x"), Err(SocketFault::WRONG_FLOW));
     assert_eq!(
-        datagram.try_read(&mut [0u8; 1]),
+        datagram.try_read_by(own(), &mut [0u8; 1]),
         Err(SocketFault::WRONG_FLOW)
     );
     assert!(datagram.ends().is_none());
     assert_eq!(stream.send_to(at(1), b"x"), Err(SocketFault::WRONG_FLOW));
-    assert_eq!(stream.try_recv(&mut [0u8; 1]), Err(SocketFault::WRONG_FLOW));
+    assert_eq!(
+        stream.try_recv_by(own(), &mut [0u8; 1]),
+        Err(SocketFault::WRONG_FLOW)
+    );
     assert!(stream.local().is_none() && !stream.times_out());
     assert!(journal.borrow().is_empty(), "no socket was asked");
 }
@@ -531,7 +563,7 @@ fn a_serial_line_is_held_as_a_stream_with_no_connection() {
     assert_eq!(line.flow(), Flow::Line);
     assert_eq!(line.write(b"abc"), Ok(2));
     let mut buf = [0u8; 4];
-    assert_eq!(line.try_read(&mut buf), Ok(Some(1)));
+    assert_eq!(line.try_read_by(own(), &mut buf), Ok(Some(1)));
     assert_eq!(buf[0], 0x5a);
     line.wait_readable(1);
     line.shutdown();
@@ -602,7 +634,11 @@ fn a_socket_held_with_atomic_flags_crosses_threads_and_moves_with_its_place() {
             Ok(bytes.len())
         }
         fn wait_readable(&self, _timeout_ms: c_int) {}
-        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+        fn try_read_by(
+            &self,
+            _right: crate::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<usize>, Broken> {
             Ok(None)
         }
         fn shutdown(&self) {}
@@ -660,8 +696,12 @@ impl StreamSocket for Other {
         self.0.wait_readable(timeout_ms);
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
-        self.0.try_read(buf)
+    fn try_read_by(
+        &self,
+        right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, Broken> {
+        self.0.try_read_by(right, buf)
     }
 
     fn shutdown(&self) {
@@ -759,7 +799,11 @@ fn answers<P: PlacedSockets, S: Side, D: Side>() -> (Vec<std::string::String>, J
         answers.push(std::format!("{:?} {:?}", a.flow(), p.flow()));
         answers.push(std::format!("{:?}", a.write(b"0123456789")));
         answers.push(std::format!("{:?}", a.write(b"")));
-        answers.push(std::format!("{:?} {}", a.try_read(&mut buf), buf[0]));
+        answers.push(std::format!(
+            "{:?} {}",
+            a.try_read_by(own(), &mut buf),
+            buf[0]
+        ));
         a.wait_readable(1);
         a.shutdown();
         answers.push(std::format!(
@@ -769,7 +813,11 @@ fn answers<P: PlacedSockets, S: Side, D: Side>() -> (Vec<std::string::String>, J
         answers.push(std::format!("{:?} {:?}", a.connected(), a.connected()));
         answers.push(std::format!("{:?}", p.local()));
         answers.push(std::format!("{:?}", p.send_to(at(1), b"x")));
-        answers.push(std::format!("{:?} {}", p.try_recv(&mut buf), buf[0]));
+        answers.push(std::format!(
+            "{:?} {}",
+            p.try_recv_by(own(), &mut buf),
+            buf[0]
+        ));
         p.wait_readable(1);
         answers.push(std::format!(
             "{} {} {} {}",
@@ -865,7 +913,7 @@ fn a_holder_of_either_flow_is_read_through_its_sockets_flow() {
         assert_eq!(a.write(b"0123456789"), Ok(3));
         assert_eq!(o.write(b"0123456789"), Ok(5));
         let mut buf = [0u8; 4];
-        assert_eq!(o.try_read(&mut buf), Ok(Some(1)));
+        assert_eq!(o.try_read_by(own(), &mut buf), Ok(Some(1)));
         assert_eq!(buf[0], 5);
         assert_eq!(p.local(), Some(at(9)));
         assert_eq!(p.send_to(at(1), b"x"), Ok(()));

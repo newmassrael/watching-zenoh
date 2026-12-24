@@ -97,11 +97,12 @@ pub enum CloseTurn {
         /// When the link's close gives up, unless its stack takes bytes first.
         due_us: u64,
     },
-    /// The link wrote all it held and its stream's sending half has ended; it reads and lets go of
-    /// what its peer still sends until the peer's end of the stream, and gives up at `due_us`. A
+    /// The link wrote all it held and its stream's sending half has ended; its reader reads and
+    /// lets go of what its peer still sends until the peer's end of the stream
+    /// ([`SessionDatagramLink::read_out_turn`]), and gives up at `due_us`. A
     /// connection let go of with its peer's bytes unread is reset by its stack, which discards
     /// what it had not yet delivered of the link's own (RFC 1122, 4.2.2.13): read to its peer's
-    /// end, it closes as that end did. A wait for it is a wait for the link's input.
+    /// end, it closes as that end did.
     Reads {
         /// When the link's close gives up on its peer's end.
         due_us: u64,
@@ -111,6 +112,10 @@ pub enum CloseTurn {
     /// itself never answers it; a view of a face's place does (`crate::faces::SiteWire`).
     Held,
 }
+
+/// How long a turn that reads a closing link's peer out waits for its input
+/// ([`SessionDatagramLink::read_out_turn`]), in microseconds: what its caller counts for one.
+pub const READ_OUT_TICK_US: u64 = crate::udp_link::SERVICE_WAIT_MS as u64 * 1_000;
 
 /// The clock a close's turns are read on ([`CloseTurn`]), in microseconds from naught at the
 /// close's first turn: the time the waits between the turns took, each counted at least a tick.
@@ -378,14 +383,25 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
     /// session staged its Close: the link writes what it owes as far as its stack takes it now,
     /// and ends its stream's sending half once nothing is left or its stack has taken none of it
-    /// for its close's wait ([`wz_session_core::link::TxPipeline::close_wait_us`]), then reads
-    /// what its peer still sends until the peer's end, within the build's linger once all was
-    /// written ([`wz_session_core::caps::LINK_CLOSE_LINGER_US`], [`CloseTurn::Reads`]). The turns of
+    /// for its close's wait ([`wz_session_core::link::TxPipeline::close_wait_us`]). What its peer
+    /// still sends is left to the link's reader ([`CloseTurn::Reads`], [`Self::read_out_turn`]),
+    /// within the build's linger once all was written
+    /// ([`wz_session_core::caps::LINK_CLOSE_LINGER_US`]). The turns of
     /// several links are taken side by side, so a close of many waits for the slowest alone. The
     /// provided form has nothing to write and ends nothing: a link that writes each frame whole,
     /// whose stack its session's end lets go of.
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         let _ = now_us;
+        CloseTurn::Ended
+    }
+
+    /// One turn of the close by the link's reader, which reads the peer to its end: made where a
+    /// receive of the link may be, by a caller that holds what a receive is made under, once
+    /// [`Self::close_turn`] answered [`CloseTurn::Reads`]. With `waits`, a turn that leaves the peer
+    /// more to send waits a tick of the link's service for it ([`READ_OUT_TICK_US`]). A link whose
+    /// drop comes first is read out there. The provided form has no peer to read.
+    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
+        let _ = (now_us, waits);
         CloseTurn::Ended
     }
 
@@ -1127,6 +1143,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).close_turn(now_us)
     }
 
+    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
+        (**self).read_out_turn(now_us, waits)
+    }
+
     fn leave_lent(&self) -> bool {
         (**self).leave_lent()
     }
@@ -1233,6 +1253,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).close_turn(now_us)
     }
 
+    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
+        (**self).read_out_turn(now_us, waits)
+    }
+
     fn leave_lent(&self) -> bool {
         (**self).leave_lent()
     }
@@ -1337,6 +1361,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         (**self).close_turn(now_us)
+    }
+
+    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
+        (**self).read_out_turn(now_us, waits)
     }
 
     fn leave_lent(&self) -> bool {
@@ -5853,6 +5881,10 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         self.0.close_turn(now_us)
+    }
+
+    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
+        self.0.read_out_turn(now_us, waits)
     }
 
     fn leave_lent(&self) -> bool {
