@@ -238,8 +238,8 @@ Every step keeps, and main runs at its tip:
 
 - the group's conformance set: `cargo test -p wz-capi-coop --features group,app-transport --lib
   tests::group` (`tests/group.rs`, `tests/host_group.rs`, `tests/group_stack.rs`,
-  `tests/group_congested.rs`), `wz-capi-c`'s `tests/it` `group_roundtrip.rs`, `node_group.rs`,
-  `multicast_endpoints.rs`, `wz-mcu-multicast-e2e`'s host tests, and Layer M;
+  `tests/group_congested.rs`), `wz-capi-c`'s `session::coop_engine::tests` (`group.rs`, and
+  `connect_set.rs` for an endpoint that is a group), `wz-mcu-multicast-e2e`'s host tests, and Layer M;
 - the regions suite: `python3 scripts/lib/z8_upstream_suite.py measure regions`, 126 of 126;
 - the order3 duplicate: the same with `Z8_ONLY=scenario7::test_regions_scenario7_order3` and
   `Z8_REPEAT=250`, every run passed (a sample delivered twice to one subscriber is the red);

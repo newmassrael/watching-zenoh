@@ -40,6 +40,161 @@ pub(super) fn met(at_listener: &Entries, at_dialler: &Entries) -> (Arc<World>, N
     (world, listener, dialler)
 }
 
+/// The peers that listen where a test holds for either: a plain one, and one that keeps a south of
+/// clients apart, which routes between its two sides and whose peers are the faces of its other
+/// side.
+// As `alone`.
+#[allow(dead_code)]
+pub(super) const LISTENERS: &[(&str, Option<&str>)] = &[
+    ("a plain peer", None),
+    #[cfg(feature = "router-node")]
+    ("a peer with a south of clients", Some(SOUTH_OF_CLIENTS)),
+];
+
+/// The `gateway` of a peer that keeps a south of clients apart.
+#[cfg(feature = "router-node")]
+pub(super) const SOUTH_OF_CLIENTS: &str =
+    r#"{ south: [ { filters: [ { modes: ["client"] } ] } ] }"#;
+
+/// A peer that listens on the first locator of `world`, its `gateway` as given.
+// As `alone`.
+#[allow(dead_code)]
+pub(super) fn listens(world: &Arc<World>, gateway: Option<&str>) -> Node {
+    let mut entries = vec![
+        ("mode", "\"peer\"".to_owned()),
+        ("listen/endpoints", format!("[\"{}\"]", World::locator(0))),
+    ];
+    entries.extend(gateway.map(|stated| ("gateway", stated.to_owned())));
+    world.opened(&entries, "the listener opens")
+}
+
+/// Two sessions that meet, where a test holds for each: what listens, by its `gateway`, and the mode
+/// of what dials it.
+// As `alone`.
+#[allow(dead_code)]
+pub(super) struct Meeting {
+    which: &'static str,
+    pub(super) gateway: Option<&'static str>,
+    pub(super) dialler: &'static str,
+}
+
+/// Which of the two sessions of a [`Meeting`] does what a test is about.
+// As `alone`.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Acts {
+    Dialler,
+    Listener,
+}
+
+/// The meetings whose two sessions reach each other by different code: over a face of a plain peer,
+/// whose other end is a client or a peer, and over each side of a peer that routes between two.
+// As `alone`.
+#[allow(dead_code)]
+const MEETINGS: &[Meeting] = &[
+    Meeting {
+        which: "a peer and a client",
+        gateway: None,
+        dialler: "client",
+    },
+    Meeting {
+        which: "two peers",
+        gateway: None,
+        dialler: "peer",
+    },
+    #[cfg(feature = "router-node")]
+    Meeting {
+        which: "a peer and a client of its south",
+        gateway: Some(SOUTH_OF_CLIENTS),
+        dialler: "client",
+    },
+    #[cfg(feature = "router-node")]
+    Meeting {
+        which: "a peer with a south of clients and a peer",
+        gateway: Some(SOUTH_OF_CLIENTS),
+        dialler: "peer",
+    },
+];
+
+// As `alone`.
+#[allow(dead_code)]
+impl Meeting {
+    /// The two sessions, up and at rest, the one that listens first ([`met`]). Which meeting it is
+    /// is told where a test that fails is read.
+    fn meet(&self) -> (Arc<World>, Node, Node) {
+        println!("{}", self.which);
+        let gateway: Vec<_> = self
+            .gateway
+            .iter()
+            .map(|stated| ("gateway", (*stated).to_owned()))
+            .collect();
+        let mut dialler = vec![("mode", format!("\"{}\"", self.dialler))];
+        if self.dialler == "peer" {
+            dialler.push(("listen/endpoints", "[]".to_owned()));
+        }
+        met(&gateway, &dialler)
+    }
+}
+
+/// `run` across each meeting, each way: handed the world, the session that does what the test is
+/// about, and the one that hears or answers it, the two at rest and nothing of another run on them.
+// As `alone`.
+#[allow(dead_code)]
+pub(super) fn across(run: impl Fn(&World, &z_owned_session_t, &z_owned_session_t)) {
+    across_where(|_, _| true, run);
+}
+
+/// As [`across`], of the ways `among` holds for: which meeting, and which of the two acts.
+// As `alone`.
+#[allow(dead_code)]
+pub(super) fn across_where(
+    among: impl Fn(&Meeting, Acts) -> bool,
+    run: impl Fn(&World, &z_owned_session_t, &z_owned_session_t),
+) {
+    for meeting in MEETINGS {
+        for acts in [Acts::Dialler, Acts::Listener] {
+            if !among(meeting, acts) {
+                continue;
+            }
+            let (world, listener, dialler) = meeting.meet();
+            println!("the {acts:?} is the one that acts");
+            match acts {
+                Acts::Dialler => run(&world, &dialler, &listener),
+                Acts::Listener => run(&world, &listener, &dialler),
+            }
+            world.end([dialler, listener]);
+        }
+    }
+}
+
+/// A node that listens under `at_node`, stated as [`met`]'s are, and two clients that each dial it
+/// and share no link, all up and at rest.
+#[cfg(feature = "router-node")]
+// As `alone`.
+#[allow(dead_code)]
+pub(super) fn two_clients_of(at_node: &Entries) -> (Arc<World>, Node, [Node; 2]) {
+    let world = World::new();
+    let endpoint = format!("[\"{}\"]", World::locator(0));
+    let mut entries = vec![
+        ("mode", "\"peer\"".to_owned()),
+        ("listen/endpoints", endpoint.clone()),
+    ];
+    entries.extend_from_slice(at_node);
+    let node = world.opened(&entries, "the node opens under its config");
+    let clients = ["the first client opens", "the other client opens"].map(|what| {
+        world.opened(
+            &[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint.clone()),
+            ],
+            what,
+        )
+    });
+    world.turns_to_rest();
+    assert_eq!(world.streams(), (2, 2), "both clients' streams are up");
+    (world, node, clients)
+}
+
 /// A peer nobody dials, in a world of its own: a session with no face, which reaches its own
 /// entities alone. It listens, since an open that names no locator is refused a program's transport.
 // The planes of a session's own entities are each compiled in by features of their own, and a build
@@ -56,6 +211,19 @@ pub(super) fn alone() -> (Arc<World>, Node) {
     );
     world.turns_to_rest();
     (world, session)
+}
+
+/// `run` with each of [`LISTENERS`], up and alone in a world of its own, which `run` ends.
+// As `alone`.
+#[allow(dead_code)]
+pub(super) fn each_alone(run: impl Fn(&World, Node)) {
+    for &(which, gateway) in LISTENERS {
+        println!("{which}");
+        let world = World::new();
+        let session = listens(&world, gateway);
+        world.turns_to_rest();
+        run(&world, session);
+    }
 }
 
 /// What `call` answers, handed the key `text`, which stands for the call.
@@ -123,6 +291,80 @@ pub(super) fn undeclare_subscriber(mut subscriber: z_owned_subscriber_t) {
     assert_eq!(undeclared, Z_OK);
 }
 
+/// A querier of `key` on `session`, whose gets end within [`GET_TIMEOUT_MS`].
+#[cfg(all(feature = "query", feature = "queryable"))]
+pub(super) fn querier_of(session: &z_owned_session_t, key: &str) -> crate::abi::z_owned_querier_t {
+    on_key(key, |ke| {
+        // SAFETY: the options and the querier are locals handed on; the session and the key stand
+        // for the call.
+        unsafe {
+            let mut options: crate::querier::z_querier_options_t = std::mem::zeroed();
+            crate::querier::z_querier_options_default(&mut options);
+            options.timeout_ms = GET_TIMEOUT_MS;
+            let mut querier: crate::abi::z_owned_querier_t = std::mem::zeroed();
+            assert_eq!(
+                crate::querier::z_declare_querier(
+                    z_session_loan(session),
+                    &mut querier,
+                    ke,
+                    &mut options,
+                ),
+                Z_OK
+            );
+            querier
+        }
+    })
+}
+
+#[cfg(all(feature = "query", feature = "queryable"))]
+pub(super) fn undeclare_querier(mut querier: crate::abi::z_owned_querier_t) {
+    // SAFETY: a querier the test declared, moved in.
+    let undeclared = unsafe {
+        crate::querier::z_undeclare_querier(
+            (&mut querier as *mut crate::abi::z_owned_querier_t)
+                .cast::<crate::abi::z_moved_querier_t>(),
+        )
+    };
+    assert_eq!(undeclared, Z_OK);
+}
+
+#[cfg(all(feature = "query", feature = "queryable"))]
+pub(super) fn undeclare_queryable(mut queryable: crate::abi::z_owned_queryable_t) {
+    // SAFETY: a queryable the test declared, moved in.
+    let undeclared = unsafe {
+        crate::query::z_undeclare_queryable(
+            (&mut queryable as *mut crate::abi::z_owned_queryable_t)
+                .cast::<crate::abi::z_moved_queryable_t>(),
+        )
+    };
+    assert_eq!(undeclared, Z_OK);
+}
+
+/// The payload of `sample`, copied out of it.
+///
+/// # Safety
+/// `sample` is the door's, live for the call.
+// As `alone`.
+#[allow(dead_code)]
+pub(super) unsafe fn payload_in(sample: *const crate::abi::z_loaned_sample_t) -> Vec<u8> {
+    // SAFETY: the caller's sample; the slice is a local, read before it is dropped.
+    unsafe {
+        let mut slice: crate::abi::z_owned_slice_t = std::mem::zeroed();
+        assert_eq!(
+            crate::bytes::z_bytes_to_slice(crate::sample::z_sample_payload(sample), &mut slice),
+            Z_OK
+        );
+        let loaned = crate::slice::z_slice_loan(&slice);
+        let bytes = std::slice::from_raw_parts(
+            crate::slice::z_slice_data(loaned),
+            crate::slice::z_slice_len(loaned),
+        )
+        .to_vec();
+        crate::slice::z_slice_drop((&mut slice as *mut crate::abi::z_owned_slice_t).cast());
+        bytes
+    }
+}
+
 /// How a program sends: the two are different code, and what holds on one may be passed by on the
 /// other.
 #[derive(Clone, Copy, Debug)]
@@ -157,7 +399,24 @@ impl<'a> Sender<'a> {
 
     /// A put of `len` bytes, which the door answers as sent whoever it reaches.
     pub(super) fn put(&self, len: usize) {
-        let mut payload = payload_of(len);
+        self.send(&vec![b'p'; len]);
+    }
+
+    /// As [`Self::put`], of `value`.
+    pub(super) fn send(&self, value: &[u8]) {
+        // SAFETY: a zeroed handle is the null one, which the door overwrites with a copy.
+        self.hand(unsafe {
+            let mut payload: z_owned_bytes_t = std::mem::zeroed();
+            assert_eq!(
+                crate::bytes::z_bytes_copy_from_buf(&mut payload, value.as_ptr(), value.len()),
+                Z_OK
+            );
+            payload
+        });
+    }
+
+    /// As [`Self::put`], of a payload already made.
+    pub(super) fn hand(&self, mut payload: z_owned_bytes_t) {
         let moved = (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>();
         let put = match &self.publisher {
             // SAFETY: the publisher is live; the payload is a local moved in.
