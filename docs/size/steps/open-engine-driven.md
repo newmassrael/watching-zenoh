@@ -344,6 +344,30 @@ Each is one landing with its tests; the deltas of the images go to the step's fi
 | OE-4 | `at-first-run` for every session, the failure's code in `zext_session_state_t`, the header's text | section 5's table, a row a test; a program that never steps sends nothing; the code after a failed opening |
 | OE-5 | the frames: the opening's stages under the step | the frame gate |
 
+### 8.1 OE-2b1: the frames of a dial
+
+A dial was answered by value: the stack that began it wrote it in its own frame, and each body it
+passed on its way to the face's row moved it once more. The body that asked it for the first time
+began it too, so the stack's open ran under the frame that places the answer, the text of an
+endpoint named apart in it. A dial is now handed to its holder's place as it begins
+(`KeepDial`, `begin_in_place`), and the three parts are siblings under `LinkSupervisor::dial`: begun
+(`Dial::begin_on`), asked (`answer_dial`), settled (`settle_dial`, out of line). Frames of the two
+images, each with its pushed registers and its return address **M**:
+
+| frame, innermost last | api before | api after | nostd before | nostd after |
+|---|---:|---:|---:|---:|
+| `LinkSupervisor::answer_dial` | 816 | - | 240 | - |
+| `Dial::begin_on` and its hold | - | 224 | - | 224 |
+| `Begun::begin_next` | 464 | 144 | 464 | 144 |
+| `IpLinks::begin_by` | 480 | 464 | 448 | 448 |
+| **under the face's dial, as the stack opens** | **1,760** | **832** | **1,152** | **816** |
+| `answer_dial`, a sibling | | 224 | | 208 |
+| `settle_dial`, a sibling | | 368 | | 48 |
+
+Against main `1c4cd2d0555` **M**: nostd -16, api -368, pdef -320, static RAM 0. The dial over the
+program's transport is in none of these images, so session 2's two paths are read apart
+(`session2-stack.md`, 9.3).
+
 ## 9. Completion
 
 The default call no dearer than before OE-1; no image larger than before the redial's dial (OE-2b);
