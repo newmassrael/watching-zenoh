@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The accept loop's tests of the faces it holds, and the TCP and UDP links' tests that ask the host's sockets, are deleted from wz-runtime-tokio where a test of the engines that stay holds the same promise: the sockets in wz-runtime-posix, the links in wz-runtime-coop, the listener, the dials and the router in wz-capi-coop. Each deleted test was compared by its body with the one named for it, and each named test was seen red under a defect put in the code it holds. A promise the new engine's tests did not hold is written there: a handshake the listener answered and that went silent holds its place among those under way, and a close ends the connections whose handshakes have not opened. The tests of the old bodies with no counterpart stay until the engine goes.
+'''
+changes = '''
+- wz-capi-coop listen: the bound on handshakes is judged for a connection the session answered as for one that never spoke; a close ends both; a silent handshake is let go as its bound passes, held from above too
+- wz-runtime-tokio accept_loop: 22 tests and the peers they drove are deleted; link_pipeline: 8; udp_pipeline: 10
+- scripts/run-ci.sh: the legs of layers C1v, C1al and C1w that ran the accept loop over ws, unixpipe, udp, unixsock and QUIC are gone, their tests being deleted; the lanes' notes say what is left
+- deploy/test-sets/removed.toml says where each name a layer dropped is held
+- the notes in wz-ap-demo, wz-runtime-tokio, wz-host-test-support and wz-integration-tests that named a deleted test name the one that holds it
+'''
+verification = '''
+- wz-capi-coop listen, with accept-pending-close, query and queryable: the 3 changed tests passed; the 21 tests named for a deleted one passed together before the defects
+- wz-runtime-tokio with routing-peer, transport-link-unixpipe and transport-link-quic-datagram: accept_loop, link_pipeline and udp_pipeline, 51 passed
+- every test named for a deleted one was red under a defect, on branches that do not land
+- clippy of all targets with warnings denied, exit 0: wz-runtime-tokio in its widest form, its default one, with routing-accept alone and with routing-peer and two links; wz-capi-coop with the features of the tests named
+- the static gates exit 0
+- size of nostd, api and pdef against main at e898d61c586: flash and ram +0 each; the ship image was not measured
+'''
+carry = '''
+- a gossiped node whose first locator is refused after its dial began is not dialled at its next locator by the cooperative engine, as zenoh dials it: taken next as an item of its own
+- the modules of wz-runtime-tokio that are left and reach the host, and the targets under its tests, are taken in later items
+'''
