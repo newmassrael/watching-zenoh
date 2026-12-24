@@ -49,24 +49,40 @@ computes, or whose package no workspace of the tree reads, is read without them 
 
 A test behind a non-default feature runs only where a leg turns the feature on, and one that landed
 with no such leg was named first by the night's census, which builds every package twice
-(`nondefault-tests-gate.sh --census`). The other direction of the same reading says it before the
-landing (`.githooks/pre-push`, gate 1n): of each package of the legs' workspace, every test the
-sources spell in the library, the binaries and the test targets whose needs the package's default
-build does not meet is selected by a leg of the table whose build meets them, and is not one that leg
-hands off, or is a row of the census's `SKIPS`. The `cfg`s of the target are read here as the legs'
+(`nondefault-tests-gate.sh --census`). The other direction of the same reading builds nothing: of
+each package of the legs' workspace, every test the sources spell in the library, the binaries and
+the test targets whose needs the package's default build does not meet is selected by a leg of the
+table whose build meets them, and is not one that leg hands off, or is a row of the census's
+`SKIPS`. The `cfg`s of the target are read here as the legs'
 hosts answer them (`_host_needs`), so a test of another system asks for no leg.
 
 The census stays the judge of what this cannot read, and this never says more is run than it can
 show: a `not(feature = ..)` or a `cfg` a build script answers is taken as met, a leg's features are
 never read narrower than cargo's, and a test a macro makes under a name of its own is not read.
 
-The tests that had landed with no leg when this was first asked are named in
-`deploy/test-legs-owed.toml`, which only shrinks: a row goes with the leg that runs its test
-(`--check` refuses a row whose test has one), and no commit adds a row (`--range`).
+## Who answers for one
+
+A test without a leg is the fact of a tree, and most trees that land are merges nobody read before:
+one item adds a test, another takes the feature from the leg that would have run it, and neither is
+short of a leg alone. Asked of the merged tree by the hook of the push, that returned a batch of
+twenty items for tests that stood in items of others. So it is asked in three places, each of what
+it can say:
+
+* before an item is submitted (`land_preflight.py`, gate `legs`), `--range` asks what the item
+  itself adds: a test with no leg, a filter that selects none, a row of the owed table, each only
+  where the commit the item left main at does not say the same;
+* on the tree the landing made of the items, the queue's derive (`bx.toml`, `test-legs-owed`) writes
+  `docs/test-legs/owed.toml` from the tree (`--file`): a row for each test no leg selects, none for
+  another. It refuses nothing, so the order the items land in decides no landing;
+* after the landing, `--check` (Layer C0s) holds the table equal to the tree, and the filters.
+
+No item writes a row. One the landing wrote says so (`FILED`), and the night counts them (`--owed`,
+printed by the census): each is owed a leg.
 
   python3 scripts/lib/leg_filter_gate.py --check               the checkout
-  python3 scripts/lib/leg_filter_gate.py --range BASE..TIP     the commit TIP, read from git, of the
-                                                               packages it moves, and the owed rows it adds
+  python3 scripts/lib/leg_filter_gate.py --range BASE..TIP     what the commits of BASE..TIP add, read from git
+  python3 scripts/lib/leg_filter_gate.py --file                writes the owed table of the checkout
+  python3 scripts/lib/leg_filter_gate.py --owed [PACKAGE]      how many are owed a leg, or the tests of PACKAGE that are
   python3 scripts/lib/leg_filter_gate.py --selftest
 """
 
@@ -80,13 +96,15 @@ import re
 import shlex
 import sys
 from pathlib import Path
-from typing import Iterable, NamedTuple
+from typing import Callable, Iterable, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import lane_graph  # noqa: E402 -- after the path insert
+import jobs as wz_jobs  # noqa: E402 -- after the path insert
+import lane_graph  # noqa: E402
 import row_table  # noqa: E402
-from git_tree import GitTree, MemoryTree, WorkTree  # noqa: E402
+import tool_memory  # noqa: E402
+from git_tree import Entry, GitTree, MemoryTree, WorkTree, glob_regex  # noqa: E402
 
 RUNCI = "scripts/run-ci.sh"
 LEGS_TABLE = row_table.LEGS_TABLE
@@ -95,10 +113,23 @@ CENSUS = "scripts/lib/nondefault-tests-gate.sh"
 #: The script that builds each package with every feature on, whose `excluded` names those it cannot,
 #: and so those the census does not list.
 FEATURES = "scripts/lib/nondefault-features-gate.sh"
-#: The tests that landed with no leg before one was asked for: a row table, `"<package> <test>"` to why
-#: none selects it yet. No commit adds a row, and a row goes with the leg that runs its test; the
-#: commit that takes the last takes the table and its reading.
-OWED = "deploy/test-legs-owed.toml"
+#: The tests of main no leg selects: a row table, `"<package> <test>"` to what it asks of a build. The
+#: landing writes it (`filed`). It is under docs/ and not beside the tables of deploy/, since another
+#: action that reads it would run after this one (`derive_outputs_gate.py`, `chain_findings`).
+OWED = "docs/test-legs/owed.toml"
+#: The queue's derive that writes it, where that is declared, and what it runs.
+FILE_ACTION = "test-legs-owed"
+BX_TOML = "bx.toml"
+FILE_RUN = "python3 -I scripts/lib/leg_filter_gate.py --file"
+#: How the reason of a row the landing added begins, before what its test asks of a build.
+FILED = "filed by the landing: asks "
+#: The header of a table that is made where there was none.
+OWED_HEADER = ("# The tests a feature build alone compiles that no leg runs, each owed one: a row table",
+               "# (scripts/lib/row_table.py), \"<package> <test>\" = \"<why>\", sorted. The landing writes it from the",
+               "# tree it made, and no item does (scripts/lib/leg_filter_gate.py, \"Who answers for one\"): a row goes",
+               "# when a leg runs its test. The why a landing wrote starts `filed by the landing`. Of the others,",
+               "# `listed` is a test the night's census lists, and `unlisted` one it does not, as no build with every",
+               "# feature on has it.")
 #: This module's text, which a commit that has the owed table's rule names the table in.
 SELF = "scripts/lib/leg_filter_gate.py"
 #: Where the packages a leg tests are: the workspace the legs' cargo runs in. Its Rust sources and
@@ -257,11 +288,15 @@ def rust_tests(text: str) -> RustTests:
     macros: list[Item] = []
     decls: list[tuple[tuple[str, ...], str, str | None, lane_graph.Needs]] = []
     made: list[Item] = []
+
+    def held() -> tuple[str, ...]:
+        """The inline modules that hold the token."""
+        return tuple(s for s in stack if s is not None and s is not _TEMPLATE)
+
     n = len(toks)
     i = 0
     while i < n:
         kind, value = toks[i][0], toks[i][1]
-        held = tuple(s for s in stack if s is not None and s is not _TEMPLATE)
         if _TEMPLATE in stack:
             if kind == "p" and value in lane_graph._OPENS:
                 stack.append(None)
@@ -299,7 +334,7 @@ def rust_tests(text: str) -> RustTests:
         if kind == "i" and value == "mod" and i + 2 < n and toks[i + 1][0] == "i":
             name = toks[i + 1][1]
             if lane_graph._is(toks[i + 2], "p", ";"):
-                decls.append((held, name, path, _both(asked[-1], needs)))
+                decls.append((held(), name, path, _both(asked[-1], needs)))
             elif lane_graph._is(toks[i + 2], "p", "{"):
                 opens = (name, needs)
             attrs, path, needs = [], None, _ANY
@@ -307,7 +342,7 @@ def rust_tests(text: str) -> RustTests:
             continue
         if kind == "i" and value == "fn" and i + 1 < n and toks[i + 1][0] == "i":
             if any(a.rsplit("::", 1)[-1] in _TEST_ATTRIBUTES for a in attrs):
-                tests.append(("::".join((*held, toks[i + 1][1])), _both(asked[-1], needs)))
+                tests.append(("::".join((*held(), toks[i + 1][1])), _both(asked[-1], needs)))
             attrs, path, needs = [], None, _ANY
             i += 2
             continue
@@ -316,8 +351,9 @@ def rust_tests(text: str) -> RustTests:
             close = lane_graph._closing(toks, i + 1)
             if close is not None and all(s is not None for s in stack):
                 asks = _both(asked[-1], needs)
-                macros.append(("::".join(held), asks))
-                made.extend(("::".join((*held, t[1])), asks) for t in toks[i + 2:close] if t[0] == "i")
+                inside = held()
+                macros.append(("::".join(inside), asks))
+                made.extend(("::".join((*inside, t[1])), asks) for t in toks[i + 2:close] if t[0] == "i")
         # A brace or a semicolon ends an item, and the attributes before it are that item's; the
         # parentheses of `pub(crate)` or of a where clause end none.
         if kind == "p" and value in lane_graph._OPENS:
@@ -337,6 +373,55 @@ def rust_tests(text: str) -> RustTests:
             attrs, path, needs, template = [], None, _ANY, False
         i += 1
     return RustTests(tuple(tests), tuple(decls), tuple(made), tuple(macros))
+
+
+#: What a worker of this tool's pool is taken to hold where the first held less, in MB: the most one
+#: held of a pool that read every package (2026-12-24, 8 workers).
+_WORKER_MB = 128
+#: The sources one worker reads before it asks for more.
+_SOURCES = 24
+
+
+#: Who makes the parts of a reading: `work(i)` for each i below a count, in their order.
+Run = Callable[[Callable[[int], object], int], list]
+
+
+def in_turn(work: Callable[[int], object], n: int) -> list:
+    """Each part here, after the one before it."""
+    return [work(i) for i in range(n)]
+
+
+def side_by_side(work: Callable[[int], object], n: int) -> list:
+    """The parts in forks of this process, as many as its cores and the memory left take. One a worker did
+    not make is made here, where what it raises is seen."""
+    most = wz_jobs.cores()
+    made: dict[int, wz_jobs.Made] = {}
+    if most > 1 and n > 1:
+        def room(more: int, pids: list[int]) -> int:
+            return tool_memory.room_for(more, max([_WORKER_MB, *(tool_memory.pss_mb(p) for p in pids)]))
+
+        made, _ = wz_jobs.forked(lambda i: (work(i),), 0, n, min(most, n), room=room)
+    return [made[i][0][0] if i in made and made[i][0] is not None else work(i) for i in range(n)]
+
+
+def read_texts(tree, dirs: Iterable[str], run: Run) -> dict[str, RustTests]:
+    """{path: what `rust_tests` reads} of every Rust source below `dirs`."""
+    paths = sorted({p for d in dirs for p in tree.under(d) if p.endswith(".rs")})
+    parts = [paths[i::max(1, len(paths) // _SOURCES)] for i in range(max(1, len(paths) // _SOURCES))]
+
+    def work(i: int) -> list[tuple]:
+        return [tuple(rust_tests(tree.text(p) or "")) for p in parts[i]]
+
+    return {p: RustTests(*read) for part, made in zip(parts, run(work, len(parts)))
+            for p, read in zip(part, made)}
+
+
+class Texts(dict):
+    """{path: what `rust_tests` reads of it}, with the paths a module of a target loads."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reached: set[str] = set()
 
 
 class Names(NamedTuple):
@@ -462,7 +547,7 @@ def required_features(tree, d: str) -> dict[str, lane_graph.Needs]:
     return out
 
 
-def crate_names(tree, roots: dict[str, lane_graph.Needs], texts: dict[str, RustTests]) -> Names:
+def crate_names(tree, roots: dict[str, lane_graph.Needs], texts: Texts) -> Names:
     """The tests, modules and macro-given names of the crates whose roots are `roots`, each from
     its root through every module a `mod` item loads, with what is asked on the way: `roots` gives
     what its target asks. `texts` keeps each text read, as the targets of a package share modules and
@@ -478,6 +563,7 @@ def crate_names(tree, roots: dict[str, lane_graph.Needs], texts: dict[str, RustT
             if (path, prefix, over) in seen or path not in tree.entries:
                 continue
             seen.add((path, prefix, over))
+            texts.reached.add(path)
             if path not in texts:
                 texts[path] = rust_tests(tree.text(path) or "")
             found = texts[path]
@@ -651,6 +737,14 @@ class Built:
             self.known[key] = self._read(*key)
         return self.known[key]
 
+    def know(self, legs: Iterable[Leg], run: Run) -> None:
+        """Has `run` read the features of the builds of `legs`, for `features` to answer from."""
+        keys = sorted({(leg.package, leg.asks) for leg in legs if leg.asks is not None} - self.known.keys(),
+                      key=lambda key: (key[0], sorted(key[1][0]), key[1][1]))
+        parts = [keys[i:i + 8] for i in range(0, len(keys), 8)]
+        for part, made in zip(parts, run(lambda i: [self._read(*key) for key in parts[i]], len(parts))):
+            self.known.update(zip(part, made))
+
     def _read(self, package: str, asks: tuple[frozenset[str], bool]) -> frozenset[str] | None:
         found = [(ws, key) for ws in self.spaces.values() for key in ws.find(package) if key in ws.members]
         if len(found) != 1:
@@ -672,6 +766,8 @@ class Verdict(NamedTuple):
     unclaimed: list[tuple[str, str, str]]
     #: the number of tests only a feature build compiles
     gated: int
+    #: the sources the tests and the modules were read from
+    sources: frozenset[str]
 
 
 #: The targets whose tests `cargo test` runs: the library, the binaries and the test targets.
@@ -684,7 +780,18 @@ def skipped(tree) -> frozenset[tuple[str, str]]:
     return frozenset(re.findall(r'(?m)^[ \t]*"([^|"\n]+)\|([^|"\n]+)\|', rows.group(1))) if rows else frozenset()
 
 
-def _package_names(tree, dirs: list[str], targets: frozenset[str] | None, texts: dict[str, RustTests]) -> Names:
+def unlisted(tree) -> frozenset[str]:
+    """The packages no build with every feature on is made of, whose tests the census lists none of."""
+    apart = re.search(r'(?m)^excluded="([^"]*)"', tree.text(FEATURES) or "")
+    return frozenset(apart.group(1).split()) if apart else frozenset()
+
+
+def _plain(package: str) -> Leg:
+    """The build of `package` with its default features, as a leg that names no test."""
+    return Leg("", package, None, (), False, frozenset(), (frozenset(), True))
+
+
+def _package_names(tree, dirs: list[str], targets: frozenset[str] | None, texts: Texts) -> Names:
     """What a filter may select in `targets` of the package in `dirs`."""
     roots: dict[str, lane_graph.Needs] = {}
     for d in dirs:
@@ -701,15 +808,14 @@ def _selects(leg: Leg, test: str) -> bool:
 
 
 def unclaimed(tree, dirs: dict[str, list[str]], table: list[Leg], calls: list[Leg], built: "Built",
-              names: dict[tuple[str, frozenset[str] | None], Names], texts: dict[str, RustTests],
+              names: dict[tuple[str, frozenset[str] | None], Names], texts: Texts,
               only: frozenset[str] | None) -> tuple[list[tuple[str, str, str]], int]:
     """(package, test, the least it asks) of each test only a feature build compiles that no leg of
     the table selects and no row of `SKIPS` excuses, and how many only a feature build compiles, of
     each package of the legs' workspace, `only` those named where it names any. A test the census does not list, since a build with every
     feature on leaves it out or its package has no such build, may be selected by a call of
     `run-ci.sh` that names its features instead."""
-    apart = re.search(r'(?m)^excluded="([^"]*)"', tree.text(FEATURES) or "")
-    unlisted = set(apart.group(1).split()) if apart else set()
+    apart = unlisted(tree)
     by_package: dict[str, list[Leg]] = {}
     for leg in table:
         by_package.setdefault(leg.package, []).append(leg)
@@ -721,13 +827,13 @@ def unclaimed(tree, dirs: dict[str, list[str]], table: list[Leg], calls: list[Le
     out: dict[tuple[str, str], str] = {}
     gated = 0
     for package in built.beside(set(by_package)):
-        default = built.features(Leg("", package, None, (), False, frozenset(), (frozenset(), True)))
+        default = built.features(_plain(package))
         if package not in dirs or default is None or not (only is None or package in only):
             continue
         tests = {(t, asks) for t, asks in _package_names(tree, dirs[package], TESTED, texts).tests
                  if _asked(asks) and not lane_graph._needs_met(_asked(asks), default)}
         gated += len({t for t, _ in tests})
-        listed = {(t, asks) for t, asks in tests if package not in unlisted and _in_every_feature(asks)}
+        listed = {(t, asks) for t, asks in tests if package not in apart and _in_every_feature(asks)}
         ran = [(leg, False) for leg in by_package.get(package, ())] + [(leg, True) for leg in lanes.get(package, ())]
         for leg, lane in ran:
             features = built.features(leg)
@@ -753,48 +859,82 @@ def owed(tree) -> frozenset[tuple[str, str]] | None:
     return frozenset((p, t) for p, _, t in (row.key.partition(" ") for row in row_table.parse(text).rows))
 
 
-def owed_findings(tree, seen: "Verdict", only: frozenset[str] | None) -> list[str]:
+def owed_findings(tree, seen: "Verdict") -> list[str]:
     """What the tests no leg selects and the owed table say of each other: a test with no row, and a
     row whose test a leg selects or the tree no longer has."""
     rows = owed(tree) or frozenset()
-    out = [f"{package}'s {test} asks for {asks} and no leg of {LEGS_TABLE} selects it in a build with them: "
-           f"widen a leg's features or filter, add a leg, or name it in SKIPS of {CENSUS} with what runs it"
-           for package, test, asks in seen.unclaimed if (package, test) not in rows]
     left = {(package, test) for package, test, _ in seen.unclaimed}
-    out += [f"{OWED} owes {package}'s {test} a leg, and a leg selects it or the tree has no such test behind a "
-            "feature: drop the row" for package, test in sorted(rows - left) if only is None or package in only]
-    return out
+    does = f"the landing writes the table of its tree, and so does `{FILE_RUN}`"
+    return [*(f"{_wants_a_leg(*at)}, and {OWED} has no row of it: {does}" for at in seen.unclaimed if at[:2] not in rows),
+            *(f"{OWED} owes {package}'s {test} a leg, and a leg selects it or the tree has no such test behind a "
+              f"feature: {does}" for package, test in sorted(rows - left))]
+
+
+def _wants_a_leg(package: str, test: str, asks: str) -> str:
+    return f"{package}'s {test} asks for {asks} and no leg of {LEGS_TABLE} selects it in a build with them"
+
+
+def filed(text: str | None, unclaimed: Iterable[tuple[str, str, str]]) -> str:
+    """The owed table of a tree whose tests no leg selects are `unclaimed`, `text` the one it has: the
+    header, and what a row says that no landing wrote, stay."""
+    table = row_table.parse(text) if text is not None else row_table.Table(OWED_HEADER, ())
+    was = {row.key: row for row in table.rows}
+    rows = []
+    for package, test, asks in unclaimed:
+        row = was.get(f"{package} {test}")
+        if row is None or row.value.startswith(FILED):
+            row = row_table.Row(f"{package} {test}", FILED + asks, row.comments if row is not None else ())
+        rows.append(row)
+    return row_table.render(row_table.Table(table.header, tuple(sorted(rows, key=lambda row: row.key))))
 
 
 def grown(base, tip) -> list[str]:
     """The rows `tip` adds to the owed table of `base`; the commit that brings the table brings its rows."""
     if OWED not in (base.text(SELF) or ""):
         return []
-    return [f"{OWED} owes {package}'s {test} a leg by a row this adds: the table only shrinks, so give the test its leg"
+    return [f"{OWED} owes {package}'s {test} a leg by a row this adds, and the landing alone adds one: give the test its leg"
             for package, test in sorted((owed(tip) or frozenset()) - (owed(base) or frozenset()))]
 
 
 def moved_packages(base, tip) -> frozenset[str] | None:
-    """The packages whose tests the change from `base` to `tip` can give or take a leg; None for every one:
-    a manifest, a lock, the legs or what reads them is read of every package."""
+    """The packages whose tests the change from `base` to `tip` can give or take a leg: those whose sources
+    it moves, and those of each leg, lane, excuse and census it adds or takes away. None for every one, where
+    it moves a manifest or a lock: a leg's features are read through the packages its build reaches."""
     before, after = base.entries, tip.entries
     paths = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
-    if paths & {LEGS_TABLE, RUNCI, CENSUS, FEATURES, OWED, SELF, "scripts/lib/lane_graph.py", "scripts/lib/row_table.py"} \
-            or any(posixpath.basename(p) in ("Cargo.toml", "Cargo.lock") for p in paths):
+    if any(posixpath.basename(p) in ("Cargo.toml", "Cargo.lock") for p in paths):
         return None
-    dirs = [(d + "/", package) for package, at in package_dirs(tip).items() for d in at]
-    return frozenset(package for d, package in dirs if any(p.startswith(d) and p.endswith(".rs") for p in paths))
+    at = package_dirs(tip)
+    out = {package for package, dirs in at.items() for d in dirs
+           if any(p.startswith(d + "/") and p.endswith(".rs") for p in paths)}
+    if LEGS_TABLE in paths:
+        out |= {leg.package for leg in set(table_legs(base, at)) ^ set(table_legs(tip, at))}
+    if RUNCI in paths:
+        # A call that only moved in the script is the call it was.
+        calls = [{leg._replace(where="") for leg in guarded_legs(tree)[0]} for tree in (base, tip)]
+        out |= {leg.package for leg in calls[0] ^ calls[1]}
+    if CENSUS in paths:
+        out |= {package for package, _ in skipped(base) ^ skipped(tip)}
+    if FEATURES in paths:
+        out |= unlisted(base) ^ unlisted(tip)
+    return frozenset(out)
 
 
-def findings(tree, only: frozenset[str] | None = None) -> Verdict:
+def findings(tree, only: frozenset[str] | None = None, run: Run = in_turn) -> Verdict:
+    """The verdict of `tree`, of the packages `only` names where it names any, its parts read by `run`."""
     dirs = package_dirs(tree)
     guarded, unread = guarded_legs(tree)
     built = Built(tree)
     out: list[str] = []
     read = unbuilt = 0
     names: dict[tuple[str, frozenset[str] | None], Names] = {}
-    texts: dict[str, RustTests] = {}
+    texts = Texts()
     table = table_legs(tree, dirs)
+    ran = [leg for leg in table + guarded if only is None or leg.package in only]
+    built.know([*ran, *(_plain(package) for package in dirs if only is None or package in only)], run)
+    read_of = {leg.package for leg in ran} | set(built.beside({leg.package for leg in table}))
+    texts.update(read_texts(tree, [d for package in sorted(read_of & dirs.keys())
+                                   if only is None or package in only for d in dirs[package]], run))
     for leg in table + guarded:
         if not leg.filters or not (only is None or leg.package in only):
             continue
@@ -823,24 +963,124 @@ def findings(tree, only: frozenset[str] | None = None) -> Verdict:
             out.append(f"{leg.where}: every test of {leg.package} ({of}) the filter {filt!r} {how}names is behind "
                        f"a feature the leg does not build (the nearest asks {', '.join(missing)}): the leg would "
                        "list no test")
-    return Verdict(out, read, unread, unbuilt, *unclaimed(tree, dirs, table, guarded, built, names, texts, only))
+    left, gated = unclaimed(tree, dirs, table, guarded, built, names, texts, only)
+    return Verdict(out, read, unread, unbuilt, left, gated, frozenset(texts.reached))
 
 
-def check(tree, only: frozenset[str] | None = None, added: Iterable[str] = ()) -> int:
-    seen = findings(tree, only)
-    said = [*seen.findings, *owed_findings(tree, seen, only), *added]
+def _say(seen: Verdict, said: list[str], of: str = "") -> int:
+    """Prints what a reading found wrong and what it read; 1 where it found anything."""
     for line in said:
         print(f"leg-filter: FAIL -- {line}")
     print(f"leg-filter: {seen.read} filter(s) read, {len(seen.findings)} select no test, {seen.computed} computed "
           f"by the shell and not read, {seen.unbuilt} leg(s) read without the features of their build")
-    print(f"leg-filter: {seen.gated} test(s) only a feature build compiles, {len(seen.unclaimed)} selected by no leg, "
-          f"{len(owed(tree) or ())} owed one" + ("" if only is None else f", of {len(only)} package(s) the change moves"))
+    print(f"leg-filter: {seen.gated} test(s) only a feature build compiles, {len(seen.unclaimed)} selected by no leg{of}")
     return 1 if said else 0
 
 
-def landed(base, tip) -> int:
-    """`check` of the tree `tip`, of what a landing moves `base` to it by."""
-    return check(tip, moved_packages(base, tip), grown(base, tip))
+def unlaid(tree, seen: Verdict) -> list[str]:
+    """The sources read of `tree` that the filing's action does not name among its inputs. The landing runs it
+    in a copy that holds its inputs alone, where a source no input names is not there: its tests would be read as gone."""
+    action = (lane_graph.read_toml(tree.text(BX_TOML) or "").get("actions") or {}).get(FILE_ACTION) or {}
+    inputs = [glob_regex(pattern) for pattern in action.get("inputs") or ()]
+    return [f"{path} is read for its tests and no input of [actions.{FILE_ACTION}] of {BX_TOML} names it"
+            for path in sorted(seen.sources) if not any(p.fullmatch(path) for p in inputs)]
+
+
+def check(tree, run: Run = in_turn) -> int:
+    """Whether each leg's filter selects a test, the owed table is what the tree gives, and the landing that
+    writes it is given each source it reads."""
+    seen = findings(tree, run=run)
+    why = _unread(tree, seen)
+    return _say(seen, [*([why] if why is not None else []), *seen.findings, *owed_findings(tree, seen), *unlaid(tree, seen)])
+
+
+#: The line of a call of run-ci.sh in what is found of it, which any change above the call moves.
+_CALL_LINE = re.compile("^" + re.escape(RUNCI) + r":\d+ ")
+
+
+def added(base, tip, run: Run = in_turn) -> int:
+    """Whether the change from `base` to `tip` brings no test without a leg, no filter that selects none
+    and no owed row. What `base` says already is no finding of the change, and is read only of the packages
+    `tip` leaves something of."""
+    moved = moved_packages(base, tip)
+    seen = findings(tip, moved, run)
+    rows = owed(base) or frozenset()
+    left = [at for at in seen.unclaimed if at[:2] not in rows]
+    wrong = seen.findings
+    if left or wrong:
+        stood = findings(base, moved if wrong else frozenset(package for package, _, _ in left), run)
+        had = {at[:2] for at in stood.unclaimed}
+        left = [at for at in left if at[:2] not in had]
+        found = {_CALL_LINE.sub("", line) for line in stood.findings}
+        wrong = [line for line in wrong if _CALL_LINE.sub("", line) not in found]
+    return _say(seen, [*wrong, *(f"{_wants_a_leg(*at)}: widen a leg's features or filter, add a leg, or name it in SKIPS of "
+                                 f"{CENSUS} with what runs it" for at in left), *grown(base, tip)],
+                "" if moved is None else f", of {len(moved)} package(s) the change moves")
+
+
+def named_submodules(tree) -> dict[str, Entry]:
+    """The submodules `.gitmodules` names and the index lacks, each as an entry of it. The copy the landing
+    files in holds their names and no submodule, and a package that lives in one is then read as such and
+    not as one the workspace lost."""
+    named = re.findall(r"(?m)^\s*path\s*=\s*(\S+)\s*$", tree.text(".gitmodules") or "")
+    return {path: Entry("160000", "commit", "0" * 40) for path in named if path not in tree.entries}
+
+
+def _unread(tree, seen: Verdict) -> str | None:
+    """Why `seen` says nothing of `tree`, or None. A workspace that is not read has no test behind a feature
+    and so none without a leg, which would pass any table and file an empty one."""
+    if seen.gated:
+        return None
+    return (f"no test of {CRATES}/ that only a feature build compiles was read"
+            + "".join(f"; the workspace at {at or '.'}: {why}" for at, why in sorted(lane_graph.broken(tree).items())))
+
+
+def filing(tree, run: Run = in_turn) -> tuple[str | None, str]:
+    """The owed table the landing writes for `tree`, and what it says. A test without a leg refuses no tree;
+    one whose tests cannot be read is refused, and has no table."""
+    seen = findings(tree, run=run)
+    why = _unread(tree, seen)
+    if why is not None:
+        return None, f"leg-filter: FAIL -- {why}"
+    new = filed(tree.text(OWED), seen.unclaimed)
+    return new, counted(new)
+
+
+def file_owed(root: Path) -> int:
+    """Writes the owed table of the checkout at `root`, or of the copy the landing made of it, where it is not
+    the tree's."""
+    tree = WorkTree(root)
+    tree.entries = {**tree.entries, **named_submodules(tree)}
+    new, said = filing(tree, side_by_side)
+    print(said)
+    if new is None:
+        return 1
+    if new != tree.text(OWED):
+        path = root / OWED
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(new, encoding="utf-8")
+    return 0
+
+
+def counted(text: str | None) -> str:
+    """The line the night prints of the owed table `text`."""
+    rows = row_table.parse(text).rows if text is not None else ()
+    by_landing = sum(row.value.startswith(FILED) for row in rows)
+    return f"leg-filter: {len(rows)} test(s) owed a leg, {by_landing} of them filed by a landing ({OWED})"
+
+
+def tell_owed(root: Path, package: str) -> int:
+    """Prints how many tests are owed a leg, or, of `package`, each one that is."""
+    path = root / OWED
+    text = path.read_text(encoding="utf-8") if path.is_file() else None
+    if not package:
+        print(counted(text))
+        return 0
+    for row in row_table.parse(text).rows if text is not None else ():
+        of, _, test = row.key.partition(" ")
+        if of == package:
+            print(test)
+    return 0
 
 
 def selftest() -> int:
@@ -1031,38 +1271,110 @@ def selftest() -> int:
     skips = 'SKIPS=(\n    # why\n    "gate|tests::split::a|\\\nrun elsewhere"\n    "base|a|run elsewhere"\n)\n'
     expect("a row of the census's SKIPS excuses its own package's test",
            left([], "", {CENSUS: skips}) == sorted([room[0], turned, without]), left([], "", {CENSUS: skips}))
-    # The owed table: a row excuses its test, a row with nothing to excuse and a row added are refused.
+    # The owed table: a row excuses its test, and one with nothing to excuse is refused.
     owes = '# the header\n\n"gate a" = "why"\n"gate gone" = "why"\n'
     held = MemoryTree({**built, **apart, LEGS_TABLE: row_table.legs_text(["base|hook||"]), RUNCI: "", OWED: owes, SELF: OWED})
-    said = owed_findings(held, findings(held), None)
+    said = owed_findings(held, findings(held))
     # Red if a test with a row is refused, if one without is not, or if a stale row stands.
     expect("the owed table and the tests no leg selects are held to each other",
            len(said) == 4 and not any("'s a asks" in s for s in said) and said[-1].startswith(f"{OWED} owes gate's gone "), said)
-    expect("a stale row of a package the change does not move is not read", len(owed_findings(held, findings(held), frozenset())) == 3)
+    # Red if the landing's table is not its tree's, if it loses what a row says that no landing wrote, if a row of
+    # its own keeps what its test no longer asks, or if a table that says it all is written again otherwise.
+    wrote = filed(owes, findings(held).unclaimed)
+    expect("the landing writes a row for each test no leg selects and none for another",
+           (row_table.parse(wrote).values(), row_table.parse(wrote).header) == (
+               {"gate a": "why", f"gate {turned[1]}": FILED + turned[2], f"gate {without[1]}": FILED + without[2],
+                "gate tests::split::a": FILED + "room"}, ("# the header",)), wrote)
+    expect("a tree with the table the landing wrote has nothing owed to say", owed_findings(
+        MemoryTree({**{p: held.text(p) or "" for p in held.entries}, OWED: wrote}), findings(held)) == [])
+    expect("a table the landing wrote says what its tests ask now", (
+        filed(wrote, findings(held).unclaimed), filed(wrote, [("gate", "tests::split::a", "put")]),
+        filed(None, [("gate", "a", "room")]), filed(wrote, []))
+        == (wrote, f'# the header\n\n"gate tests::split::a" = "{FILED}put"\n',
+            "\n".join(OWED_HEADER) + f'\n\n"gate a" = "{FILED}room"\n', "# the header\n\n"),
+        [filed(wrote, []), filed(None, [("gate", "a", "room")])])
+    expect("the night's line counts the rows, and those a landing wrote", (counted(wrote), counted(None)) == (
+        f"leg-filter: 4 test(s) owed a leg, 3 of them filed by a landing ({OWED})",
+        f"leg-filter: 0 test(s) owed a leg, 0 of them filed by a landing ({OWED})"), counted(wrote))
     first = MemoryTree({SELF: "", OWED: ""})
     shrunk = MemoryTree({**{p: held.text(p) or "" for p in held.entries}, OWED: '# the header\n\n"gate gone" = "why"\n'})
-    # Red if a landing may add a row, also to a table a landing took away.
+    # Red if an item may add a row, also to a table another took away.
     expect("no commit adds an owed row but the one that brings the table",
            (len(grown(shrunk, held)), grown(held, shrunk), grown(first, held), len(grown(MemoryTree({SELF: OWED}), held)))
            == (1, [], [], 2))
-    # Red if a change to a source is read of every package or of none, or one to the legs of its own alone.
-    source = MemoryTree({**{p: held.text(p) or "" for p in held.entries}, "crates/gate/src/tests.rs": "#[test]\nfn a() {}\n"})
-    expect("a change is read of the packages whose sources it moves, and one to the legs of every package",
-           (moved_packages(held, source), moved_packages(held, shrunk), moved_packages(held, held)) == (frozenset({"gate"}), None, frozenset()))
-    expect("a package the change does not move is not judged", findings(held, frozenset({"base"})).unclaimed == [])
 
-    # A landing judged from its two trees. Red if a package it does not move is judged, or if a test
-    # without a leg or an owed row it adds is let past.
-    def landing(files: dict[str, str]) -> int:
-        with contextlib.redirect_stdout(io.StringIO()):
-            return landed(stood, MemoryTree({**{p: stood.text(p) or "" for p in stood.entries}, **files}))
+    def beside(files: dict[str, str]) -> MemoryTree:
+        return MemoryTree({**{p: held.text(p) or "" for p in held.entries}, **files})
 
-    rows = "".join(f'"{p} {t}" = "why"\n' for p, t, _ in findings(held).unclaimed)
-    stood = MemoryTree({**{p: held.text(p) or "" for p in held.entries}, OWED: "# the header\n\n" + rows})
-    codes = [landing({"crates/gate/src/tests/reader_room.rs": '#[cfg(feature = "room")]\n#[test]\nfn b() {}\n'}),
-             landing({"crates/base/src/lib.rs": "#[test]\nfn a() {}\n"}),
-             landing({OWED: "# the header\n\n" + rows + '"gate zz" = "why"\n'})]
-    expect("a landing is refused for a test with no leg and for an owed row it adds", codes == [1, 0, 1], codes)
+    # Red if a change is read of a package it cannot give or take a leg, or not of one it can: the package of
+    # the source, of the leg, of the lane's call and not of one that moved in the script, of the excuse, of the
+    # census's list, and every one of a manifest.
+    moves = [moved_packages(held, tip) for tip in (
+        held, beside({"crates/gate/src/tests.rs": "#[test]\nfn a() {}\n"}), beside({OWED: ""}),
+        beside({LEGS_TABLE: row_table.legs_text(["base|hook||", "gate|hook|room|"])}),
+        beside({RUNCI: call.format("room")}), beside({CENSUS: skips}), beside({FEATURES: 'excluded="base"\n'}),
+        beside({"crates/base/Cargo.toml": '[package]\nname = "base"\nversion = "0.2.0"\n'}))]
+    gate, base_only = frozenset({"gate"}), frozenset({"base"})
+    expect("a change is read of the packages it can give or take a leg",
+           moves == [frozenset(), gate, frozenset(), gate, gate, gate | base_only, base_only, None], moves)
+    expect("a call that only moved in the script moves no package",
+           moved_packages(beside({RUNCI: call.format("room")}), beside({RUNCI: "\n" + call.format("room")})) == frozenset())
+    expect("a package the change does not move is not judged", findings(held, base_only).unclaimed == [])
+
+    # What an item adds, from its two trees. Red if what the commit it left main at says already is found of it, if
+    # a test without a leg, a leg that selects none or an owed row it adds is let past, or if a test whose leg
+    # it took is.
+    def item(files: dict[str, str], stood: dict[str, str] | None = None) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = added(beside(stood or {}), beside({**(stood or {}), **files}))
+        return code, out.getvalue()
+
+    bare = '#[cfg(feature = "room")]\n#[test]\nfn b() {}\n'
+    gone = call.format("room").rstrip("\n") + " -- not_there\n"
+    asked_of = {"a test with no leg": item({"crates/gate/src/tests/reader_room.rs": bare}),
+                "a source and no test": item({"crates/base/src/lib.rs": "#[test]\nfn a() {}\n"}),
+                "an owed row": item({OWED: owes + '"gate zz" = "why"\n'}),
+                "a leg that selects none": item({RUNCI: gone}),
+                "a leg main has that selects none, moved": item({RUNCI: "\n" + gone}, {RUNCI: gone}),
+                "a leg taken": item({LEGS_TABLE: row_table.legs_text(["base|hook||"])},
+                                    {LEGS_TABLE: row_table.legs_text(["base|hook||", "gate|hook|room,put|"])})}
+    expect("an item is refused for what it adds and for nothing main says already",
+           [code for code, _ in asked_of.values()] == [1, 0, 1, 1, 0, 1], asked_of)
+    expect("what main says already is not named beside what the item adds",
+           asked_of["a test with no leg"][1].count("FAIL") == 1, asked_of["a test with no leg"][1])
+    # The filing of a checkout, and of the copy the landing makes of it. Red if it refuses a test without a leg,
+    # if a submodule the copy lacks leaves the workspace unread, or if one that is not read files an empty table.
+    lock = built["crates/Cargo.lock"] + '\n[[package]]\nname = "far"\nversion = "0.1.0"\n'
+    copy = beside({"crates/Cargo.lock": lock, ".gitmodules": '[submodule "far"]\n\tpath = vendor/far\n',
+                   "crates/base/Cargo.toml": built["crates/base/Cargo.toml"]
+                   + '\n[dependencies]\nfar = { path = "../../vendor/far" }\n'})
+    lacks = {path: entry.oid for path, entry in named_submodules(copy).items()}
+    whole = MemoryTree({p: copy.text(p) or "" for p in copy.entries}, lacks)
+    filings = [filing(tree) for tree in (held, copy, whole)]
+    expect("the landing files a tree it reads, and refuses one it does not",
+           [table for table, _ in filings] == [wrote, None, wrote], filings)
+    expect("a submodule the tree has is not made up", (list(lacks), named_submodules(whole)) == (["vendor/far"], {}), lacks)
+    lost = io.StringIO()
+    with contextlib.redirect_stdout(lost):
+        check(copy)
+    expect("a workspace that is not read is a finding of the check too, with why", all(
+        "far has no manifest the workspace reaches" in said for said in (filings[1][1], lost.getvalue())), lost.getvalue())
+    # Red if a source the landing's copy would not hold is not named, or if one it holds is.
+    laid = '[actions.test-legs-owed]\ninputs = ["crates/*/src/**", "crates/*/tests/*.rs"]\n'
+    expect("each source the filing reads is one of its inputs",
+           (unlaid(beside({BX_TOML: laid}), findings(held)), len(unlaid(held, findings(held)))) == (
+               [f"crates/gate/tests/it/{at} is read for its tests and no input of [actions.test-legs-owed] of bx.toml names it"
+                for at in ("files/mod.rs", "files/put.rs", "main.rs")], len(findings(held).sources)),
+           unlaid(beside({BX_TOML: laid}), findings(held)))
+
+    # Red if what is read depends on the order its parts are read in, as they are by more than one process.
+    def backwards(work: Callable[[int], object], n: int) -> list:
+        made = {i: work(i) for i in reversed(range(n))}
+        return [made[i] for i in range(n)]
+
+    expect("a tree reads the same in whatever order its parts are read",
+           findings(held, run=backwards) == findings(held), findings(held, run=backwards))
     print(f"leg-filter selftest: {cases} cases pass")
     return 0
 
@@ -1071,7 +1383,9 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
-    mode.add_argument("--range", metavar="BASE..TIP", help="judge the commit TIP, of the packages it moves")
+    mode.add_argument("--range", metavar="BASE..TIP", help="judge what the commits of BASE..TIP add")
+    mode.add_argument("--file", action="store_true", help="write the owed table of the checkout")
+    mode.add_argument("--owed", metavar="PACKAGE", nargs="?", const="", help="tell what is owed a leg")
     mode.add_argument("--selftest", action="store_true")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     args = parser.parse_args(argv)
@@ -1081,12 +1395,14 @@ def main(argv: list[str]) -> int:
         base, sep, tip = args.range.partition("..")
         if not (base and sep and tip):
             parser.error("--range takes BASE..TIP")
-        return landed(GitTree(args.root, base), GitTree(args.root, tip))
-    return check(WorkTree(args.root))
+        return added(GitTree(args.root, base), GitTree(args.root, tip), side_by_side)
+    if args.owed is not None:
+        return tell_owed(args.root, args.owed)
+    if args.file:
+        return file_owed(args.root)
+    return check(WorkTree(args.root), side_by_side)
 
 
 if __name__ == "__main__":
-    import tool_memory
-
     tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

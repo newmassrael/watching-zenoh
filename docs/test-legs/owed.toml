@@ -1,11 +1,9 @@
-# The tests a feature build alone compiles that no leg runs, as they stood when a landing was first
-# asked for a leg of each (scripts/lib/leg_filter_gate.py): a row table (scripts/lib/row_table.py),
-# "<package> <test>" = "<why>", sorted. The why is what the test asks of a build, after `listed` where
-# the census of the non-default legs names it at night, or `unlisted` where no build with every feature
-# on has it, or its package has none, so that the census never did.
-#
-# It only shrinks: a row goes in the commit that gives its test a leg, and no commit adds one. The owner
-# is the work on the legs of the non-default table, which takes the table away with its last row.
+# The tests a feature build alone compiles that no leg runs, each owed one: a row table
+# (scripts/lib/row_table.py), "<package> <test>" = "<why>", sorted. The landing writes it from the
+# tree it made, and no item does (scripts/lib/leg_filter_gate.py, "Who answers for one"): a row goes
+# when a leg runs its test. The why a landing wrote starts `filed by the landing`. Of the others,
+# `listed` is a test the night's census lists, and `unlisted` one it does not, as no build with every
+# feature on has it.
 
 "wz-capi-c session::coop_engine::tests::a_chunk_put_through_an_advanced_publisher_reaches_a_peer_as_shared_memory" = "unlisted: asks !zenoh-c-no-unstable-api, advanced, os-host, peer, zenoh-c-shared-memory"
 "wz-capi-c session::coop_engine::tests::a_client_reaches_a_peer_over_vsock" = "listed: asks os-host, peer, transport_vsock"
@@ -39,7 +37,6 @@
 "wz-capi-coop open_plan::tests::a_documents_future_timestamp_drop_is_the_clock_ask" = "listed: asks open-plan, timestamping"
 "wz-capi-coop open_plan::tests::a_peer_that_connects_to_what_it_finds_holds_the_faces_for_them" = "listed: asks open-plan, scout-autoconnect"
 "wz-capi-coop open_plan::tests::a_peer_that_gossips_holds_the_faces_for_the_nodes_it_is_told_of" = "listed: asks gossip, open-plan"
-"wz-capi-coop open_plan::tests::a_peers_open_waits_for_the_nodes_its_gossip_names_for_its_scouting_delay" = "listed: asks gossip, open-plan"
 "wz-capi-coop open_plan::tests::the_documents_stats_filters_are_the_sessions" = "listed: asks open-plan, transport-stats"
 "wz-capi-coop open_plan::tests::the_fragment_pacing_policy_on_reaches_the_open" = "listed: asks fragment-pacing, open-plan"
 "wz-capi-coop scout::autoconnect::tests::a_dial_waits_its_open_wait_on_the_hosts_clock_then_dials_the_next_locator" = "listed: asks scout, scout-autoconnect"
@@ -99,8 +96,6 @@
 "wz-capi-coop tests::router_role::a_client_node_refuses_a_second_north_bound_remote" = "listed: asks router, south-bound, std"
 "wz-capi-coop tests::router_role::a_put_crosses_two_client_gateways_of_one_router" = "listed: asks router, south-bound, std"
 "wz-capi-coop tests::router_role::the_router_holds_the_interest_of_each_publisher_that_writes_to_other_nodes" = "listed: asks local-subscriber, query, router, std"
-"wz-capi-coop tests::scouting_clock::a_routers_open_is_held_until_the_sessions_clock_passes_its_window" = "listed: asks open-plan, scout-autoconnect, std"
-"wz-capi-coop tests::scouting_clock::a_sessions_scouting_reads_the_clock_the_session_was_opened_on" = "listed: asks open-plan, scout-autoconnect, std"
 "wz-capi-coop tests::sim::a_teams_turn_takes_its_own_pools_owners_alone" = "listed: asks driven-reader, std"
 "wz-capi-coop tests::the_open_builds_the_node_clock_with_the_future_timestamp_drop_its_config_asks_for" = "listed: asks stamp-received, std, timestamping"
 "wz-capi-coop tls::shared::searches::a_close_beside_an_open_leaves_the_opened_session_its_material" = "listed: asks model, tls-mbedtls"

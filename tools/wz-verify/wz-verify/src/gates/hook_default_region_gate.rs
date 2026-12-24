@@ -187,17 +187,6 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
-        needles: &["scripts/lib/leg_filter_gate.py --range"],
-        seconds: "59 for its --check over this repository (2026-12-24, a loaded workstation); \
-                  the --range a landing runs reads the packages the landing moves, and every \
-                  package where a manifest or the legs move",
-        why: "a test behind a non-default feature runs only where a leg turns the feature on, \
-              and 274 had landed with no leg: the night's census named some after the landing, \
-              and those no build with every feature lists it never did; this refuses a landing \
-              to main that adds a test no leg runs",
-        judges: true,
-    },
-    Required {
         needles: &["scripts/lib/runci_plan.py --check --tree"],
         seconds: "not timed; six texts read from git and three workflows parsed, and no part \
                   lister runs",

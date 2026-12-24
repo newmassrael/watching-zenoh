@@ -6514,7 +6514,7 @@ layer_c0_test_discipline() {
 #     the tree's sources define. A filter whose test was removed selects nothing,
 #     and only the leg's judge said so, when the leg ran, at night. And the other way: each
 #     test only a feature build compiles is selected by a leg, or is a row of
-#     deploy/test-legs-owed.toml, which only shrinks (pre-push gate 1n). A text read.
+#     docs/test-legs/owed.toml, which the landing writes. A text read.
 #   * lock_form_gate -- each wire and memory capability of the cooperative engine is tested in
 #     each form its locks take: each face's send place, the session's send lock, one thread.
 #     Every leg of shared memory named the first form, and three tests that failed under the

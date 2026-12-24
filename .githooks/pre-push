@@ -25,8 +25,7 @@
 # names every feature of the crate), 1i (a script a ported gate keeps changes with
 # its port), 1j (no capability macro a profile turned on without a record), 1k (each non-default
 # feature decided in the feature-gate tables), 1l (the landing's first forms compile), 1m (each value a
-# landing declares has a basis or an owed row), 1n (each test only a feature build compiles has a leg)
-# and 2 (SSOT):
+# landing declares has a basis or an owed row) and 2 (SSOT):
 # owner decision 2026-12-05, local verification and a landing each within
 # five minutes and every other check on hosted CI, run on each push to main,
 # a red there paid as a round of its own. The hook has no opt-in sweep: a
@@ -797,26 +796,6 @@ if [[ $pushes_main -eq 1 ]]; then
     fi
 fi
 
-# ─── gate 1n — each test only a feature build compiles has a leg ───
-# grades: pushed-range
-# A test behind a non-default feature runs only where a leg turns the feature on. The night's census
-# named one no leg runs after it landed, and only of what a build with every feature on lists: by
-# 2026-12-24 main held 274 that nothing ran, 67 of them in no such build. The sources of the packages
-# the push moves are read from the commit for main, and the rows of deploy/test-legs-owed.toml, those
-# 274, are held to only shrink; nothing is built (`leg_filter_gate.py --range`).
-if [[ $pushes_main -eq 1 ]]; then
-    if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
-        echo "pre-push: [gate 1n] main has no tip on origin to read the change from;" >&2
-        echo "          the landing's tests were NOT read against the legs." >&2
-        _prepush_refuse 2
-    elif ! _prepush_judged python3 -I -B scripts/lib/leg_filter_gate.py --range "$main_base..$main_sha"; then
-        echo "pre-push: [gate 1n] a test has no leg that runs it, a leg's filter names none, or the" >&2
-        echo "          owed table grew (above). Give the test a leg in" >&2
-        echo "          scripts/lib/nondefault_test_legs.toml, in a build with what it asks for." >&2
-        _prepush_refuse
-    fi
-fi
-
 # ─── gate 2 — SSOT integrity (validate-workspace, seconds) ──────────
 # grades: worktree
 # Fast and load-bearing: catches a bypassed typed-mutate primitive (raw
@@ -850,7 +829,7 @@ if ! _prepush_judged python3 -I scripts/lib/validate_once.py; then
 fi
 
 # ─── the end of a push's checks ────────────────────────────────────
-# Gates 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j, 1k, 1l, 1m, 1n and 2 record their refusals (item 742); they are settled here,
+# Gates 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j, 1k, 1l, 1m and 2 record their refusals (item 742); they are settled here,
 # before the exit 0 below could let one through.
 _prepush_settle
 echo "pre-push: publication, pin and SSOT checks passed; hosted CI judges the rest."
