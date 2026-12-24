@@ -5002,6 +5002,24 @@
       "carry_forward_bullets": [
         "Windows is the host that was red; its verdict is the Platform workflow's next run."
       ]
+    },
+    "Round 7021": {
+      "decision_summary": "A value a link's making writes in its place (ValueWritten) held a reference to it. The parameters of a link's kernel go through the making as an argument that holds one, and the making reads them through the kernel's own pointer before the call returns, which the argument's reference forbids. Miri refused it in tests::arena::a_links_actions_lie_in_its_faces_row_across_a_redial. The value is now held by its address, and a reference is made only for a use of it.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/placed.rs: ValueWritten holds the address of its value, one written whole or in parts; a test reads the value through the whole it lies in, inside the call that takes it"
+      ],
+      "verification_bullets": [
+        "At 4ce541acf52, over main 3d42cc1a496 with 49f1bd51d82 merged: wz-session-core, placed:: 10 passed, 0 failed; wz-capi-coop, the test Miri refused, 1 passed, run natively; clippy of wz-session-core with all targets, default form, exit 0",
+        "At 7ba713c1fc6 over main 9abbb284680, before that merge: cargo check of wz-capi-pico, default form, exit 0",
+        "Not run: Miri itself, so the cause is read from the lane's backtrace and the source, and the new test is red under Miri alone; the lane reads both after the landing"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The lane-arena shard under Miri was not run at this tip: a second undefined behaviour behind the first would show only there, and the next nightly run reads it",
+        "The four images were not measured at this tip"
+      ]
     }
   },
   "inventory_entries": {
