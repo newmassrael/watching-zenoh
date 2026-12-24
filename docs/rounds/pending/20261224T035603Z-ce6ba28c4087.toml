@@ -1,0 +1,15 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-14-platform"]
+decision = '''
+Three tests of the tokio runtime's congestion waits failed on every host: they expected a message that may not be dropped to wait wait_before_close, 5 s, inside its send. The engine bounds that wait by what the link's lease leaves past two of its keep-alive intervals, since the KeepAlive stands behind the wait: 3.334 s of a 10 s lease. The tests were left behind by that rule. They now expect the lease's bound as a number, and a constant assertion holds that number under wait_before_close, so a send that waited the longer time is told.
+'''
+changes = '''
+- session_glue::link_congestion_tests: the blocking wait is BLOCKING_WAIT_US, 3,334,000 us, and a chain's fragments share it
+'''
+verification = '''
+- cargo test -p wz-runtime-tokio link_congestion_tests on ce6ba28c408: 21 passed. clippy of the crate, default form, --all-targets: 0.
+- 14 static gates and four wz-verify gates 0.
+- Not run: the hosted Windows runner and lane C1bnl, where the three were red; the other feature forms of the crate.
+'''
+carry = '''
+- none
+'''
