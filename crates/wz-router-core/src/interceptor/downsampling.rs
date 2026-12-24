@@ -95,7 +95,6 @@
 //! agree, so this is not a gap.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 
 use wz_session_core::judged::{DataArm, JudgedFacts, JudgedKind};
@@ -104,6 +103,7 @@ use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::link::LinkSubject;
 
 use super::{Interceptor, InterceptorContext, InterceptorFlow};
+use crate::atomic::{AtomicU64, Ordering};
 
 // The rule is what the document states and is read with no engine; this module enforces it.
 pub use crate::interceptor_rules::downsampling::{
@@ -858,49 +858,34 @@ mod tests {
         );
     }
 
-    /// R2701 — ONE rule timer, read and written from TWO threads, and the
-    /// interval holds across the boundary.
-    ///
-    /// This is the behavioural half of the `Send + Sync` bound the
-    /// [`Interceptor`](super::Interceptor) seam gained: an interceptor shared
-    /// between threads is now a shape the type system permits, so the timer has
-    /// to be correct in it. The previous `Cell` could not even be ASKED this
-    /// question — `&DownsamplingInterceptor` was not `Send`, so this test does
-    /// not compile against it, which is the control.
-    ///
-    /// DETERMINISTIC on purpose, not a race: the spawned thread is JOINED before
-    /// the second verdict is taken, so the assertion is about the timer being
-    /// SHARED, never about which thread won. A racing variant would witness the
-    /// same property less clearly and would be the kind of test that passes for
-    /// scheduling reasons.
+    /// Two threads that publish inside one interval share the rule's one timer: one of their
+    /// messages is admitted and the other dropped, under every schedule of the two and every store
+    /// a load of the timer may read. Turned red by a timer that is each thread's own (both are
+    /// admitted), or by a record made without asking whether the value the decision read is still
+    /// the one stored (both decide on "never admitted").
     #[test]
-    fn one_rule_timer_is_shared_across_threads() {
-        use std::sync::Arc;
-
-        let ds = Arc::new(ingress(vec![rule(&["demo/**"], Duration::from_secs(60))]));
-        let t0 = Duration::ZERO;
-
-        // Thread A takes the rule's first admission and records the instant.
-        let worker = {
-            let ds = Arc::clone(&ds);
-            std::thread::spawn(move || ds.admit_one(t0, DownsamplingMessage::Put, "demo/a", None))
-        };
-        assert!(
-            worker.join().expect("the admitting thread panicked"),
-            "the first message under the rule is admitted"
-        );
-
-        // Thread B (this one) is inside the same interval, against the SAME
-        // timer. A per-thread timer would admit here; the shared one drops.
-        assert!(
-            !ds.admit_one(
-                t0 + Duration::from_millis(10),
-                DownsamplingMessage::Put,
-                "demo/b",
-                None
-            ),
-            "the interval recorded on the other thread still governs this one"
-        );
+    fn two_threads_inside_one_interval_are_admitted_once_between_them() {
+        use wz_host_sync::model::{check, scope};
+        check(|| {
+            let ds = ingress(vec![rule(&["demo/**"], Duration::from_secs(60))]);
+            let admit = |ms, key| {
+                ds.admit_one(
+                    Duration::from_millis(ms),
+                    DownsamplingMessage::Put,
+                    key,
+                    None,
+                )
+            };
+            let (other, this) = scope(|threads| {
+                let other = threads.spawn(|| admit(0, "demo/a"));
+                let this = admit(10, "demo/b");
+                (other.join(), this)
+            });
+            assert!(
+                other != this,
+                "one of the two is admitted, not both or none"
+            );
+        });
     }
 
     /// A face whose clock reads a fixed time, so a test says when each message

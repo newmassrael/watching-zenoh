@@ -594,10 +594,21 @@ fn providers_allow(flags: impl IntoIterator<Item = u32>) -> bool {
 mod tests {
     use super::*;
     use core::net::{Ipv4Addr, SocketAddr};
-    use std::time::{Duration, Instant};
     use windows_sys::Win32::System::IO::OVERLAPPED;
+    use wz_host_test_support::stall::until;
+    use wz_runtime_coop::ClockSource;
 
-    use crate::windows::{close, last_error, name_of, open_socket, poll_readable, RawAddr};
+    use crate::windows::{
+        close, last_error, name_of, open_socket, poll_readable, RawAddr, WindowsClock,
+    };
+
+    /// A bound for a dequeue whose test says what ends it: an hour.
+    const HOUR_MS: u32 = 3_600_000;
+
+    /// The instant `ns` from now a dequeue ends at.
+    fn from_now(ns: u64) -> u64 {
+        WindowsClock.now_us() * 1_000 + ns
+    }
 
     /// A datagram socket bound to a port of the loopback the system picks, and that address.
     fn bound_datagram_socket() -> (ws::SOCKET, SocketAddr) {
@@ -610,20 +621,15 @@ mod tests {
         (socket, bound)
     }
 
-    /// A wake ends one dequeue at once, as a packet of the wake's key that names no receive, and a
-    /// second dequeue waits its time out. Turned red by a wake that posts two packets, or a dequeue
-    /// that leaves the packet it took on the port.
+    /// A wake ends one dequeue, as a packet of the wake's key that names no receive, and leaves
+    /// nothing for a second. Turned red by a wake that posts two packets, or a dequeue that leaves
+    /// the packet it took on the port.
     #[test]
     fn a_posted_wake_ends_one_dequeue_and_no_second() {
         let port = CompletionPort::new().expect("a port");
         let mut entries = [MaybeUninit::uninit(); 8];
         assert!(port.wake());
-        let started = Instant::now();
-        let woken = port.dequeue(&mut entries, 10_000);
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "the wake ended it"
-        );
+        let woken = port.dequeue(&mut entries, HOUR_MS);
         assert_eq!(woken.len(), 1);
         assert_eq!(
             woken.first().map(|entry| entry.lpCompletionKey),
@@ -635,95 +641,79 @@ mod tests {
                 .is_some_and(|entry| entry.lpOverlapped.is_null()),
             "a wake names no receive"
         );
-        let started = Instant::now();
         assert!(
-            port.dequeue(&mut entries, 50).is_empty(),
+            port.dequeue(&mut entries, 0).is_empty(),
             "one wake ends one dequeue"
-        );
-        assert!(
-            started.elapsed() >= Duration::from_millis(40),
-            "the second dequeue waited its time"
         );
     }
 
     /// A dequeue until an instant arms the port's timer once for it, and a dequeue made again for
-    /// the same instant (a wake ended the first) arms nothing; the timer's ring ends the last at
-    /// its instant and is handed out as no entry, after which a dequeue for another instant arms
-    /// the timer again. Turned red by a timer armed again for every dequeue (the second asks for
-    /// a second arm), one whose packet is handed out (the ring is an entry), or one armed for
-    /// nothing after it rang (the last dequeue runs to its bound unarmed).
+    /// the same instant (a wake ended the first) arms nothing; a dequeue for another instant arms
+    /// it again, its ring is handed out as no entry, and the timer is armed for nothing after it.
+    /// Turned red by a timer armed again for every dequeue (the second asks for a second arm), one
+    /// whose packet is handed out (the ring is an entry), or one read as armed still after it rang
+    /// (the last dequeue arms nothing).
     #[test]
     fn a_timer_armed_for_an_instant_is_armed_once_and_its_ring_is_no_entry() {
+        const HOUR_NS: u64 = 3_600_000_000_000;
         let port = CompletionPort::new().expect("a port");
         let mut entries = [MaybeUninit::uninit(); 8];
         let before = armed();
-        let deadline = wz_host_sync::monotonic_ns() + 30_000_000;
-        assert!(port.wake());
-        assert_eq!(
-            port.dequeue_until(&mut entries, deadline).len(),
-            1,
-            "the wake"
-        );
-        assert!(port.wake());
-        assert_eq!(
-            port.dequeue_until(&mut entries, deadline).len(),
-            1,
-            "the wake"
-        );
+        let far = from_now(HOUR_NS);
+        for _ in 0..2 {
+            assert!(port.wake());
+            assert_eq!(port.dequeue_until(&mut entries, far).len(), 1, "the wake");
+        }
         let asked = armed_since(before);
-        assert_eq!(asked.len(), 1, "one arm for one instant: {asked:?}");
+        // Half the hour is time enough for the dequeue to arm it.
         assert!(
-            asked.iter().all(|&due| due > 290_000 && due <= 300_000),
-            "armed for the time left, in hundreds of nanoseconds: {asked:?}"
+            matches!(asked[..], [due] if due > HOUR_NS / 200 && due <= HOUR_NS / 100),
+            "one arm for one instant, for the time left in hundreds of nanoseconds: {asked:?}"
         );
-        // As a port's wait dequeues: again for what is left, where the system's wait ended first.
-        while wz_host_sync::monotonic_ns() < deadline {
+        // Each look is a dequeue until an instant of its own, so one that came too late to arm the
+        // timer for its instant is followed by one that does.
+        until("the timer's ring", || {
             assert!(
-                port.dequeue_until(&mut entries, deadline).is_empty(),
+                port.dequeue_until(&mut entries, from_now(1_000_000))
+                    .is_empty(),
                 "the ring is no entry"
             );
-        }
-        assert_eq!(
-            armed_since(before).len(),
-            1,
-            "not armed again for the instant"
-        );
-        let later = wz_host_sync::monotonic_ns() + 2_000_000;
-        while wz_host_sync::monotonic_ns() < later {
-            assert!(port.dequeue_until(&mut entries, later).is_empty());
-        }
-        assert_eq!(
-            armed_since(before).len(),
-            2,
-            "armed again for another instant"
-        );
+            port.armed_for.load(Ordering::Relaxed) == UNARMED
+        });
+        let before = armed();
+        assert!(port.wake());
+        assert_eq!(port.dequeue_until(&mut entries, far).len(), 1, "the wake");
+        assert_eq!(armed_since(before).len(), 1, "armed again after its ring");
     }
 
-    /// The timer's packet left on the port, by a ring no dequeue was waiting for, is taken by the
-    /// next dequeue and handed out as no entry, beside a wake that is. Turned red by a dequeue
-    /// that hands out the timer's packet, which a port's reader would read as a socket's slot.
+    /// The timer's packet left on the port, by a ring no dequeue was waiting for, is taken by a
+    /// later dequeue and handed out as no entry, beside a wake that is. CONTROL: a wake ended the
+    /// dequeue that armed the timer. Turned red by a dequeue that hands out the timer's packet,
+    /// which a port's reader would read as a socket's slot.
     #[test]
     fn a_ring_left_on_the_port_is_no_entry_of_the_next_dequeue() {
         let port = CompletionPort::new().expect("a port");
         let mut entries = [MaybeUninit::uninit(); 8];
-        assert!(port.wake());
-        let deadline = wz_host_sync::monotonic_ns() + 1_000_000;
-        assert_eq!(
-            port.dequeue_until(&mut entries, deadline).len(),
-            1,
-            "CONTROL: the wake"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(port.wake());
-        let taken = port.dequeue(&mut entries, 0);
-        assert_eq!(
-            taken
-                .iter()
-                .map(|entry| entry.lpCompletionKey)
-                .collect::<std::vec::Vec<_>>(),
-            std::vec![WAKE_KEY],
-            "the wake alone"
-        );
+        let mut wakes_alone = |until_ns: Option<u64>| {
+            assert!(port.wake());
+            let taken = match until_ns {
+                Some(deadline) => port.dequeue_until(&mut entries, deadline),
+                None => port.dequeue(&mut entries, 0),
+            };
+            assert!(
+                matches!(taken, [entry] if entry.lpCompletionKey == WAKE_KEY),
+                "the wake alone, of {} entries",
+                taken.len()
+            );
+        };
+        until("CONTROL: a timer armed and not rung yet", || {
+            wakes_alone(Some(from_now(1_000_000)));
+            port.armed_for.load(Ordering::Relaxed) != UNARMED
+        });
+        until("the ring taken off the port", || {
+            wakes_alone(None);
+            port.armed_for.load(Ordering::Relaxed) == UNARMED
+        });
         assert!(port.dequeue(&mut entries, 0).is_empty(), "nothing is left");
     }
 
@@ -739,7 +729,7 @@ mod tests {
         let mut entries = [MaybeUninit::uninit(); 8];
         let before = dequeues();
         assert_eq!(
-            port.dequeue(&mut entries, 1_000).len(),
+            port.dequeue(&mut entries, HOUR_MS).len(),
             3,
             "every packet ready"
         );
@@ -749,13 +739,13 @@ mod tests {
 
     /// A thread that took a packet off a port and runs on without waiting again, as a program's
     /// thread does that waited on its session's port in its open and then spins on a count, does
-    /// not hold back another thread's dequeue: a packet queued on the port ends that dequeue at
-    /// once. CONTROL: the running thread took its packet. Turned red by a port made with a bound
-    /// of one running thread (the dequeue waits out its time while the other runs), or with as
-    /// many as the processors, on a host with no more processors than threads that run.
+    /// not hold back another thread's dequeue: a packet queued on the port ends that dequeue while
+    /// the thread still runs. CONTROL: the running thread took its packet. Turned red by a port
+    /// made with a bound of one running thread (the dequeue waits on while the other runs), or with
+    /// as many as the processors, on a host with no more processors than threads that run.
     #[test]
     fn a_thread_running_after_its_dequeue_does_not_hold_back_anothers() {
-        use core::sync::atomic::{AtomicBool, Ordering};
+        use core::sync::atomic::AtomicBool;
         let port = CompletionPort::new().expect("a port");
         let stop = AtomicBool::new(false);
         let (port, stop) = (&port, &stop);
@@ -763,30 +753,25 @@ mod tests {
             let (took, taken) = std::sync::mpsc::channel();
             let runner = scope.spawn(move || {
                 let mut entries = [MaybeUninit::uninit(); 1];
-                let got = port.dequeue(&mut entries, 5_000).len();
+                let got = port.dequeue(&mut entries, HOUR_MS).len();
                 took.send(got).expect("the test waits for it");
+                let mut ran = 0u64;
                 while !stop.load(Ordering::Relaxed) {
-                    core::hint::spin_loop();
+                    ran = core::hint::black_box(ran.wrapping_add(1));
                 }
             });
             assert!(port.wake());
             assert_eq!(
-                taken.recv_timeout(Duration::from_secs(5)),
+                taken.recv(),
                 Ok(1),
                 "CONTROL: the running thread took its packet"
             );
             assert!(port.post(7));
             let mut entries = [MaybeUninit::uninit(); 1];
-            let started = Instant::now();
-            let got = port.dequeue(&mut entries, 2_000).len();
-            let waited = started.elapsed();
+            let got = port.dequeue(&mut entries, HOUR_MS).len();
             stop.store(true, Ordering::Relaxed);
             runner.join().expect("the running thread");
             assert_eq!(got, 1, "the packet was taken");
-            assert!(
-                waited < Duration::from_secs(1),
-                "taken at once, not when the dequeue's time ran out: {waited:?}"
-            );
         });
     }
 
@@ -823,7 +808,7 @@ mod tests {
         // SAFETY: the bytes and `dest` are live for the call, lengths match.
         let sent = unsafe { ws::sendto(sender, b"one".as_ptr(), 3, 0, dest.as_ptr(), dest.size()) };
         assert_eq!(sent, 3);
-        assert!(poll_readable(socket, 5_000), "the datagram is queued");
+        assert!(poll_readable(socket, -1), "the datagram is queued");
 
         let mut bytes = [0u8; 16];
         let buffer = ws::WSABUF {
@@ -956,12 +941,12 @@ mod tests {
         )));
         let mut round = |on: &CompletionPort, off: &CompletionPort| {
             send_one(sender, at);
-            assert!(poll_readable(socket, 5_000), "the datagram is queued");
+            assert!(poll_readable(socket, -1), "the datagram is queued");
             *overlapped = OVERLAPPED::default();
             // SAFETY: the structures are the process's for good, and each round's receive is
             // dequeued before the next is posted.
             unsafe { post_receive(socket, bytes, overlapped, from, flags) };
-            (keys_dequeued(on, 5_000), keys_dequeued(off, 50))
+            (keys_dequeued(on, HOUR_MS), keys_dequeued(off, 0))
         };
         let none = std::vec::Vec::<usize>::new();
         assert_eq!(

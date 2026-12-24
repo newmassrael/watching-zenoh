@@ -319,11 +319,11 @@ impl<F: FaceIo, L: RouterEngine> TablesCell<F, L> {
         while waited.iter().any(|version| version.strong_count() > 1) {
             match pause {
                 None => {
-                    std::thread::yield_now();
+                    wz_host_sync::yield_now();
                     pause = Some(FIRST_PAUSE);
                 }
                 Some(now) => {
-                    std::thread::sleep(now);
+                    wz_host_sync::sleep(now);
                     pause = Some((now * 2).min(LONGEST_PAUSE));
                 }
             }
