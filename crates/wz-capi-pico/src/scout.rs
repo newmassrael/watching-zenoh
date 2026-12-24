@@ -60,6 +60,7 @@ use crate::lent::{Lent, Unfit};
 use core::ffi::c_void;
 use wz_capi_port::ScoutAsk;
 
+#[cfg(test)]
 use crate::prelude::*;
 
 use wz_session_core::caps;
@@ -80,7 +81,7 @@ use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
 use crate::config_policy::PolicyStatements;
 use crate::result::ZResult;
 #[cfg(test)]
-use crate::string_array::OwnedStringArray;
+use crate::string_array::HeldArray;
 use crate::string_array::{z_loaned_string_array_t, z_owned_string_array_t, StringArrayState};
 use crate::whatami::z_whatami_t;
 use crate::zid::z_id_t;
@@ -270,23 +271,22 @@ pub(crate) struct HelloState {
     locators_loan: z_loaned_string_array_t,
 }
 
-/// A hello that owns its locators: the hello, and the array its loan names, boxed so its address
-/// is stable when this moves. A hello the tokio engine hands its callback, or that a build without
+/// A hello that owns its locators: the hello, and the array its loan names, which lies in a block
+/// of its own, so its address is stable when this moves. A hello the tokio engine hands its callback, or that a build without
 /// the process pools keeps (`z_hello_clone`). `repr(C)` with the hello first, so a handle to it is
 /// a handle to the hello.
 #[cfg(test)]
 #[repr(C)]
 pub(crate) struct OwnedHello {
     hello: HelloState,
-    /// The box of the array, held by its place: a box moved in would end the pointer the hello
-    /// lends. Let go at the drop.
-    locators: core::ptr::NonNull<OwnedStringArray>,
+    /// Held for the hello, which reads it through its loan.
+    _locators: HeldArray,
 }
 
 #[cfg(test)]
 impl OwnedHello {
     /// A hello that owns copies of `locators`, at most `count` of them, or [`NoRoom`] with
-    /// nothing kept when the heap refuses a copy or the hello.
+    /// nothing kept when there is no room for a copy or the hello.
     #[cfg(test)]
     fn new<'a>(
         zid: z_id_t,
@@ -294,27 +294,16 @@ impl OwnedHello {
         count: usize,
         locators: impl Iterator<Item = &'a [u8]>,
     ) -> Result<Box<Self>, NoRoom> {
-        Self::owning(zid, whatami, OwnedStringArray::of_copies(count, locators)?)
+        Self::owning(zid, whatami, HeldArray::of_copies(count, locators)?)
     }
 
     /// A hello that owns `locators`, or [`NoRoom`] when the heap refuses its box.
-    fn owning(
-        zid: z_id_t,
-        whatami: z_whatami_t,
-        locators: Box<OwnedStringArray>,
-    ) -> Result<Box<Self>, NoRoom> {
-        let locators = core::ptr::NonNull::from(Box::leak(locators));
-        // SAFETY: the array just let go of by its box, which the hello holds until its drop.
-        let hello = HelloState::lent(zid, whatami, unsafe { locators.as_ref() });
-        try_box(Self { hello, locators })
-    }
-}
-
-#[cfg(test)]
-impl Drop for OwnedHello {
-    fn drop(&mut self) {
-        // SAFETY: the box `Self::owning` let go of, taken back once.
-        drop(unsafe { Box::from_raw(self.locators.as_ptr()) });
+    fn owning(zid: z_id_t, whatami: z_whatami_t, locators: HeldArray) -> Result<Box<Self>, NoRoom> {
+        let hello = HelloState::lent(zid, whatami, &locators);
+        try_box(Self {
+            hello,
+            _locators: locators,
+        })
     }
 }
 
@@ -522,14 +511,7 @@ pub unsafe extern "C" fn z_hello_locators(
         return;
     }
     let items = hello_state(hello).map_or_else(StringArrayState::empty, |s| s.locators().copied());
-    // A full heap leaves `out` null, the one answer a call with no result has.
-    *out = match items {
-        Ok(items) => z_owned_string_array_t {
-            handle: Box::into_raw(items) as *mut c_void,
-            _pad: [core::ptr::null_mut(); 3],
-        },
-        Err(_) => z_owned_string_array_t::null_value(),
-    };
+    *out = z_owned_string_array_t::or_null(items);
 }
 
 /// Keep a copy of the loaned hello at `src` and write its handle at `dst`, as
