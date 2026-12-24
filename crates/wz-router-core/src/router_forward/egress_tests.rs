@@ -178,6 +178,24 @@ fn forward_frame(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessa
     super::route_frame_lent(fwd, face, &messages, true, Priority::DEFAULT);
 }
 
+/// `face` subscribes to `demo/x`.
+fn subscribe(fwd: &RouterForwarder, face: FaceId) {
+    forward_frame(
+        fwd,
+        face,
+        vec![NetworkMessage::Declare(Box::new(
+            wz_session_core::lent_control::LentDeclaration::Subscriber {
+                id: 7,
+                mapping_id: 0,
+                suffix: Some("demo/x"),
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
+            .expect("declare subscriber"),
+        ))],
+    );
+}
+
 /// A Put under `demo/x` that may not be dropped: the kind of message the credit stage holds.
 fn blocking_put(payload: &[u8]) -> NetworkMessage {
     let meta = PushMetadata {
@@ -257,20 +275,7 @@ impl Rig {
         fwd.register(SOURCE, &client_over(&quiet, zid(0xAA)));
         fwd.register(OTHER_SOURCE, &client_over(&quiet, zid(0xAB)));
         fwd.register(DEST, &dest);
-        forward_frame(
-            &fwd,
-            DEST,
-            vec![NetworkMessage::Declare(Box::new(
-                wz_session_core::lent_control::LentDeclaration::Subscriber {
-                    id: 7,
-                    mapping_id: 0,
-                    suffix: Some("demo/x"),
-                }
-                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
-                .read_back()
-                .expect("declare subscriber"),
-            ))],
-        );
+        subscribe(&fwd, DEST);
         link.set_full(full);
         let baseline = link.sent();
         Self {
@@ -291,20 +296,7 @@ impl Rig {
     fn add_destination(&self, face: FaceId, peer: Zid, full: bool) -> Arc<RoomLink> {
         let link = RoomLink::new(false);
         self.fwd.register(face, &client_over(&link, peer));
-        forward_frame(
-            &self.fwd,
-            face,
-            vec![NetworkMessage::Declare(Box::new(
-                wz_session_core::lent_control::LentDeclaration::Subscriber {
-                    id: 7,
-                    mapping_id: 0,
-                    suffix: Some("demo/x"),
-                }
-                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
-                .read_back()
-                .expect("declare subscriber"),
-            ))],
-        );
+        subscribe(&self.fwd, face);
         link.set_full(full);
         link
     }
@@ -1448,6 +1440,114 @@ fn a_message_larger_than_a_destinations_whole_budget_is_held_alone_and_gates_its
             );
         }
     });
+}
+
+/// A link whose lane holds `DEPTH` frames, with its writer in it: an ask that may wait finds the
+/// lane full and has the writer take one frame, as a wait on a real lane ends, and one that may not
+/// is told there is no room.
+#[cfg(feature = "transport-fragmentation")]
+#[derive(Default)]
+struct LaneLink {
+    /// The frames in the lane now.
+    lane: AtomicUsize,
+    /// The asks that waited for the writer.
+    waits: AtomicUsize,
+    /// Every frame the link was given, in order.
+    frames: Mutex<Vec<Vec<u8>>>,
+}
+
+#[cfg(feature = "transport-fragmentation")]
+impl LaneLink {
+    const DEPTH: usize = 2;
+
+    /// The writer takes all the lane holds.
+    fn write_out(&self) {
+        self.lane.store(0, Ordering::SeqCst);
+    }
+
+    /// How many bytes `byte` the link was given.
+    fn count_of(&self, byte: u8) -> usize {
+        self.frames
+            .lock()
+            .iter()
+            .flatten()
+            .filter(|b| **b == byte)
+            .count()
+    }
+}
+
+#[cfg(feature = "transport-fragmentation")]
+impl BoxedLinkDriver for LaneLink {
+    fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        let held = self.lane.fetch_add(1, Ordering::SeqCst);
+        assert!(held < Self::DEPTH, "a frame written to a full lane");
+        self.frames.lock().push(bytes.to_vec());
+        LinkSendOutcome::Sent
+    }
+    fn open_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
+    fn wait_for_room(&self, _priority: Priority, wait: RoomWait) -> RoomAnswer {
+        if self.lane.load(Ordering::SeqCst) < Self::DEPTH {
+            return RoomAnswer::at_once(LinkRoom::Free);
+        }
+        if wait.wait_us() == 0 {
+            return RoomAnswer::at_once(LinkRoom::Congested);
+        }
+        self.lane.fetch_sub(1, Ordering::SeqCst);
+        self.waits.fetch_add(1, Ordering::SeqCst);
+        RoomAnswer {
+            room: LinkRoom::Free,
+            waited_us: 1,
+        }
+    }
+}
+
+/// A chain of fragments longer than the lane that carries it is delivered whole and once: its send,
+/// off the router's threads, waits for the room of each fragment, and the router's own thread
+/// neither writes nor waits. What is routed to the destination meanwhile is held behind it, a chain
+/// too, and leaves the same way after it. Turned red by a chain sent where it is routed, one begun
+/// with no wait and given up when the lane fills (it would be begun again at every notice of room),
+/// or a message that goes past the chain before it.
+#[cfg(feature = "transport-fragmentation")]
+#[test]
+fn a_chain_longer_than_its_lane_is_sent_whole_off_the_routers_thread_and_holds_what_follows() {
+    const PAYLOAD: usize = 600_000;
+    let offloads = super::kept_offloads::KeptOffloads::begin();
+    let link = Arc::new(LaneLink::default());
+    let dest = established_face(link.clone(), zid(0xCC));
+    let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
+    let fwd = RouterForwarder::with_clock(zid(0x01), clock_at(now));
+    fwd.register(SOURCE, &client_over(&RoomLink::new(false), zid(0xAA)));
+    fwd.register(DEST, &dest);
+    subscribe(&fwd, DEST);
+    link.write_out();
+
+    forward_frame(&fwd, SOURCE, vec![blocking_put(&vec![0x5A; PAYLOAD])]);
+    forward_frame(&fwd, SOURCE, vec![blocking_put(&vec![0xA5; PAYLOAD])]);
+    assert_eq!(fwd.egress_held(), 1, "the second waits behind the first");
+    assert!(
+        link.count_of(0x5A) < PAYLOAD,
+        "the routing thread wrote no chain"
+    );
+    assert_eq!(link.waits.load(Ordering::SeqCst), 0, "nor waited for room");
+
+    for (byte, name) in [(0x5A, "the first"), (0xA5, "the second")] {
+        assert_eq!(offloads.run(), 1, "{name} is one send");
+        let written = link.count_of(byte);
+        assert!(
+            (PAYLOAD..PAYLOAD + PAYLOAD / 2).contains(&written),
+            "{name} is written once and whole: {written} of its {PAYLOAD} bytes"
+        );
+        assert!(
+            link.waits.swap(0, Ordering::SeqCst) > 0,
+            "CONTROL: {name} is longer than its lane"
+        );
+        link.write_out();
+        fwd.woken();
+    }
+    assert_eq!(offloads.run(), 0, "nothing is sent again");
+    assert_eq!(fwd.egress_held(), 0);
+    assert_eq!(fwd.egress_abandoned(), 0, "and nothing was lost");
 }
 
 /// The router's pool is a budget of its own: destinations that are each under their budget, but
