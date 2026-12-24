@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The engine's tests run in CI in a form whose links mark their input, a read told no marks carries none of the marked turn, and a sample lent to a callback is written once. The three follow the item that turns rows by their marks. A new leg builds the engine with a program's transport and a port, where the door of an empty step is reached, so the door's tests run on every change. The marked turn is a body of its own, which a read that waits does not carry, and a read that ends at its wait writes no marks. The in-place sample of a received Push is made where it is read, instead of as a pair with its plan that two maps then made and unmade. These are steps rxs-E and rxs-S of the receiving session's structural replacement.
+'''
+changes = '''
+- scripts/lib/nondefault_test_legs.toml, c1bnl_leg_weights.tsv: a leg of the engine's tests in the form with a program's transport, value locks and a UDP port
+- crates/wz-capi-coop/src/engine/direct.rs: the marked turn out of line, and no marks written by a read that ends at its wait
+- crates/wz-session-core/src/pubsub/in_place.rs: a lent Push's sample written once, where it is read
+- docs/size/steps/rx-session.md: what the marked turn cost the build of one thread, and the receive of a stamped Put as one structure
+- deploy/size-steps/register: rows rxs-E and rxs-S, with the images of the six steps so far
+'''
+verification = '''
+- On 5815e4b3e02: cargo test -p wz-capi-coop --all-features --lib over the engine's thirteen test modules: ran 484 passed, 3 ignored
+- The same modules with app-transport,connectivity,listen,push,query,queryable,threads,std,udp-listen: ran 200 passed, 1 ignored
+- On 5815e4b3e02: cargo test -p wz-session-core pubsub::in_place in the pub/sub form ran 21 passed, the same form with tx-lend-only ran 21, all features ran 24
+- cargo clippy --all-targets -D warnings of wz-capi-coop and wz-session-core, default and all features: rc 0
+- On 3f7acc9662c: the new leg's form over tests:: ran 1184 passed, 8 ignored
+- The eighteen static gates pass on 5815e4b3e02; the size register gate passes
+- Images from main 9abbb284680 to 5815e4b3e02, flash: nostd +16, pdef +960, api +800, ship +820; ram the same
+- Not run: a mutation of the sample's one write; the instructions and the stack of rxs-E and rxs-S
+'''
+carry = '''
+- The images grew by the wait's bodies, which keep the way that puts entries anew beside the way that keeps them; the replacement owes them back.
+- The build of one thread owes 256 bytes of the second session's stack and its cost of an empty step, which rxs-E is the first part of.
+- The entity holders are red as before.
+'''
