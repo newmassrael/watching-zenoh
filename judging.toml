@@ -1,0 +1,7 @@
+value = "673a74dc8497d5abfa6faf6ebbd7d58a7e5d887b"
+at = 1798099204
+
+[[prefixes]]
+items = [3707, 3708, 3709, 3710]
+verdict = "derive-failed"
+said = "the derive actions wz-config-write abi-file file-round census-shards size-view feature-models regen-codegen formal-transport-models crossimpl-links: formal-transport-models failed (exit 1)"
