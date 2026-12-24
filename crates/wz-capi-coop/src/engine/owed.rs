@@ -309,13 +309,26 @@ impl OwesMark {
         Debts(self.word.load(Ordering::Acquire))
     }
 
+    /// Set `bit` after the work it tells was made, whatever the word holds, and answer the word
+    /// before. A maker that leaves a bit it finds set alone is told nothing of a clear made since,
+    /// whose turn may have read the work before this maker's.
+    #[inline(always)]
+    fn note(&self, bit: usize) -> usize {
+        self.word.fetch_or(bit, Ordering::AcqRel)
+    }
+
+    /// Clear `bit` before the work it tells is read, and answer the word before: work made past
+    /// the clear sets it again.
+    #[inline(always)]
+    fn take(&self, bit: usize) -> usize {
+        self.word.fetch_and(!bit, Ordering::AcqRel)
+    }
+
     /// Say the read may keep Requests of the face's link undispatched: by the read, after the
     /// store took one.
     #[cfg(wz_owes_answers)]
     pub(super) fn keep_requests(&self) {
-        if self.word.load(Ordering::Acquire) & KEPT == 0 {
-            self.word.fetch_or(KEPT, Ordering::AcqRel);
-        }
+        self.note(KEPT);
     }
 
     /// Say the read keeps no Request of the face's link, `holds` asked after the bit is cleared
@@ -323,7 +336,7 @@ impl OwesMark {
     /// it again, so none is left with the bit clear. Whether one is held.
     #[cfg(wz_owes_answers)]
     pub(super) fn kept_none(&self, holds: impl FnOnce() -> bool) -> bool {
-        self.word.fetch_and(!KEPT, Ordering::AcqRel);
+        self.take(KEPT);
         let held = holds();
         if held {
             self.keep_requests();
@@ -357,10 +370,10 @@ impl OwesMark {
     #[cfg(not(wz_told_at_once))]
     pub(super) fn tell_told(&self, owes: bool) -> bool {
         if owes {
-            return self.word.fetch_or(TOLD, Ordering::AcqRel) & TOLD == 0;
+            return self.note(TOLD) & TOLD == 0;
         }
         if self.owes_told() {
-            self.word.fetch_and(!TOLD, Ordering::AcqRel);
+            self.take(TOLD);
         }
         false
     }
@@ -585,7 +598,7 @@ impl OwedAnswers {
         *head = Some(HeldHead { to, written });
         held.count = count.saturating_add(1);
         held.used = used.saturating_add(written.len);
-        self.marking(|| mark.word.fetch_or(REPLIES, Ordering::AcqRel));
+        self.marking(|| mark.note(REPLIES));
         Ok(())
     }
 
@@ -627,9 +640,13 @@ impl OwedAnswers {
 
     /// Mark `mark`'s face as owed a Final left in its query's row, by whoever left it there,
     /// after it did (`FinalHolds::keeping_finals`), counted as owing as the other answers' bits are.
+    ///
+    /// A bit found set may be left alone, and the count with it, since the rows are written and
+    /// read under one lock (`QueryPlane::with_holds`): a sender that read them before this Final
+    /// took the bit before that lock, which the maker then took after it.
     pub(super) fn mark_row(&self, mark: &OwesMark) {
         if mark.word.load(Ordering::Acquire) & ROW == 0 {
-            self.marking(|| mark.word.fetch_or(ROW, Ordering::AcqRel));
+            self.marking(|| mark.note(ROW));
         }
     }
 
@@ -641,7 +658,7 @@ impl OwedAnswers {
         if mark.word.load(Ordering::Acquire) & ROW == 0 {
             return false;
         }
-        let was = mark.word.fetch_and(!ROW, Ordering::AcqRel);
+        let was = mark.take(ROW);
         if was & ROW == 0 {
             return false;
         }
@@ -695,7 +712,7 @@ impl OwedAnswers {
         if sent != Sent::NoRoom {
             held.release(index, start);
             if held.oldest_at(at).is_none() {
-                self.unmarked(mark.word.fetch_and(!REPLIES, Ordering::AcqRel), REPLIES);
+                self.unmarked(mark.take(REPLIES), REPLIES);
             }
         }
         Some(sent)
@@ -1165,6 +1182,269 @@ mod tests {
         assert!(mark.word().keeps_requests(), "and its bit set again");
         assert!(!mark.kept_none(|| false));
         assert!(!mark.word().keeps_requests(), "cleared with none held");
+    }
+
+    /// A mark beside what clears it, every schedule of the two threads and every stale read the
+    /// memory model allows them run by the model checker (docs/size/steps/turn-work.md, section
+    /// 3). The work a mark tells is written and read with no order of its own, so whatever order
+    /// there is comes of the mark. The rule is a kind's and no bit's own, so `KEPT` stands for the
+    /// bit in each but the rows'.
+    #[cfg(all(feature = "threads", feature = "model"))]
+    mod searches {
+        use super::super::{Debts, OwesMark, KEPT};
+        use super::store;
+        use crate::atomic::{AtomicU64, AtomicUsize, Ordering};
+        use wz_host_sync::model::{check, scope};
+        use wz_host_sync::{Mutex, Parker};
+        use wz_session_core::due_word::{DueWord, NO_DUE};
+
+        /// A second debt of a kind is made beside the turn that does the kind's: `tell` marks it
+        /// once it is made, and `turn` clears the mark and answers how many debts it found made.
+        /// Both were done by the turn, or the mark stands for the next one.
+        fn a_debt_beside_its_doer_is_not_lost(
+            tell: fn(&OwesMark),
+            turn: fn(&OwesMark, &AtomicUsize) -> usize,
+        ) {
+            check(move || {
+                let (mark, made) = (OwesMark::new(), AtomicUsize::new(1));
+                mark.keep_requests();
+                let done = scope(|threads| {
+                    threads.spawn(|| {
+                        made.store(2, Ordering::Relaxed);
+                        tell(&mark);
+                    });
+                    turn(&mark, &made)
+                });
+                assert!(
+                    done == 2 || mark.word().keeps_requests(),
+                    "a debt neither done nor marked"
+                );
+            });
+        }
+
+        /// The doer's order: the mark is cleared, then the work is read.
+        fn clears_then_reads(mark: &OwesMark, made: &AtomicUsize) -> usize {
+            let mut done = 0;
+            mark.kept_none(|| {
+                done = made.load(Ordering::Relaxed);
+                false
+            });
+            done
+        }
+
+        /// A debt marked beside the turn that clears its mark is done by that turn or stands
+        /// marked for the next, a mark found set among the orders searched.
+        #[test]
+        fn a_debt_marked_beside_its_doer_is_done_by_it_or_the_next_turn() {
+            a_debt_beside_its_doer_is_not_lost(OwesMark::keep_requests, clears_then_reads);
+        }
+
+        /// CONTROL of the test above: a doer that reads the work and then clears the mark clears
+        /// it of a debt made in between.
+        #[test]
+        #[should_panic(expected = "a debt neither done nor marked")]
+        fn a_doer_that_reads_before_it_clears_loses_a_debt() {
+            a_debt_beside_its_doer_is_not_lost(OwesMark::keep_requests, |mark, made| {
+                let done = made.load(Ordering::Relaxed);
+                mark.kept_none(|| false);
+                done
+            });
+        }
+
+        /// CONTROL of the same test: a maker that leaves a mark it finds set alone may have read
+        /// it from before the doer's clear, whose read of the work then missed the debt.
+        #[test]
+        #[should_panic(expected = "a debt neither done nor marked")]
+        fn a_maker_that_leaves_a_set_mark_alone_loses_its_debt() {
+            a_debt_beside_its_doer_is_not_lost(
+                |mark| {
+                    if !mark.word().keeps_requests() {
+                        mark.keep_requests();
+                    }
+                },
+                clears_then_reads,
+            );
+        }
+
+        /// A second Final is left in its query's row beside the sender that takes the row's mark
+        /// and then reads the rows, written and read under one lock where `locked`. Both were
+        /// sent, or the mark stands; and the face is counted as owing exactly while it does.
+        fn a_final_left_beside_its_sender_is_not_lost(locked: bool) {
+            check(move || {
+                let (owed, mark) = (store(), OwesMark::new());
+                let (rows, left) = (Mutex::new(()), AtomicUsize::new(1));
+                owed.mark_row(&mark);
+                let sent = scope(|threads| {
+                    threads.spawn(|| {
+                        let held = locked.then(|| rows.lock());
+                        left.store(2, Ordering::Relaxed);
+                        drop(held);
+                        owed.mark_row(&mark);
+                    });
+                    if !owed.take_row(&mark) {
+                        return 0;
+                    }
+                    let _held = locked.then(|| rows.lock());
+                    left.load(Ordering::Relaxed)
+                });
+                assert!(sent == 2 || mark.owes(), "a Final neither sent nor marked");
+                assert_eq!(mark.owes(), owed.owing_any(), "counted as its mark says");
+            });
+        }
+
+        /// A maker of the row's mark may leave a mark it finds set alone, for the lock the rows
+        /// are written and read under (`OwedAnswers::mark_row`).
+        #[test]
+        fn a_final_left_under_the_rows_lock_is_sent_or_marked() {
+            a_final_left_beside_its_sender_is_not_lost(true);
+        }
+
+        /// CONTROL of the test above: with no lock over the rows the same maker loses its Final.
+        #[test]
+        #[should_panic(expected = "a Final neither sent nor marked")]
+        fn a_final_left_under_no_lock_is_lost() {
+            a_final_left_beside_its_sender_is_not_lost(false);
+        }
+
+        /// A debt is made beside a turn that reads the marks a last time and, finding none, sleeps:
+        /// `make` marks it and wakes the read, and `door` is asked as the sleep ends, handed what
+        /// the turn read.
+        fn a_debt_beside_a_turn_is_found_at_the_door(
+            make: fn(&OwesMark, &Parker),
+            door: fn(&OwesMark, Debts) -> bool,
+        ) {
+            check(move || {
+                let (mark, wake) = (OwesMark::new(), Parker::new());
+                let found = scope(|threads| {
+                    threads.spawn(|| make(&mark, &wake));
+                    let turn = mark.word();
+                    if turn.keeps_requests() {
+                        return true;
+                    }
+                    wake.park();
+                    door(&mark, turn)
+                });
+                assert!(found, "a debt the door did not find");
+            });
+        }
+
+        /// A debt made past a turn's last reading of the marks is found at the next door, which
+        /// reads them again.
+        #[test]
+        fn a_debt_made_beside_a_turn_is_found_by_it_or_the_next_door() {
+            a_debt_beside_a_turn_is_found_at_the_door(
+                |mark, wake| {
+                    mark.keep_requests();
+                    wake.unpark();
+                },
+                |mark, _| mark.word().keeps_requests(),
+            );
+        }
+
+        /// CONTROL of the test above: a door that keeps what the turn read misses the debt.
+        #[test]
+        #[should_panic(expected = "a debt the door did not find")]
+        fn a_door_that_keeps_the_turns_reading_misses_a_debt() {
+            a_debt_beside_a_turn_is_found_at_the_door(
+                |mark, wake| {
+                    mark.keep_requests();
+                    wake.unpark();
+                },
+                |_, turn| turn.keeps_requests(),
+            );
+        }
+
+        /// CONTROL of the same test: a maker that wakes the read before it marks the debt has the
+        /// door read the marks too early.
+        #[test]
+        #[should_panic(expected = "a debt the door did not find")]
+        fn a_wake_before_the_mark_has_the_door_miss_a_debt() {
+            a_debt_beside_a_turn_is_found_at_the_door(
+                |mark, wake| {
+                    wake.unpark();
+                    mark.keep_requests();
+                },
+                |mark, _| mark.word().keeps_requests(),
+            );
+        }
+
+        /// A request is raised on a link by `raise` beside its read's reading of the deadlines,
+        /// which answers now where it finds the request. The due is at hand after both.
+        fn a_request_beside_a_reading_of_the_due_is_not_lost(
+            raise: fn(&AtomicUsize, &DueWord<AtomicU64>),
+        ) {
+            const NOW: u64 = 5;
+            check(move || {
+                let (asked, due) = (AtomicUsize::new(0), DueWord::<AtomicU64>::of(None));
+                scope(|threads| {
+                    threads.spawn(|| raise(&asked, &due));
+                    due.begin_read();
+                    let stands = asked.load(Ordering::Relaxed) == 1;
+                    due.hold(if stands { NOW } else { NO_DUE });
+                });
+                assert!(due.wait_due_ms() <= NOW, "a request no turn is due for");
+            });
+        }
+
+        /// A request raised beside a reading of the due is read by it or leaves the due to be read
+        /// anew.
+        #[test]
+        fn a_request_raised_beside_a_reading_of_the_due_is_due() {
+            a_request_beside_a_reading_of_the_due_is_not_lost(|asked, due| {
+                asked.store(1, Ordering::Relaxed);
+                due.rearm();
+            });
+        }
+
+        /// CONTROL of the test above: a raise that re-arms the due before it writes the request
+        /// has the reading take the re-arm and miss the request.
+        #[test]
+        #[should_panic(expected = "a request no turn is due for")]
+        fn a_raise_that_rearms_first_loses_its_request() {
+            a_request_beside_a_reading_of_the_due_is_not_lost(|asked, due| {
+                due.rearm();
+                asked.store(1, Ordering::Relaxed);
+            });
+        }
+
+        /// The read marks a row its router holds, beside the router's turn that lets the row go
+        /// and clears the mark it finds, as `Session::gate_face` and `Session::carry_router` do:
+        /// the read asks what the router holds again after its mark where `asks_again`. The row let
+        /// go is marked no more.
+        fn a_row_let_go_beside_its_mark_is_read_again(asks_again: bool) {
+            check(move || {
+                let (mark, holds) = (OwesMark::new(), Mutex::new(true));
+                scope(|threads| {
+                    threads.spawn(|| {
+                        *holds.lock() = false;
+                        if mark.word().keeps_requests() {
+                            mark.take(KEPT);
+                        }
+                    });
+                    if !*holds.lock() {
+                        return;
+                    }
+                    mark.note(KEPT);
+                    if asks_again && !*holds.lock() {
+                        mark.take(KEPT);
+                    }
+                });
+                assert!(!mark.word().keeps_requests(), "a row let go and not read");
+            });
+        }
+
+        /// A state whose end may come before its mark is written is asked for again after the mark.
+        #[test]
+        fn a_row_marked_beside_its_letting_go_is_read_again() {
+            a_row_let_go_beside_its_mark_is_read_again(true);
+        }
+
+        /// CONTROL of the test above: a mark written past the state's end stands for good.
+        #[test]
+        #[should_panic(expected = "a row let go and not read")]
+        fn a_mark_past_its_states_end_stands_for_good() {
+            a_row_let_go_beside_its_mark_is_read_again(false);
+        }
     }
 }
 
