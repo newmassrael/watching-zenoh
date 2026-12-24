@@ -1944,6 +1944,7 @@ fn a_face_forgets_the_plan_of_every_alias_its_peer_declared() {
             &peer.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key)),
             None::<&crate::wireexpr_resolve::OwnSpace<'_, Static>>,
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
     }
     let kept =
@@ -7999,6 +8000,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         heard(&tables, subscriber.handle),
@@ -8012,6 +8014,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id + 1))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         heard(&tables, subscriber.handle),
@@ -8040,6 +8043,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         (
@@ -8146,6 +8150,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
         &peer_declares(ours.id, "theirs/x"),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     peer.dispatch(
         &keys,
@@ -8156,6 +8161,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
         ))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         (
@@ -8174,6 +8180,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
         ))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         (
@@ -8230,6 +8237,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
         &peer_declares(id, "theirs/x"),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     peer.dispatch(
         &keys,
@@ -8240,6 +8248,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
         ))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     let seen = || (ours.load(Ordering::Relaxed), theirs.load(Ordering::Relaxed));
     assert_eq!(
@@ -8256,6 +8265,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
         ))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         seen(),
@@ -8775,6 +8785,7 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
                 ));
                 interest.aggregate && interest.kept.is_some()
             }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
         answered
     };
@@ -8880,6 +8891,7 @@ fn a_links_current_only_interest_is_answered_and_listed_by_no_key() {
                 answered += 1;
                 false
             }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
         answered
     };
@@ -8959,6 +8971,7 @@ fn a_links_keyless_interest_is_listed_by_no_key_and_handed_over_with_none() {
             crate::pubsub::OnLinkInterest::new(&mut |_, _| {
                 unreachable!("a FUTURE Interest alone is not answered")
             }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
     }
     assert_eq!(
@@ -9035,6 +9048,7 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
             crate::pubsub::OnLinkInterest::new(&mut |_, _| {
                 unreachable!("a FUTURE Interest alone is not answered")
             }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
     }
     assert_eq!(peer.interest_count(&keys,), 2, "both are kept");
@@ -14288,6 +14302,81 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
     assert!(plain(&tables, filter).is_none(), "not kept from its put");
     tables.keep_write_filter_plain(filter, Some((levels, own)));
     assert!(plain(&tables, filter).is_none(), "nor stated after");
+}
+
+/// A write filter's plain way let go of is stated again as its declaration kept it, from the
+/// levels the row's word holds by then: named by the declaration the row holds, with the head of
+/// the new QoS, and once the levels are what they were with the head it was declared with. A row
+/// that holds no declaration keeps none. Turned red by a way stated from other levels than the
+/// word's or named by another declaration (`SessionTables::state_write_filter_plain`), or one
+/// stated for a row that names its key whole. A build with no Push codec keeps no way.
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[test]
+fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
+    use crate::publish_options::QosLevels;
+    use core::sync::atomic::Ordering;
+    let mut tables = of_build::<Calls>();
+    let declared = QosLevels {
+        congestion_control: crate::qos::CongestionControl::Drop,
+        priority: crate::qos::Priority::DEFAULT,
+        is_express: false,
+        reliability: crate::sample::Reliability::Reliable,
+        destination: Locality::Any,
+    };
+    let changed = QosLevels {
+        congestion_control: crate::qos::CongestionControl::Block,
+        priority: crate::qos::Priority::from_wire(2),
+        ..declared
+    };
+    let made = declare_in(
+        &mut tables,
+        Asked {
+            key: "demo/x",
+            stated: own_stated(own_key::OwnPrefix::Whole, None, false),
+            links: None,
+        },
+        Entity::Filter(own_key::RowAsk::WriteFilter {
+            plane: Plane::Subscribers,
+            word: declared.to_bits(),
+            timeout_ms: 0,
+            node: None,
+            aggregate: false,
+            asks: own_key::Asking::Always,
+            schema: None,
+            plain: true,
+        }),
+    )
+    .expect("a filter with room");
+    let filter: WriteFilterHandle = made.entity.row.handle().unwrap();
+    let own = own_of(&tables, &made);
+    let whole = tables
+        .declare_write_filter(Plane::Subscribers, "demo/y", false)
+        .unwrap()
+        .handle;
+    let row = tables.write_filters().get(filter).unwrap();
+    let head = || row.plain().map(|way| way.head.expect("a declared key"));
+    let kept = head().expect("CONTROL: the way of its declaration");
+    for levels in [changed, declared] {
+        tables.keep_write_filter_plain(filter, None);
+        assert!(head().is_none(), "let go of");
+        row.filter_facts()
+            .word()
+            .store(levels.to_bits(), Ordering::Relaxed);
+        tables.state_write_filter_plain(filter);
+        let qos = levels.plain_params().and_then(|params| params.qos);
+        assert_eq!(
+            head(),
+            crate::lent_push::PutHead::new(own.id, qos.expect("a QoS byte")),
+            "{levels:?}"
+        );
+        assert_eq!(row.plain_params(), levels.plain_params());
+    }
+    assert_eq!(head(), Some(kept), "the way it was declared with again");
+    tables.state_write_filter_plain(whole);
+    assert!(
+        tables.write_filters().get(whole).unwrap().plain().is_none(),
+        "a key named whole keeps none"
+    );
 }
 
 /// A write filter's row keeps every link until its entity's ABI limits it, and the set it is

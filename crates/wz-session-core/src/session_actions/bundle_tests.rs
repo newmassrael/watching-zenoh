@@ -250,13 +250,6 @@ impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
         Self::with_mutex_mut(lock, f)
     }
 
-    fn try_with_own_lock<T: crate::link::OwnLocked, U>(
-        lock: &Self::OwnLock<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        Self::try_with_mutex_mut(lock, f)
-    }
-
     type ActionsHandle<T: TimeSource> = Arc<SessionLinkActions<Self, T>>;
 
     // A row the half owns by value, which the bundle's senders on any thread resolve under the
@@ -12398,6 +12391,121 @@ mod unicast_transport {
                 "the Close reads as a refused link exactly on a link its node admits"
             );
         }
+    }
+
+    /// A link this node's admission refuses in its handshake is told so by a Close written under
+    /// the hold of the driver's sends, as a peer's Close is answered: the read writes it as one
+    /// writer of the link, never beside another thread's send. CONTROL: the Close is written, one
+    /// write. Turned red by the refusal written in the judgement of the handshake message, with no
+    /// hold (`decide_admitted` calling `refuse_link` itself), or by no Close written.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-close",
+        feature = "codec-init-body",
+        feature = "rx-in-place",
+        feature = "link-admission",
+        target_has_atomic = "ptr"
+    ))]
+    #[test]
+    fn a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends() {
+        use crate::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent};
+        use crate::policy::LinkRefusal;
+        use core::sync::atomic::Ordering;
+        use wz_codecs::wire_const::{FLAG_T_INIT_A, PROTOCOL_VERSION, T_MID_INIT};
+
+        /// A node's admission that refuses every link.
+        struct RefusesEvery;
+
+        impl crate::link_admission::LinkAdmission for RefusesEvery {
+            fn open(&self, _dialled: bool) -> u64 {
+                1
+            }
+            fn reserve(&self, _token: u64, _remote_zid: &[u8]) -> bool {
+                false
+            }
+            fn confirm(&self, _token: u64) -> bool {
+                false
+            }
+            fn release(&self, _token: u64) {}
+        }
+
+        /// What the link had written round each step held for the driver's sends, and whether the
+        /// link was told it was refused.
+        struct Holds<'a> {
+            link: &'a super::CountingLink,
+            held: alloc::vec::Vec<usize>,
+            refused: bool,
+        }
+
+        impl EventSink for Holds<'_> {
+            fn event(&mut self, event: IterationEvent<'_, '_>) {
+                if let IterationEvent::Poll(DriverLoopOutcome::LinkRefused) = event {
+                    self.refused = true;
+                }
+            }
+
+            fn sends(&mut self, _waits: bool, mut step: crate::thin_call::Step<'_>) -> bool {
+                let before = self.link.written.load(Ordering::SeqCst);
+                step.call();
+                self.held
+                    .push(self.link.written.load(Ordering::SeqCst) - before);
+                true
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let mut params = super::params();
+        if params
+            .policy
+            .select_link_refusal(LinkRefusal::CloseWithReason)
+            .is_err()
+        {
+            // A build whose domain leaves the Close out refuses with a FIN, which writes nothing.
+            return;
+        }
+        let link = Arc::new(super::CountingLink::default());
+        let sink: Arc<dyn super::BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        let mut engine = engine(&actions, DIALLED);
+        actions.install_link_admission(Arc::new(RefusesEvery), true);
+        // An InitAck that names a 2-byte zid and carries a 3-byte cookie.
+        let init_ack = [
+            T_MID_INIT | FLAG_T_INIT_A,
+            PROTOCOL_VERSION,
+            0x12,
+            0xAA,
+            0xBB,
+            0x03,
+            0x01,
+            0x02,
+            0x03,
+        ];
+        let before = link.written.load(Ordering::SeqCst);
+        let mut holds = Holds {
+            link: &link,
+            held: alloc::vec::Vec::new(),
+            refused: false,
+        };
+        let mut reader = crate::drive::DatagramReader::new();
+        let _ = crate::drive::dispatch_datagram(
+            &init_ack,
+            crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
+            &mut engine,
+            &mut reader,
+            0,
+            &mut holds,
+        );
+        assert!(holds.refused, "the node refused the link");
+        let written = link.written.load(Ordering::SeqCst) - before;
+        assert_eq!(written, 1, "CONTROL: the refusal's Close, one write");
+        assert_eq!(
+            holds.held.iter().sum::<usize>(),
+            written,
+            "every write of the refusal made under the hold"
+        );
     }
 
     /// A peer's Close, whatever its reason byte, ends the link marked as a Close: the cause reads

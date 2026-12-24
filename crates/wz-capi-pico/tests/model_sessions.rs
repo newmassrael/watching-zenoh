@@ -1977,8 +1977,7 @@ mod models {
         unsafe { (*context.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst) };
     }
 
-    /// How many nodes `session` is linked to: the peers and the routers it lists, a client's
-    /// links being its routers.
+    /// How many nodes `session` is linked to: the peers and the routers it lists.
     ///
     /// # Safety
     /// `session` is an open session of the test's.

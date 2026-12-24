@@ -8,7 +8,9 @@ families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["S2Q-1g"]
-# Judged on instructions, estimated (note 1 and 5): 148 of walk_lent's 431. A line of code no longer passed is a
+# Judged on instructions. Measured with S2Q-1g in one merge (b7a192b1ba8 to a14e03454ca, several threads, the hand
+# of repeats on): 47 less at 8 B and 64 B, 53 less at 1,024 B; stack of the second session 224 B less. The 148 of
+# walk_lent's 431 was an estimate off code older than the hand made in place, which took 81 before it (note 1). A line of code no longer passed is a
 # miss less (M, note 5): 16 to 19 of its 45 (E), read over twenty layouts and never over one. The size images
 # are built without the hand of repeats.
 estimate = [-30, 0]

@@ -2726,6 +2726,22 @@ implies = ["unstable-api", "reader-never-waits"]
 help = "A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_transport, wz-own doors)."
 
 [[capability]]
+id = "app-transport-lend"
+kconfig = "WZ_CAP_APP_TRANSPORT_LEND"
+# Off in a build that names nothing, as app-transport is: a program whose stack is handed its buffer
+# ahead turns it on, and any other hands its bytes in with zext_transport_received. The session's
+# links read a stream's bytes in the row's two places in a build that names it, and out of the row's
+# queue in every other (docs/size/steps/link-reads-into-the-place.md). It asks nothing of the
+# operating system and reserves nothing the queue does not.
+basis = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["app-transport"]
+help = "The place a stream's next bytes are received into, lent to the program's stack by the session that reads them there, so that a receive posted ahead costs no copy (zext_transport_receive_lend, zext_transport_receive_commit, wz-own doors)."
+
+[[capability]]
 id = "time-base"
 kconfig = "WZ_CAP_TIME_BASE"
 # Off by default: zenoh-pico, zenoh-c and zenoh time their sessions by the system's monotonic clock,
@@ -3965,12 +3981,12 @@ default = "off"
 # the build, which buys time per message at a cost in code and in what each link keeps: no image
 # that holds its size against zenoh-pico's carries it. A behaviour of the cooperative engine
 # (wz-capi-coop's feature of the same name), which hands the same subscriber the same samples in
-# the same order with it or without it. It implies the read task that hands the runs, which a
-# single-threaded build does not start.
+# the same order with it or without it, on the read task of a multi-threaded build and in the
+# program's own reads of a single-threaded one.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["multi-thread"]
+implies = []
 help = "The Pushes of one publisher on one link handed as a run: a message that begins with the bytes of one of the last its link handed is handed to the same subscriber with its own payload, its key not read and no subscriber matched, until a subscriber comes or goes or the peer sends anything but a put (wz-own). Off, as zenoh-pico reads each message and matches each subscription against its key, the library keeps none and reads each, which hands the same subscribers the same samples in the same order."
 
 [[capability]]

@@ -52,7 +52,7 @@
 //! A config function upstream declares that this file cannot classify is a
 //! failure.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -136,6 +136,30 @@ static int mode_try_at(int argc, char **argv) {
     z_result_t rc = zc_config_insert_json5(z_config_loan_mut(&cfg), key, value);
     printf("insert.rc=%d\n", (int)rc);
     if (rc == 0) show_get("get", z_config_loan(&cfg), read_path);
+    return 0;
+}
+
+/* The answers of a config that states the `key=value` pairs before `--`, to each key after it:
+   `answer.<key>=<value>`, one line a key. */
+static int mode_answers(int argc, char **argv) {
+    z_owned_config_t cfg;
+    if (z_config_default(&cfg) != 0) return 3;
+    int i = 2;
+    for (; i < argc && strcmp(argv[i], "--") != 0; i++) {
+        char pair[1024];
+        if (strlen(argv[i]) >= sizeof(pair)) return 2;
+        strcpy(pair, argv[i]);
+        char *eq = strchr(pair, '=');
+        if (!eq) return 2;
+        *eq = '\0';
+        z_result_t rc = zc_config_insert_json5(z_config_loan_mut(&cfg), pair, eq + 1);
+        printf("insert.%s.rc=%d\n", pair, (int)rc);
+    }
+    for (i++; i < argc; i++) {
+        char prefix[512];
+        snprintf(prefix, sizeof(prefix), "answer.%s", argv[i]);
+        show_get(prefix, z_config_loan(&cfg), argv[i]);
+    }
     return 0;
 }
 
@@ -227,6 +251,7 @@ int main(int argc, char **argv) {
     if (argc < 2) return 2;
     if (strcmp(argv[1], "try") == 0) return mode_try(argc, argv);
     if (strcmp(argv[1], "try_at") == 0) return mode_try_at(argc, argv);
+    if (strcmp(argv[1], "answers") == 0) return mode_answers(argc, argv);
     if (strcmp(argv[1], "emit") == 0) return mode_emit(argc, argv);
     if (strcmp(argv[1], "read") == 0) return mode_read(argc, argv);
     return 2;
@@ -1138,4 +1163,219 @@ fn a_refused_config_document_names_the_member_that_was_refused() {
             );
         }
     }
+}
+
+/// A get answers what upstream answers, at every path upstream's config has: the default where the
+/// config states nothing, and a stated member in its place among the defaults of a subtree above
+/// it. zenoh-c answers from a config that begins as `Config::default()`, so a program that reads a
+/// setting it never stated reads the default, and one that reads a subtree reads every member.
+///
+/// The paths are the members of the reference library's own default document and the objects above
+/// them, with a few it answers nothing for. Turned red by a get that answers an unstated key with
+/// nothing, a subtree with its stated members alone, or a default that is not the reference's.
+// wz-proves: api-compat-c wz->zenoh-c partial
+#[test]
+#[ignore = "reads the installed zenoh-c oracle; run by run-ci Layer C1cc"]
+fn a_config_get_answers_the_default_of_what_the_config_does_not_state() {
+    let (include, _, _) = zenoh_c_oracle();
+    let dir = tempfile::tempdir().expect("tempdir for the compiled probes");
+    let [wz, reference] = build_arms(&include, dir.path());
+
+    let file = dir.path().join("default.json5");
+    reference.run(&["emit", file.to_str().expect("utf-8 path")]);
+    let document = std::fs::read_to_string(&file).expect("the reference's default document");
+    // Names it answers nothing for, and members it answers at their own key and writes in no
+    // subtree.
+    let mut keys: BTreeSet<String> = [
+        "",
+        "scout",
+        "connect/endpoints/0",
+        "connect/endpoints/peer",
+        "connect/timeout_ms/peer",
+        "listen/endpoints/client",
+        "metadata/wz-fixture",
+        "mode/router",
+        "plugins/wz-fixture",
+        "plugins/wz-fixture/depth",
+        "routing/peer",
+        "routing/peer/mode",
+        "routing/router/peers_failover_brokering",
+        "transport/link/tls/connect_certificate_base64",
+        "transport/link/tls/root_ca_certificate_base64",
+    ]
+    .map(String::from)
+    .into();
+    for (path, _) in leaves_of(&document).expect("the default document splits") {
+        keys.extend((1..=path.len()).map(|depth| key_of(&path[..depth])));
+    }
+    assert!(
+        keys.len() > 100,
+        "only {} path(s) read out of the reference's default document",
+        keys.len()
+    );
+
+    let statements: [&[&str]; 9] = [
+        &[],
+        &[
+            r#"mode="peer""#,
+            r#"connect/endpoints=["tcp/127.0.0.1:17447"]"#,
+            "scouting/timeout=1234",
+            r#"scouting/multicast/address="224.0.0.224:7446""#,
+        ],
+        // An object stated whole leaves the members it does not name at their defaults.
+        &[r#"scouting={"multicast":{"enabled":false}}"#],
+        // A value by the node's role is one value: what it states replaces the default whole.
+        &[
+            r#"listen/endpoints={"router":["tcp/127.0.0.1:17448"]}"#,
+            r#"connect/endpoints={"peer":["tcp/127.0.0.1:17449"]}"#,
+            r#"connect/timeout_ms={"router":5,"peer":-1}"#,
+        ],
+        // A section stated with no member keeps its defaults; a value by role holds no role.
+        &["scouting={}", "listen/endpoints={}", "gateway={}"],
+        &[
+            "plugins/wz-fixture/depth=1",
+            r#"plugins/wz-fixture/breadth=[2,"two"]"#,
+        ],
+        &[
+            r#"transport/link/tls/root_ca_certificate_base64="cm9vdA==""#,
+            r#"transport/link/tls/connect_certificate_base64="Y2VydA==""#,
+        ],
+        &[
+            r#"metadata={"wz-fixture":{"depth":1}}"#,
+            r#"routing/peer={"mode":"linkstate"}"#,
+            "routing/router/peers_failover_brokering=true",
+        ],
+        &["transport/link/tx/threads=3"],
+    ];
+    let mut differ = Vec::new();
+    for stated in statements {
+        let mut args = vec!["answers"];
+        args.extend_from_slice(stated);
+        args.push("--");
+        args.extend(keys.iter().map(String::as_str));
+        let want = reference.run(&args);
+        let got = wz.run(&args);
+        assert_eq!(want.len(), stated.len() + keys.len(), "a line for each");
+        for (line, want) in &want {
+            let got = got.get(line).map(String::as_str);
+            if got != Some(want) {
+                differ.push(format!(
+                    "{stated:?} {line}\n  upstream {want}\n  wz {got:?}"
+                ));
+            }
+        }
+    }
+    assert!(
+        differ.is_empty(),
+        "{} answer(s) differ from upstream's:\n{}",
+        differ.len(),
+        differ.join("\n")
+    );
+}
+
+/// The document a config is written as holds what upstream's holds of the members the program
+/// stated: no key material, which upstream keeps out of what it prints, and every other member
+/// with its value.
+///
+/// Turned red by a document that writes a `*_base64` member, and by one that leaves out a member
+/// upstream writes.
+// wz-proves: api-compat-c wz->zenoh-c partial
+#[test]
+#[ignore = "reads the installed zenoh-c oracle; run by run-ci Layer C1cc"]
+fn a_config_document_writes_no_key_material() {
+    let (include, _, _) = zenoh_c_oracle();
+    let dir = tempfile::tempdir().expect("tempdir for the compiled probes");
+    let [wz, reference] = build_arms(&include, dir.path());
+
+    let material = "bm8tb25lLXJlYWRzLXRoaXM=";
+    let mut stated: Vec<(String, String)> = [
+        ("mode", r#""client""#),
+        ("transport/link/tls/root_ca_certificate", r#""ca.pem""#),
+        ("transport/link/tls/connect_private_key", r#""key.pem""#),
+        ("transport/link/tls/enable_mtls", "true"),
+        (
+            "transport/auth/usrpwd",
+            r#"{"user":"wz-user","password":"wz-password"}"#,
+        ),
+        ("routing/peer", r#"{"mode":"linkstate"}"#),
+        ("routing/router/peers_failover_brokering", "true"),
+    ]
+    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    .into();
+    for member in [
+        "connect_certificate_base64",
+        "connect_private_key_base64",
+        "listen_certificate_base64",
+        "listen_private_key_base64",
+        "root_ca_certificate_base64",
+    ] {
+        stated.push((
+            format!("transport/link/tls/{member}"),
+            format!("\"{material}\""),
+        ));
+    }
+    let pairs: Vec<String> = stated
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    let document = |arm: &Arm| -> String {
+        let file = dir.path().join(format!("{}.json5", arm.name));
+        let mut args = vec!["emit", file.to_str().expect("utf-8 path")];
+        args.extend(pairs.iter().map(String::as_str));
+        let out = arm.run(&args);
+        for line in stated
+            .iter()
+            .map(|(key, _)| format!("insert.{key}.rc"))
+            .chain([String::from("to_string.rc")])
+        {
+            assert_eq!(
+                out.get(&line).map(String::as_str),
+                Some("0"),
+                "the {} arm refused {line}",
+                arm.name
+            );
+        }
+        std::fs::read_to_string(&file).expect("the arm wrote its document")
+    };
+    let of_reference = document(&reference);
+    let of_wz = document(&wz);
+    assert!(
+        !of_reference.contains(material),
+        "the premise failed: the real libzenohc writes key material"
+    );
+
+    let members = |text: &str| -> BTreeMap<String, String> {
+        leaves_of(text)
+            .expect("the document splits")
+            .iter()
+            .map(|(path, leaf)| (key_of(path), leaf.clone()))
+            .collect()
+    };
+    let (of_reference, of_wz) = (members(&of_reference), members(&of_wz));
+    let mut written = 0usize;
+    let mut differ = Vec::new();
+    for (key, value) in &stated {
+        for (path, _) in leaves_of(value).expect("the stated value splits") {
+            let mut leaf = key.clone();
+            for step in &path {
+                leaf.push('/');
+                leaf.push_str(&key_of(std::slice::from_ref(step)));
+            }
+            let (want, got) = (of_reference.get(&leaf), of_wz.get(&leaf));
+            written += usize::from(want.is_some());
+            if want != got {
+                differ.push(format!("{leaf}\n  upstream {want:?}\n  wz {got:?}"));
+            }
+        }
+    }
+    assert!(
+        differ.is_empty(),
+        "{} member(s) differ from upstream's document:\n{}",
+        differ.len(),
+        differ.join("\n")
+    );
+    assert!(
+        written >= 4,
+        "upstream wrote {written} of the members stated, so little was compared"
+    );
 }

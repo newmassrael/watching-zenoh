@@ -1787,6 +1787,15 @@ impl<'a, 'f> Publication<'a, 'f> {
         }
     }
 
+    /// The Push it was read off, `None` for one a Request carries.
+    pub(crate) fn push(self) -> Option<&'a PushRead<'f>> {
+        match self {
+            Self::Push(push) => Some(push),
+            #[cfg(wz_request_publication)]
+            Self::Request(_) => None,
+        }
+    }
+
     /// Its Put or its Del.
     pub(crate) fn body(self) -> PublicationBody<'a, 'f> {
         match self {
@@ -3100,6 +3109,15 @@ impl BatchParse {
     /// parallel vector can have — so it answers `None` rather than indexing.
     pub fn span_of(&self, i: usize) -> Option<(usize, usize)> {
         self.spans.get(i).copied()
+    }
+
+    /// Say that the last record goes on for `unread` bytes past the payload
+    /// this batch was parsed from.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn ends_later(&mut self, unread: usize) {
+        if let Some((_, len)) = self.spans.last_mut() {
+            *len = len.saturating_add(unread);
+        }
     }
 
     /// Every record with the bytes it came from, in wire order.

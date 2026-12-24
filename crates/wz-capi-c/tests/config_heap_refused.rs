@@ -113,17 +113,17 @@ fn drop_config(cfg: &mut z_owned_config_t) {
 #[test]
 fn an_insert_the_heap_has_no_room_for_is_refused_as_invalid_and_stores_nothing() {
     let mut cfg = default_config();
-    for key in [c"scouting/multicast/enabled", c"zext/wz-fixture"] {
+    let unset = (Z_OK, Some(String::from("null")));
+    for (key, unstored) in [
+        (c"scouting/multicast/enabled", unset),
+        (c"zext/wz-fixture", (Z_EUNAVAILABLE, None)),
+    ] {
         assert_eq!(
             refused(|| insert(&mut cfg, key, c"false")),
             Z_EINVAL,
             "{key:?}"
         );
-        assert_eq!(
-            get(&cfg, key),
-            (Z_EUNAVAILABLE, None),
-            "{key:?} must not be stored"
-        );
+        assert_eq!(get(&cfg, key), unstored, "{key:?} must not be stored");
         assert_eq!(insert(&mut cfg, key, c"false"), Z_OK, "{key:?}");
         assert_eq!(
             get(&cfg, key),
