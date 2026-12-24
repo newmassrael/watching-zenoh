@@ -1011,7 +1011,7 @@ impl DocumentRows {
         Ok(resolved)
     }
 
-    /// The rows the zenoh document `text` states, in place of what they held, or
+    /// The rows the zenoh document `text` states, read into rows that state nothing, or
     /// `Z_ERR_CONFIG_INVALID_VALUE`: the document is walked once by the table of
     /// `crate::config_members`, keeping no tree, at most `CONFIG_DOCUMENT_DEPTH` deep, the
     /// outermost object being 1, after one leading byte order mark, which an editor may write. Its
@@ -1024,32 +1024,7 @@ impl DocumentRows {
         keys: Option<&mut DocumentKeys<'t>>,
     ) -> Result<(), ZResult> {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        self.profile = None;
-        self.statements = PolicySet::new();
-        self.limits = LimitSet::new();
-        self.transport = None;
-        #[cfg(feature = "key-wire-forms")]
-        {
-            self.key_ids = Default::default();
-        }
-        self.owned_address = None;
-        #[cfg(feature = "entity-link-table")]
-        {
-            self.link_sets = alloc::vec::Vec::new();
-        }
-        #[cfg(feature = "gossip")]
-        {
-            self.gossip = Default::default();
-        }
-        #[cfg(feature = "session-groups")]
-        {
-            self.groups = Default::default();
-            self.listened_groups = Default::default();
-        }
-        #[cfg(feature = "config-e2e")]
-        {
-            self.e2e = None;
-        }
+        debug_assert!(self.states_nothing(), "the rows state one document");
         let mut rows = RowsReader {
             rows: self,
             runtime,
@@ -1473,65 +1448,67 @@ pub unsafe extern "C" fn zext_config_apply_document(
     })
 }
 
-/// The document `text` applied to `state` whole or not at all: its `zext` member is read into a
-/// copy of the statements and checked as the open composes them, its other members into rows of
-/// keys, resolved for the session's mode, and the keys are written, all of them or none; only then
-/// are the statements kept. The copy and the rows are this frame's, and the check and the write
-/// each a frame of its own, so what one of them holds while it works is not beside the other's.
+/// The document `text` applied to `state` whole or not at all: what the config held of a document is
+/// taken out, the text's is read in its place, and a refusal at any step puts back what was held.
 #[cfg(feature = "config-document")]
 fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
-    let mut candidate = state.policies.clone();
-    let mut keys = DocumentKeys::new();
-    if let Err(code) = candidate.document.read(text, None, Some(&mut keys)) {
-        return code;
-    }
-    if let Err(code) = judge_document(&candidate) {
-        return code;
-    }
-    let code = write_document(state, &mut candidate, &keys);
-    if code == Z_OK {
-        state.policies = candidate;
+    let held = core::mem::take(&mut state.policies.document);
+    let code = take_document(state, text);
+    if code != Z_OK {
+        state.policies.document = held;
     }
     code
 }
 
-/// Whether the statements `candidate` holds, a document read into them, are ones the open composes,
-/// or the code it refuses them with.
+/// The document `text` read into `state`, which holds none: its `zext` member into the document's
+/// rows, checked with the config's other statements as the open composes them, its other members
+/// into rows of keys, resolved for the session's mode, and the keys written, all of them or none.
+/// Refused, the document's rows are left as far as they were read, for the caller to replace. The
+/// check and the write are each a frame of its own, so what one of them holds while it works is
+/// not beside the other's.
+#[cfg(feature = "config-document")]
+fn take_document(state: &mut ConfigState, text: &str) -> ZResult {
+    let mut keys = DocumentKeys::new();
+    if let Err(code) = state.policies.document.read(text, None, Some(&mut keys)) {
+        return code;
+    }
+    if let Err(code) = judge_document(&state.policies) {
+        return code;
+    }
+    write_document(state, &keys)
+}
+
+/// Whether `statements`, a document read into them, are ones the open composes, or the code it
+/// refuses them with.
 #[cfg(feature = "config-document")]
 #[inline(never)]
-fn judge_document(candidate: &PolicyStatements) -> Result<(), ZResult> {
+fn judge_document(statements: &PolicyStatements) -> Result<(), ZResult> {
     // What `zext/e2e` asks of the node, judged by making the session's table of it once: a shape
     // this form does not take yet is `ZEXT_ERR_UNSUPPORTED`, apart from one that is wrong.
     #[cfg(feature = "config-e2e")]
-    if let Some(Err(code)) = candidate
+    if let Some(Err(code)) = statements
         .document_e2e()
         .map(crate::config_e2e::E2eStatement::judged)
     {
         return Err(code);
     }
-    crate::session::resolve_snapshots(candidate).map(|_| ())
+    crate::session::resolve_snapshots(statements).map(|_| ())
 }
 
 /// The keys a document's rows `keys` resolve to for `state`'s mode, written to `state` all of
-/// them or none, and the groups it listens on kept in `candidate`: the write's code.
+/// them or none, and the groups it listens on kept with its document's rows: the write's code.
 #[cfg(feature = "config-document")]
 #[inline(never)]
-fn write_document(
-    state: &mut ConfigState,
-    candidate: &mut PolicyStatements,
-    keys: &DocumentKeys<'_>,
-) -> ZResult {
+fn write_document(state: &mut ConfigState, keys: &DocumentKeys<'_>) -> ZResult {
     let written = match keys.written(state.get(crate::config::Z_CONFIG_MODE_KEY)) {
         Ok(written) => written,
         Err(code) => return code,
     };
     #[cfg(feature = "session-groups")]
     match listened_rows(written.listened_beside()) {
-        Ok(rows) => candidate.document.listened_groups = rows,
+        Ok(rows) => state.policies.document.listened_groups = rows,
         Err(code) => return code,
     }
-    #[cfg(not(feature = "session-groups"))]
-    let _ = candidate;
     // The all-or-none write walks the values several times: they are read once here, the
     // document's locator lists lexed once, and walked as a slice. The list lies on the stack, as
     // the door may be called after a session opens and takes no memory then, and only the rows
@@ -4600,6 +4577,36 @@ mod tests {
             "what fits is taken"
         );
         assert_eq!(config.key(0x40).as_deref(), Some("peer"));
+    }
+
+    /// A document the config holds stands after one whose values find no room, as it stands after
+    /// one refused as it is read. Turned red by a door that leaves the rows of the refused document
+    /// where the held one's were (`apply_document` putting nothing back).
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_held_document_outlives_one_whose_values_find_no_room() {
+        let (entry, value) = one_allowed();
+        let mut config = Config::new();
+        assert_eq!(
+            config.document(&format!(
+                "{{ zext: {{ policies: {{ \"{}\": \"{value}\" }} }} }}",
+                entry.id()
+            )),
+            Z_OK
+        );
+        let resolved = config.resolved();
+        assert_eq!(
+            resolved.provenance.origin(entry.id()),
+            Some(Origin::Document),
+            "CONTROL: the document's statement is held"
+        );
+        let rest = "c".repeat(wz_session_core::caps::CONFIG_TEXT_BYTES - "peer".len() - 2);
+        assert_eq!(config.insert(0x49, &rest), Z_OK);
+        assert_eq!(
+            config.document("{ mode: \"peer\", listen: { endpoints: [\"tcp/127.0.0.1:1\"] } }"),
+            crate::result::Z_ERR_CONFIG_FAILED_INSERT
+        );
+        assert_eq!(config.resolved(), resolved);
     }
 
     /// A connect list of as many locators as the config has rows is taken whole, in its order, and

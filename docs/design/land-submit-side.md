@@ -94,6 +94,20 @@ that does not run here (another C library) is refused by name, never run. The de
 `critical = ["actions.*.products"]` (RFC 0105, 4.15), so its commit lands only once every machine
 of the fleet and the integrator run a bx that reads it.
 
+A derive that runs a gate names the product among its inputs (`[actions.file-round]`), and bx makes it once
+for the candidate, beside the other derives, and lays it in the run's copy (bx RFC 0105, 32). Before, a filing
+on a machine whose store lacked it compiled it, alone and on the way of every item of the batch. The integrator's
+hook, whose gates 1g and 1i run the same binary, is then given what the derive had made.
+
+The check of a round before it is submitted (step 4) waits for no build either: where the item's own binary
+is not kept, main's answers (`WZ_VERIFY_AS_OF`), here or at the site. It is a prediction, as the step is: the
+filing judges the round with the candidate's own. A refusal by main's rules is not taken for the item's; its own
+binary is then made and asked.
+
+A call that waits for a binary holds the lock of its key alone. What makes it runs in a process group that ends
+with the call and never has the lock: a call that was killed left subshells that held it until their build ended,
+and every other call of the key waited (2026-12-24).
+
 The preflight (section 8) asks the store for the binary of gate 1g and never makes it here: on
 2026-12-11, at load 73, that build held two submissions for forty minutes. A missing binary is said
 and the gate is not run; where bx.toml declares `[actions.wz-verify]` the preflight has bx make it,
@@ -227,6 +241,14 @@ the item removes. Gate 1g reads the whole checkout, so it runs only for an item 
 judges by. Gates 1b and 1d are not asked: what they refuse (a pending ABI record, a header waiting
 for its round) is what the integrator files on the candidate. A gate that could not judge is said
 and refuses nothing, since the integrator asks it again.
+
+Gate `arms`, the selftests of the gate modules and shell scripts an item changes, is no gate of the hook, so
+nothing asks it again before the landing. An item it did not judge is therefore refused, with why
+(`TipGate.must`), it is waited for to its end, and what it ran is said with its seconds. It reads the
+whole checkout, so it asks that the folder be the commit's; where it is not, the item is refused only for an
+arm the commits alone select (`changed_gate_selftests.py --range R --selected`). `land.sh` names the files it wrote itself
+(`--wrote`), which are its next commit's. Until 2026-12-24 it did not, and a submission with a round never ran
+an arm: 317 of 357 said so in a line beside a pass.
 
 **Gate 0m judges by the landing's scripts** (`landing_checkout`). The integrator makes each merge of the
 item again on the candidate, so by main's merge drivers. Run in the item's checkout it used the drivers

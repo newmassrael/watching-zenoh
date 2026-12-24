@@ -2661,6 +2661,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    // The planes read a query off what it asks (`queries`), so the queryables are called under none
+    // of the view it was read by.
+    fn takes_asks(&self) -> bool {
+        true
+    }
+
     // No plane reads a fragment, and the chain it completes is handed out as records. Handed to
     // the face's tables, it would count as a write of them and owe the session's bookkeeping at
     // the face's next look, for every fragment of a stream of long messages.

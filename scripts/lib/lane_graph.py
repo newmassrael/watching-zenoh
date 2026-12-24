@@ -1007,6 +1007,28 @@ def feature_closure(tree, ws: Workspace, asks: dict[str, Ask]) -> set[str]:
     return set(feature_sets(tree, ws, asks))
 
 
+def _by_member(ws: Workspace, asks: dict[str, Ask], model) -> dict[str, set[str]]:
+    """The features each package a build names is asked, with `<member>/<feature>` of a member the
+    build names read as cargo reads it: the feature of that member alone. A package that depends on
+    the member keeps the word, which asks no more than the member already is; one that does not is
+    asked nothing by it, where `_enabled` would find no such dependency and build it whole."""
+    named: dict[str, list[str]] = {}
+    for key in asks:
+        named.setdefault(ws.packages[key].name, []).append(key)
+    out = {key: set(a.features or ()) for key, a in asks.items()}
+    for key, a in asks.items():
+        for f in a.features or ():
+            member, slash, feature = f.partition("/")
+            if not slash or member not in named:
+                continue
+            for k in named[member]:
+                out[k].add(feature)
+            m = model(key)
+            if m is not None and all(d.name != member for d in m.deps):
+                out[key].discard(f)
+    return out
+
+
 def feature_sets(tree, ws: Workspace, asks: dict[str, Ask], models: dict[str, "FeatureModel | None"] | None = None
                  ) -> dict[str, frozenset[str] | None]:
     """{package: every feature of it the build may turn on} of the packages `feature_closure`
@@ -1046,8 +1068,9 @@ def feature_sets(tree, ws: Workspace, asks: dict[str, Ask], models: dict[str, "F
         if changed:
             work.append(key)
 
+    of_member = _by_member(ws, asks, model)
     for key, a in sorted(asks.items()):
-        ask(key, a.features or (), a.default, a.features is None)
+        ask(key, of_member[key], a.default, a.features is None)
     while work:
         key = work.pop()
         followed = ws.edges[key] if key in roots else ws.edges[key] - ws.dev_only[key]
@@ -2840,6 +2863,16 @@ def selftest() -> int:
     expect("a package asked for every feature has no set", turned_on(None)["top"] is None, turned_on(None))
     expect("nor has one whose features this reader does not read", turned_on(frozenset({"nope"}))["top"] is None,
            turned_on(frozenset({"nope"})))
+
+    def of_a_workspace(features) -> dict[str, frozenset[str] | None]:
+        sets = feature_sets(ftree, fws, {k: Ask(features, True) for k in fws.members})
+        return {fws.packages[k].name: on for k, on in sets.items()}
+    # Red if `--workspace --features weak/z` asks every member for a dependency `weak` it does not
+    # have, which builds each whole and leaves it no set, or does not ask the member for the feature.
+    plain, asked_one = of_a_workspace(frozenset()), of_a_workspace(frozenset({"weak/z"}))
+    expect("a member's feature asked of a whole workspace is that member's alone",
+           {n for n in plain if plain[n] != asked_one[n]} == {"weak", "mid"} and "z" in (asked_one["weak"] or ())
+           and None not in asked_one.values(), asked_one)
     model = feature_model(FEATURE_FIXTURE["feat/mid/Cargo.toml"], FEATURE_FIXTURE["feat/Cargo.toml"])
     read_models = [0]
 

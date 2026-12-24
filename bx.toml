@@ -1633,7 +1633,9 @@ network = "pinned"
 # The inputs are listed here file by file because what a filing reads is small and known: the
 # descriptors, the store, the workspace declaration and the scripts. A missed input is
 # not silent: the run is judged by what it writes, and a read outside this list is what
-# `bx --action file-round --trace` names.
+# `bx --action file-round --trace` names. The gates binary that judges the round's citations is the
+# product of `wz-verify`: naming it here has bx make it once, beside the other derives, and lay it in
+# the run's copy (bx RFC 0105, 32), where a filing on a machine without it compiled it.
 #
 # The outputs are what the filing writes and no more; scripts/lib/derive_outputs_gate.py reads them
 # from its code and holds this list equal to it. The integrator settles a conflict on a derive
@@ -1656,6 +1658,7 @@ inputs = [
     "scripts/lib/*.sh",
     "scripts/lib/tool_budgets.toml",
     "deploy/gate-landings.toml",
+    "products/wz-verify",
 ]
 outputs = ["docs/.atomic/workspace.atomic.json", "docs/.atomic/ledger/segment-*.json",
            "docs/rounds/pending/*.toml", "deploy/gate-landings.toml"]
