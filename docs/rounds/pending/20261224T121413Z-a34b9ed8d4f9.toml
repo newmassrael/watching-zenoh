@@ -1,0 +1,73 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A flaky test is to be impossible by structure, so what a test on the host may do is held by gates that read the code, and no table holds an exception. The rules and the removal of the two tables land as one: a tree with the older gate runner reads a binary kept for other sources, and items that each edited the tables sent one another back.
+
+A host test's verdict may no longer be a time. A list of refused deadlines is evaded by the next shape, so the rule is the other way round: one function, until of wz-host-test-support's stall module, is where test code reads the wall clock, sleeps or bounds a wait. It returns what came and has no bound: while it waits it writes what for and where, and a run whose event never comes is ended by whoever runs it, with no verdict. Every other clock read, sleep, bounded wait, log line read as readiness, written port, port handed back and thread order read as an answer is a site. host_test_rule_gate counts the sites on the syntax tree of two trees with one reader, and refuses a crate that has more of a rule than before.
+
+Which test modules may reach the host was written in a table, one row each: a place to write an exception, a second record of what the code says, and the file every lane that moves a test edits beside every other. It is deleted, with its kinds, and so is the table of lines that read the wall clock. Nothing takes their place. The system layer is a place in the tree, a crate's tests/system, where any site is red whatever the tree before had. Outside it the layer gate reads two trees, this one and the commit it left main at, and refuses a module that reaches a source of the host it did not reach there. So what is left only falls, and the code alone says what it is.
+
+A module that takes a new name must stay possible, since the lanes split and rename files as they go. A crate may have as many new modules that reach the host as it has lost, reaching nothing the lost ones did not. A module that was made clean and is still there makes room for none, or each repair would buy a new debt.
+
+A bench measures the clock and judges no time, so its clock is no source; anything else of the host is. A bench is what stands in a benches directory: the crate's, or one among its unit tests where the measurement needs a private item. Three crates' cost tests, split from their unit tests, stand there.
+
+Who asks for the count names main's tip: the push hook as origin gives it, the check before a submission as the item left it. The gate first read origin/main of the clone it ran in; in the landing queue's clone that ref was two weeks old, so an item was refused for sites others had landed since. A lane names no commit, so its verdict is a function of the tree its key is made from. That none was added is the landing's to say, once, against the main it lands on.
+
+What two trees hold alike is read once, a file, a module and a cargo target each by its text, so the reading of the base costs what the change moved.
+
+The model checker of wz-host-sync gives another thread the turn only at the points it knows, and a take of a std::sync lock is none. So a searched test that takes such a lock says less than it seems to, and a new one is refused. The first it refused was a group's log, now kept under the lock the checker sees.
+
+The layer gate read Instant::now of a paused async runtime as the wall clock, and read no other call of that runtime's clock at all. It now reads that clock by the tests: paused in the test itself it is no reach, and running it is the wall clock.
+
+The lane that runs the simulated world under its seeds took its modules from the table's absences. It now asks a small program over the same reading of that one crate, so its key moves with that crate and no longer with a file every lane edits.
+
+A leg whose test filter names no test passes nothing, and the gate that says so judged main only after a landing. It now judges the legs a change can have moved, and the landing's preflight asks it of the item.
+
+The gates have no types: a clock handed in as an argument passes, and so does a lock in another file that a searched test calls into. The design note says both.
+'''
+changes = '''
+- docs/deterministic-tests/system-layer.tsv and wall-clock-lines.tsv are deleted; .gitattributes, bx.toml and scripts/lib/row_table.py no longer name them
+- wz-host-test-support stall.rs: until, the one wait of a host test, with no bound, saying every 10 s what it waits for, where and in which test; the cooperative engine's tests take it, and their own host_guard.rs is deleted
+- tools/wz-verify host_test_rule_gate.rs: ten rules counted in two trees, with --check, --selftest, --rows and --census; a clock or a sleep named as a value is a site; an address looked for in a printed text is no written port; any site in a crate's tests/system is a finding
+- tools/wz-verify deterministic_test_layer_gate.rs: the judgement is of two trees; a module below tests/system is of the system layer by its path, a bench by a benches directory above it; --owed prints the modules left, each with what it reaches; the kinds, the census rows and --rows are gone
+- deterministic_test_layer_gate.rs: a module's own text is read with the pause of each test, and the guard is a clock source of the module that names it
+- deterministic_test_layer_gate.rs: Held keeps each file, module and target read and hands them to the next tree; host_test_rule_gate and simulated_world_modules read through the same Held
+- tools/wz-verify base_tree.rs: --base names the commit to count against, and a name git has no commit of fails the gate; pre-push gates 1g and 1n pass main's tip, the landing's preflight the commit the item left main at, and it waits for both to their end
+- tools/wz-verify unmodeled_locks.rs: Mutex, Condvar, Barrier, RwLock and mpsc of std::sync by the name each scope binds, leaving out what cfg(not(feature = "model")) holds
+- tools/wz-verify simulated_world_modules.rs: the modules of the cooperative engine's tests that reach nothing of the host; scripts/run-ci.sh and lanes.toml take Layer C1det's modules from it and its seeds from the crate's sources alone
+- Layer C0 runs the host test gate and its selftest; hook_default_region_gate.rs counts the hook's checks from the lines printed
+- scripts/lib/leg_filter_gate.py: --range BASE..TIP, and features are read only for a filter whose every test asks for one; scripts/lib/land_preflight.py: gate legs; nondefault-tests-gate.sh names every test no leg runs, where it named ten
+- crates/wz-capi-dissect, wz-capture and wz-keyexpr-match: the cost tests stand in tests/benches, and Layer Msr asks for them by that name; deploy/test-sets/removed.toml says where the 15 rows of the old names went
+- crates/wz-ext-pubsub group/aggregate.rs: the tests' log is under wz-host-sync's lock
+- crates/wz-capi-c connect_retry_open.rs: a peer's open over an unanswered connect is read by its return; the 300 ms and the 450 ms to 3 s bounds on a real host are gone
+- crates/wz-zenoh-sync event.rs, wz-host-test-support socket_buffers.rs, wz-replay tests/system/files/binary.rs: a deadline already reached is read once; a listener is waited for through the guard, where it had five seconds; the dial that must fail goes to a port held refusing
+- crates/wz-auth pubkey: a test main added since draws its two keys from seeds, as the others do
+- docs/deterministic-tests.md, docs/agent-reference.md, docs/design/flake-zero.md and docs/design/system-test-place.md state the rules, the place, where each kind of module left goes, and what a run ended by its runner is recorded as
+- Merged in, since each edited a deleted table: the items on the zenoh event tests, on tests judged by schedules and seeds in place of sleeps, and on pico's codec under the simulated world, the last with the zenoh engines' own test shard, C1zen
+- `deploy/test-sets/removed.toml` holds the old names of eight measurements the tip moved to benches, in each lane record that holds them.
+'''
+verification = '''
+- cargo test on the commit before the tip, which the tip follows with 15 rows of removed.toml: wz-verify, the layer gate, the host test gate and simulated_world_modules held over this repository, with the units of the two gates, 18 passed; three commits before, with hook_default_region, workspace_exclude_lane and base_tree's units, 23 passed
+- land_preflight.py --check on the tip: exit 0, with gates 1g and 1n run against main 377c806f10f; and the arms of the changed gates ended with no refusal
+- Two commits before the tip, with the crates as they are now: cargo test wz-auth pubkey with the feature, 19 passed, and its clippy, exit 0; clippy, every target, exit 0, of wz-open-plan and wz-platform with every feature, wz-capi-pico with object-pool, and wz-capi-port, wz-capi-coop, wz-capi-c, wz-session-core, zenoh-util, zenoh-runtime, zenoh-config and zenoh-macros
+- 14 python gates and four wz-verify gates two commits before the tip: exit 0; clippy of wz-verify, every target, -D warnings, and cargo check of wz-node-time, every target and feature, three commits before: exit 0
+- --selftest and --check of the four modules of scripts/lib this change edits, land_preflight, lane_graph, leg_filter_gate and row_table, on the commit before the tip: exit 0; row_table --check on the tip: exit 0
+- Before the last merge of main: cargo test wz-ext-pubsub aggregate, 7 passed; clippy of wz-ext-pubsub with group-membership, exit 0; cargo check of wz-integration-tests and zenoh, every target, exit 0
+- Before the last two merges of main: cargo test zenoh-sync event, 5 passed; clippy of wz-keyexpr-match, wz-capi-dissect and wz-capture, every target, exit 0
+- On commits of this branch before the last merges: wz-replay the_connect_flag_dials, 1 passed; wz-host-test-support buffers, 3 passed; clippy of both, exit 0
+- The layer gate over the tree: 3140 test modules, 2376 of the unit layer, 12 in the place, 752 owed a move; on main at 1edd67eafbb with the same reader 786 of 3129
+- Gate 1n refused the merged branches before the last fix: two std locks in aggregate.rs, where the model checker searches
+- The refusals are cases of the gates' selftests: a new module, an inline one, one more source, a second module for one gone, a new one beside one made clean, one from another crate, one that takes a file of the place, a path that only looks like the place, a bench that opens a socket, in the crate's benches and in one among its unit tests, a file only named benches.rs, an empty population
+- deterministic_test_layer_reads_once_what_two_trees_hold_alike: what both trees hold is the first's own, and a module left alone that takes from the changed one reaches what a reading of that tree alone says
+- Time, in the unoptimised test build, each once on a loaded machine: the layer gate over two trees 37.7 s before it read once, at most 9.5 s after; the host test gate 80.7 s before, 27.3 s after; the shipped layer gate over one tree 13.0 s before, 2.9 to 3.8 s after
+- Mutation, on earlier commits: a test file added to wz-host-sync that sleeps turns the layer gate red; a sleep added to its model_locks.rs turns the host test gate red, 24 from 23; a module whose test loses start_paused turns the layer gate red
+- The list Layer C1det's new program prints was not compared name by name with the table's
+- Not run: the push hook itself, Layers C0, C1det, C1zen and Msr, lane_verdicts.py --check, fixtures.py --check, any whole suite; the moved cost tests were compiled and not run; the merged items' own tests, but those named here, were not run again on the tip
+'''
+carry = '''
+- 752 modules still reach the host outside a crate's tests/system
+- An item built before this one that edits a table meets a deleted file: its rows are dropped, and the gate reads its modules
+- The host test gate still parses its files on one thread, which is what is left of its time
+- When no module is owed, the comparison goes and any reach outside the place is red
+- A bound that a lane's own timeout or a step's limit puts on a run is still recorded as a red
+- An address a test looks for in a text through a helper of its own, and not through a method of the string, is still counted as a written port
+'''
