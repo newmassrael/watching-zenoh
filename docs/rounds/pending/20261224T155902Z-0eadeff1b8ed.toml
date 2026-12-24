@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An encoding is found by its name at once and a short schema lies in the encoding's own words. The names' table is made at compile time, one name a place, reckoned from a name's last eight bytes and its length, and names are read as bytes with no proof of UTF-8 at each reading. A schema of up to four words takes no slot of the pool and no lock; a longer one keeps its slot. A call reads a moved encoding where the program holds it. A text that begins with the separator is kept whole, as zenoh 1.10.2 and zenoh-pico keep it.
+'''
+changes = '''
+- lookup_id reads a name's place in one look; the walk over every name as text is deleted, and a text that is no whole name is compared in turn as before
+- ref_from_bytes keeps a text that begins with ';' whole as the default id's schema; hint_from_str_in's own copy of the split for zenoh-pico's dialect is deleted
+- the separator is searched a word at a time
+- z_owned_encoding_t holds a schema of up to 32 bytes (16 on a 32-bit target) in its four words after the handle; the handle word's bit 0 says so, bits 1 to 16 are the id and bits 17 to 22 the length
+- OwnedEncoding is the place of the program's moved encoding; its two forms, HandleWord, encoding_held and held_by are deleted
+- a dropped encoding keeps any id, as zenoh-pico's drop does; z_encoding_equals reads a null encoding as the default and an empty schema as none
+- zext/publication.h: a schema zext_encoding_get_parts hands is valid while the encoding lies where it was read
+- a sized struct is written where the program holds it
+'''
+verification = '''
+- counted with callgrind on the nostd image, application/json;utf-8 made and let go of: 1,554 instructions at f0f6288960b, 622 after the first step, 248 after the second; zenoh-pico's own library 658
+- images against main d6bae3f19e2 at 0eadeff1b8e: nostd +224, pdef -32, api +352 bytes of flash, RAM +0; the table of places is 128 of each
+- wz-capi-pico in the host form: 52 and 6 tests of the filter encoding passed at 2eba6f5ed13; at the merge of main, 222 of 223 library tests of the filters encoding, publisher, querier, a_get and put, the one failure being main's own
+- main d6bae3f19e2 fails the same three tests in that form: an_advanced_put_past_what_a_message_carries_answers_the_generic_error, dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop and a_get_costs_its_sessions_no_more_holds_than_it_did
+- wz-session-core with all features: 67 tests of the filter encoding passed; wz-codecs: 2 of encoding_ids; wz-capi-c: 18 of encoding, before the merge of main
+- clippy exit 0: wz-session-core with all features and with none, wz-capi-pico in the host form at the tip; wz-capi-pico and wz-capi-coop default and wz-capi-c before the merge; wz-codecs before the merge
+- not run: the instructions of zext_encoding_get_parts and of the packaged library, the fuzz packages, a 32-bit target
+'''
+carry = '''
+- the packaged library's counts of an encoding's text, join, name and parts are the measuring lane's
+- a prefix that is no whole name is compared with each name in turn: 1,910 instructions for a text the table does not name
+'''
