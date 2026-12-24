@@ -1,0 +1,15 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-14-platform"]
+decision = '''
+The hosted platform lanes stopped before any test on two hosts. On macOS wz-host-sync did not compile: timespec_of is called by the futex wait and by the pthread pairs, and Apple's own wait is neither, so the helper was dead code there under -D warnings. The examples' step on Ubuntu and Windows refused a line that wz_config.py --resolve-env has printed since a profile can name its file of session profiles. The helper is now compiled where something calls it, and the step hands that line to the build as it hands the limits and the policies.
+'''
+changes = '''
+- wz-host-sync: timespec_of is compiled for a test and on every host but Apple's
+- platform.yml: the examples' step takes WZ_SESSION_PROFILES_FILE from the package's build
+'''
+verification = '''
+- On 8787a303d61: wz-host-sync unix:: 2 passed (the monotonic wait's pair and the thread held to one CPU); clippy --all-targets -D warnings exit 0 in its default form; 14 static gates and four wz-verify gates 0.
+- Not run: a macOS host and the platform workflow, which are what was red.
+'''
+carry = '''
+- The macOS and Windows jobs answer this on their next run; no macOS host was asked before.
+'''
