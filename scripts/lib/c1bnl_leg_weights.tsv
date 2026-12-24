@@ -232,6 +232,8 @@ wz-capi-coop:tests::filter_scope:::da050f60 0  # wz-capi-coop --features <6> tes
 wz-capi-coop:tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end:337510bc 0  # wz-capi-coop --features <2> tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end
 wz-capi-coop:tests::get::a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room:c26276dc 0  # wz-capi-coop --features <4> tests::get::a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room
 wz-capi-coop:tests::get_target:::81d94584 0  # wz-capi-coop --features <5> tests::get_target::
+wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb 0  # wz-capi-coop --features <6> tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends
+wz-capi-coop:tests::gossip::searches:::32dbcbdb 102  # wz-capi-coop --features <6> tests::gossip::searches::
 wz-capi-coop:tests::group:::273be786 26  # wz-capi-coop --features <3> tests::group::
 wz-capi-coop:tests::group:::321a6a5d 21  # wz-capi-coop --features <3> tests::group::
 wz-capi-coop:tests::group:::3e3eb178 32  # wz-capi-coop --features <6> tests::group::
