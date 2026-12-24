@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open of a build with a TLS link read the session's twelve TLS keys and every endpoint in a frame of its own whatever the session stated, and that frame, under the open's and the reading's, was the deepest of a listening session's open. The material is read only where a session states a key or an endpoint of a link that reads one; any other session is answered the material no key gives.
+'''
+changes = '''
+- crates/wz-capi-pico/src/tls_config.rs: resolve_session_tls asks what the session states and reads the material (read_session_tls) only where it states any; tls_endpoints is the one list of the endpoints whose links read a key
+- tests added: a_session_that_states_nothing_is_made_of_what_no_key_gives, an_endpoints_keys_are_read_where_the_session_states_none
+- docs/size/steps: the open-call note names which count each of its two rests is
+'''
+verification = '''
+- size: no image of the three builds a link that reads TLS material, so none compiles the changed file's bodies; not measured again
+- clippy with -D warnings, --all-targets, exit 0, at 5cd8205f0d2: wz-capi-pico with tls-mbedtls and link-dtls, and with transport-link-quic and host-std
+- tests passed, at 5cd8205f0d2: 24 of wz-capi-pico with tls-mbedtls and link-dtls named tls_config
+- the static gates, exit 0; fact_owner_gate --entities lists the names held twice that main holds
+- not run: the full suites, the feature legs, mutations
+'''
+carry = '''
+- the open's stack is not won: 5,408 B by the count of the frames, from 5,472, against 3,224; the next of ST-8j writes what the open reads where the session keeps it
+- the stack is counted, not measured again
+'''
