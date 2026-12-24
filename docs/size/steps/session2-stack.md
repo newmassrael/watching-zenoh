@@ -786,8 +786,16 @@ S2Q-8 takes it from the frames no step writes, after S2Q-2b.
 At `78e6abb20fb`, with ST-8c, the open reads 5,824 B and the recover 5,488 **M**, and `begin_open` is
 448 B. S2Q-8 takes the link's row, whose memory `take_row` may map, before the frame that keeps the
 program's answer (`AppTransport::ask_open`), and has `AppLinks::begin` answer the dial whole, which
-`begin_on_side` made of three parts and then moved into the side's. What each frame falls to is not
-read. The open owes 168 and the recover none.
+`begin_on_side` made of three parts and then moved into the side's.
+
+Read at `ece50d03909`, S2Q-8 with one thread **M**: the open 5,904 B and the recover 5,696, over the 5,840
+and 5,632 of main `a3c5f5a8c1c`. The mapping left the chain, and `ask_open` came into it with 416 B:
+the due item, the retired runs and the loop that does what is due, of which an open's answer leaves
+nothing but where the link was waited on or let go of inside the program's open. S2Q-8b takes the
+answer in one hold of the table and what is due in another, out of line, as a send does
+(`AppTransport::perform`). `begin_on_side` read 832 there, 112 more, for the dial it was then answered
+and moved; the dial's frames are the open engine's step's (`open-engine-driven.md`). The open owes 248
+and the recover 40; what S2Q-8b leaves of them is not read.
 
 At `ece50d03909`, S2Q-8 alone, the open reads 5,904 B and the recover 5,696 **M**, 64 over the main
 under each: `begin_open` fell from 448 to 64, `ask_open` stands below it at 416, and `begin_on_side`
@@ -890,13 +898,13 @@ the bytes lie on until the Query is handed, and its link passes over it.
 | where the batch lies | its last record a Query |
 | --- | --- |
 | the receive buffer the link has of its own, which its next receive alone writes | passed over, not lent again |
-| a buffer of a pool, which another link may read into first | kept, as in S2Q-9 |
-| a place of the stream's own, let go of as the receive ends | kept |
+| a buffer of a pool, which another link may read into first | kept, as in S2Q-9; since S2Q-11 left (9.7) |
+| a place of the stream's own, let go of as the receive ends | kept; since S2Q-11 left (9.7) |
 | the buffer a link holds while the pool its session told it of waits | kept: the receive that takes the pool lets go of it |
 | a batch inflated into the reader's buffer | kept: the buffer lies as long as the stop stands |
-| a link that does not say (the provided form of `leaves_lent`) | kept |
+| a link that does not say (the provided form of `leave_lent`) | kept |
 
-The link says it from inside the lend (`SessionDatagramLink::leaves_lent`), and is asked only of a
+The link says it from inside the lend (`SessionDatagramLink::leave_lent`), and is asked only of a
 datagram whose walk stopped, so a datagram with no Query left asks nothing. A Query with a record
 behind it stops the walk as before: the datagram is kept, and read on from there.
 
@@ -906,6 +914,46 @@ the form of one thread before this step **M**: a query takes 404 to 430 more tha
 asked to receive three times and not two; a message received 3 fewer. `a_query_that_ends_its_datagram_has_it_taken_once`
 counts the lends and the receives of a query against a world whose links do not say the datagram
 lies on, which costs one more of each. What the step leaves of the query's instructions is not read yet.
+
+### 9.7 S2Q-11: the same in a pool's buffer and in a stream's own place
+
+Read at S2Q-10, one thread, against main `98c14191105` **M**: session 2 peaks at 5,504 B, from 6,376,
+under 5,656; a query answered costs 293 instructions more, and its link is still asked to receive
+three times. S2Q-10's test counted over the simulator's links, which hold a buffer of their own. The
+session measured reads into the pool its links share, and there the link did not leave the datagram:
+the buffer went back as the receive ended, for any link of the session to read into.
+
+The session now asks the link to leave the datagram (`SessionDatagramLink::leave_lent`), and the link
+holds what it lies in past the receive, the pool's buffer or the place of a stream that holds its
+input, until the session is done with the Query (`let_go_lent`), which the face's walk says once its
+hand returned (`FaceRx::let_go`). Under the callback the buffer is held as it was when the callback ran
+inside the receive. A callback that unwinds leaves it held until the link's next receive. Not left:
+a datagram its socket lent where it queued it, which the socket has back as the lend ends.
+
+The count is held over a stream link of a session with a pool of one buffer
+(`tests::app_step::a_query_over_a_link_of_a_shared_pool_is_read_once`): one unit a query, two where the
+link leaves nothing, and the other link's next put unread where the walk does not let go.
+
+The images, with S2Q-10, against main `4023e06d37b` **M**: nostd +128, pdef +416, api +416, RAM 0.
+Read at `b4d6a6601e3`, two threads, against main `98c14191105` **M**: a query answered 28,224 to
+28,208 instructions, 298 of S2Q-10's gone, and its link asked to receive twice.
+
+### 9.8 S2Q-12: what a receive and an idle read were asked more
+
+The same reading **M** has a put received at +4, recovery at +142 in session 2 and +106 in session 1, and
+the links up at +109 and +75. The growth is in three bodies: the walk of a face's read (+91 of the
+142), the receive's end (+42) and the unit's hand (+13). A walk that took a message is 6 fewer there, so
+the walk's share is of the reads that find nothing.
+
+Read from the machine code of `pico-default` **R**, a walk that took nothing went through the joined
+causes of its serve, 25 instructions from the take to the serve, and asked a session in its handshake
+twice whether it completed. It asks nothing now after such a take: 8 instructions to the serve. The
+receive's end put the spent places to 0 for a batch left and one not left, and asked of the left one
+apart; a left batch keeps them now, as a buffer of the link's own does, until `let_go_lent` puts them to
+0 and gives the buffer back, and the end asks one question more than it did before S2Q-11.
+
+The images, with S2Q-11, against main `d930f3885dd` **M**: nostd -64, pdef +192, api +192, RAM 0. The
+instructions of the step are not read.
 
 ## 10. After S2: a Request's view under its delivery
 

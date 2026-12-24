@@ -82,6 +82,10 @@ pub trait FaceRx {
     /// walk bounds its run by them, however many one take brings.
     fn take_held<F: EventSink>(&mut self, now_ms: u64, most: usize, sink: &mut F) -> usize;
 
+    /// The walk's hand is done with the Query the last take left it ([`Self::LEAVES_QUERIES`]):
+    /// what the link left it in may be read into again. Nothing for a receive that leaves none.
+    fn let_go(&mut self) {}
+
     /// The session's bookkeeping at `now_ms`, with no input taken: whether the session ended.
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool;
 
@@ -526,7 +530,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // followed it is read (`EventSink::ask_place`).
     let first = if due { 1 } else { RUN_UNITS };
     let mut run = rx.take_held(now_ms, first, hand);
-    hand_left::<R, H>(hand);
+    hand_left(rx, hand);
     let took = run != 0;
     *taken = taken.wrapping_add(run);
     // A unit that took the session out of its establishment (the peer's Close) is served after
@@ -536,11 +540,16 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // the next pass end it.
     //
     // A session that stood and stands yet, of a link that held input, is asked nothing more.
-    let stands = stood && rx.stands();
-    if due | !took | !stands {
-        // Joined with no branch: a way of its own to each cause would call the serve in two places,
-        // and its body would no longer be the walk's.
-        let turned = (stood != stands) | (!settled & rx.established());
+    let stands = took && stood && rx.stands();
+    if due | !stands {
+        // A walk that took nothing turned nothing, and asks no more of the session; one whose session
+        // stood is asked nothing of its handshake.
+        let turned = took
+            && if stood {
+                !stands
+            } else {
+                !settled && rx.established()
+            };
         if (due | !took | turned) && rx.serve(now_ms, hand) {
             return Walked::Ended;
         }
@@ -550,7 +559,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
     }
     while rx.takes_on(run) && hand.reads_on() {
         let units = rx.take_held(now_ms, RUN_UNITS.saturating_sub(run), hand);
-        hand_left::<R, H>(hand);
+        hand_left(rx, hand);
         if units == 0 {
             break;
         }
@@ -560,9 +569,10 @@ fn run_rx<R: FaceRx, H: EventSink>(
     Walked::Done
 }
 
-/// Hand `hand` the Query a take of `R` left it, where one may (`FaceRx::LEAVES_QUERIES`).
+/// Hand `hand` the Query a take of `rx` left it, where one may (`FaceRx::LEAVES_QUERIES`), and
+/// have `rx` let go of what it lies in.
 #[inline(always)]
-fn hand_left<R: FaceRx, H: EventSink>(hand: &mut H) {
+fn hand_left<R: FaceRx, H: EventSink>(rx: &mut R, hand: &mut H) {
     let left = hand.ask_place().is_some_and(|place| place.holds());
     if !R::LEAVES_QUERIES {
         debug_assert!(!left, "a Query is left that no walk hands");
@@ -570,6 +580,7 @@ fn hand_left<R: FaceRx, H: EventSink>(hand: &mut H) {
     }
     if left {
         hand.hand_asked();
+        rx.let_go();
     }
 }
 
@@ -584,6 +595,10 @@ impl<R: FaceRx + ?Sized> FaceRx for &mut R {
 
     fn take_held<F: EventSink>(&mut self, now_ms: u64, most: usize, sink: &mut F) -> usize {
         (**self).take_held(now_ms, most, sink)
+    }
+
+    fn let_go(&mut self) {
+        (**self).let_go();
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
@@ -641,6 +656,8 @@ mod tests {
         ends: bool,
         served: usize,
         batches: usize,
+        /// How many times it was asked whether its handshake completed.
+        asked: core::cell::Cell<usize>,
         /// How many times a walk ended it, and the units still held at the last end.
         ended: (usize, Option<usize>),
     }
@@ -656,6 +673,7 @@ mod tests {
                 ends: false,
                 served: 0,
                 batches: 0,
+                asked: core::cell::Cell::new(0),
                 ended: (0, None),
             }
         }
@@ -683,6 +701,7 @@ mod tests {
         }
 
         fn established(&self) -> bool {
+            self.asked.set(self.asked.get() + 1);
             self.established
         }
 
@@ -755,6 +774,19 @@ mod tests {
             rx.held, 2,
             "what follows the handshake waits for the life's look"
         );
+    }
+
+    /// A walk that took nothing of a link in its handshake serves it and asks of the handshake
+    /// once. CONTROL: one that took a unit asks again, for the unit may have completed it. Turned
+    /// red by a walk that asks after a take that took nothing.
+    #[test]
+    fn a_walk_that_took_nothing_asks_once_of_the_handshake() {
+        for (held, asked, served) in [(0, 1, 1), (1, 2, 0)] {
+            let mut rx = Rx::holding(held, false);
+            let walked = FaceRead::over(&mut rx).walk(ReadInput::Resume, 0, &mut Hand::default());
+            assert_eq!(walked, Walked::Done);
+            assert_eq!((rx.asked.get(), rx.served), (asked, served), "{held} held");
+        }
     }
 
     /// A unit that completes its link's handshake has the session served after it, in its walk:

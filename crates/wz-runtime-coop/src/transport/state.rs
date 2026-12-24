@@ -583,9 +583,6 @@ pub(super) unsafe fn bind_kernel<T: TransportFaces>(
     }
 }
 
-/// A session's halves reached apart, by the face a second link joins: the link's actions bound to
-/// the face's kernel, and each half dropped when its last holder goes.
-#[cfg(feature = "transport-multilink")]
 impl<R: SessionRuntime, T: TimeSource> RowSession<R, T> {
     /// The actions of the session at `at`.
     ///
@@ -595,7 +592,12 @@ impl<R: SessionRuntime, T: TimeSource> RowSession<R, T> {
         // SAFETY: the caller's contract.
         unsafe { &*core::ptr::addr_of!((*at.as_ptr()).cell.actions) }
     }
+}
 
+/// A session's halves reached apart, by the face a second link joins: the link's actions bound to
+/// the face's kernel, and each half dropped when its last holder goes.
+#[cfg(feature = "transport-multilink")]
+impl<R: SessionRuntime, T: TimeSource> RowSession<R, T> {
     /// Drop the cell of the session at `at`, its actions and the link's state, and leave its
     /// kernel where it lies.
     ///
