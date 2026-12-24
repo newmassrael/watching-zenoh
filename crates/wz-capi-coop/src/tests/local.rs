@@ -9,6 +9,8 @@
 //! with `key-matching-listener`: one without it refuses such a listener, the capability absent
 //! from the build (`tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built`).
 
+#[cfg(feature = "key-matching-listener")]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -162,7 +164,7 @@ fn with_no_link_up_a_put_and_a_delete_reach_the_sessions_own_subscribers() {
             router.send(Command::Close);
             drop(router);
             sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
-            let heard = Arc::new(Mutex::new(Vec::new()));
+            let heard = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
             for (origin, name) in [(Locality::Any, "any"), (Locality::Remote, "peers")] {
                 let into = heard.clone();
                 engine
@@ -173,7 +175,7 @@ fn with_no_link_up_a_put_and_a_delete_reach_the_sessions_own_subscribers() {
                         wz_capi_port::ListenerAsk::subscriber(
                             origin,
                             SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                                into.lock().unwrap().push((
+                                into.lock().push((
                                     name,
                                     sample.keyexpr.to_owned(),
                                     sample.kind,
@@ -207,7 +209,7 @@ fn with_no_link_up_a_put_and_a_delete_reach_the_sessions_own_subscribers() {
                             "{at}"
                         );
                         assert_eq!(
-                            core::mem::take(&mut *heard.lock().unwrap()),
+                            core::mem::take(&mut *heard.lock()),
                             [("any", "demo/alone/k".to_owned(), kind, payload.to_vec())],
                             "{at}"
                         );
@@ -219,7 +221,7 @@ fn with_no_link_up_a_put_and_a_delete_reach_the_sessions_own_subscribers() {
                     b"v",
                     &PublishOptions::put().with_locality(Locality::Remote),
                 );
-                assert!(heard.lock().unwrap().is_empty(), "CONTROL: for the peers");
+                assert!(heard.lock().is_empty(), "CONTROL: for the peers");
             }
             hold.release(&*engine);
         });
@@ -458,7 +460,7 @@ fn a_verdict_moved_inside_a_matching_listeners_call_is_told_after_it() {
             let engine = sim.open_delivering();
             let running = Arc::new(AtomicUsize::new(0));
             let overlaps = Arc::new(AtomicUsize::new(0));
-            let log = Arc::new(Mutex::new(Vec::new()));
+            let log = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
             let sink = {
                 let (engine, running) = (engine.clone(), running.clone());
                 let (overlaps, log) = (overlaps.clone(), log.clone());
@@ -467,7 +469,7 @@ fn a_verdict_moved_inside_a_matching_listeners_call_is_told_after_it() {
                         overlaps.fetch_add(1, Ordering::SeqCst);
                     }
                     let nth = {
-                        let mut log = log.lock().unwrap();
+                        let mut log = log.lock();
                         log.push(matching);
                         log.len()
                     };
@@ -486,7 +488,7 @@ fn a_verdict_moved_inside_a_matching_listeners_call_is_told_after_it() {
                 .expect("a session with rows left declares");
             let (first, _) = subscribe(&engine, "demo/l/m", Locality::Any);
             engine.undeclare_entity(first);
-            assert_eq!(*log.lock().unwrap(), told, "seed {seed:#x}, stays: {stays}");
+            assert_eq!(*log.lock(), told, "seed {seed:#x}, stays: {stays}");
             assert_eq!(
                 overlaps.load(Ordering::SeqCst),
                 0,
@@ -510,34 +512,32 @@ fn a_matching_listener_is_told_the_union_and_nothing_once_it_is_undeclared() {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open_delivering();
-        let log = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
         let held = Arc::downgrade(&log);
         let into = log.clone();
         let listener = engine
             .declare_matching_listener(
                 FilterPlane::Subscribers,
                 "demo/l/u",
-                wz_capi_port::MatchingSink::shared(move |matching| {
-                    into.lock().unwrap().push(matching)
-                }),
+                wz_capi_port::MatchingSink::shared(move |matching| into.lock().push(matching)),
                 true,
             )
             .expect("a session with rows left declares");
         let (first, _) = subscribe(&engine, "demo/l/u", Locality::Any);
         let (second, _) = subscribe(&engine, "demo/l/*", Locality::Any);
         engine.undeclare_entity(first);
-        assert_eq!(*log.lock().unwrap(), [true], "the second still matches");
+        assert_eq!(*log.lock(), [true], "the second still matches");
         engine.undeclare_entity(second);
-        assert_eq!(*log.lock().unwrap(), [true, false], "the last went");
+        assert_eq!(*log.lock(), [true, false], "the last went");
 
         let (last, _) = subscribe(&engine, "demo/l/u", Locality::Any);
-        assert_eq!(*log.lock().unwrap(), [true, false, true]);
+        assert_eq!(*log.lock(), [true, false, true]);
         assert_eq!(held.strong_count(), 2, "CONTROL: its callback is held");
         engine.undeclare_matching_listener(listener);
         assert_eq!(held.strong_count(), 1, "let go of by the undeclaration");
         engine.undeclare_entity(last);
         assert_eq!(
-            *log.lock().unwrap(),
+            *log.lock(),
             [true, false, true],
             "an undeclared listener is told nothing"
         );
@@ -570,22 +570,21 @@ fn a_listener_no_call_holds_is_let_go_of_at_once_inside_anothers_call() {
                 let _ = &token;
             }),
         );
-        let let_go = Arc::new(Mutex::new(Vec::new()));
+        let let_go = Arc::new(AtomicBool::new(false));
         let caller = {
             let (engine, idle_held, let_go) = (engine.clone(), idle_held.clone(), let_go.clone());
             wz_capi_port::MatchingSink::shared(move |matching: bool| {
                 if matching {
                     engine.undeclare_matching_listener(idle);
-                    let_go.lock().unwrap().push(idle_held.upgrade().is_none());
+                    let_go.store(idle_held.upgrade().is_none(), Ordering::SeqCst);
                 }
             })
         };
         assert!(idle_held.upgrade().is_some(), "CONTROL: held until then");
         let calling = listen("demo/l/calls", caller);
         let (_, _) = subscribe(&engine, "demo/l/calls", Locality::Any);
-        assert_eq!(
-            *let_go.lock().unwrap(),
-            [true],
+        assert!(
+            let_go.load(Ordering::SeqCst),
             "let go of before the undeclaration returned"
         );
         // The sink holds the session, which the listener's going lets go of.

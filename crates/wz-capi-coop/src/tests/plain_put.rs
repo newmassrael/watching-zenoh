@@ -141,13 +141,15 @@ pub(super) fn counts_none_of_the_sessions_own(seed: u64) {
     let sim = Sim::new(seed);
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open_ip(sim.config());
-    let matched = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let into = matched.clone();
+    let told = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let into = told.clone();
     engine
         .declare_matching_listener(
             FilterPlane::Subscribers,
             "demo/l/x",
-            wz_capi_port::MatchingSink::shared(move |matching| into.lock().unwrap().push(matching)),
+            wz_capi_port::MatchingSink::shared(move |_| {
+                into.fetch_add(1, Ordering::SeqCst);
+            }),
             true,
         )
         .expect("a session with rows left declares");
@@ -181,8 +183,9 @@ pub(super) fn counts_none_of_the_sessions_own(seed: u64) {
             ),
         )
         .expect("a session with ids left declares");
-    assert!(
-        matched.lock().unwrap().is_empty(),
+    assert_eq!(
+        told.load(Ordering::SeqCst),
+        0,
         "a listener counting the session's own is told no match"
     );
     assert!(
