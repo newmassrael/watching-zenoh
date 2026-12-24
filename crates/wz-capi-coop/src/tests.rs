@@ -8046,6 +8046,9 @@ mod filter_scope;
 mod get;
 #[cfg(feature = "link-report")]
 pub(crate) use get::Reported;
+// What a peer's open waits for of the nodes it reached: their declarations and their gossip.
+#[cfg(all(feature = "open-plan", feature = "gossip", feature = "liveliness"))]
+mod start_conditions;
 // A peer's gossip: two peers that each dial a third come to hold a face to each other.
 #[cfg(all(feature = "push", feature = "gossip"))]
 mod gossip;
