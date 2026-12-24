@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What only a runtime session can witness of the advanced publisher: its declarations, its
-//! loopback recovery through a real `session.query`, the frames it leaves on a link, and the
-//! beacon task on the process's `net` runtime. What the block decides on its own (the stamps, the
-//! beacon's tick, the knobs) is witnessed on the block in `wz-ext-pubsub`.
+//! loopback recovery through a real `session.query` and the frames it leaves on a link. What the
+//! block decides on its own (the stamps, the knobs, the beacon and the job that sends it) is
+//! witnessed on the block in `wz-ext-pubsub`.
 
 use super::*;
 use crate::advanced_cache::CacheConfig;
@@ -778,123 +778,6 @@ fn cache_max_samples_zero_does_not_hang() {
         publisher.cache().map(|c| c.len()),
         Some(1),
         "a 0-depth cache degenerately retains exactly one (if-evict, zenoh-faithful)"
-    );
-}
-
-/// Whether a frame beyond `after` reaches the link within a few seconds. The beacon is a
-/// task on the process's own `net` runtime, so its emission is a thing that happens on
-/// ANOTHER thread, and the only honest way to ask whether it did is to look for its frame.
-#[cfg(feature = "ext-pubsub-sample-miss-detection")]
-fn a_frame_follows(driver: &crate::test_fixtures::RecordingLinkDriver, after: usize) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while driver.frame_count() <= after && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    driver.frame_count() > after
-}
-
-/// R3064 -- declaring an advanced publisher with a heartbeat beacon OFF a tokio runtime
-/// DECLARES, and the beacon is emitted. This `#[test]` runs outside any runtime.
-///
-/// R311y90 asserted the opposite (a refusal with a variant of its own) because the beacon
-/// was a bare `tokio::spawn`, which panics without a runtime. R2366 moved the task onto the
-/// process's `net` runtime, as upstream spawns it, and the refusal outlived its reason: a C
-/// program declares from its own thread, which is never inside one, so the in-process plane
-/// of a C session refused a declaration upstream accepts, and the refusal was swallowed. The
-/// witness that the claim is TRUE is the frame: a declaration that returned `Ok` and
-/// spawned nothing would pass an assertion on the result alone.
-#[cfg(feature = "ext-pubsub-sample-miss-detection")]
-#[test]
-fn declare_with_heartbeat_off_runtime_declares_and_beacons() {
-    use std::time::Duration;
-
-    use crate::observer::ApplicationLayerObserver;
-    use crate::runtime_impl::TokioTime;
-    use crate::session::TokioSession;
-
-    let (actions, driver) = crate::test_fixtures::recording_actions();
-    let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
-    let clock = Arc::new(TokioTime::new());
-    let session = TokioSession::new(actions, observer, clock);
-
-    let publisher = AdvancedPublisher::declare(
-        &session,
-        "demo/data",
-        adv_options! {
-            sequencing: Sequencing::SequenceNumber,
-            cache: None,
-            publisher_detection: false,
-            sample_miss_detection: MissDetectionConfig::default()
-                .heartbeat(Duration::from_millis(50)),
-            ..AdvancedPublisherOptions::default()
-        },
-    )
-    .expect("a heartbeat declares off a tokio runtime: the beacon needs none");
-    // The beacon states the last sequence number, and says nothing before there is one.
-    publisher.put(b"sample").expect("the first put publishes");
-    let after_put = driver.frame_count();
-    assert!(
-        a_frame_follows(&driver, after_put),
-        "the beacon was never emitted: the declaration returned Ok and spawned nothing"
-    );
-}
-
-/// R2558 — ASKING FOR MISS DETECTION SETS THE SEQUENCING, witnessed
-/// through behaviour rather than by reading the field back.
-///
-/// A caller who asks for a heartbeat while naming `Sequencing::None` used
-/// to get a publisher that declared fine, published fine and NEVER
-/// BEACONED: `heartbeat_spawn_params` gates on `(state_publisher,
-/// sequencing)` and yielded `None`, so nothing spawned and nothing said so.
-/// Upstream cannot reach that state at all — its `sample_miss_detection`
-/// builder assigns `Sequencing::SequenceNumber` as its first statement and
-/// its `Sequencing` is `pub(crate)`, so the mode is never a user choice.
-///
-/// THE DISCRIMINATOR IS THE BEACON ITSELF. Until R3064 it was the spawn
-/// attempt (off a tokio runtime a beacon spawn failed with `NoRuntime`, so
-/// "did the request win?" was observable without waiting on a timer), but
-/// that refusal was a precondition R2366 had already made false, and the
-/// test above says why it went. A publisher whose request lost declares Ok
-/// and emits no beacon, so the frame is the thing to look for, and the wait
-/// is the price of looking at a task on another runtime.
-///
-/// `Sequencing::None` and not `Timestamp` on purpose: `Timestamp` carries
-/// its own precondition (`TimestampingDisabled` on a non-stamping node), so
-/// it could fail for a reason that has nothing to do with this coercion.
-#[cfg(feature = "ext-pubsub-sample-miss-detection")]
-#[test]
-fn a_miss_detection_request_overrides_the_sequencing_the_caller_named() {
-    use std::time::Duration;
-
-    use crate::observer::ApplicationLayerObserver;
-    use crate::runtime_impl::TokioTime;
-    use crate::session::TokioSession;
-
-    let (actions, driver) = crate::test_fixtures::recording_actions();
-    let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
-    let clock = Arc::new(TokioTime::new());
-    let session = TokioSession::new(actions, observer, clock);
-
-    let publisher = AdvancedPublisher::declare(
-        &session,
-        "demo/data",
-        adv_options! {
-            // The caller names the mode that CANNOT carry miss detection.
-            sequencing: Sequencing::None,
-            cache: None,
-            publisher_detection: false,
-            sample_miss_detection: MissDetectionConfig::default()
-                .heartbeat(Duration::from_millis(50)),
-            ..AdvancedPublisherOptions::default()
-        },
-    )
-    .expect("the declaration is valid whichever sequencing the caller named");
-    publisher.put(b"sample").expect("the first put publishes");
-    let after_put = driver.frame_count();
-    assert!(
-        a_frame_follows(&driver, after_put),
-        "the miss-detection request must win over the named sequencing, so a beacon IS \
-         emitted; before R2558 this declared Ok and silently never beaconed"
     );
 }
 

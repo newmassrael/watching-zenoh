@@ -342,14 +342,19 @@ mod tests {
         ReplicationConfig::new("demo/**", None, 20, 5, 6, 30, 250)
     }
 
-    fn put_state(now: u64) -> SharedState<MemoryStorage> {
+    /// A wall-clock reading these tests state themselves, in milliseconds: a boundary of every
+    /// interval they configure.
+    const BOUNDARY_MS: u64 = 1_700_000_000_000;
+
+    /// A storage holding one sample put at [`BOUNDARY_MS`].
+    fn put_state() -> SharedState<MemoryStorage> {
         use wz_session_core::sample::TimestampHint;
         let mut st = StorageState::new(MemoryStorage::new()).unwrap();
         st.process_put(
             Some("demo/a"),
             vec![1, 2, 3],
             None,
-            TimestampHint::new(now, &[0x01]).unwrap(),
+            TimestampHint::new((BOUNDARY_MS / 1000) << 32, &[0x01]).unwrap(),
         )
         .unwrap();
         Arc::new(Lock::new(st))
@@ -361,8 +366,9 @@ mod tests {
     /// THEN. The storage is handed over and no other handle is kept, so the
     /// publisher is the only thing that could be keeping it; the second half
     /// proves the loop then ends by itself instead of publishing forever for a
-    /// storage that is gone.
-    #[tokio::test]
+    /// storage that is gone. The publisher runs on this test's paused clock, so its cycles take no
+    /// time of the host's.
+    #[tokio::test(start_paused = true)]
     async fn a_live_publisher_does_not_keep_its_storage_alive() {
         use crate::observer::ApplicationLayerObserver;
         use crate::runtime_impl::TokioTime;
@@ -374,22 +380,25 @@ mod tests {
         let clock = Arc::new(TokioTime::new());
         let session = TokioSession::new(actions, observer, clock);
 
-        let state = put_state(wall_clock_ntp64());
+        let state = put_state();
         let observed = Arc::downgrade(&state);
-        let publisher = DigestPublisher::spawn(&session, state, cfg(), [0x01].into());
+        let mut publisher = DigestPublisher::spawn_on_aligned_by(
+            tokio::runtime::Handle::current(),
+            &session,
+            state,
+            cfg(),
+            [0x01].into(),
+            || BOUNDARY_MS,
+        );
         assert!(
             observed.upgrade().is_none(),
             "the storage outlived its owner: the live publisher is holding it"
         );
 
-        let handle = publisher.task.abort_handle();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !handle.is_finished() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the publisher kept running for a storage that no longer exists");
+        tokio::time::timeout(Duration::from_secs(5), &mut publisher.task)
+            .await
+            .expect("the publisher kept running for a storage that no longer exists")
+            .expect("the publisher ends by itself");
     }
 
     /// Records, in the publisher's own virtual clock, the millisecond offset
@@ -405,19 +414,14 @@ mod tests {
     /// rounded to a polling period. Returning FEWER than `count` offsets is a
     /// distinct failure from a wrong offset, and the callers assert the length
     /// before the values.
+    ///
+    /// The publisher aligns by a reading `lead_ms` before [`BOUNDARY_MS`], so
+    /// its first cycle starts `lead_ms` after the spawn.
     #[cfg(all(feature = "declare-subscriber", feature = "pubsub-allow-loop"))]
-    async fn publication_offsets_ms(config: &ReplicationConfig, count: usize) -> Vec<u64> {
-        publication_offsets_aligned_by(config, count, wall_clock_unix_ms).await
-    }
-
-    /// [`publication_offsets_ms`] with the alignment reading supplied, so the
-    /// first cycle's start is known exactly rather than bounded by the real
-    /// wall clock.
-    #[cfg(all(feature = "declare-subscriber", feature = "pubsub-allow-loop"))]
-    async fn publication_offsets_aligned_by(
+    async fn publication_offsets_ms(
         config: &ReplicationConfig,
         count: usize,
-        wall_now_unix_ms: impl FnOnce() -> u64 + Send + 'static,
+        lead_ms: u64,
     ) -> Vec<u64> {
         use crate::observer::ApplicationLayerObserver;
         use crate::runtime_impl::TokioTime;
@@ -430,7 +434,7 @@ mod tests {
         let session = TokioSession::new(actions, observer, clock);
 
         let zid = wz_session_core::session_zid::SessionZid::from([0x01]);
-        let state = put_state(wall_clock_ntp64());
+        let state = put_state();
 
         let spawned_at = tokio::time::Instant::now();
         let offsets: Arc<std::sync::Mutex<Vec<u64>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -465,7 +469,7 @@ mod tests {
             Arc::clone(&state),
             config.clone(),
             zid,
-            wall_now_unix_ms,
+            move || BOUNDARY_MS - lead_ms,
         );
 
         // Virtual time, so this budget costs no wall-clock; it is the
@@ -497,7 +501,7 @@ mod tests {
     /// The zero-delay half is what makes the green mean something: "the first
     /// digest is late" would also be true of a publisher that is simply slow,
     /// or of a dead observation window. Two configurations differing ONLY in
-    /// this parameter must land in disjoint windows.
+    /// this parameter must land that far apart.
     #[cfg(all(feature = "declare-subscriber", feature = "pubsub-allow-loop"))]
     #[tokio::test(start_paused = true)]
     async fn the_publisher_waits_the_configured_propagation_delay() {
@@ -509,32 +513,21 @@ mod tests {
         assert_eq!(delayed.propagation_delay_ms(), 250);
         let prompt = ReplicationConfig::new("demo/**", None, 20, 5, 6, 30, 0);
 
-        let delayed_offsets = publication_offsets_ms(&delayed, 1).await;
-        let prompt_offsets = publication_offsets_ms(&prompt, 1).await;
-        assert_eq!(delayed_offsets.len(), 1, "{delayed_offsets:?}");
-        assert_eq!(prompt_offsets.len(), 1, "{prompt_offsets:?}");
+        let delayed_offsets = publication_offsets_ms(&delayed, 1, 7).await;
+        let prompt_offsets = publication_offsets_ms(&prompt, 1, 7).await;
 
-        // The first digest lands at `alignment + propagation + jitter`, and
-        // the two outer terms are bounded by the config rather than known
-        // exactly: the alignment is `interval - (unix_ms % interval)` on the
-        // real wall clock, so 1..=20, and the jitter is `0..interval/3`, so
-        // 0..=5. The two windows below are therefore [251, 275] and [1, 25] —
-        // disjoint, which is the whole point.
-        let window = |base: u64| (base + 1)..=(base + 20 + 5);
-
-        assert!(
-            window(250).contains(&delayed_offsets[0]),
-            "the 250ms propagation delay precedes the first digest: {} not in \
-             {:?}",
-            delayed_offsets[0],
-            window(250)
+        // The first digest lands 7 ms in, plus the propagation delay and one draw of the jitter,
+        // which the two configurations share.
+        let jitter = delayed.publication_delay_ms(JitterSequence::for_replica(&[0x01]).next_draw());
+        assert_eq!(
+            delayed_offsets,
+            vec![7 + 250 + jitter],
+            "the 250ms propagation delay precedes the first digest"
         );
-        assert!(
-            window(0).contains(&prompt_offsets[0]),
-            "CONTROL — with no configured delay the same publisher emits \
-             within one interval: {} not in {:?}",
-            prompt_offsets[0],
-            window(0)
+        assert_eq!(
+            prompt_offsets,
+            vec![7 + jitter],
+            "CONTROL: with no configured delay the same publisher emits within one interval"
         );
     }
 
@@ -568,7 +561,7 @@ mod tests {
         let jitter_bound = config.max_publication_delay_ms();
         assert_eq!(jitter_bound, 333);
 
-        let offsets = publication_offsets_ms(&config, 11).await;
+        let offsets = publication_offsets_ms(&config, 11, 7).await;
 
         assert_eq!(
             offsets.len(),
@@ -599,9 +592,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_wall_clock_aligns_only_the_first_cycle() {
         let config = ReplicationConfig::new("demo/**", None, 1_000, 5, 6, 30, 100);
-        let boundary = 1_700_000_000_000u64;
-        let early = publication_offsets_aligned_by(&config, 4, move || boundary - 7).await;
-        let late = publication_offsets_aligned_by(&config, 4, move || boundary - 13).await;
+        let early = publication_offsets_ms(&config, 4, 7).await;
+        let late = publication_offsets_ms(&config, 4, 13).await;
         assert_eq!(early.len(), 4, "four digests are observed: {early:?}");
         assert_eq!(late.len(), 4, "four digests are observed: {late:?}");
 
