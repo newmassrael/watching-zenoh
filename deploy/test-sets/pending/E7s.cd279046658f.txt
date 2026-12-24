@@ -1,0 +1,12 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"E7s router data-plane scaling :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_data_plane_scaling::wz_router_hat_admission_when_overloaded_and_short_of_cpu" = ""
+"E7s router data-plane scaling :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_data_plane_scaling::wz_router_hat_cost_per_message_against_subscribers_and_churn" = ""
+"E7s router data-plane scaling :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_data_plane_scaling::wz_router_hat_keeps_every_lease_it_admits_at_its_declared_share" = ""
+"E7s router data-plane scaling :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_data_plane_scaling::wz_router_hat_keeps_its_links_when_overloaded_and_short_of_cpu" = ""
+"E7s router data-plane scaling :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_data_plane_scaling::wz_router_hat_keeps_its_promise_by_closing_sessions_when_the_host_gives_less_than_declared" = ""
+"E7s router data-plane scaling :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_data_plane_scaling::wz_router_hat_lateness_against_the_sessions_it_holds_at_32_hogs" = ""
