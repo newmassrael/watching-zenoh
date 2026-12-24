@@ -30,7 +30,7 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 
 use super::client_config;
-use super::sim::{each_seed, group_room_after, Sim, SESSION_HOST};
+use super::sim::{each_seed, Sim, SESSION_HOST};
 use super::world_group::{open_member_under, MemberEngine, GROUP_AT};
 use crate::EngineHold;
 
@@ -188,16 +188,15 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
 /// Under the policy off, in every build, a put on a full socket waits inside its send until the
 /// socket takes its frame, droppable or not, as zenoh-pico's group send blocks on its socket:
 /// nothing is held and nothing is dropped. The socket has room again five times a droppable put's
-/// own wait into the send. Turned red by a send that returns before the socket took the frame, or
+/// own wait after it fills. Turned red by a send that returns before the socket took the frame, or
 /// one that drops it, as a build with the hold that held regardless would.
 #[test]
 fn without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it() {
     for congestion in [CongestionControl::Drop, CongestionControl::Block] {
         each_seed(|seed| {
             let (sim, member) = open_filling(seed, |_| {});
-            sim.fill_group(GROUP_AT);
+            sim.fill_group_for(GROUP_AT, FULL_FOR);
             let before = sim.sent_to_group(GROUP_AT);
-            sim.beside_withheld_room(|| group_room_after(GROUP_AT, FULL_FOR));
 
             let took = put_with(&sim, &member, congestion);
             assert_eq!(
@@ -246,8 +245,7 @@ fn without_the_hold_a_chain_on_a_full_socket_waits_for_it_and_leaves_whole() {
             let reader = SimUdpSocket::bind(SocketAddr::new(reader, GROUP_AT.port()))
                 .expect("a host of its own");
             reader.receive_group(GROUP_AT);
-            sim.fill_group(GROUP_AT);
-            sim.beside_withheld_room(|| group_room_after(GROUP_AT, FULL_FOR));
+            sim.fill_group_for(GROUP_AT, FULL_FOR);
 
             let started = sim.clock().now_us();
             let sent = member.publish_on_wire_all(

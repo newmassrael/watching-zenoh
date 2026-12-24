@@ -428,9 +428,10 @@ struct NetState {
     /// The sockets that send to a group (`SimUdpSocket::send_to_group_of`), by handle.
     #[cfg(feature = "group")]
     senders: BTreeMap<usize, GroupSends>,
-    /// The groups whose senders' sockets are full (`Sim::fill_group`).
+    /// The groups whose senders' sockets are full, each with the time of the clock they have room
+    /// again at (`Sim::fill_group_for`).
     #[cfg(feature = "group")]
-    full_groups: BTreeSet<SocketAddr>,
+    full_groups: BTreeMap<SocketAddr, u64>,
     /// The datagrams each group's senders sent, whoever received them (`Sim::sent_to_group`).
     #[cfg(feature = "group")]
     sent_to_groups: BTreeMap<SocketAddr, usize>,
@@ -687,6 +688,13 @@ impl NetState {
         }
     }
 
+    /// Whether the sockets that send to `group` are full at the clock's reading.
+    #[cfg(feature = "group")]
+    fn group_is_full(&self, group: SocketAddr) -> bool {
+        let until = self.full_groups.get(&group);
+        until.is_some_and(|&until| self.clock.now_us() < until)
+    }
+
     /// Whether the stream end `on` names takes more bytes: every one does but one to a peer the
     /// test withholds the room of, as a stream to a peer that reads nothing stops taking them.
     fn has_room(&self, on: WaitOn) -> bool {
@@ -703,7 +711,7 @@ impl NetState {
         };
         #[cfg(feature = "group")]
         if let Some(sender) = self.senders.get(&id) {
-            return !self.full_groups.contains(&sender.group);
+            return !self.group_is_full(sender.group);
         }
         self.streams.get(&id).is_none_or(|end| {
             self.failed_writes.contains(&end.local)
@@ -1830,16 +1838,6 @@ fn give_way_in_a_wait() {
     wz_host_sync::yield_now();
 }
 
-/// Spend `us` of the clock of this thread's world, then give the sockets that send to `group` their
-/// room back, where no borrow of the simulation reaches: inside what a test set beside a wait
-/// (`Sim::beside_withheld_room`), as a network card that drains while a sender waits.
-#[cfg(feature = "group")]
-pub(super) fn group_room_after(group: SocketAddr, us: u64) {
-    let net = WORLD.with(World::net);
-    net.spend_us(us);
-    net.state().full_groups.remove(&group);
-}
-
 /// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
 fn run_beside_withheld_room() {
     let beside = WORLD.with(|world| world.beside.borrow_mut().take());
@@ -2580,20 +2578,18 @@ impl SimUdpSocket {
         });
     }
 
-    /// Whether the socket takes a datagram for its group now. A socket that holds its sender runs
-    /// what was set beside a wait for room withheld (`Sim::beside_withheld_room`) and then spends
+    /// Whether the socket takes a datagram for its group now. A socket that holds its sender spends
     /// the world's clock until the group has room.
     #[cfg(feature = "group")]
     fn takes_for_group(&self) -> bool {
         let Some(sender) = self.net.state().senders.get(&self.id).copied() else {
             return true;
         };
-        let full = || self.net.state().full_groups.contains(&sender.group);
+        let full = || self.net.state().group_is_full(sender.group);
         if full() {
             if sender.refuses {
                 return false;
             }
-            run_beside_withheld_room();
             let mut waits = 0;
             while full() {
                 self.net.spend_us(1_000);
@@ -4666,11 +4662,19 @@ impl Sim {
         self.net.state().withheld_datagrams.remove(&peer);
     }
 
-    /// From now on no socket that sends to `group` has room for a datagram, as a host's whose send
-    /// buffer is full, until the group is given its room back.
+    /// For `us` of the world's clock from now no socket that sends to `group` has room for a
+    /// datagram, as a host's whose send buffer is full until its network card drains it.
     #[cfg(feature = "group")]
+    pub(super) fn fill_group_for(&self, group: SocketAddr, us: u64) {
+        let mut state = self.net.state();
+        let until = state.clock.now_us().saturating_add(us);
+        state.full_groups.insert(group, until);
+    }
+
+    /// [`Self::fill_group_for`], until the group is given its room back.
+    #[cfg(all(feature = "group", feature = "multicast-send-hold"))]
     pub(super) fn fill_group(&self, group: SocketAddr) {
-        self.net.state().full_groups.insert(group);
+        self.fill_group_for(group, u64::MAX);
     }
 
     /// Give the sockets that send to `group` the room back [`Self::fill_group`] took.
