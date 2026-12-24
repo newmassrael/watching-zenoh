@@ -2355,21 +2355,24 @@ mod plain_put_tests {
     /// answering a part.
     #[test]
     fn a_write_that_asks_of_its_faces_is_not_its_payload_alone() {
-        let levels = crate::qos::OwnLevels::of(Some(QosLevels {
-            congestion_control: crate::qos::CongestionControl::Block,
-            priority: Priority::from_wire(2),
-            is_express: false,
-            reliability: Reliability::Reliable,
-            destination: Locality::Any,
-        }));
         assert!(WriteOwn::NONE.is_none());
-        assert!(!WriteOwn::riding(levels).is_none(), "levels");
+        #[cfg(feature = "publish-statements")]
+        {
+            let levels = crate::qos::OwnLevels::of(Some(QosLevels {
+                congestion_control: crate::qos::CongestionControl::Block,
+                priority: Priority::from_wire(2),
+                is_express: false,
+                reliability: Reliability::Reliable,
+                destination: Locality::Any,
+            }));
+            assert!(!WriteOwn::riding(levels).is_none(), "levels");
+            assert!(WriteOwn::riding(levels).asks.is_none());
+        }
         let own = WriteOwn {
             asks: Some(&WriteAsks::NONE),
             ..WriteOwn::NONE
         };
         assert!(!own.is_none(), "asks");
-        assert!(WriteOwn::riding(levels).asks.is_none());
         assert!(!WriteAsks::NONE.states_link_report());
         assert_eq!(WriteAsks::NONE.names_nodes(), None);
     }
