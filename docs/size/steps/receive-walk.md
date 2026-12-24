@@ -66,11 +66,12 @@ other record is read, and a Push read alone is still followed by the question of
 
 | body | why it goes |
 |---|---|
-| three of the four compiled bodies of `PushRepeats::find`, and of the length's read in each | one body over the places |
-| the walk's first question in `hand_records` (`asked` and the turn of its loop it is for) | asked in front of the walk |
+| three of the four compiled bodies of `PushRepeats::find`, and of the length's read in each | one body over the places, out of line |
+| `Found`, the copy of a kept Push's four parts that `find` answered by | it answers the kept Push where it is kept |
 
-`Knows` with its two forms stays: a walk asks again after each Push it read alone. Whether that question can
-move out of the walk too is read when the first form is built.
+`Knows` with its two forms stays, and so does the question in `hand_records`: a walk asks again after each
+Push it read alone, by the same loop. The answer in front is carried to the walk behind it, which does not ask
+a second time of the same record (`KnowsRepeats`).
 
 ## 4. Bytes and lines
 
@@ -88,10 +89,41 @@ RAM 0: no field is added.
 
 ## 5. What this does not reach
 
-- **159 instructions, not the 252 it was asked for.** What is left is work the message needs or that belongs to
+- **159 instructions, not the 252 it was asked for**, and 148 of them this step's: the sample's write and the
+  delivery's begin are 11 of the table's, and belong to the step that hands a sample. What is left is work the message needs or that belongs to
   another row: the call begun and ended on the row, the cell, the delivery and the C call.
 - 16 to 19 lines of the 25 asked for. The receive's first-read lines want 35 off, which this and the unit's
   closure together reach only if that gives its 15 whole.
 - The cell's 33 are a division by a number that is one of a pool's constants, asked once a frame. It is the
   sample's row, not this one.
 - None of it is measured. The figures of the forms after are estimates by the part, off code that exists.
+
+## 6. The walk around the unit: B3
+
+`Session::walk_read` and `RowRx::take_held`, once a walk. Read off the same build, along the walk that takes
+one unit and finds nothing more held (D); a compiler's copy routine is counted at 18 (E).
+
+| part | instructions | stores | after B3 (E) |
+|---|---:|---:|---:|
+| `walk_read`: entry and exit | 24 | 2 | 24 |
+| the hand made | 28 | 19 | 28 |
+| the receive's pair, the kind of input, the call | 13 | 2 | 13 |
+| established and standing, asked before the unit and after it | 38 | 1 | 23 |
+| whether it takes on | 5 | 0 | 5 |
+| the hand given back by value, copied twice, and its end called | 52 (36 of them E) | 13 | 1, by the look's step (AO-rx-stack) and not by this one |
+| `take_held`: entry and exit | 16 | 0 | 16 |
+| the pump, the session's handle, the run's flag | 15 | 5 | 13 |
+| the seven words the unit's closure is lent | 10 | 7 | 6 |
+| the lend, the run's end, the answer | 15 | 3 | 15 |
+| **sum** | **216** | **52** | **144**: 51 by the look's step, 21 by this one |
+
+The build read here is older than the look's step, which ends the hand where it was made; what is left is
+read again on a build that holds it before this step begins.
+
+1. The state of the session is one byte (`session_actions.rs`), read twice before the unit, twice after it.
+   One read before and one after answer `established` and `stands`.
+2. The session's handle is copied out of the pump and lent by its copy's address. It is lent where it lies,
+   if the borrow of the machine beside it allows it; read when the step is built.
+
+What must stay: a walk ends its receive once, a unit that established the link or took it out of its
+establishment is served after it, and a router's walk around the hand sees the same end.
