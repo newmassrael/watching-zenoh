@@ -1,6 +1,6 @@
 title = "a kept Push is known by its bytes up to its Put's header, and a repeat reads its own time"
 design = "docs/size/steps/rx-session.md"
-section = "2.19"
+section = "2.21"
 status = "branch"
 branch = "rxs-front-1224"
 change = "I5ce5132948d4e4c3b8b22e624f9764af6ae0f800"

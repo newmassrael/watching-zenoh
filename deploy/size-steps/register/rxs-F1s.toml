@@ -1,6 +1,6 @@
 title = "a build of one thread hands a repeated Push as one, its link keeping the last"
 design = "docs/size/steps/rx-session.md"
-section = "2.19"
+section = "2.21"
 status = "branch"
 branch = "rxs-front-1224"
 change = "Ia488689fbeebee91e37cf64ed830dd48d5b35759"
