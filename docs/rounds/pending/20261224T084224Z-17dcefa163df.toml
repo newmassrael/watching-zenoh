@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A test of the pico C ABI's merged binary that fails keeps its place in the share of the pools. It unwinds past the calls that close its sessions, so they stay open, and its place was given to the next test all the same: three failed tests left a hundred others with no session to open.
+- The share is reserved for four such tests beside the programs running at once; past them fewer run at once, and each later test says which failed before it.
+'''
+changes = '''
+- none
+'''
+verification = '''
+- the merged binary in the host profile's features and limits, on two cores with three tests put back to a red form: 101 of 114 failed before, 4 after, which are the three and one of another cause
+- the permit tests, 5 passed; clippy with warnings denied in that form and the default one, and the static gates: rc 0
+- not run: the sanitizer lane, the whole suite
+'''
+carry = '''
+- none
+'''
