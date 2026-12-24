@@ -1635,20 +1635,21 @@ impl WriteStatements {
     }
 
     /// The levels the write rides by where it states any, laid over `levels`, those its entity
-    /// sends every write with; `None` for a write that states none, which rides by those.
+    /// sends every write with; none for a write that states none, which rides by those.
     pub(crate) fn own_levels(
         &self,
         levels: crate::pubsub::QosLevels,
-    ) -> Option<crate::pubsub::QosLevels> {
+    ) -> wz_session_core::qos::OwnLevels {
         #[cfg(feature = "publication-options")]
         {
-            let qos = self.stated.as_ref().ok()?.qos;
-            qos.any().then(|| qos.laid_over(levels))
+            let qos = self.stated.as_ref().ok().map(|stated| stated.qos);
+            let qos = qos.filter(|qos| qos.any());
+            wz_session_core::qos::OwnLevels::of(qos.map(|qos| qos.laid_over(levels)))
         }
         #[cfg(not(feature = "publication-options"))]
         {
             let _ = (self, levels);
-            None
+            wz_session_core::qos::OwnLevels::NONE
         }
     }
 
@@ -1879,8 +1880,18 @@ unsafe fn write_stated(
         #[cfg(feature = "advanced")]
         (Some(members), WriteSource::Advanced(_)) => retry_shaped(members.retry),
     };
-    // SAFETY: the caller's.
-    let code = unsafe { crate::pubsub::write_family(source, payload, write, retry, Some(stated)) };
+    // SAFETY: the caller's; a publisher's put is handed the options of one.
+    let code = unsafe {
+        match source {
+            WriteSource::Publisher(publisher)
+                if write.kind == wz_session_core::sample::SampleKind::Put
+                    && retry == DoorRetry::NONE =>
+            {
+                crate::pubsub::publisher_put(publisher, payload, write.options.cast(), Some(stated))
+            }
+            _ => crate::pubsub::write_family(source, payload, write, retry, Some(stated)),
+        }
+    };
     stated.finish(code)
 }
 
@@ -3552,7 +3563,7 @@ mod tests {
             destination: wz_session_core::locality::Locality::Remote,
         };
         assert_eq!(
-            stated.own_levels(of_entity),
+            stated.own_levels(of_entity).get(),
             Some(crate::pubsub::QosLevels {
                 priority: Priority::from_wire(2),
                 is_express: true,
@@ -3561,7 +3572,7 @@ mod tests {
             })
         );
         assert_eq!(
-            WriteStatements::none().own_levels(of_entity),
+            WriteStatements::none().own_levels(of_entity).get(),
             None,
             "a write that states none rides by its entity's"
         );

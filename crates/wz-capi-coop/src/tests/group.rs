@@ -1510,7 +1510,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     let facts = crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
         &params,
     ));
-    let bare = || FilteredWrite::Bare(facts, None);
+    let bare = || FilteredWrite::Bare(facts, wz_session_core::qos::OwnLevels::NONE);
     assert_eq!(
         first.put_plain_filtered(filter, b"control", &params),
         FilteredPut::Sent(Ok(0)),
@@ -1690,6 +1690,7 @@ fn a_bare_put_on_a_group_session_of_its_own_levels_is_sent_as_kept() {
     };
     let facts = crate::tests::facts_of(levels);
     let put = |own| {
+        let own = wz_session_core::qos::OwnLevels::of(own);
         assert_eq!(
             first.put_as_door(filter, b"v", FilteredWrite::Bare(facts, own)),
             FilteredPut::Sent(Ok(0))
@@ -9811,7 +9812,11 @@ mod searches {
             };
             let bare_put = || {
                 assert_eq!(
-                    member.put_as_door(filter, b"v", FilteredWrite::Bare(facts, None)),
+                    member.put_as_door(
+                        filter,
+                        b"v",
+                        FilteredWrite::Bare(facts, wz_session_core::qos::OwnLevels::NONE)
+                    ),
                     FilteredPut::Sent(Ok(0))
                 );
             };

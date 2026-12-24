@@ -62,14 +62,14 @@ pub(in crate::engine) enum PutBy<'a> {
     Options(&'a PublishOptions<'a>),
     /// A plain Put, which brings nothing of its own, sent from the facts its caller gave.
     Plain(PlainPutParams),
-    /// A put of a publisher that brings nothing of its own but the levels it rides by, `None` for
-    /// one that states none, sent from the way its write filter's row keeps, which is read under
+    /// A put of a publisher that brings nothing of its own but the levels it rides by, none for one
+    /// that rides by its entity's, sent from the way its write filter's row keeps, which is read under
     /// the session's lock, and riding by those levels or as the row's facts word keeps, read
     /// before anything is taken. Where the session does not send it plain, nothing is
     /// sent, and its caller sends it with options (`FilteredPut::NotPlain`).
     Bare(
         &'a wz_session_core::session_tables::FilterFacts,
-        Option<QosLevels>,
+        wz_session_core::qos::OwnLevels,
     ),
 }
 
@@ -115,9 +115,9 @@ impl PutBy<'_> {
     #[inline(always)]
     fn bare_rides(
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: Option<QosLevels>,
+        own: wz_session_core::qos::OwnLevels,
     ) -> (bool, wz_session_core::qos::CongestionControl) {
-        let levels = own.unwrap_or_else(|| facts.levels());
+        let levels = own.get().unwrap_or_else(|| facts.levels());
         (
             levels.reliability == wz_session_core::sample::Reliability::Reliable,
             levels.congestion_control,
@@ -1347,8 +1347,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn rides_anew(&self, put: &PutOn<'_>, droppable: bool) -> bool {
         match put.by {
-            PutBy::Bare(facts, None) if <CoopForm as ThreadForm>::OTHER_THREADS => {
-                let (reliable, congestion) = PutBy::bare_rides(facts, None);
+            PutBy::Bare(facts, own)
+                if own.get().is_none() && <CoopForm as ThreadForm>::OTHER_THREADS =>
+            {
+                let (reliable, congestion) = PutBy::bare_rides(facts, own);
                 self.drops(reliable, congestion) != droppable
             }
             _ => false,
@@ -1365,24 +1367,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_prepared_puts)]
     #[inline(always)]
     fn kept_rides(put: &PutOn<'_>, kept: &Kept) -> Option<KeptRides> {
-        match put.by {
-            PutBy::Bare(_, None) => Some(KeptRides {
+        let PutBy::Bare(_, own) = put.by else {
+            return None;
+        };
+        let Some(own) = own.get() else {
+            return Some(KeptRides {
                 send: kept.send(),
                 own: None,
                 #[cfg(any(wz_face_places, test, feature = "filter-room"))]
                 congestion: kept.rides().1,
-            }),
-            PutBy::Bare(_, Some(own)) => {
-                let params = own.plain_params()?;
-                Some(KeptRides {
-                    send: params.send(),
-                    own: Some(params.qos),
-                    #[cfg(any(wz_face_places, test, feature = "filter-room"))]
-                    congestion: PutBy::plain_rides(&params).1,
-                })
-            }
-            PutBy::Options(_) | PutBy::Plain(_) => None,
-        }
+            });
+        };
+        let params = own.plain_params()?;
+        Some(KeptRides {
+            send: params.send(),
+            own: Some(params.qos),
+            #[cfg(any(wz_face_places, test, feature = "filter-room"))]
+            congestion: PutBy::plain_rides(&params).1,
+        })
     }
 
     /// Count `put`, which its write filter held back, and answer it so. Nothing else says that a
@@ -1445,7 +1447,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Bare(_, own) => self
                 .ways
                 .plain_way(row_of(put.filter()?)?)
-                .and_then(|way| own.map_or(Some(way), QosLevels::plain_params))
+                .and_then(|way| own.get().map_or(Some(way), QosLevels::plain_params))
                 .filter(|way| {
                     let (reliable, congestion) = PutBy::plain_rides(way);
                     self.drops(reliable, congestion)
@@ -2639,30 +2641,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_prepared_group_puts)]
     #[inline(always)]
     fn keep_group_put(&self, put: &PutOn<'_>, record: &Publication<'_>) {
-        if !<GroupPutsKept as Presence>::KEPT {
+        if !<GroupPutsKept as Presence>::KEPT || !matches!(put.by, PutBy::Bare(..)) {
             return;
         }
-        let (Some(way), Some(filter)) = (Self::entity_way(put), put.filter().and_then(row_of))
-        else {
+        let Some(filter) = put.filter().and_then(row_of) else {
             return;
+        };
+        let (qos, send) = match Self::entity_way(put) {
+            Some(way) => (way.qos, way.send()),
+            None => (record.body.meta.qos, record.body.send),
         };
         let (mapping_id, rest) = record.wire.get().names_in(record.keyexpr);
         if mapping_id == 0 || rest.is_none() {
             // SAFETY: the caller is a take, which holds the session's lock.
             unsafe {
                 self.prepared
-                    .keep_group(filter, record.keyexpr, mapping_id, way.qos, way.send());
+                    .keep_group(filter, record.keyexpr, mapping_id, qos, send);
             }
         }
     }
 
-    /// How the entity `put` is a bare put of sends one that states nothing, which is what a put is
-    /// kept with for the puts after it whatever levels `put` states of its own. `None` for a put
-    /// that is not bare.
+    /// How the entity `put` is a bare put of sends one that states nothing, where `put` states
+    /// levels of its own: what a put is kept with for the puts after it. `None` for a put that
+    /// rides by its entity's, which is kept with what its record says.
     #[cfg(wz_prepared_puts)]
+    #[inline(always)]
     fn entity_way(put: &PutOn<'_>) -> Option<PlainPutParams> {
         match put.by {
-            PutBy::Bare(facts, _) => facts.levels().plain_params(),
+            PutBy::Bare(facts, own) => own.get().and_then(|_| facts.levels().plain_params()),
             PutBy::Options(_) | PutBy::Plain(_) => None,
         }
     }
@@ -4536,8 +4542,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// put is sent as a take kept it (`Self::put_prepared`) the plan is that put (`HeldPuts::keep`),
     /// kept for the faces `reached` this take found, and no row keeps one beside it: its key and its
     /// head are `record`'s, which the take that decided the put read off the row, and it rides as
-    /// the entity's puts do (`Self::entity_way`), the levels `put` states of its own being that
-    /// put's alone.
+    /// the record says, or as the entity's puts do (`Self::entity_way`) where `put` states levels
+    /// of its own, which are that put's alone.
     pub(in crate::engine) fn keep_plan(
         &self,
         core: &EngineState<L, C, Abi>,
@@ -4600,16 +4606,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 return;
             }
-            let Some(way) = Self::entity_way(put) else {
-                return;
+            let entitys;
+            let (meta, send) = match Self::entity_way(put) {
+                Some(way) => {
+                    entitys = PushMetadata {
+                        qos: way.qos,
+                        ..PushMetadata::default()
+                    };
+                    (&entitys, way.send())
+                }
+                None => (&record.body.meta, record.body.send),
             };
             let parts = wz_session_core::session_actions::PushParts {
-                kind: SampleKind::Put,
-                value: wz_session_core::byte_run::RunRef::EMPTY,
-                meta: &PushMetadata {
-                    qos: way.qos,
-                    ..PushMetadata::default()
-                },
+                kind: record.body.kind,
+                value: wz_session_core::byte_run::RunRef::of(record.body.payload),
+                meta,
                 head: record.body.head,
             };
             let Some(head) = parts.kept_head(planned) else {
@@ -4619,7 +4630,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // which lies in the session's key arena while the row stands.
             unsafe {
                 self.prepared
-                    .keep(filter, record.keyexpr, head, way.send(), reached);
+                    .keep(filter, record.keyexpr, head, send, reached);
             }
         }
     }
@@ -5396,7 +5407,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         filter: FilterId,
         payload: &[u8],
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: Option<QosLevels>,
+        own: wz_session_core::qos::OwnLevels,
     ) -> Option<Result<usize, FanoutError>> {
         #[cfg(any(wz_face_places, wz_send_lock))]
         {

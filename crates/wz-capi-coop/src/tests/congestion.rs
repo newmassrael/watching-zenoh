@@ -2640,7 +2640,12 @@ mod stalled_link {
                 };
                 let facts = crate::tests::facts_of(levels(read));
                 let started = sim.clock().now_us();
-                let answer = publisher.publish_kept(filter, b"second", facts, own.map(levels));
+                let answer = publisher.publish_kept(
+                    filter,
+                    b"second",
+                    facts,
+                    wz_session_core::qos::OwnLevels::of(own.map(levels)),
+                );
                 let took_us = sim.clock().now_us() - started;
                 assert!(answer.is_some(), "a kept put stands (seed {seed:#x})");
                 assert_eq!(
@@ -4363,7 +4368,11 @@ mod stalled_link {
             let dropped = |kept| {
                 publisher.keep_write_filter_plain(filter, Some((levels(kept), wire.declared())));
                 publisher.with_session_sending(0, || {
-                    publisher.put_as_door(filter, b"dropped", FilteredWrite::Bare(judged, None))
+                    publisher.put_as_door(
+                        filter,
+                        b"dropped",
+                        FilteredWrite::Bare(judged, wz_session_core::qos::OwnLevels::NONE),
+                    )
                 })
             };
             assert_eq!(

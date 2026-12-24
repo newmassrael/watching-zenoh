@@ -575,10 +575,11 @@ impl PublisherState {
         facts: &FilterFacts,
     ) -> Option<Result<usize, wz_capi_port::FanoutError>> {
         use wz_capi_port::{FilteredPut, FilteredWrite};
-        match self
-            .engine
-            .publish_filtered(self.filter, payload, FilteredWrite::Bare(facts, None))
-        {
+        match self.engine.publish_filtered(
+            self.filter,
+            payload,
+            FilteredWrite::Bare(facts, wz_session_core::qos::OwnLevels::NONE),
+        ) {
             FilteredPut::Sent(sent) => Some(sent),
             // A lifted filter holds nothing back: one that answers so went with its session.
             FilteredPut::Suppressed => Some(Ok(0)),

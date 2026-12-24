@@ -609,8 +609,8 @@ impl wz_capi_port::SessionApi for SharedSession {
         // reads where it decides how it waits.
         match write {
             // Its kept way rides by the entity's levels alone.
-            FilteredWrite::Bare(_, Some(_)) => FilteredPut::NotPlain,
-            FilteredWrite::Bare(_, None) => {
+            FilteredWrite::Bare(_, own) if own.get().is_some() => FilteredPut::NotPlain,
+            FilteredWrite::Bare(..) => {
                 // A link that names keys its own way is sent no bare write the plain way.
                 #[cfg(feature = "shared-key-ids")]
                 if SharedSession::names_keys_by_link(self) {

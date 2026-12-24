@@ -832,7 +832,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         filter: FilterId,
         payload: &[u8],
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: Option<wz_session_core::qos::QosLevels>,
+        own: wz_session_core::qos::OwnLevels,
     ) -> Option<Result<usize, crate::FanoutError>> {
         let _ = (filter, payload, facts, own);
         None

@@ -2788,7 +2788,7 @@ fn a_session_built_without_the_push_refuses_each_publish_by_name() {
 /// A test's bare write, of an entity declared with a put's default options.
 #[cfg(feature = "push")]
 fn bare() -> wz_capi_port::FilteredWrite<'static> {
-    wz_capi_port::FilteredWrite::Bare(bare_facts(), None)
+    wz_capi_port::FilteredWrite::Bare(bare_facts(), wz_session_core::qos::OwnLevels::NONE)
 }
 
 /// The facts of an entity declared with a put's default options.
@@ -2845,10 +2845,19 @@ pub(crate) fn put_by_door(
     let facts = facts_of(wz_session_core::publish_options::QosLevels::of_options(
         opts,
     ));
-    if let Some(sent) = session.publish_kept(filter, payload, facts, None) {
+    if let Some(sent) = session.publish_kept(
+        filter,
+        payload,
+        facts,
+        wz_session_core::qos::OwnLevels::NONE,
+    ) {
         return (FilteredPut::Sent(sent), false);
     }
-    match session.put_as_door(filter, payload, FilteredWrite::Bare(facts, None)) {
+    match session.put_as_door(
+        filter,
+        payload,
+        FilteredWrite::Bare(facts, wz_session_core::qos::OwnLevels::NONE),
+    ) {
         FilteredPut::NotPlain => (
             session.publish_filtered(filter, payload, FilteredWrite::Options(opts)),
             true,

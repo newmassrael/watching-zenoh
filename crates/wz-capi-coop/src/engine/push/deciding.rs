@@ -143,7 +143,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if groups_left {
                         if let Some(planned) = row.planned_put(key.keyexpr) {
                             let own = match put.by {
-                                PutBy::Bare(_, Some(own)) => own.plain_params(),
+                                PutBy::Bare(_, own) => {
+                                    own.get().and_then(|levels| levels.plain_params())
+                                }
                                 _ => None,
                             };
                             break 'found (
@@ -187,7 +189,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // states levels of its own is plain where the entity's is, and rides by those.
                 PutBy::Bare(_, own) => {
                     match way.and_then(|way| {
-                        own.map_or(Some(way), wz_session_core::qos::QosLevels::plain_params)
+                        own.get()
+                            .map_or(Some(way), wz_session_core::qos::QosLevels::plain_params)
                     }) {
                         Some(params) => params,
                         None => return PutGoes::Unsent(Answer::NotPlain),

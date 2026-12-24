@@ -43,6 +43,7 @@ use wz_host_sync::atomic::AtomicU8;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::qos::OwnLevels;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{EncodingRef, SampleKind};
 use wz_session_core::session_tables::FilterFacts;
@@ -1951,6 +1952,21 @@ pub struct z_publisher_put_options_t {
     pub source_info: *mut z_source_info_t,
 }
 
+impl z_publisher_put_options_t {
+    /// Whether the options hand the put anything ([`SendParts::carry`]), read with nothing they
+    /// move in taken.
+    fn carry(&self) -> bool {
+        #[cfg(feature = "unstable-api")]
+        let sourced = !self.source_info.is_null();
+        #[cfg(not(feature = "unstable-api"))]
+        let sourced = false;
+        !self.encoding.is_null()
+            || !self.timestamp.is_null()
+            || !self.attachment.is_null()
+            || sourced
+    }
+}
+
 /// What `z_publisher_put_options_t` sends beside a publisher's put ([`SendFacts`]): no levels,
 /// which the publisher was declared with.
 static PUBLISHER_PUT_SEND: SendFacts = SendFacts {
@@ -2483,7 +2499,8 @@ impl WriteFilter {
                     if let Some(facts) = self.facts(engine).filter(|facts| {
                         !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more()
                     }) {
-                        let own = stated.and_then(|stated| stated.own_levels(facts.levels()));
+                        let own = stated
+                            .map_or(OwnLevels::NONE, |stated| stated.own_levels(facts.levels()));
                         let put = engine.publish_filtered(
                             self.id(),
                             payload,
@@ -5201,8 +5218,8 @@ pub(crate) unsafe fn source_info_hint_of(
 /// of sample it writes, its options as they came, and the row of [`SendFacts`] they are read by.
 #[derive(Clone, Copy)]
 pub(crate) struct WriteOf {
-    kind: SampleKind,
-    options: *const c_void,
+    pub(crate) kind: SampleKind,
+    pub(crate) options: *const c_void,
     facts: &'static SendFacts,
 }
 
@@ -5303,10 +5320,8 @@ impl WriteSource {
 /// Write a put or a delete: the one body of the write doors (`z_put`, `z_delete`,
 /// `z_publisher_put`, `z_publisher_delete` and their zext forms), out of line so that each
 /// export is its arguments and a jump. What the call moved in is spent first, whatever the source:
-/// the options' moved values, then a put's payload, so every refusal after them has spent all
-/// three, as pico's doors drop them whatever `_z_write` answered. A publisher's put that states no
-/// more than its levels is sent from its publisher's plan where one stands ([`bare_put`]), and
-/// spends its payload once it is answered. A set of links or a retry the
+/// a put's payload, then the options' moved values, so every refusal after them has spent all
+/// three, as pico's doors drop them whatever `_z_write` answered. A set of links or a retry the
 /// door's admission refused is answered next, before the source is read, and nothing is sent; then
 /// the write is sent from its source ([`send_on_session`], [`send_on_publisher`]). Options stating a
 /// level its enum does not name refuse the write, `Z_EINVAL`, before anything is admitted or sent.
@@ -5329,29 +5344,15 @@ pub(crate) unsafe fn write_family(
     #[cfg(test)]
     send_rows::hand(write.facts);
     guarded(|| {
-        // The options' moved values are taken first and what they came to held, so the payload is
-        // taken after them whatever that was.
-        let parts = SendParts::of(write.options, write.facts);
-        // A put that brings nothing but the levels it rides by is sent from its publisher's plan. One
-        // with neither options nor statements asked it at its door.
-        if let WriteSource::Publisher(publisher) = source {
-            let asked = write.options.is_null() && stated.is_none();
-            if write.kind == SampleKind::Put
-                && !asked
-                && !parts.carry()
-                && retry == DoorRetry::NONE
-                && stated.is_none_or(WriteStatements::states_levels_alone)
-            {
-                if let Some(answer) = bare_put(publisher, payload, stated) {
-                    return answer;
-                }
-            }
-        }
+        // A put's payload is taken first and its refusal held, so the options' moved values are
+        // taken after it whatever it came to, and the parts are made only by a write that goes on
+        // past the plan.
         let taken = if write.kind == SampleKind::Put {
             crate::bytes::take_moved_bytes(payload)
         } else {
             Ok(None)
         };
+        let parts = SendParts::of(write.options, write.facts);
         if let Err(no_room) = parts.sent_attachment() {
             return no_room.code();
         }
@@ -5471,7 +5472,7 @@ unsafe fn publisher_kept(
         return None;
     }
     let facts = handle.publisher.facts(&handle.engine)?;
-    let own = stated.and_then(|stated| stated.own_levels(facts.levels()));
+    let own = stated.map_or(OwnLevels::NONE, |stated| stated.own_levels(facts.levels()));
     handle
         .engine
         .publish_kept(handle.publisher.id(), payload, facts, own)
@@ -5932,8 +5933,31 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
 ) -> ZResult {
-    if options.is_null() {
-        if let Some(answer) = bare_put(publisher, payload, None) {
+    publisher_put(publisher, payload, options, None)
+}
+
+/// A put on the publisher at `publisher` that states no retry, `stated` what a door of
+/// `crate::publication` states beside its options: from its publisher's plan where it brings
+/// nothing but the levels it rides by ([`bare_put`]), the write family's ([`write_family`]) where
+/// it brings more or no plan stands.
+///
+/// # Safety
+/// As `z_publisher_put`'s.
+// One body where two doors put through it, so the plan's put is written once in the image.
+#[cfg_attr(
+    any(feature = "publication-options", feature = "publish-retry"),
+    inline(never)
+)]
+pub(crate) unsafe fn publisher_put(
+    publisher: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+    options: *const z_publisher_put_options_t,
+    stated: Option<&WriteStatements>,
+) -> ZResult {
+    // SAFETY: the caller's: null or a live struct.
+    let carries = unsafe { options.as_ref() }.is_some_and(z_publisher_put_options_t::carry);
+    if !carries && stated.is_none_or(WriteStatements::states_levels_alone) {
+        if let Some(answer) = bare_put(publisher, payload, stated) {
             return answer;
         }
     }
@@ -5942,7 +5966,7 @@ pub unsafe extern "C" fn z_publisher_put(
         payload,
         WriteOf::publisher_put(options),
         DoorRetry::NONE,
-        None,
+        stated,
     )
 }
 

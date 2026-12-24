@@ -1157,7 +1157,7 @@ mod prepared {
             crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
                 params,
             )),
-            None,
+            wz_session_core::qos::OwnLevels::NONE,
         )
     }
 
