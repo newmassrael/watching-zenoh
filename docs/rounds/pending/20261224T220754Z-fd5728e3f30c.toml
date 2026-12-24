@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The derivation of the forms a landing reaches lets each changed source go once it has read its lines, and holds what each form answers as a number, one bit a condition. Candidates of ten items and more were refused by the 512 MB nondefault_legs.py holds itself to, whatever their forms said; the first of the two steps alone was not enough for a candidate of 13.
+'''
+changes = '''
+- leg_forms.py: Sources.drop, called for the tip's and the base's source of each changed file at the end of its turn.
+- The selftest's case of 500 units is let go after it, and its broken packing uses the preset of the tool.
+- leg_forms.py: bits(), and cover() over numbers; the answers of a landing were a set a form.
+- Scripts.run keys a run by the digest of its features in place of the set, of which each form handed its own.
+'''
+verification = '''
+- One range of 28 landed items (619d517e726..d930f3885dd: 230 Rust files, 4,563 conditions, 241 forms), the same process before and after: the most anonymous memory falls from 451 to 419 MB. The budget stays 512 MB.
+- leg_forms.py --selftest passes; it held 136 MB of its 144 and holds 71. Either of the two calls taken out turns its new case red.
+- 28 landed items (619d517e726..d930f3885dd, 241 forms): the most anonymous memory 279 MB; the tool before the two steps held 451 and 385 MB in two runs. 44 items (2827b48875c..d930f3885dd, 402 Rust files): 327 MB. The budget stays 512 MB.
+- On 5ef54e15bd9..0d401aa54ed the tool before and after gives the same 161 forms in the same order and the same lines, but for the name of the scratch directory in two of them.
+- leg_forms.py --selftest passes; five mutations of the new code turn it red.
+- Not measured: the refused candidates themselves, whose merges are in no clone but the integrator's.
+- A candidate of 13 items over e898d61c586 that held the first step alone was refused at 512 MB on the integrator's machine, where 28 items had measured 419 MB: the two machines do not measure alike, and why is not known.
+'''
+carry = '''
+- Why the integrator's machine holds more than the measuring one for the same step is not known.
+'''
