@@ -1419,13 +1419,13 @@ def reads(form: Form, tree: GitTree) -> Reads:
     # The record's lock entries of this workspace name the packages the form builds.
     mine = f"{form.root}: "
     built = [e[len(mine):] for e in record["inputs"]["lock"] if e.startswith(mine)]
-    files, looked, listed = lane_graph.loaded(tree, space, built)
+    files, looked, listed, links = lane_graph.loaded(tree, space, built)
     files |= {row[0] for row in record["inputs"]["files"]}
     # Python lists the runner's directory to find what it imports.
     place = posixpath.dirname(preflight_shapes.RUNNER)
     files |= {p for p in (preflight_shapes.RUNNER, shape_runner.BUILD_EVIDENCE, f"{place}/tool_memory.py",
                           f"{place}/{tool_memory.TABLE}") if p in tree.entries}
-    return Reads(files, {row[0] for row in record["inputs"]["gitlinks"]}, listed | {place}, looked)
+    return Reads(files, links | {row[0] for row in record["inputs"]["gitlinks"]}, listed | {place}, looked)
 
 
 def inputs(form: Form, tree: GitTree) -> list[str]:
@@ -2600,6 +2600,13 @@ def selftest() -> None:
         assert "w/tool/**" not in scripted, scripted
         # Red if what cargo only looks at is given as names alone: the copy would refuse the look.
         assert f"{LOOK}w/tool/**/" in scripted, scripted
+        # A package the workspace holds names, for a feature of its own, one the lock does not: cargo opens it. Red if
+        # its manifest or the submodule it lies in is not given: the run is then no verdict of the form's.
+        repo.commit({"w/tool/Cargo.toml": FIXTURE["w/tool/Cargo.toml"]
+                     + '\n[dependencies]\nfar = { path = "../../far", optional = true }\nsub = { path = "../../sub/in", optional = true }\n',
+                     "far/Cargo.toml": '[package]\nname = "far"\n', "far/src/lib.rs": ""}, {"sub": "1" * 40})
+        beside = unit(Form("w", "", "app", ()), GitTree(repo.root, "HEAD"))["inputs"]
+        assert {"far/Cargo.toml", "sub/**"} <= set(beside) and "far/**" not in beside, beside
 
     # A verdict bx says something of is of the whole tree: red if it is kept by what the form was declared to read.
     whole = types.SimpleNamespace(tree="t")
