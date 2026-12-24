@@ -8073,6 +8073,34 @@ fn print_the_fields_of_a_face_row() {
         let end = parts.get(index + 1).map_or(total, |(_, next)| *next);
         std::println!("{name:<24} at {at:>6} {:>7} B", end - at);
     }
+    let mut held = std::vec![
+        (
+            "read slot",
+            size_of::<
+                RowSlot<
+                    crate::tests::HostLinks,
+                    wz_runtime_posix::host::Clock,
+                    wz_capi_port::PortCallbacks,
+                >,
+            >()
+        ),
+        ("face row", size_of::<registry::FaceRow>()),
+    ];
+    #[cfg(feature = "connectivity")]
+    held.extend([
+        ("link row", size_of::<wz_session_core::face::FaceLinkRow>()),
+        ("end names", size_of::<wz_session_core::face::EndNames>()),
+        ("up facts", size_of::<super::UpFacts>()),
+    ]);
+    #[cfg(feature = "told-link-facts")]
+    held.push((
+        "snapshot facts",
+        size_of::<wz_session_core::face::SnapshotFacts>(),
+    ));
+    for (name, bytes) in held {
+        std::println!("{name:<24} {bytes:>7} B");
+    }
+    std::println!("a row's front: {} B", Row::MADE_BYTES);
     std::println!(
         "the read half's column: {} B",
         size_of::<
