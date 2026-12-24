@@ -787,22 +787,21 @@ fn dials_behind(plan: &OpenPlan) -> bool {
 /// it, named by its row. An ABI asks it before it reads a row of the plan; a client's plan, and one
 /// whose endpoints are all of a kind, is as it was.
 pub fn tried_once_first(mut plan: OpenPlan) -> OpenPlan {
-    let mut stated = core::mem::take(&mut plan.connect);
-    let mut rows: Vec<usize> = (0..stated.len()).collect();
+    let mut rows: Vec<(usize, String)> = core::mem::take(&mut plan.connect)
+        .into_iter()
+        .enumerate()
+        .collect();
     if plan.role != WhatAmI::Client {
-        rows.sort_by_key(|row| dialled_behind(&plan, &stated[*row]));
+        rows.sort_by_key(|(_, endpoint)| dialled_behind(&plan, endpoint));
     }
     for material in &mut plan.endpoint_tls {
         if material.role == wz_platform::tls_material::TlsRole::Dial {
-            if let Some(row) = rows.iter().position(|stated| *stated == material.row) {
+            if let Some(row) = rows.iter().position(|(stated, _)| *stated == material.row) {
                 material.row = row;
             }
         }
     }
-    plan.connect = rows
-        .iter()
-        .map(|row| core::mem::take(&mut stated[*row]))
-        .collect();
+    plan.connect = rows.into_iter().map(|(_, endpoint)| endpoint).collect();
     plan
 }
 

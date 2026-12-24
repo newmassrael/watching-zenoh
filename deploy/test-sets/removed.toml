@@ -412,7 +412,7 @@
 "C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_peer_faces::a_deploy_with_both_halves_holds_a_dialed_and_an_accepted_face" = "wz-capi-pico files::listen_and_connect::a_session_that_states_listen_and_connect_listens_and_dials proves it"
 "C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_peer_faces::a_peer_deploy_holds_every_configured_locator_at_once" = "wz-capi-coop tests::dial_set::a_peer_opens_with_a_face_up_to_each_endpoint_it_dials proves it"
 "C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_scout_open::a_zero_connect_timeout_disables_the_retry" = "wz-capi-coop open_plan::tests::the_connect_and_listen_budgets_bound_the_engines_retries proves it"
-"C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_scout_open::a_zero_period_init_disables_the_retry" = "wz-capi-coop open_plan::tests::endpoints_that_state_no_first_wait_are_dialled_once_whatever_the_budget proves it"
+"C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_scout_open::a_zero_period_init_disables_the_retry" = "wz-capi-coop tests::dial_set::a_list_of_endpoints_that_state_no_first_wait_is_dialled_once_and_its_open_fails proves it"
 "C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_scout_open::open_session_at_malformed_is_bad_locator" = "wz-capi-pico endpoint::tests::a_text_with_no_scheme_or_no_address_is_no_endpoint proves it"
 "C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_scout_open::open_session_at_tcp_reaches_established" = "zenoh api::session::coop_engine::tests::two_peers::a_put_and_a_delete_cross_the_link_each_way proves it"
 "C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_scout_open::open_session_at_udp_reaches_established" = "wz-capi-coop tests::listen::a_udp_listener_takes_each_client_as_a_face_of_its_own proves it"

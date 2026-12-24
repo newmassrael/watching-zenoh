@@ -55,9 +55,18 @@ impl StartWindow {
     pub fn of(plan: &OpenPlan) -> Self {
         let waits =
             plan.role == WhatAmI::Peer && (plan.scouting.is_some() || !plan.connect.is_empty());
-        let (behind, once): (Vec<usize>, Vec<usize>) = (0..plan.connect.len())
-            .partition(|row| crate::open_plan::dialled_behind(plan, &plan.connect[*row]));
-        let once = if behind.is_empty() { Vec::new() } else { once };
+        let mut once = Vec::new();
+        let mut behind = Vec::new();
+        for (row, endpoint) in plan.connect.iter().enumerate() {
+            if crate::open_plan::dialled_behind(plan, endpoint) {
+                behind.push(row);
+            } else {
+                once.push(row);
+            }
+        }
+        if behind.is_empty() {
+            once.clear();
+        }
         let dials = u32::try_from(once.len()).unwrap_or(u32::MAX);
         Self {
             tries: plan
