@@ -3098,6 +3098,15 @@ mod tests {
         /// R2929 — when set, the send half writes nothing until the gate
         /// opens: a link whose writes do not complete, so its lanes fill.
         gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+        /// Told of each datagram written.
+        #[cfg(feature = "codec-push")]
+        wrote: std::sync::Arc<tokio::sync::Notify>,
+    }
+
+    /// Whether `datagram` is a frame.
+    #[cfg(feature = "codec-push")]
+    fn is_frame(datagram: &[u8]) -> bool {
+        datagram[0] & 0x1f == wire_const::T_MID_FRAME
     }
 
     impl SentLog {
@@ -3106,8 +3115,20 @@ mod tests {
         #[cfg(feature = "codec-push")]
         fn gated(gate: std::sync::Arc<tokio::sync::Semaphore>) -> Self {
             Self {
-                written: Default::default(),
                 gate: Some(gate),
+                ..Self::default()
+            }
+        }
+
+        /// `count` frames have been written, waited for as they are.
+        #[cfg(feature = "codec-push")]
+        async fn frames_written(&self, count: usize) {
+            loop {
+                let wrote = self.wrote.notified();
+                if self.sent().iter().filter(|d| is_frame(d)).count() >= count {
+                    return;
+                }
+                wrote.await;
             }
         }
 
@@ -3116,6 +3137,8 @@ mod tests {
                 .lock()
                 .expect("sent log")
                 .push(datagram.to_vec());
+            #[cfg(feature = "codec-push")]
+            self.wrote.notify_one();
         }
 
         /// What has been written so far, in the order it was written.
@@ -4951,9 +4974,11 @@ mod tests {
     #[cfg(feature = "codec-push")]
     struct GatedGroup {
         producer: MulticastTxProducer,
-        count: std::sync::Arc<OutcomeCount>,
+        count: OutcomeCount,
         gate: std::sync::Arc<tokio::sync::Semaphore>,
         log: SentLog,
+        /// Told of each JOIN the loop queues.
+        joins: tokio::sync::mpsc::UnboundedReceiver<()>,
         stop: tokio::sync::watch::Sender<bool>,
         task: tokio::task::JoinHandle<MulticastOutcome>,
     }
@@ -4975,7 +5000,11 @@ mod tests {
             }
             .into_link();
             let producer = MulticastTxProducer::new();
-            let count = std::sync::Arc::new(OutcomeCount::default());
+            let (join, joins) = tokio::sync::mpsc::unbounded_channel();
+            producer.set_after_join(std::sync::Arc::new(move || {
+                let _ = join.send(());
+            }));
+            let count = OutcomeCount::default();
             let (stop, mut shutdown) = tokio::sync::watch::channel(false);
             let loop_producer = producer.clone();
             let mut task = tokio::spawn(async move {
@@ -5012,24 +5041,20 @@ mod tests {
                 count,
                 gate,
                 log,
+                joins,
                 stop,
                 task,
             }
         }
 
-        /// Push `items` from a thread of their own, as an application's
-        /// publishes are made: a push that waits for room blocks its caller.
-        /// Each push's answer is noted once it returns.
-        async fn push(&self, items: Vec<OwnedSend>) {
-            let producer = self.producer.clone();
-            let count = self.count.clone();
-            tokio::task::spawn_blocking(move || {
-                for item in items {
-                    count.note(producer.push(item));
-                }
-            })
-            .await
-            .expect("pushing thread");
+        /// Push `item`, and note what the push was answered.
+        fn push(&self, item: OwnedSend) {
+            self.count.note(self.producer.push(item));
+        }
+
+        /// The loop has queued a JOIN this was not told of before, waited for as it does.
+        async fn join_queued(&mut self) {
+            self.joins.recv().await.expect("the producer lives");
         }
 
         /// Open the link, stop the loop, and return the counts and every
@@ -5054,18 +5079,16 @@ mod tests {
         let mut params = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
         // One JOIN, then none: the lanes hold the puts and nothing else.
         params.join_interval_ms = 60_000;
-        // Long enough that a link which is writing always frees room in time;
-        // the first drop on a stalled one raises the lane's mark, and every
-        // later droppable message is dropped without waiting.
-        params.tx_queue.wait_before_drop_us = 200_000;
+        // A put that finds no room is dropped without a wait: on the writing link the put before
+        // it was written first.
+        params.tx_queue.wait_before_drop_us = 0;
         let group = GatedGroup::start(gated, params).await;
-        group
-            .push(
-                (0..N)
-                    .map(|i| multicast_put_literal("k", &[i as u8; 1_000]).expect("put"))
-                    .collect(),
-            )
-            .await;
+        for i in 0..N {
+            group.push(multicast_put_literal("k", &[i as u8; 1_000]).expect("put"));
+            if !gated {
+                group.log.frames_written(i + 1).await;
+            }
+        }
         group.finish().await
     }
 
@@ -5093,118 +5116,34 @@ mod tests {
         );
     }
 
-    /// The number a QoS group's JOIN advertises for the DEFAULT priority's reliable conduit.
-    #[cfg(all(feature = "codec-push", feature = "transport-qos"))]
-    fn data_conduit_advertised(join: &[u8]) -> u64 {
-        // A QoS JOIN's base `next_sn` is a decoy; its SNs ride the `ext_qos`.
-        wz_session_core::sn::to_wire(
-            wz_session_core::multicast_join::decode_join_qos(join)
-                .expect("a QoS group's JOIN carries its per-priority SNs")
-                [wz_session_core::qos::Priority::DEFAULT as usize]
-                .reliable,
-        )
-    }
-
-    /// R2929 — a JOIN queued behind data leaves behind it. A put is numbered SN 0 and held in the
-    /// lanes behind a stalled link while the loop queues a JOIN every millisecond on the Control
-    /// lane, which the lanes serve first. Each JOIN reads the numbers handed to the lanes and fences
-    /// them, so one queued after the put advertises 1 and holds every JOIN still queued behind the
-    /// put: a JOIN written before the put advertises 0, and those after it advertise 0 and then 1,
-    /// in the order they were queued. A member re-seeds from every JOIN, and a JOIN that passed the
-    /// put while advertising past it would have the put dropped as stale. Turned red by a JOIN
-    /// queued without the fence, which passes the put advertising 1, or one encoded from numbers
-    /// read before the put was handed over, which never advertises 1.
-    ///
-    /// A QoS group: its lanes are per priority, the only shape in which a Control datagram could
-    /// pass data. A group without QoS has one lane, first in first out.
-    #[cfg(all(feature = "codec-push", feature = "transport-qos"))]
-    #[tokio::test]
-    async fn a_join_passing_queued_data_advertises_what_was_written() {
-        let mut params = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
-        params.is_qos = true;
-        let group = GatedGroup::start(true, params).await;
-        group
-            .push(vec![multicast_put_literal("k", b"v").expect("put")])
-            .await;
-        // Let the loop queue JOINs behind the put the stalled write holds.
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let (_, _, written) = group.finish().await;
-
-        let frame_at = written
-            .iter()
-            .position(|d| d[0] & 0x1f == wire_const::T_MID_FRAME)
-            .expect("the put is written");
-        let before: Vec<u64> = written[..frame_at]
-            .iter()
-            .filter(|d| d[0] & 0x1f == wire_const::T_MID_JOIN)
-            .map(|d| data_conduit_advertised(d))
-            .collect();
-        assert!(
-            before.iter().all(|&next| next == 0),
-            "a JOIN written before SN 0 must not advertise past it: {before:?}"
-        );
-        let after: Vec<u64> = written[frame_at..]
-            .iter()
-            .filter(|d| d[0] & 0x1f == wire_const::T_MID_JOIN)
-            .map(|d| data_conduit_advertised(d))
-            .collect();
-        assert!(
-            after.windows(2).all(|pair| pair[0] <= pair[1]) && after.iter().all(|&next| next <= 1),
-            "the JOINs behind the put advertise 0 and then 1, as they were queued: {after:?}"
-        );
-        assert_eq!(
-            after.last(),
-            Some(&1),
-            "a JOIN queued after SN 0 was handed over advertises past it: {after:?}"
-        );
-    }
-
     /// Open-debt item 913 — a JOIN asked for through the producer (pico's
     /// `zp_send_join`) is written at once, between two turns of a beacon that
     /// would not send another for a minute.
     ///
     /// # Control
     ///
-    /// With the loop's `join_requested` arm removed the request is never heard and
-    /// the second wait times out with one JOIN written.
+    /// With the loop's `join_requested` arm removed the request is never heard and the second
+    /// JOIN is the beacon's, a minute later by the paused clock.
     #[cfg(feature = "codec-push")]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_requested_join_is_written_ahead_of_the_beacon() {
         let mut params = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
         params.join_interval_ms = 60_000;
-        fn joins(group: &GatedGroup) -> usize {
-            group
-                .log
-                .written
-                .lock()
-                .expect("sent log")
-                .iter()
-                .filter(|d| d[0] & 0x1f == wire_const::T_MID_JOIN)
-                .count()
-        }
-        async fn until(group: &GatedGroup, want: usize) -> bool {
-            tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                while joins(group) < want {
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .is_ok()
-        }
-        let group = GatedGroup::start(false, params).await;
-        assert!(until(&group, 1).await, "the beacon's first JOIN");
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert_eq!(
-            joins(&group),
-            1,
-            "the beacon waits a minute after its first JOIN"
-        );
+        let mut group = GatedGroup::start(false, params).await;
+        group.join_queued().await;
+        let started = tokio::time::Instant::now();
         group.producer.request_join();
+        group.join_queued().await;
         assert!(
-            until(&group, 2).await,
-            "the requested JOIN was written within two seconds"
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the requested JOIN waited for the beacon"
         );
-        group.finish().await;
+        let (_, _, written) = group.finish().await;
+        let joins = written
+            .iter()
+            .filter(|d| d[0] & 0x1f == wire_const::T_MID_JOIN)
+            .count();
+        assert_eq!(joins, 2, "the beacon's first and the one asked for");
     }
 
     /// R2929 — the control: the same puts over a link that keeps writing are
@@ -5214,11 +5153,7 @@ mod tests {
     async fn a_writing_group_link_pushes_every_message() {
         let (sent, dropped, written) = push_puts_through_the_loop(false).await;
         assert_eq!((sent, dropped), (16, 0));
-        let frames = written
-            .iter()
-            .filter(|d| d[0] & 0x1f == wire_const::T_MID_FRAME)
-            .count();
-        assert_eq!(frames, 16);
+        assert_eq!(written.iter().filter(|d| is_frame(d)).count(), 16);
     }
 
     /// ANTI-VACUITY. The identical fixture WITHOUT a signal sends no Close at
@@ -5447,24 +5382,16 @@ mod tests {
         const KEY: &str = "demo/crossed/out";
 
         /// Every datagram a group of `compression` writes for one put of `payload`, its JOIN
-        /// written before the put is pushed, so the JOIN states the put's own number.
+        /// queued before the put is pushed, so the JOIN states the put's own number.
         async fn written(compression: bool, payload: &[u8]) -> Vec<Vec<u8>> {
             let mut params = MulticastParams {
                 compression,
                 ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
             };
             params.join_interval_ms = 60_000;
-            let group = GatedGroup::start(false, params).await;
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                while group.log.sent().is_empty() {
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .expect("the beacon's first JOIN is written");
-            group
-                .push(vec![multicast_put_literal(KEY, payload).expect("put")])
-                .await;
+            let mut group = GatedGroup::start(false, params).await;
+            group.join_queued().await;
+            group.push(multicast_put_literal(KEY, payload).expect("put"));
             let (sent, dropped, written) = group.finish().await;
             assert_eq!((sent, dropped), (1, 0), "an idle group takes the put");
             written

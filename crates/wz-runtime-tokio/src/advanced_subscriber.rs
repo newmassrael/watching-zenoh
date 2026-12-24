@@ -5054,30 +5054,29 @@ mod tests {
         );
     }
 
-    /// Drain `session`'s buffered stages while a reader collects the first
-    /// payload byte of up to `want` samples from `rx`.
-    ///
-    /// Every `recv` is BOUNDED: the sender lives as long as the subscriber, so
-    /// a lost sample never closes the channel, and an unbounded wait would turn
-    /// a control into a hang (the plain buffered test measured exactly that).
+    /// Drain `session`'s buffered stages while this task reads what `rx` is handed, and answer the
+    /// first payload byte of each sample. The drain goes on only as the reader makes room, and once
+    /// it has ended nothing else sends, so what the queue holds then is the rest: a lost sample is
+    /// one missing from the answer and never a wait.
     async fn drain_payloads(
         session: &TokioSession,
         mut rx: tokio::sync::mpsc::Receiver<Sample>,
-        want: usize,
     ) -> Vec<u8> {
-        let reader = tokio::spawn(async move {
-            let mut got = Vec::new();
-            while got.len() < want {
-                match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await {
-                    Ok(Some(sample)) => got.push(sample.payload[0]),
-                    Ok(None) | Err(_) => break,
+        let mut got = Vec::new();
+        {
+            let mut drain = core::pin::pin!(session.drain_buffered());
+            loop {
+                tokio::select! {
+                    biased;
+                    () = &mut drain => break,
+                    sample = rx.recv() => got.push(sample.expect("the subscriber lives").payload[0]),
                 }
-                tokio::task::yield_now().await;
             }
-            got
-        });
-        session.drain_buffered().await;
-        reader.await.expect("reader task panicked")
+        }
+        while let Ok(sample) = rx.try_recv() {
+            got.push(sample.payload[0]);
+        }
+        got
     }
 
     /// R2819 — the buffered form delivers every sample, in order and
@@ -5088,7 +5087,7 @@ mod tests {
     /// dropped on a full queue instead of waiting loses the tail. The repeated
     /// `1` is what shows the samples went through the advanced subscriber's
     /// ORDERING state rather than around it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn a_buffered_advanced_subscriber_waits_and_keeps_its_ordering() {
         const CAPACITY: usize = 2;
         let (actions, _driver) = crate::test_fixtures::recording_actions();
@@ -5104,7 +5103,7 @@ mod tests {
         }
 
         assert_eq!(
-            drain_payloads(&session, rx, 5).await,
+            drain_payloads(&session, rx).await,
             vec![0, 1, 2, 3, 4],
             "every sample must reach the queue once and in order -- a queue of \
              {CAPACITY} against five samples is over capacity by construction"
@@ -5122,7 +5121,7 @@ mod tests {
         feature = "ext-pubsub-advanced-history",
         feature = "ext-pubsub-advanced-cache"
     ))]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn a_buffered_advanced_subscriber_queues_its_recovered_history() {
         use crate::advanced_cache::{AdvancedCache, CacheConfig, SampleBody};
         use wz_session_core::sample::TimestampHint;
@@ -5163,7 +5162,7 @@ mod tests {
         .expect("buffered advanced subscriber with history declares");
 
         assert_eq!(
-            drain_payloads(&session, rx, 3).await,
+            drain_payloads(&session, rx).await,
             vec![0, 1, 2],
             "the recovered history must reach the queue, oldest first"
         );
