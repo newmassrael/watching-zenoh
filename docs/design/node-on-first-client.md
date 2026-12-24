@@ -362,7 +362,10 @@ first client, as memory is taken at the open alone.
    and the key arena pass to the router in step 4: nothing is reserved for a router before it.
 3. Aliases, routes, pending queries and the destinations' queues in rows, their sum settled first.
    Routes name faces by place, so this step deletes `FaceRuntime`, `FaceMarks` and `AliasRoutes` as
-   blocks of their own. Finished is no block of the heap a face.
+   blocks of their own. Finished is no block of the heap a face, and a key found or missed by its
+   text at no more instructions than the map before part 2a, which it is now 20 to 25 above
+   (`crates/wz-router-core/tests/declaration_cost.rs`, its `find` and `miss`). That is met over the
+   growing rows, and not left to the span of step 4.
 4. Together: the rows and the key texts over the reservation in the plan (the peers' pools and a key
    arena of the router's own) with the resident-page test, and the rule with its one
    critical section, its two proofs, and the heap test of section 7 at 0. Then the cells of
