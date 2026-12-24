@@ -504,10 +504,15 @@ fn in_sessions_the_application_drives_records_are_handed_on_their_drive_threads(
                     zext_session_step(z_session_loan(&session), 10, &mut report);
                 }
                 close.store(true, Ordering::SeqCst);
-                let ended = format!(
-                    "link to {} ended: ",
-                    locator.to_str().expect("a locator of ASCII")
-                );
+                // A build that keeps no row of its links has no locator to name the ended link by.
+                let ended = if cfg!(feature = "connectivity") {
+                    format!(
+                        "link to {} ended: ",
+                        locator.to_str().expect("a locator of ASCII")
+                    )
+                } else {
+                    "a link ended: closed by the peer".to_owned()
+                };
                 while !kept
                     .of("link")
                     .iter()
