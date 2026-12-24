@@ -2366,7 +2366,7 @@ mod one_thread_models {
 
     /// A condition variable over the lock of threads is notified in a build of one thread: a wait
     /// answers what another thread told it. Turned red by a wait that keys on the build in place of
-    /// the lock it is over, which no notification ends before its deadline.
+    /// the lock it is over, which sleeps the model's clock on in place of being told.
     #[test]
     fn a_condvar_over_the_threads_lock_is_notified() {
         check(|| {
@@ -2378,13 +2378,16 @@ mod one_thread_models {
                     *told.lock() = true;
                     changed.notify_all();
                 });
-                let (guard, ran_out) = changed.wait_timeout_while(
-                    told.lock(),
-                    core::time::Duration::from_secs(60),
-                    |told| !*told,
+                let asked_ns = crate::model::now_ns();
+                let mut heard = told.lock();
+                while !*heard {
+                    heard = changed.wait(heard);
+                }
+                assert_eq!(
+                    crate::model::now_ns(),
+                    asked_ns,
+                    "a notification ends the wait, no time does"
                 );
-                assert!(!ran_out, "the notification ended the wait");
-                assert!(*guard, "what the other thread wrote is read under the lock");
             });
         });
     }
