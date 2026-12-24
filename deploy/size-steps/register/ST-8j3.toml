@@ -1,0 +1,26 @@
+title = "an open's locators read once, into one place, for the guess and the reading"
+design = "docs/size/steps/open-in-place.md"
+section = "4.3"
+status = "branch"
+branch = "open-read-1225"
+change = "Idd7fd86c8aae115b69646d1391cc9efb8603c716"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner"
+# The third of ST-8j, which pays for the second: ST-8j2 grew nostd 2,106, api 1,200 and pdef 1,416
+# with a guess that read the locators a second time beside the reading, and a block of two owners.
+# The open now reads its locators and its role once and lends them to the guess and to the reading,
+# which writes the endpoints into its caller's place; the block taken ahead is one count from its
+# taking. A client build links no reading of a listen locator, whose addresses the guess had linked.
+# By the frames of the api image: the reading 480 B to 208, the open's body 720 to 688, the client's
+# 544 to 512 and its reading 352 to 128. ST-8j2 is still owed nostd
+# 186, api 544 and pdef 808, which the later steps of ST-8j pay before ST-8 is judged.
+estimate = [-2106, -600]
+measured = ["nostd=-1920", "api=-656", "pdef=-608"]
+deletes = [
+    "the second read of an open's connect and listen keys, and of the listen locator's link",
+    "OpenReading's own dials, listens and listen_rows, moved out of the reading's frame",
+    "endpoint::checked_view, the check of an endpoint its caller read",
+    "Reserved and AheadBlock's own drop, the owner of a block beside the count of its image",
+]
+after = ["ST-8j2"]

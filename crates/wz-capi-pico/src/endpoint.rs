@@ -9,7 +9,7 @@
 
 use wz_capi_coop::open_source::RowText;
 use wz_session_core::caps::MAX_LOCATOR_LEN;
-use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
+use wz_session_core::endpoint::{read_endpoint, Scheme};
 use wz_session_core::integer_text::read_c_u32;
 #[cfg(feature = "link-tls-psk")]
 use wz_session_core::locator_directory::LocatorText;
@@ -82,19 +82,11 @@ pub(crate) struct Checked<'a> {
 ///
 /// What it answers of an endpoint it takes ([`Checked`]) is all the open keeps of it, so the endpoint
 /// is read here once.
-pub(crate) fn checked(endpoint: &str, side: Side) -> Result<Checked<'_>, crate::result::ZResult> {
-    checked_view(endpoint, &read_endpoint(endpoint), side)
-}
-
-/// [`checked`] of `endpoint` of which `view` is the reading.
 // Out of line: an open judges each endpoint it was handed through it, and each judgement
 // inlined carried the reading of the scheme of its own.
 #[inline(never)]
-pub(crate) fn checked_view<'a>(
-    endpoint: &'a str,
-    view: &EndpointView<'a>,
-    side: Side,
-) -> Result<Checked<'a>, crate::result::ZResult> {
+pub(crate) fn checked(endpoint: &str, side: Side) -> Result<Checked<'_>, crate::result::ZResult> {
+    let view = &read_endpoint(endpoint);
     let unread = view.metadata_unread();
     // pico reads the scheme, the address and the metadata of an endpoint of any scheme before it
     // asks for a link, so one unread is refused as unread whether or not a link of the build takes

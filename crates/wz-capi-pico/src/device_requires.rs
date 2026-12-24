@@ -22,7 +22,7 @@ use crate::abi::{z_loaned_config_t, z_owned_string_t};
 use crate::config::ConfigState;
 use crate::prelude::*;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
-use crate::session::{read_open, OpenRefused, ReadEndpoints};
+use crate::session::{open_config, read_open, OpenRefused, ReadEndpoints};
 use crate::tls_config::tls_files_named;
 
 /// What an open of `config` would ask of the operating system, as one JSON object:
@@ -179,10 +179,12 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // The config read by the body `z_open` reads it by: what that reading refuses, in the order it
     // refuses it, is refused here with its code, and what it admitted is described.
     let mut stated = crate::config_limits::Stated::OPENING;
-    let reading = read_open(cfg, stated.at()).map_err(refused)?;
+    let open = open_config(cfg);
+    let mut endpoints = ReadEndpoints::unread();
+    let reading = read_open(cfg, &open, &mut endpoints, stated.at()).map_err(refused)?;
     // The material is of every endpoint the open reads, those a group leaves unopened among them.
-    let read_first = ReadEndpoints::of(&reading.open, reading.policy.listen_port_zero());
-    let reads_files = !tls_files_named(cfg, &reading.open, &read_first).is_empty();
+    let read_first = ReadEndpoints::of(reading.open, reading.policy.listen_port_zero());
+    let reads_files = !tls_files_named(cfg, reading.open, &read_first).is_empty();
     // A dial is read with wz's reader of addresses as the session's policy says.
     let dial = Role::Dial {
         reads_addresses: reading.policy.dial_address_reader(),
@@ -200,7 +202,7 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
         Scouting::Off
     };
     // Beside a group the open binds nothing else and dials nothing: the reading left neither.
-    let (listens, dials) = (reading.listens, reading.dials.0);
+    let (listens, dials) = (&reading.endpoints.listens, &reading.endpoints.dials);
     // Whether the open fails on a dial that reaches nothing, or a listener or a group it cannot
     // open, as the config tells pico's open; the tokio engine's runtime fails on either.
     let (dial_must_succeed, bind_must_succeed) = reading
