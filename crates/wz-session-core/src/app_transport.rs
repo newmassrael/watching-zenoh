@@ -3,7 +3,7 @@
 
 //! A transport the program supplies, as every engine reads it: the program's calls
 //! ([`AppPort`]), the table of its links ([`AppLinkTable`]) behind the platform's lock
-//! ([`wz_platform::sync::Lock`]), and the calls the program makes into it.
+//! ([`wz_platform::sync::ThreadsLock`]), and the calls the program makes into it.
 //!
 //! A C ABI makes one, hands its program a handle to it, and gives it to the cooperative engine,
 //! whose links (`wz_runtime_coop::app_link`) read it here; the tokio engine carries no program's
@@ -18,7 +18,9 @@
 //! on the session: it copies its bytes into the table, collects what the host must do, and does it
 //! after the lock is let go. The lock is the platform's, a host's mutex or an image's critical
 //! section, which every ABI's build picks by its features, so a crossing is a take of that lock
-//! and the table's method, with no call through a table of methods between.
+//! and the table's method, with no call through a table of methods between. It keeps threads out in
+//! a build of one thread too: the library's other calls come from one thread at a time there, and
+//! the program's own thread may still hand in what arrived beside them.
 //!
 //! # The drive thread
 //!
@@ -43,7 +45,7 @@ use core::task::Waker;
 
 use crate::atomic::AtomicU32;
 
-use wz_platform::sync::Lock;
+use wz_platform::sync::ThreadsLock;
 
 pub use crate::app_link_table::DriveRefused;
 use crate::app_link_table::ReadyWord;
@@ -362,7 +364,7 @@ pub enum Sent {
 
 /// A transport the program supplies: its port and the table of its links.
 pub struct AppTransport {
-    table: Lock<AppLinkTable>,
+    table: ThreadsLock<AppLinkTable>,
     port: PortCalls,
     /// The ABI's word for the calling thread, never 0, which names the drive thread; `None` for a
     /// transport that is never bound.
@@ -406,7 +408,7 @@ impl AppTransport {
     /// A transport over `port`, whose links are `table`'s, held under the platform's lock.
     pub fn new(table: AppLinkTable, port: PortCalls) -> Self {
         Self {
-            table: Lock::new(table),
+            table: ThreadsLock::new(table),
             port,
             thread: None,
             calls_owed: AtomicBool::new(false),

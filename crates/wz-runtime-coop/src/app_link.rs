@@ -122,6 +122,9 @@ use wait_turns as wait;
 /// session's read waits on its link (once a turn), and every thread that waits on the link (its
 /// read, a publisher waiting for room) is woken and looks again. The lock and the condition
 /// variable are the host's (`wz-host-sync`), with `std` or without, which take no memory either.
+/// They are the threads' (`RawLock`) in a build of one thread too: a program's thread that hands
+/// the transport bytes wakes a session's wait while a call of the library stands in it
+/// (`wz_session_core::app_transport`).
 #[cfg(any(unix, windows))]
 mod wait_parked {
     use crate::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -133,7 +136,8 @@ mod wait_parked {
     use core::task::{RawWaker, RawWakerVTable, Waker};
     use core::time::Duration;
 
-    use wz_host_sync::{Condvar, Mutex};
+    use wz_host_sync::in_place::{Condvar, Mutex};
+    use wz_host_sync::RawLock;
 
     /// The orders of the four accesses that keep a wake from passing a waiter by: the wake raises
     /// the count (`COUNT`) and then reads the waiters (`LOOK`); a waiter counts itself (`RAISE`)
@@ -168,8 +172,8 @@ mod wait_parked {
         wakes: AtomicU32,
         /// The waiters counted, in the bits below [`BESIDE`], and that bit.
         waiting: AtomicU32,
-        lock: Mutex<()>,
-        changed: Condvar,
+        lock: Mutex<(), RawLock>,
+        changed: Condvar<RawLock>,
         orders: PhantomData<O>,
     }
 
@@ -178,8 +182,8 @@ mod wait_parked {
             Self {
                 wakes: AtomicU32::new(0),
                 waiting: AtomicU32::new(0),
-                lock: Mutex::new(()),
-                changed: Condvar::new(),
+                lock: Mutex::const_new(RawLock::new(), ()),
+                changed: Condvar::over(),
                 orders: PhantomData,
             }
         }
@@ -240,7 +244,7 @@ mod wait_parked {
     struct LinkWake {
         gate: Gate,
         woken: AtomicBool,
-        beside: Mutex<Option<Waker>>,
+        beside: Mutex<Option<Waker>, RawLock>,
         beside_written: AtomicBool,
     }
 
@@ -249,7 +253,7 @@ mod wait_parked {
             Self {
                 gate: Gate::new(),
                 woken: AtomicBool::new(false),
-                beside: Mutex::new(None),
+                beside: Mutex::const_new(RawLock::new(), None),
                 beside_written: AtomicBool::new(false),
             }
         }
