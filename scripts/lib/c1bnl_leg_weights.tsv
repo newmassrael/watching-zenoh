@@ -1007,9 +1007,9 @@ wz-tls-mbedtls:tests::psk:::ea50c5fc 0  # wz-tls-mbedtls --features <3> tests::p
 wz-tls-rustls:*:43253f51 0  # wz-tls-rustls --features <1> <whole crate>
 zenoh-codec:*:43253f51 0  # zenoh-codec --features <1> <whole crate>
 zenoh-config:*:3f76efba 0  # zenoh-config --features <1> <whole crate>
-zenoh-ext:*:3f76efba 9  # zenoh-ext --features <1> <whole crate>
+zenoh-ext:*:2aa40a21 5  # zenoh-ext --features <4> <whole crate>
+zenoh-ext:*:3f76efba 1  # zenoh-ext --features <1> <whole crate>
 zenoh-ext:advanced_publisher::tests::link_gates:::140143c2 0  # zenoh-ext --features <1> advanced_publisher::tests::link_gates::
-zenoh-ext:members:::2aa40a21 2  # zenoh-ext --features <4> members::
 zenoh-ext:serialization::tests:::7a87c73a 0  # zenoh-ext --features <1> serialization::tests::
 zenoh-keyexpr:*:43253f51 0  # zenoh-keyexpr --features <1> <whole crate>
 zenoh-keyexpr:*:9baf38c1 1  # zenoh-keyexpr --features <2> <whole crate>

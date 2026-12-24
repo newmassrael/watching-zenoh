@@ -130,8 +130,7 @@ pub(crate) const MAX_UDP_PAYLOAD: usize = 65507;
 /// frames reaching [`UdpWriteDriver::send_blocking`] are pre-fragmented well
 /// under the drop guard, leaving that guard a pure defensive backstop.
 ///
-/// `pub` so the link-MTU-driven fragmentation e2e (`tests/udp_frag_e2e`) can
-/// assert `negotiated_batch_mtu() == UDP_LINK_MTU` against the named constant
+/// `pub` so a caller holds `negotiated_batch_mtu()` to the named constant
 /// rather than a magic `1450`, the same way serial's e2e pins `SERIAL_MTU`.
 pub const UDP_LINK_MTU: usize = wz_session_core::link::UDP_LINK_MTU;
 

@@ -601,6 +601,54 @@ Memory is taken inside the open call alone, and a config refused is refused to t
 the same error, with nothing left taken. One hold with a mark of how far the open got lets go of what
 stands; where the tables take their memory on use that hold exists (`OpenHold`).
 
+**ST-8j2** is the line of the host's pages. The open takes the session's block before it reads the
+config and reads the limits and the engine's config (1,168 B) where the engine keeps them; the
+assembly finds them there and moves neither. The block's size is a guess: the open names the kind of
+session its locators seem to open and asks for that kind's region, under the limits the region was
+laid out by. The guess decides nothing. The assembly asks for its block from the config as before,
+and lies in the one taken where both asks are the same: the layout, where the arena starts, the rows
+committed late. Where they are not, the assembly takes nothing, the block goes back, and the open
+reads the config again in a frame apart and takes the block it asks, as before this step. So no open
+holds two blocks at once, and a session whose limits size its block (the keys' arena, a fragment's
+bytes, not the count a table admits), or whose locators do not tell its block (several places to
+dial), reads its config twice.
+
+| memory | the open reads its config |
+|---|---|
+| the host's pages, tables in the block | into the block, where it is that memory that answers |
+| a memory a program provides, a session's own region | in the open's frame: it is asked once, for the size the config came to |
+| the allocator, a static region, tables that take memory on use | in the open's frame, in one body: no code of the block |
+| a plan | in the open's frame: it takes nothing |
+
+A refusal answers as before, in the same order, and leaves no block out. Before the block: a mode no
+session opens in. With it, unused: the reading, the drive, the links' parts, the engine's judging of
+the config. With the session in it: a table the memory has no room for, the bind, the dial. The
+config is dropped before the block it lies in: the holder of the block counts itself among the
+image's, and lets go last.
+
+By the frames of the pdef image **M**: the open's own body 1,128 to 896 in two frames (264 and 632),
+the assembly 496 to 504, the reading 376 to 424. In the single-threaded package form the
+body's 3,168 **M** (78e6abb20fb) less the 1,168, with the thin frame, is about 2,260 **E**. What the
+reading still holds in the open's frame, 616, and the links' parts are the next step's, and so are
+the locators, read once for the guess and once for the open.
+
+This is the path that places a session, and it is the deepest of session 1's open alone. Session 2's
+5,824 **M** (78e6abb20fb) is the other one, on which no frame of this section stands: `open_links` 336,
+the two `look` 432 and 672, `dial_endpoint` 384, `answer_dial` 816, `begin_dial_on` 720,
+`begin_next` 608, and 1,920 of the links' begin under them. It is OE-2b's and
+`session2-stack.md`'s (section 9.3), and no step of ST-8 lowers it.
+
+**Where ST-8 and the allocation's lane meet.** The allocation's lane (`tables-at-open.md`) owns
+how a plan is counted and laid out, and what a region answers without a walk (`ArenaPlan`,
+`LaidFrom`, `CountedRows`, `OpenGround`). ST-8 owns where what the open reads and lends is written
+(`open_ahead.rs`, `image.rs`'s `take_block` and what follows it, `lend_session`). The seam is one
+value each way: a plan's bytes, asked once, and the block they are laid in.
+
+**The forms a change of the lend is checked in.** Two choices of a build cross in `arena.rs` and
+`engine/open/`: rows laid out when it is compiled or grown with the peers, and tables in the block or
+taken on use. Two legs read all four sides: `wz-capi-c` in its default form and `wz-capi-coop` in
+the form of leg `329fc648` of `scripts/lib/nondefault_test_legs.toml`. A change there runs both.
+
 **ST-8f** then calls the stages one after another from one thin body, no stage under another: read
 the config (its chain 2,830 **E**), count the arena (1,890), lend the tables (3,070), write the engine
 (2,320), what they hand on lying in the head.
