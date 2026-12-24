@@ -14,7 +14,7 @@ use wz_session_core::session_tables::PinnedFanOut;
 use wz_session_core::wireexpr_resolve::KeyexprRow;
 
 use super::super::pinned::Walk;
-use super::super::registry::{OnFace, PeerRoom};
+use super::super::registry::OnFace;
 
 /// What the in-place receive cost the peers of every face `faces` holds, summed: among it each key
 /// past the row a face composes keys in, refused where it lay.
@@ -124,7 +124,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Before the sample, which may borrow the stamp it is given.
         #[cfg(feature = "stamp-received")]
         let mut stamp = None;
-        let mut room = PeerRoom::default();
+        let mut source_info = None;
         let mut key = KeyexprRow::new_static();
         let mut came = (
             None,
@@ -136,7 +136,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut push = held.0.hand().lend_push(
             face,
             record,
-            &mut room,
+            &mut source_info,
             &mut key,
             &mut came,
             #[cfg(wz_pushes_apart)]

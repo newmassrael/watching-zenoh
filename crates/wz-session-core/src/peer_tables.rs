@@ -799,20 +799,10 @@ pub(crate) struct PeerSpaces {
     /// Each slot's rows and the shape they were laid out for, at the slot's place
     /// ([`PeerSlot::index`]); no rows for a slot the build keeps none of.
     slots: [SlotSpace; PeerSlot::COUNT],
-    /// The row the session's peers compose a key in that they cannot lend: one for the session,
-    /// however many faces take rows of these pools.
-    #[cfg(feature = "storage-profile")]
-    room: crate::wireexpr_resolve::SessionRoom,
 }
 
 #[cfg(feature = "peer-row-pools")]
 impl PeerSpaces {
-    /// The session's room to compose a key in.
-    #[cfg(feature = "storage-profile")]
-    pub(crate) fn room(&self) -> &crate::wireexpr_resolve::SessionRoom {
-        &self.room
-    }
-
     /// The rows of `slot`.
     pub(crate) fn slot(&self, slot: PeerSlot) -> Option<&SlotSpace> {
         self.slots.get(slot.index())
@@ -1038,14 +1028,8 @@ unsafe fn lend_rows_named_at(
             slot = slot.add(1);
         }
     }
-    // SAFETY: the directory lies at the span's start, aligned for it and lent to nothing else; its
-    // room is written once, here, and nothing reads the directory before `keep_peer_rows`.
-    #[cfg(feature = "storage-profile")]
-    unsafe {
-        addr_of_mut!((*spaces.as_ptr()).room).write(crate::wireexpr_resolve::SessionRoom::new());
-    }
-    // SAFETY: every slot of the directory and its room were written above; it lives as long as
-    // the arena's memory, which outlives every key arena and table made from it (`Arena::over`).
+    // SAFETY: every slot of the directory was written above; it lives as long as the arena's
+    // memory, which outlives every key arena and table made from it (`Arena::over`).
     unsafe { keys.keep_peer_rows(spaces) };
     Ok(())
 }
@@ -1432,6 +1416,7 @@ mod tests {
                     &tables.keys,
                     &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, &key)),
                     None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                    (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
                 );
                 subscribers.dispatch_declare(
                     tables.remote_subscribers_mut(),
@@ -1478,6 +1463,7 @@ mod tests {
                 &tables.keys,
                 &body,
                 None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
             );
         }
 
@@ -1615,6 +1601,7 @@ mod tests {
                     &tables.keys,
                     &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key)),
                     None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                    (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
                 );
                 subscribers.dispatch_declare(
                     tables.remote_subscribers_mut(),
@@ -1729,6 +1716,7 @@ mod tests {
                         &tables.keys,
                         &declare.body,
                         None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
                     );
                 }
                 DeclareOwnedVariant::CodecZenohDeclQueryable(_) => {
@@ -2973,6 +2961,7 @@ mod lent_tests {
             &tables.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key)),
             None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
     }
 
@@ -3036,14 +3025,21 @@ mod lent_tests {
     }
 
     /// The peer aliases under `id` in `tables` the key its alias `base` names with `suffix` after
-    /// it: a key the side composes before it keeps it.
+    /// it: a key the side composes in `room`, its session's, before it keeps it.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
         feature = "declare-subscriber"
     ))]
-    fn declare_composed(tables: &mut PeerTables<Lent>, id: u64, base: u16, suffix: &str) {
+    fn declare_composed(
+        tables: &mut PeerTables<Lent>,
+        room: &mut crate::wireexpr_resolve::ComposeInline,
+        id: u64,
+        base: u16,
+        suffix: &str,
+    ) {
         use crate::transport_profile::owned::DeclareOwnedVariant;
+        use crate::wireexpr_resolve::ComposeRoom;
         use wz_codecs::wireexpr::WireexprOwnedVariant;
         use wz_session_core_test_support as fx;
 
@@ -3056,6 +3052,7 @@ mod lent_tests {
             &tables.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(decl),
             None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+            room.buffer(&mut ()),
         );
     }
 
@@ -3084,9 +3081,10 @@ mod lent_tests {
         let (mut first, mut second) = (lent(), lent());
         declare_alias(&mut first, 3, "first/base");
         declare_alias(&mut second, 3, "second/longer/base");
-        declare_composed(&mut first, 4, 3, "/x");
-        declare_composed(&mut second, 4, 3, "/y");
-        declare_composed(&mut first, 5, 4, "/z");
+        let mut room = crate::wireexpr_resolve::ComposeInline::default();
+        declare_composed(&mut second, &mut room, 4, 3, "/y");
+        declare_composed(&mut first, &mut room, 4, 3, "/x");
+        declare_composed(&mut first, &mut room, 5, 4, "/z");
         let alias = |tables: &PeerTables<Lent>, id| {
             tables.subscribers.resolve_inbound_mapping(&tables.keys, id)
         };
@@ -3693,6 +3691,7 @@ mod on_use_tests {
             &tables.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(3, "demo/alias")),
             None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
         let mut table = crate::declare::subscriber::RemoteSubscriberTable::<
             crate::decl_sink::BoxedDeclSink,

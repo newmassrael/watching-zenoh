@@ -46,7 +46,7 @@ use crate::reliability::Reliability;
 use crate::sample::{QosLevel, SourceInfo};
 use crate::sink::{FanOut, SampleDelivery, SampleRef};
 use crate::wireexpr_resolve::{
-    resolve_viewed_parts_held_planned, resolve_viewed_parts_planned, ComposeRoom, KeyAt,
+    resolve_viewed_parts_held_planned, resolve_viewed_parts_planned, KeyAt, KeyexprOut,
     KeyexprPastBound, KeyexprRow, ViewedParts,
 };
 
@@ -77,29 +77,11 @@ impl Fallback {
 }
 
 /// What a Push the in-place receive path lent comes to before anyone is handed it
-/// (`SubscriberPeer::lend_in_place`): the sample to hand to each subscriber its key reaches
+/// (`SubscriberPeer::lend_in_place_apart`): the sample to hand to each subscriber its key reaches
 /// from a peer; `None` for nothing to hand anyone (a record that is not a Push, a body or a key
 /// the delivery drops, the session's own sample echoed back); [`OwedToProjection`] for a Push
 /// the lent form does not represent, which its owned projection delivers.
 pub type LentPush<'s> = Result<Option<SampleRef<'s>>, OwedToProjection>;
-
-/// What a lent Push's sample borrows beside the frame and the peer's table: what the policy's
-/// room keeps in the delivering call's frame ([`ComposeRoom::Frame`]), the buffer a key is
-/// composed in or the hold of the session's room, and the source info read off the body. Held by
-/// whoever hands the sample out, for as long as it does.
-pub struct LentRoom<Q: Storage> {
-    frame: <Q::Compose as ComposeRoom<Q::Keys>>::Frame,
-    source_info: Option<SourceInfo>,
-}
-
-impl<Q: Storage> Default for LentRoom<Q> {
-    fn default() -> Self {
-        Self {
-            frame: Default::default(),
-            source_info: None,
-        }
-    }
-}
 
 /// What the read of one link keeps of its peer's naming for the Pushes it lends with nothing of
 /// the session held ([`KeptNaming::lend`]): the key of the one id its peer declared that the
@@ -368,44 +350,30 @@ fn sample_of<'s, E>(
 /// set's key handle.
 impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
     /// Lend a Push the in-place receive path read: the sample its subscribers are handed, over the
-    /// frame, this side's table and `room`, for a caller that hands it to the subscribers itself
-    /// (`SessionTables::pin_subscribers`). `subs` are the subscriptions the
-    /// sample is delivered to, read for our own id space alone. What the sample borrows of this
-    /// side (the peer's literal, the room a key is composed in) is written only by the reading of
-    /// this peer's records, so it holds for as long as the caller reads no other.
+    /// frame, for a caller that hands it to the subscribers itself
+    /// (`SessionTables::pin_subscribers`). `subs` are the subscriptions the sample is delivered to,
+    /// read for our own id space alone. The key is written into `key` wherever it does not lie in
+    /// the frame and the source info into `source_info`: the sample borrows the frame and those two
+    /// alone, so whoever hands it out with the tables let go holds nothing of this side, which a
+    /// holder of the tables may reach exclusively meanwhile. A key read out of a row of the key
+    /// arena is copied too: the sample names no such key ([`SampleRef::held`]).
     ///
     /// A Push the lent form does not represent is counted, as the dispatch counts it, and is
     /// [`OwedToProjection`]: the caller hands out its owned projection
-    /// (`Self::project_in_place`).
-    pub fn lend_in_place<'a: 'v, L: LocalSubscribers>(
-        self,
-        subs: &L,
-        record: &InPlaceRecord<'a, '_>,
-        room: &'v mut LentRoom<Q>,
-    ) -> LentPush<'v> {
-        let (table, lent) = self.into_lent();
-        let keys = lent.keys();
-        table.lend_in_place(keys, subs, record, room)
-    }
-
-    /// [`Self::lend_in_place`], the sample's key written into `key` wherever it does not lie in
-    /// the frame: the sample borrows the frame, `room` and `key` alone, so whoever hands it out
-    /// with the tables let go holds nothing of this side, which a holder of the tables may reach
-    /// exclusively meanwhile. A key read out of a row of the key arena is copied too: the sample
-    /// names no such key ([`SampleRef::held`]). `plan` is written what the delivery plan of a key the
+    /// (`Self::project_in_place`). `plan` is written what the delivery plan of a key the
     /// peer declared and the Push names by its id alone named as the Push was read
     /// ([`LocalSubscribers::read_plan`]), and `None` for any other.
     pub fn lend_in_place_apart<'r, 'a: 'r, L: LocalSubscribers>(
         self,
         subs: &L,
         record: &InPlaceRecord<'a, '_>,
-        room: &'r mut LentRoom<Q>,
+        source_info: &'r mut Option<SourceInfo>,
         key: &'r mut KeyexprRow,
         plan: &mut Option<crate::session_tables::Planned>,
     ) -> LentPush<'r> {
         let (table, lent) = self.into_lent();
         let keys = lent.keys();
-        table.lend_in_place_apart(keys, subs, record, room, key, plan)
+        table.lend_in_place_apart(keys, subs, record, source_info, key, plan)
     }
 
     /// [`Self::lend_in_place_apart`], what the lend read of the peer's naming kept in `kept` for
@@ -415,7 +383,7 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         self,
         subs: &L,
         record: &InPlaceRecord<'a, '_>,
-        room: &'r mut LentRoom<Q>,
+        source_info: &'r mut Option<SourceInfo>,
         key: &'r mut KeyexprRow,
         plan: &mut Option<crate::session_tables::Planned>,
         kept: &mut KeptNaming,
@@ -423,7 +391,7 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         let (table, lent) = self.into_lent();
         let keys = lent.keys();
         let own_zid = table.naming.own_zid;
-        let lent = table.lend_in_place_apart(keys, subs, record, room, key, plan);
+        let lent = table.lend_in_place_apart(keys, subs, record, source_info, key, plan);
         kept.keep(own_zid, record, &lent);
         lent
     }
@@ -450,7 +418,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// projection.
     ///
     /// This is the sending peer's side, whose aliases the keyexpr resolves through and whose
-    /// zid names a self-echo; `subs` are the subscriptions the Push is delivered to.
+    /// zid names a self-echo; `subs` are the subscriptions the Push is delivered to, and `out` is
+    /// where a key that has to be composed is.
     ///
     /// One when the record is a Push no subscription took, as `SubscriberPeer::dispatch_record`
     /// counts it, else none.
@@ -460,6 +429,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         subs: &mut L,
         cx: &mut X,
         record: &InPlaceRecord<'_, '_>,
+        out: KeyexprOut<'_>,
     ) -> usize {
         // A lent Request or Response is the queryables' or the pending gets'.
         let Some(push) = record.push_read() else {
@@ -473,7 +443,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
             qos: record.effective_qos(),
         };
-        match self.deliver_lent(keys, subs, cx, push, origin) {
+        match self.deliver_lent(keys, subs, cx, push, origin, out) {
             Ok(taken) => usize::from(!taken),
             // Each is counted; a build that lends only (`rx-lent-only`) delivers none of them.
             Err(why) => {
@@ -490,66 +460,14 @@ impl<Q: Storage> SubscriberPeer<Q> {
         }
     }
 
-    /// Lend a Push the in-place receive path read: the sample its subscribers are handed, over the
-    /// frame, this side's table and `room`, for a caller that hands it to the subscribers itself
-    /// (`SessionTables::pin_subscribers`). `subs` are the subscriptions the
-    /// sample is delivered to, read for our own id space alone. What the sample borrows of this
-    /// side (the peer's literal, the room a key is composed in) is written only by the reading of
-    /// this peer's records, so it holds for as long as the caller reads no other. `keys` is the
-    /// handle the peer's tables keep their keys through, which the literal is read over.
-    ///
-    /// A Push the lent form does not represent is counted, as the dispatch counts it, and is
-    /// [`OwedToProjection`]: the caller hands out its owned projection
-    /// (`Self::project_in_place`).
-    pub(crate) fn lend_in_place<'s, 'a: 's, L: LocalSubscribers>(
-        &'s mut self,
-        keys: &'s Q::Keys,
-        subs: &L,
-        record: &InPlaceRecord<'a, '_>,
-        room: &'s mut LentRoom<Q>,
-    ) -> LentPush<'s> {
-        // A lent Request or Response is the queryables' or the pending gets'.
-        let Some(push) = record.push_read() else {
-            return Ok(None);
-        };
-        let reliability = Reliability::from_reliable_bool(record.reliable());
-        let SubscriberPeer {
-            naming,
-            compose,
-            in_place_fallbacks,
-            ..
-        } = self;
-        let lent = Self::lend_sample(
-            crate::table_view::TableView::new(naming, keys),
-            compose,
-            subs,
-            push,
-            PushOrigin {
-                reliability,
-                sender: record.sender(),
-                #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
-                qos: record.effective_qos(),
-            },
-            room,
-            &mut None,
-        )
-        .map_err(|why| {
-            why.count_in(in_place_fallbacks);
-            OwedToProjection
-        });
-        #[cfg(feature = "rx-shared-bytes")]
-        let lent = placed(record, lent);
-        lent
-    }
-
-    /// [`Self::lend_in_place`], the sample's key written into `key` wherever it does not lie in
-    /// the frame (`TableViewMut::lend_in_place_apart`): the sample borrows nothing of this side.
+    /// `TableViewMut::lend_in_place_apart` of the side itself, `keys` being the handle the peer's
+    /// tables keep their keys through, which a literal is read over.
     pub(crate) fn lend_in_place_apart<'r, 'a: 'r, L: LocalSubscribers>(
         &mut self,
         keys: &Q::Keys,
         subs: &L,
         record: &InPlaceRecord<'a, '_>,
-        room: &'r mut LentRoom<Q>,
+        source_info: &'r mut Option<SourceInfo>,
         key: &'r mut KeyexprRow,
         plan: &mut Option<crate::session_tables::Planned>,
     ) -> LentPush<'r> {
@@ -583,7 +501,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             None,
             origin,
             push,
-            &mut room.source_info,
+            source_info,
             naming.own_zid.held(),
         );
         #[cfg(feature = "rx-shared-bytes")]
@@ -630,25 +548,25 @@ impl<Q: Storage> SubscriberPeer<Q> {
         cx: &mut X,
         push: Publication<'_, '_>,
         origin: PushOrigin,
+        out: KeyexprOut<'_>,
     ) -> Result<bool, Fallback> {
         let SubscriberPeer {
             naming,
-            compose,
             class,
             face,
             ..
         } = self;
-        let mut room = LentRoom::default();
+        let mut source_info = None;
         // The key and, for a key the peer declared and names by its id alone, its delivery plan,
         // found by the one lookup of the peer's table.
         let mut plan = None;
         let Some(sample) = Self::lend_sample(
             crate::table_view::TableView::new(naming, keys),
-            compose,
+            out,
             &*subs,
             push,
             origin,
-            &mut room,
+            &mut source_info,
             &mut plan,
         )?
         else {
@@ -682,21 +600,19 @@ impl<Q: Storage> SubscriberPeer<Q> {
         Ok(reached != 0)
     }
 
-    /// The sample of `push`, over the frame, the peer's table (`naming`, lent its set's keys)
-    /// and `room`, and into `plan` the delivery plan of its key where the peer declared the key and
-    /// the Push names it by its id alone; `None`
-    /// for a Push the owned path drops too, or the session's own sample echoed back. A keyexpr
-    /// that has to be composed is composed in the side's room (`compose`, [`Storage::Compose`]):
-    /// a row inline in the table, or the session's room held in `room`, either refusing one past
-    /// it; elsewhere `room`'s buffer. Handed the side's fields alone, so a caller counts a
-    /// fallback in another.
+    /// The sample of `push`, over the frame and the peer's table (`naming`, lent its set's keys),
+    /// its source info written into `source_info`, and into `plan` the delivery plan of its key
+    /// where the peer declared the key and the Push names it by its id alone; `None` for a Push the
+    /// owned path drops too, or the session's own sample echoed back. A keyexpr that has to be
+    /// composed is composed in `out`, which refuses one past it where its capacity is fixed. Handed
+    /// the side's fields alone, so a caller counts a fallback in another.
     fn lend_sample<'s, L: LocalSubscribers>(
         naming: crate::table_view::TableView<'s, PeerNaming<Q>>,
-        compose: &'s mut Q::Compose,
+        out: KeyexprOut<'s>,
         subs: &L,
         push: Publication<'s, '_>,
         origin: PushOrigin,
-        room: &'s mut LentRoom<Q>,
+        source_info: &'s mut Option<SourceInfo>,
         plan: &mut Option<crate::session_tables::Planned>,
     ) -> Result<Option<SampleRef<'s>>, Fallback> {
         let (naming, keys) = naming.parts();
@@ -705,16 +621,14 @@ impl<Q: Storage> SubscriberPeer<Q> {
         };
         let parts = ViewedParts::of(&push.keyexpr().body);
         // The keyexpr may be the peer table's own literal, so the table stays borrowed through
-        // the delivery; the subscriptions are another value (`subs`). A composed keyexpr lies in
-        // the side's room, a field apart from the table, or in `room`.
-        let LentRoom { frame, source_info } = room;
-        // Our own space is the table set the sample is delivered to: an `M=0` key is copied out
-        // of it into the room before the delivery writes it.
+        // the delivery; the subscriptions are another value (`subs`). Our own space is the table
+        // set the sample is delivered to: an `M=0` key is copied out of it into `out` before the
+        // delivery writes it.
         let (keyexpr, held, planned) = match resolve_viewed_parts_held_planned(
             &parts,
             naming.spaces(keys).from_sender(origin.sender),
             subs.own_space().as_ref(),
-            ComposeRoom::buffer(compose, keys, frame),
+            out,
         ) {
             Ok(Some(resolved)) => resolved,
             // The empty keyexpr, or an id the space does not hold: dropped, as
@@ -819,6 +733,7 @@ mod tests {
     use crate::sample_kind::SampleKind;
     use crate::sink::BoxedSink;
     use crate::sink::SampleRef;
+    use crate::wireexpr_resolve::{ComposeInline, ComposeRoom};
     use alloc::boxed::Box;
     use alloc::string::{String, ToString};
     use alloc::vec::Vec;
@@ -1427,8 +1342,8 @@ mod tests {
         unsafe { crate::bounded::Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) }
     }
 
-    /// A key arena the test leaks, naming the session's pools where the build keeps them, with
-    /// the room its peers compose their keys in: the keys a lent side of that session is handed.
+    /// A key arena the test leaks, naming the session's pools where the build keeps them: the keys
+    /// a lent side of that session is handed.
     fn session_keys() -> crate::key_arena::LentKeys {
         let bytes = 256;
         let space =
@@ -1463,11 +1378,12 @@ mod tests {
         side
     }
 
-    /// `push` delivered lent from `side`, handed `keys`, to a table that records what matches
-    /// `pattern`: the keys the table was handed.
+    /// `push` delivered lent from `side`, handed `keys` and `room`, the one its session composes
+    /// in, to a table that records what matches `pattern`: the keys the table was handed.
     fn delivered_from(
         side: &mut SubscriberPeer<crate::bounded::Lent>,
         keys: &crate::key_arena::LentKeys,
+        room: &mut ComposeInline,
         push: &PushRead<'_>,
         pattern: &str,
     ) -> Vec<String> {
@@ -1479,10 +1395,13 @@ mod tests {
             7,
             crate::qos::Priority::DEFAULT,
         );
-        table.dispatch_record(
-            crate::table_view::TableViewMut::new(side, keys),
+        side.dispatch_record(
+            keys,
+            table,
+            &mut (),
             &record,
             &crate::declare_reply_sink::Unanswered,
+            room.buffer(&mut ()),
         );
         let seen = seen.lock().unwrap();
         seen.iter().map(|s| s.keyexpr.clone()).collect()
@@ -1495,7 +1414,13 @@ mod tests {
     fn a_lent_side_composes_a_key_in_its_sessions_room() {
         let mut side = lent_side("mine/");
         let wire = own_space_wire();
-        let keys = delivered_from(&mut side, &session_keys(), &own_space_push(&wire), "mine/x");
+        let keys = delivered_from(
+            &mut side,
+            &session_keys(),
+            &mut ComposeInline::default(),
+            &own_space_push(&wire),
+            "mine/x",
+        );
         assert_eq!(keys, ["mine/x"]);
         assert_eq!(side.in_place_fallbacks(), InPlaceFallbacks::default());
     }
@@ -1512,7 +1437,13 @@ mod tests {
         let literal = alloc::format!("{}/", "a".repeat(crate::caps::MAX_KEYEXPR_BYTES - 1));
         let mut side = lent_side(&literal);
         let wire = own_space_wire();
-        let keys = delivered_from(&mut side, &session_keys(), &own_space_push(&wire), "**");
+        let keys = delivered_from(
+            &mut side,
+            &session_keys(),
+            &mut ComposeInline::default(),
+            &own_space_push(&wire),
+            "**",
+        );
         #[cfg(feature = "rx-lent-only")]
         assert!(keys.is_empty(), "dropped where it lies: {keys:?}");
         #[cfg(not(feature = "rx-lent-only"))]
@@ -1534,62 +1465,36 @@ mod tests {
         let key = alloc::format!("{literal}x");
         let mut side = lent_side(&literal);
         let wire = own_space_wire();
-        let keys = delivered_from(&mut side, &session_keys(), &own_space_push(&wire), &key);
+        let keys = delivered_from(
+            &mut side,
+            &session_keys(),
+            &mut ComposeInline::default(),
+            &own_space_push(&wire),
+            &key,
+        );
         assert_eq!(keys, [key]);
         assert_eq!(side.in_place_fallbacks(), InPlaceFallbacks::default());
     }
 
-    /// A side of the lent policy handed no key arena has no room and refuses the key it would
-    /// compose, as it refuses every key it would keep, and counts it; a key it lends from the
-    /// message, which needs no composing, is delivered all the same.
-    #[cfg(feature = "peer-row-pools")]
-    #[test]
-    fn a_lent_side_handed_no_key_arena_refuses_only_what_it_would_compose() {
-        let mut side = lent_side("mine/");
-        let none = crate::key_arena::LentKeys::default();
-        let wire = own_space_wire();
-        let composed = delivered_from(&mut side, &none, &own_space_push(&wire), "mine/x");
-        #[cfg(feature = "rx-lent-only")]
-        assert!(composed.is_empty(), "refused: {composed:?}");
-        #[cfg(not(feature = "rx-lent-only"))]
-        assert_eq!(composed, ["mine/x"]);
-        let built = crate::push_build::build_push_literal("mine/y", b"v").expect("build");
-        let wire = wire_of(&built);
-        let literal = view_of(&wire);
-        assert_eq!(
-            delivered_from(&mut side, &none, &literal, "mine/y"),
-            ["mine/y"]
-        );
-        assert_eq!(
-            side.in_place_fallbacks(),
-            InPlaceFallbacks {
-                keyexpr_past_bound: 1,
-                ..InPlaceFallbacks::default()
-            }
-        );
-    }
-
-    /// Two sides of one session compose in turn in its one room, each its own key, the room let
-    /// go of as each delivery ends. Turned red by a room a delivery keeps past its end, which
-    /// refuses the next side's key, or by a key composed over the other side's.
+    /// Two sides of one session compose in turn in its one room, each its own key, the shorter after
+    /// the longer. Turned red by a key composed over what the other side's left in the room.
     #[test]
     fn two_sides_of_a_session_compose_in_its_one_room_in_turn() {
         let keys = session_keys();
+        let mut room = ComposeInline::default();
         let (mut mine, mut yours) = (lent_side("mine/"), lent_side("yours/"));
         let wire = own_space_wire();
         let push = own_space_push(&wire);
-        assert_eq!(
-            delivered_from(&mut mine, &keys, &push, "mine/x"),
-            ["mine/x"]
-        );
-        assert_eq!(
-            delivered_from(&mut yours, &keys, &push, "yours/x"),
-            ["yours/x"]
-        );
-        assert_eq!(
-            delivered_from(&mut mine, &keys, &push, "mine/x"),
-            ["mine/x"]
-        );
+        for _ in 0..2 {
+            assert_eq!(
+                delivered_from(&mut yours, &keys, &mut room, &push, "yours/x"),
+                ["yours/x"]
+            );
+            assert_eq!(
+                delivered_from(&mut mine, &keys, &mut room, &push, "mine/x"),
+                ["mine/x"]
+            );
+        }
         assert_eq!(mine.in_place_fallbacks(), InPlaceFallbacks::default());
         assert_eq!(yours.in_place_fallbacks(), InPlaceFallbacks::default());
     }
@@ -1634,7 +1539,7 @@ mod tests {
     }
 
     /// A Push lent to a caller that walks the subscribers itself is the sample the fan-out would
-    /// hand: an `M=0` key composed whole in the session's room. A key past that room is owed to
+    /// hand: an `M=0` key composed whole in the caller's row. A key past that row is owed to
     /// the owned projection and counted once, as the dispatch counts it; the projection holds the
     /// key whole where the build has the copying path. Turned red by a lend that answers a key the
     /// delivery refuses, or one that counts the fallback other than once.
@@ -1653,26 +1558,34 @@ mod tests {
 
         let mut side = lent_side("mine/");
         let keys = session_keys();
-        {
-            // The room is let go of with the sample's, before the next lend takes it.
-            let mut room = LentRoom::default();
-            let key = match side.lend_in_place(&keys, &*table, &record, &mut room) {
-                Ok(Some(sample)) => sample.keyexpr.to_string(),
-                Ok(None) => panic!("a Push the side resolves lent nothing"),
-                Err(OwedToProjection) => {
-                    panic!("a key that fits the room was owed to the projection")
-                }
-            };
-            assert_eq!(key, "mine/x");
+        let (mut source_info, mut row) = (None, KeyexprRow::new_static());
+        match side.lend_in_place_apart(
+            &keys,
+            &*table,
+            &record,
+            &mut source_info,
+            &mut row,
+            &mut None,
+        ) {
+            Ok(Some(sample)) => assert_eq!(sample.keyexpr, "mine/x"),
+            Ok(None) => panic!("a Push the side resolves lent nothing"),
+            Err(OwedToProjection) => panic!("a key that fits the row was owed to the projection"),
         }
         assert_eq!(side.in_place_fallbacks(), InPlaceFallbacks::default());
 
         let literal = alloc::format!("{}/", "a".repeat(crate::caps::MAX_KEYEXPR_BYTES - 1));
         let mut past = lent_side(&literal);
-        let mut room = LentRoom::default();
+        let (mut source_info, mut row) = (None, KeyexprRow::new_static());
         assert!(
             matches!(
-                past.lend_in_place(&keys, &*table, &record, &mut room),
+                past.lend_in_place_apart(
+                    &keys,
+                    &*table,
+                    &record,
+                    &mut source_info,
+                    &mut row,
+                    &mut None
+                ),
                 Err(OwedToProjection)
             ),
             "a key past the row was lent"
@@ -1696,10 +1609,10 @@ mod tests {
 
     /// A Push lent apart holds its key in the frame or in the caller's buffer and never in the
     /// peer's side: the frame's literal is lent where it lies, and a peer's alias with and without
-    /// a suffix and our own space's are each written whole into the buffer, the key the lend over
-    /// the side resolves, naming no key of the arena. Red on a lend that hands an alias as the
+    /// a suffix and our own space's are each written whole into the buffer, the key the delivery of
+    /// the same Push hands its subscriber, naming no key of the arena. Red on a lend that hands an alias as the
     /// peer's table keeps it (`resolve_viewed_parts_copied` asking the resolver for a lent key), or that
-    /// resolves a key other than the lend over the side.
+    /// resolves a key other than the delivery.
     #[test]
     fn a_push_lent_apart_holds_its_key_in_the_frame_or_the_callers_buffer() {
         let literal = crate::push_build::build_push_literal("demo/a", b"v").expect("build");
@@ -1719,7 +1632,7 @@ mod tests {
                 7,
                 crate::qos::Priority::DEFAULT,
             );
-            let (mut registry, _) = recording("**");
+            let (mut registry, seen) = recording(expected);
             let text = crate::id_map::key_text("demo/a").expect("fits");
             let _ = crate::id_map::IdMap::bind(
                 &mut registry.peer.naming.aliases_mut(&registry.keys),
@@ -1727,26 +1640,28 @@ mod tests {
                 crate::id_map::AliasRow::new(text),
             );
             with_own_space(&mut registry);
-            let over_side = {
-                let (table, side) = registry.split_mut();
-                let mut room = LentRoom::default();
-                match side.lend_in_place(&*table, &record, &mut room) {
-                    Ok(Some(sample)) => sample.keyexpr.to_string(),
-                    _ => panic!("{expected}: the lend over the side lent nothing"),
-                }
+            registry.dispatch_record(&record);
+            let delivered: Vec<String> = {
+                let seen = seen.lock().unwrap();
+                seen.iter().map(|s| s.keyexpr.clone()).collect()
             };
+            assert_eq!(delivered, [expected], "{expected}: another key delivered");
             let (table, side) = registry.split_mut();
-            let mut room = LentRoom::default();
+            let mut source_info = None;
             let mut key = KeyexprRow::new_static();
-            let (lent_at, held) =
-                match side.lend_in_place_apart(&*table, &record, &mut room, &mut key, &mut None) {
-                    Ok(Some(sample)) => {
-                        assert_eq!(sample.keyexpr, expected);
-                        assert_eq!(sample.keyexpr, over_side, "{expected}: another key");
-                        (sample.keyexpr.as_ptr(), sample.held.is_some())
-                    }
-                    _ => panic!("{expected}: the lend apart lent nothing"),
-                };
+            let (lent_at, held) = match side.lend_in_place_apart(
+                &*table,
+                &record,
+                &mut source_info,
+                &mut key,
+                &mut None,
+            ) {
+                Ok(Some(sample)) => {
+                    assert_eq!(sample.keyexpr, expected);
+                    (sample.keyexpr.as_ptr(), sample.held.is_some())
+                }
+                _ => panic!("{expected}: the lend apart lent nothing"),
+            };
             assert!(!held, "{expected}: the sample names a key of the arena");
             assert_eq!(
                 wire.as_ptr_range().contains(&lent_at),
@@ -1810,9 +1725,16 @@ mod tests {
                 crate::qos::Priority::DEFAULT,
             );
             let (table, side) = registry.split_mut();
-            let mut room = LentRoom::default();
+            let mut source_info = None;
             let mut key = KeyexprRow::new_static();
-            match side.lend_in_place_kept(&*table, &record, &mut room, &mut key, &mut None, kept) {
+            match side.lend_in_place_kept(
+                &*table,
+                &record,
+                &mut source_info,
+                &mut key,
+                &mut None,
+                kept,
+            ) {
                 Ok(Some(sample)) => sample.keyexpr.to_string(),
                 _ => panic!("the lend with the side held lent nothing"),
             }
@@ -1926,12 +1848,14 @@ mod tests {
             7,
             crate::qos::Priority::DEFAULT,
         );
+        let mut composed = KeyexprRow::new_static();
         peer.dispatch_record(
             &keys,
             tables,
             &mut heard,
             &record,
             &crate::declare_reply_sink::Unanswered,
+            (&mut composed).into(),
         );
         heard.0
     }

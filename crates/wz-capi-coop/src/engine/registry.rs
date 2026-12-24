@@ -622,11 +622,6 @@ type FaceAsks = SnapshotAsks;
 #[cfg(not(feature = "liveliness-get"))]
 type FaceAsks = NoRequesters;
 
-/// What a lent Push's sample borrows beside the frame and the face's peer, held by the walk that
-/// hands it out (`push::receive`).
-#[cfg(feature = "push")]
-pub(super) type PeerRoom = wz_session_core::pubsub::LentRoom<crate::FacePolicy>;
-
 /// What [`ControlParts::dispatch_declare_record`] read a peer's Declare as, under the session's
 /// lock, for the read that hands it out with the lock let go of.
 #[cfg(feature = "liveliness")]
@@ -2475,6 +2470,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     ) {
         use super::replay::{answer_link_from, AnswerProgress, OwedAnswers, PutOff};
         use wz_session_core::pubsub::{OnLinkInterest, OnOwedInterest};
+        use wz_session_core::wireexpr_resolve::ComposeRoom;
         #[cfg(not(all(wz_plans, wz_face_places)))]
         let held_off = false;
         let SessionState {
@@ -2484,6 +2480,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             delivery,
             ..
         } = &mut *self.state;
+        let app: &mut App<Abi> = app;
         let Some(set) = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
@@ -2542,6 +2539,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                     record.sender(),
                     keeps,
                     made_from,
+                    app.room.buffer(&mut Default::default()),
                 );
             }
             // The answer under way of this Interest's id, if any, is let go of: its end or its
@@ -2565,6 +2563,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                             held_off,
                         )
                     }),
+                    app.room.buffer(&mut Default::default()),
                 );
             }
         }
@@ -2618,6 +2617,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     ) -> bool {
         use super::replay::OwedAnswers;
         use wz_session_core::pubsub::OnceRead;
+        use wz_session_core::wireexpr_resolve::ComposeRoom;
         let Some(interest) = record.interest() else {
             return false;
         };
@@ -2628,6 +2628,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             delivery,
             ..
         } = &mut *self.state;
+        let app: &mut App<Abi> = app;
         let Some(set) = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
@@ -2645,6 +2646,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             keeps,
             made_from,
             owed.head.as_ref().map(super::replay::OwedAnswer::asked),
+            app.room.buffer(&mut Default::default()),
         );
         match read {
             OnceRead::NoRoom => return false,
@@ -2677,6 +2679,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
+        use wz_session_core::wireexpr_resolve::ComposeRoom;
         let Some(interest) = record.interest() else {
             return;
         };
@@ -2687,6 +2690,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             delivery,
             ..
         } = &mut *self.state;
+        let app: &mut App<Abi> = app;
         let Some(set) = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
@@ -2701,6 +2705,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             record.sender(),
             true,
             wz_session_core::pubsub::OnLinkInterest::new(&mut |_, _| false),
+            app.room.buffer(&mut Default::default()),
         );
     }
 
@@ -2721,6 +2726,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         note: &mut dyn FnMut(wz_session_core::shared_key_ids::KeyInterest<'_>),
     ) {
         use wz_session_core::shared_key_ids::KeyInterest;
+        use wz_session_core::wireexpr_resolve::ComposeRoom;
         let Some(interest) = record.interest() else {
             return;
         };
@@ -2742,6 +2748,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             delivery,
             ..
         } = &mut *self.state;
+        let app: &mut App<Abi> = app;
         let Some(set) = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
@@ -2750,7 +2757,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         ) else {
             return;
         };
-        let mut composed = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
+        let mut frame = Default::default();
         let key = match body.keyexpr.as_option() {
             None => None,
             Some(named) => {
@@ -2763,7 +2770,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                 match wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
                     &named.body,
                     spaces,
-                    (&mut composed).into(),
+                    app.room.buffer(&mut frame),
                 ) {
                     Ok(Some(key)) => Some(key),
                     Ok(None) | Err(_) => return,
@@ -2800,10 +2807,11 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     }
 
     /// A Push of face `face` lent where its frame lies, read into the sample its subscribers are
-    /// handed, over the frame, `room` and `key`, the key written into `key` wherever it does
-    /// not lie in the frame (`SubscriberPeer::lend_in_place_apart`), for a walk that hands it to
-    /// one subscriber at a time with the session let go of (`pinned`): the sample borrows nothing
-    /// of the face's peer, whose row another hold of the session writes meanwhile. A face the face
+    /// handed, over the frame, `source_info` and `key`, the source info written into the one and
+    /// the key into the other wherever it does not lie in the frame
+    /// (`SubscriberPeer::lend_in_place_apart`), for a walk that hands it to one subscriber at a
+    /// time with the session let go of (`pinned`): the sample borrows nothing of the face's peer,
+    /// whose row another hold of the session writes meanwhile. A face the face
     /// table no longer holds lends nothing. Where `kept` is named, what the lend read of the
     /// peer's naming is kept there, for the Pushes of the face's link read after it with nothing of
     /// the session held (`KeptNaming::lend`). `came` is written, for the walk of the subscribers
@@ -2816,7 +2824,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, '_>,
-        room: &'r mut PeerRoom,
+        source_info: &'r mut Option<wz_session_core::sample::SourceInfo>,
         key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
         came: &mut (
             Option<wz_session_core::session_tables::Planned>,
@@ -2850,9 +2858,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                 let tables = &self.state.app.tables;
                 #[cfg(wz_pushes_apart)]
                 if let Some(kept) = kept {
-                    return side.lend_in_place_kept(tables, record, room, key, plan, kept);
+                    return side.lend_in_place_kept(tables, record, source_info, key, plan, kept);
                 }
-                side.lend_in_place_apart(tables, record, room, key, plan)
+                side.lend_in_place_apart(tables, record, source_info, key, plan)
             }
             None => Ok(None),
         }
@@ -3180,6 +3188,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
         answer: impl FnOnce(&super::CoopTables<Abi>, &super::replay::MemberAsk<'_>),
     ) {
+        use wz_session_core::wireexpr_resolve::ComposeRoom;
         let Some(interest) = record.interest().filter(|interest| interest.c()) else {
             return;
         };
@@ -3196,8 +3205,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         let Some(set) = looked else {
             return;
         };
-        let tables = &self.state.app.tables;
-        let mut composed = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
+        let app: &mut App<Abi> = &mut self.state.app;
+        let tables = &app.tables;
+        let mut frame = Default::default();
         let mut asked = super::replay::MemberAsk {
             id: interest.interest_id,
             keyexprs: body.ke(),
@@ -3216,7 +3226,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             match wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
                 &wire.body,
                 spaces,
-                (&mut composed).into(),
+                app.room.buffer(&mut frame),
             ) {
                 Ok(Some(key)) => asked.key = Some(key),
                 Ok(None) => return,
