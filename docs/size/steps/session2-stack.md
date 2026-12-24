@@ -715,10 +715,9 @@ and the key's room (S2Q-2b), which is stack and not code. S2Q-2b goes on as a st
 the two steps that end a delivery's stay under the receive (section 10).
 
 The stack is judged in the form of one thread too. There session 2 reads 8,152 B at `23e56125455` **M**
-against the 5,272 of the library compared, at a query answered. By its frames **E**: S2Q-3 leaves
-about 7,500, V2 (the call made once `lend_view` has returned) about 6,850, the call made once the
-receive has returned about 5,600, S2Q-2b about 5,340. S2 is complete there only at 5,272 or less, and
-what takes the rest is named from the chain read after those steps.
+at a query answered, against 5,656 of the library compared (as read with main `cbb475cae40`). S2 is
+complete there only at 5,656 or less in every phase; section 9.3 holds the chain and what each step
+takes of it.
 
 ### 9.3 S2Q-7: a Query handed once its read has returned
 
@@ -730,58 +729,65 @@ dispatches this one. A sink says it takes one (`EventSink::takes_asks`); the C l
 slot profile's do. A publication sent as a Request is handed as its view, off which its subscribers
 are lent it, and so is a Request whose key is a group member's literal, lent for the hand alone.
 
-The chain of the form of one thread at its peak, a query answered in its callback, whole frames of
-main `eae609a9fac` **M**, against what each step leaves of it **E**. The judged peak is painted from
-560 B under the program's call: 7,896 on the main of 2026-12-24 **M**, against 5,656 of the library
-compared.
+The chain of the form of one thread at its peak, a query answered in its callback, by the bytes of
+the peak that lie in each frame at main `cbb475cae40` **M**, against what each step leaves of it
+**E**. The library compared reads 5,656 there.
 
 | frame | now | S2Q-7 | the call after the receive | S2Q-2b |
 | --- | ---: | ---: | ---: | ---: |
 | the reply's send, 16 frames under `reply_query` | 2,088 | 2,088 | 2,088 | 2,088 |
-| `reply_query` | 832 | 832 | 832 | 832 |
-| `send_reply` of the ABI, and the callback | 560 | 560 | 560 | 560 |
+| `reply_query` | 496 | 496 | 496 | 496 |
+| `send_reply` of the ABI, and the callback | 768 | 768 | 768 | 768 |
 | `run_peer_queryable` | 704 | 704 | 704 | 704 |
 | `hand` | 400 | 400 | 400 | 400 |
-| `call_pinned` | 416 | 416 | 416 | 416 |
-| `DirectSink::request` | 768 | 768 | 768 | 512 |
+| `call_pinned` | 80 | 80 | 80 | 80 |
+| `DirectSink::request` | 784 | 784 | 784 | 528 |
 | the hand of a Query left | 0 | 0 | 96 | 96 |
 | `lend_view` | 816 | 0 | 0 | 0 |
 | `walk_lending_requests`, the ask in it from S2Q-7 | 176 | 432 | 0 | 0 |
 | `OnUnit` | 368 | 368 | 0 | 0 |
 | `receive` | 320 | 320 | 0 | 0 |
 | `take_held` | 192 | 192 | 0 | 0 |
-| `walk_read`, the ask in it from the call after the receive | 192 | 192 | 448 | 448 |
-| `row_turn`, `read_direct`, `zp_spin_once` | 592 | 592 | 592 | 592 |
+| `walk_read`, the ask in it from the call after the receive | 128 | 128 | 384 | 384 |
 | the step takes | | -560 | -960 | -256 |
-| judged peak | 7,896 | 7,336 | 6,376 | 6,120 |
+| peak | 7,320 | 6,760 | 5,800 | 5,544 |
 
 The ask is 256 B: `walk_lending_requests` reads 176 before S2Q-7 and 432 after it in the nostd image
 **M**. S2Q-7 takes 560 and not the 816 of `lend_view`.
 
-**The three steps end 464 B over 5,656.** The rest has to come from the rows above
-`walk_lending_requests`, whose values are held twice **R**:
+S2Q-3 is in the 7,320: against `ceccfb2afee`, which reads 7,896 without it, `reply_query` and
+`call_pinned` are 336 B less each, `request` 16 more and the socket's send 80 more **M**. None of it is
+in a frame the three steps take, so the takes add up. **They end 112 B under 5,656**, a margin of
+estimates; what is held twice above `walk_lending_requests` widens it **R**:
 
 | what is held twice | where | to look for |
 | --- | --- | ---: |
 | the Query as an ask and again as a pinned query, which copies its slices and source info | `walk_read` and `request` | about 130 |
 | a reply's parts, as the ABI reads them and as the engine sends them | `send_reply` and `reply_query` | not read |
-| one call of a walk, by two frames | `call_pinned` and `hand` | not read |
 | the query as the engine lends it and as the ABI shows it | `hand` and `run_peer_queryable` | not read |
 
-Each is read from its layout in the step of the call after the receive, which states the bytes it
-takes before S2 is judged.
+**Two more paths of session 2 stand over 5,656** at `cbb475cae40` **M**: its open, 6,272, and its
+recover, 5,936. They are one chain: the 13 innermost frames are the same, 5,568 B, under
+`Session::look` (432 and 368) and, in the open alone, `open_links` (272). The largest of it:
 
-The images of S2Q-7 with S2Q-6b, at `c9d27351b0f` against main `9abbb284680` **M**: nostd +896, pdef
-+1,144, api +1,528, ship +1,448, static RAM 0 in each. S2Q-3 and S2Q-6 read -144, -504, -104 and -168 on the
-same main, so S2Q-7, S2Q-6b and the answer's commit under them are +1,040, +1,648, +1,632 and +1,616. The
-symbols that hold them **M**:
+| frame | open | recover | written by |
+| --- | ---: | ---: | --- |
+| `SessionTransport::begin_open`, the application's link opened | 896 | 896 | none |
+| `LinkSupervisor::answer_dial` | 816 | 816 | OE-2b |
+| `begin_on_side`, and as much in `begin_dial_on` | 720 | 720 | none |
+
+The open owes 616 and the recover 280, so what is taken of the shared frames counts for both.
+S2Q-8 takes it from the frames no step writes, after S2Q-2b.
+
+The images of S2Q-7 with S2Q-6b and the answer's commit under them, at `ba48229aba9` against main
+`cbb475cae40`, which holds S2Q-3 and S2Q-6 **M**: nostd +1,040, pdef +1,648, api +1,648, ship +1,616,
+static RAM 0 in each. The symbols that hold them **M**:
 
 | symbol | nostd | pdef | api | ship |
 | --- | ---: | ---: | ---: | ---: |
 | `RequestAsk::of`, inlined in `lend_view` of nostd | in the next row | +986 | +986 | +1,029 |
-| `lend_view` of a Request | +672 | +176 | +176 | +185 |
+| `lend_view` of a Request | +800 | +268 | +268 | +275 |
 | `walk_lending_requests` | +209 | +689 | +689 | +737 |
-| `lent_projection` | 0 | -393 | -393 | -400 |
 
 S2 is judged at 0 or less in the four, so these are owed: the step after the receive writes
 `RequestAsk::of` and `walk_lending_requests` again and takes them back.
