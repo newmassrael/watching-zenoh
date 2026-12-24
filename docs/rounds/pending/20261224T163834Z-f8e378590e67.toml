@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The turn that compiles main's forms after a landing got no answer where the landing asked for many: 210 forms were three megabytes of arguments, more than the kernel takes, so the fleet's set never started. They are handed over packed now. The turn's plan also judges the parts of the lane of reduced documentation, which no landing asks for, as they grow oldest.
+'''
+changes = '''
+- leg_forms.py: units past 1 MB of arguments are packed into words of at most 100 KB, which the set's plan unpacks; every form of the tree is two such words. Fewer go as they did, so a plan of an older commit reads them.
+- postsubmit_forms.py --plan takes the parts of Layer C1bzr into the share of a turn that waited longest, and into the red and unanswered ones, and looks at twice as many units each time none of them moved.
+- Its selftest holds the call of postsubmit.sh to the flags that script reads.
+'''
+verification = '''
+- The selftests of leg_forms.py, postsubmit_forms.py (78 cases) and queue_forms.py pass; the first hands 500 units, more than 2 MB, to a program the kernel starts. 14 changes of the new lines, each made alone, are red. The static gates pass.
+- Read over this repository's 1,073 forms: 16.4 MB of units pack to 118 KB, and the first 210 of them, 3.0 MB, to 41 KB.
+- Not run: a turn against the fleet with packed units, and the plan of a turn over this repository.
+'''
+carry = '''
+- The share is 40 units of some 3,400 a turn: 86 turns answer each once where every one moved, four to ten hours at the pace of 2026-12-24. The first ten turns say whether 40 stays.
+- A turn a session starts reads postsubmit.sh of a checkout that may move while it runs; the turn bx takes after a landing has none.
+'''
