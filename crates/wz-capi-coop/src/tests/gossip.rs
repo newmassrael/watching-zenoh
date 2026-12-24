@@ -614,7 +614,7 @@ fn a_face_that_takes_nothing_holds_back_no_other_and_hears_the_list_first() {
 /// A put on another thread beside the turns that bring C up on M, in every order they meet in.
 #[cfg(all(feature = "threads", feature = "model", not(wz_told_at_once)))]
 mod searches {
-    use super::super::sim::{every_schedule, recorded_beside};
+    use super::super::sim::{every_schedule, recorded_beside, CatchAll};
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use wz_host_sync::model::scope;
@@ -631,8 +631,18 @@ mod searches {
         let seen: Arc<[AtomicUsize; 2]> = Arc::default();
         let counted = Arc::clone(&seen);
         every_schedule(move |sim| {
-            let told = Told::new(sim);
-            let m: &IpEngine = &told.m;
+            let (m, m_at) = peer(sim, 2, 0xa1, None, told_of_every_node());
+            let m_at = m_at.strip_prefix("tcp/").expect("a tcp endpoint");
+            let m_at = m_at.parse().expect("an address");
+            let peer_of_m = |last, zid| {
+                sim.tcp_stand_in_dialling_with(host(last), m_at, zid, WhatAmI::Peer, CatchAll::Held)
+            };
+            let _a = peer_of_m(3, 0xb2);
+            sim.turns_until("M to hold A", || m.faces_up() == 1);
+            sim.turns_to_rest();
+            // What M writes from here on: A's stream was made first, so it is read first.
+            sim.record_writes_from(host(2));
+            let m: &IpEngine = &m;
             let answered = Arc::new(Parker::new());
             let mut since_m_spoke = 0;
             sim.beside_stream_writes({
@@ -651,8 +661,7 @@ mod searches {
                     answered.park();
                     put(m, b"beside");
                 });
-                // The open turns the world until C is up.
-                let c = told.joined(sim);
+                let c = peer_of_m(4, C_ZID);
                 sim.turns_until("M to hold C beside the put", || m.faces_up() == 2);
                 putting.join();
                 c
