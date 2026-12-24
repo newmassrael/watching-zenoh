@@ -1244,7 +1244,7 @@ mod tests {
             const SAID: u8 = 0x3c;
             const AFTER: u8 = 0x7e;
             let chunk = std::vec![SAID; 1 << 20];
-            let (near, mut far) = pair();
+            let (mut near, mut far) = pair();
             let waits = super::super::WindowsWaits::holding(8);
             waits.attach(WaitOn::Socket(near.socket));
             let (sent, _) = stand_a_send(&near, &chunk);

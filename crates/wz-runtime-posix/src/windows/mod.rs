@@ -1270,7 +1270,7 @@ mod tests {
             let waits = WindowsWaits::holding(8);
             let listener = stream::WindowsTcpListener::bind(at).expect("a listener");
             let port_on = LinkWait::input(listener.input_wait().expect("a port names its socket"));
-            let socket = net::WindowsUdpSocket::bind(at).expect("a socket");
+            let mut socket = net::WindowsUdpSocket::bind(at).expect("a socket");
             let socket_on = LinkWait::input(socket.input_wait().expect("a socket names itself"));
             for on in [port_on, socket_on] {
                 waits.attach(on.on);

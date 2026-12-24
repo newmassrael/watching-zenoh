@@ -695,7 +695,7 @@ mod tests {
     /// nothing at the end of its armed wait.
     #[test]
     fn a_quiet_socket_answers_nothing_yet_both_ways() {
-        let socket = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
+        let mut socket = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
         let mut buf = [0u8; 16];
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
         assert_eq!(socket.recv_waiting(&mut buf), Ok(None));
@@ -797,7 +797,7 @@ mod tests {
     #[test]
     fn a_longer_wait_is_taken_and_a_datagram_still_ends_it() {
         const HOUR_MS: c_int = 3_600_000;
-        let (a, b) = pair();
+        let (a, mut b) = pair();
         assert!(b.set_receive_timeout(HOUR_MS));
         assert!(!b.set_receive_timeout(0), "a wait of no length is refused");
         assert_eq!(b.wait_ms.load(Ordering::Relaxed), HOUR_MS);
@@ -1058,9 +1058,9 @@ mod tests {
         #[test]
         fn a_drop_while_another_thread_dequeues_returns_once_that_thread_took_its_receive() {
             let waits = super::super::WindowsWaits::holding(8);
-            let (kept, dropped) = pair();
-            let kept_on = quiet_entry(&waits, &kept);
-            quiet_entry(&waits, &dropped);
+            let (mut kept, mut dropped) = pair();
+            let kept_on = quiet_entry(&waits, &mut kept);
+            quiet_entry(&waits, &mut dropped);
             let waiting = dequeuing(&waits, kept_on);
             drop(dropped);
             let sender = WindowsUdpSocket::bind(LOOPBACK).expect("a sender");
@@ -1076,10 +1076,10 @@ mod tests {
         #[test]
         fn a_second_threads_wait_is_answered_by_what_the_first_took() {
             let waits = super::super::WindowsWaits::holding(8);
-            let (first, second) = pair();
+            let (mut first, mut second) = pair();
             let sender = WindowsUdpSocket::bind(LOOPBACK).expect("a sender");
-            let first_on = quiet_entry(&waits, &first);
-            let second_on = quiet_entry(&waits, &second);
+            let first_on = quiet_entry(&waits, &mut first);
+            let second_on = quiet_entry(&waits, &mut second);
             let waiting = dequeuing(&waits, first_on);
             sender.send_to(second.local(), b"2").expect("a send");
             assert_eq!(waits.wait_ready(&mut [second_on], HOUR_US), 1);
