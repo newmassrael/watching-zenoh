@@ -38,7 +38,7 @@ use crate::payload::formats::{
     PayloadField, PayloadFormat,
 };
 use crate::payload::Encoding;
-use crate::payload_run::{PayloadPieces, PayloadRun, RowEnd};
+use crate::payload_run::{PayloadPieces, PayloadRun, Room, RowEnd};
 use crate::transfer_ledger::{At, Begun};
 
 /// R311y726 — THE DECLARATIONS IN FORCE FOR ONE RUN, and which of them applied.
@@ -239,6 +239,16 @@ impl<'a> Declarations<'a> {
             rescans: RefCell::new((0, 0)),
             unwalked: RefCell::new(0),
         }
+    }
+
+    /// Read this run's payloads through `buffer` ([`FormatMap::lend_buffer`]).
+    pub fn lend_buffer(&self, buffer: Vec<u8>) {
+        self.map.lend_buffer(buffer);
+    }
+
+    /// The buffer back, for the next run.
+    pub fn take_buffer(&self) -> Vec<u8> {
+        self.map.take_buffer()
     }
 
     /// This run writes the end-to-end verdicts `judged` holds: the judgements a
@@ -2574,11 +2584,18 @@ fn judge_claim(
     // it. Everything above this returns without re-reading the payload; from
     // here the bytes are walked again.
     run.note_rescan(payload.len());
-    // The scan is of every byte, and what is not there to scan refutes nothing.
-    let Some(bytes) = payload.whole() else {
+    // A label that says nothing of its bytes is not weighed against them, so
+    // they are not put together for it.
+    if !payload.is_empty()
+        && matches!(
+            declared.shape(),
+            crate::payload::Shape::Binary | crate::payload::Shape::Unclaimed
+        )
+    {
         return Claim::Vetoes(String::from(name), false);
-    };
-    match crate::payload::inspect(declared, &bytes) {
+    }
+    // The scan is of every byte, and what is not there to scan refutes nothing.
+    let weighed = payload.with_whole(|bytes| match crate::payload::inspect(declared, bytes) {
         crate::payload::Verdict::NotAsDeclared { .. } => Claim::Refuted(String::from(name)),
         // Round 2025 (item 285) — `Opaque` is SILENCE, not corroboration. The
         // bytes were looked at and the shape had nothing to say about them, so
@@ -2594,7 +2611,8 @@ fn judge_claim(
             Claim::Vetoes(String::from(name), false)
         }
         _ => Claim::Vetoes(String::from(name), true),
-    }
+    });
+    weighed.unwrap_or_else(|| Claim::Vetoes(String::from(name), false))
 }
 
 /// The SHM DESCRIPTOR slot anywhere under `field`, if the walk built one.
@@ -2991,6 +3009,16 @@ pub struct PayloadParts<'p> {
 /// the key, the claim of its declared encoding, the decode, and the declared
 /// names, exactly as [`decode_payload`] does once it has found them in a tree.
 pub fn decode_payload_parts(parts: PayloadParts<'_>, map: &Declarations<'_>) -> PayloadDecoding {
+    // Taken for this payload and given back after it, so the room is this
+    // payload's alone while its readers hold it.
+    let room = Room::of(map.map.take_buffer());
+    let payload = parts.payload.in_room(&room);
+    let decoding = decode_in_room(PayloadParts { payload, ..parts }, map);
+    map.map.lend_buffer(room.into_buffer());
+    decoding
+}
+
+fn decode_in_room(parts: PayloadParts<'_>, map: &Declarations<'_>) -> PayloadDecoding {
     let PayloadParts {
         keyexpr,
         payload,
@@ -3010,9 +3038,10 @@ pub fn decode_payload_parts(parts: PayloadParts<'_>, map: &Declarations<'_>) -> 
         .map
         .segment_for(crate::payload::formats::SegmentKey::Resolved(&keyexpr))
     {
-        if payload.whole().is_some_and(|bytes| {
-            crate::segment_profile::recognise(matched.profile, &bytes).is_some()
-        }) {
+        if payload
+            .with_whole(|bytes| crate::segment_profile::recognise(matched.profile, bytes).is_some())
+            == Some(true)
+        {
             map.record_applied(matched.id);
             return PayloadDecoding::SegmentPiece {
                 keyexpr,
@@ -3023,9 +3052,8 @@ pub fn decode_payload_parts(parts: PayloadParts<'_>, map: &Declarations<'_>) -> 
     }
     // A piece of a transfer, for the same reason.
     if let Some(matched) = map.map.transfer_for(&keyexpr) {
-        if payload
-            .whole()
-            .is_some_and(|bytes| crate::transfer_ledger::is_piece(matched.binding, &bytes))
+        if payload.with_whole(|bytes| crate::transfer_ledger::is_piece(matched.binding, bytes))
+            == Some(true)
         {
             map.record_applied(matched.id);
             return PayloadDecoding::SegmentPiece {

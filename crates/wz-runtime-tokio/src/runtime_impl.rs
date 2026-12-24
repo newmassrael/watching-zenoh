@@ -136,12 +136,21 @@ impl Runtime for TokioRuntime {
         mutex.with(f)
     }
 
-    // The non-waiting twin: a held mutex answers `None`.
-    fn try_with_mutex_mut<T, U>(mutex: &Self::Mutex<T>, f: impl FnOnce(&mut T) -> U) -> Option<U>
+    // A mutex held by another answers `None` to a take that does not wait.
+    fn take_mutex_mut<T, U>(
+        mutex: &Self::Mutex<T>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U>
     where
         T: Send + 'static,
     {
-        mutex.try_with(f)
+        let held = if wait {
+            Some(mutex.guard())
+        } else {
+            mutex.try_lock_guard()
+        };
+        held.map(|mut held| f(&mut held))
     }
 
     // R311di-pre-e — construction-side Mutex/RwLock helpers. The mutex is
@@ -910,6 +919,27 @@ mod tests {
         let bounded = timeout_on(&clock, 10, busy);
         tokio::time::advance(TokioDuration::from_millis(20)).await;
         assert_eq!(bounded.await, Err(TimeoutElapsed));
+    }
+
+    /// Both runtimes' take runs on a free value whether it waits or not, and one that does not
+    /// wait answers `None` with nothing run while the value is held. Turned red by a take that
+    /// reads its `wait` the other way round, which waits on its own thread's hold.
+    #[test]
+    fn a_take_that_does_not_wait_is_refused_a_held_value() {
+        fn takes<R: Runtime>() {
+            let value = R::new_mutex(1u32);
+            let mut ran = false;
+            let tried = R::with_mutex_mut(&value, |held| {
+                *held += 1;
+                R::take_mutex_mut(&value, false, |_| ran = true)
+            });
+            assert_eq!((tried, ran), (None, false));
+            for wait in [true, false] {
+                assert_eq!(R::take_mutex_mut(&value, wait, |held| *held), Some(2));
+            }
+        }
+        takes::<TokioRuntime>();
+        takes::<crate::runtime_pool::PartitionedRuntime>();
     }
 
     #[tokio::test]
