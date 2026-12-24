@@ -5594,7 +5594,10 @@ impl StandIn {
     /// Turn the stand-in alone, no session and no other stand-in turned: what it was told to send
     /// is at its peer's end before any session reads again, whatever the schedule of the world's
     /// next turn draws.
-    #[cfg(all(feature = "connectivity", feature = "push", feature = "listen"))]
+    #[cfg(all(
+        feature = "push",
+        any(wz_one_lock, all(feature = "connectivity", feature = "listen"))
+    ))]
     pub(super) fn turn_alone(&self) {
         self.inner.turn();
         WORLD.with(World::moved);
