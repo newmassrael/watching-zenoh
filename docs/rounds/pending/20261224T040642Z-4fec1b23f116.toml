@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The fuzz target of the cooperative engine's read failed on every input since its link was written into the place its caller hands: it asked a cell of the engine's own table, which the engine lends only a stack that takes it, so every dial was refused as exhausted. The link is kept in a cell of the harness's own again, and the target's body is run by a test of the engine on the empty input the last run failed on, so a harness the engine no longer opens on is red where it is made.
+'''
+changes = '''
+- crates/wz-fuzz/coop-engine: the target's body moves to coop_read/fed.rs, and its link is made in a cell of the heap
+- crates/wz-capi-coop/tests/fuzz_coop_read.rs: runs that body on the empty input
+- no product code is changed
+'''
+verification = '''
+- the test red before the fix with Unreachable, Link(Exhausted), and green after it
+- clippy of wz-capi-coop, default and with queryable and runtime-plan, and of wz-fuzz-coop-engine, all targets, exit 0
+- 18 static gates exit 0; fact_owner_gate --entities exit 1 on its list of duplicate names
+- the fuzz target itself was not run
+'''
+carry = '''
+- none
+'''
