@@ -4854,6 +4854,30 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 7013": {
+      "decision_summary": "Forty tests of a multicast group's members ran each member on a read task of the host and waited for what a member would do with a deadline of the host's clock. A test's verdict then depended on how the host scheduled the tasks, and a loaded machine could miss a deadline the engine had met. They run in the simulated world now: the test steps every member in the order they were opened, the clock moves only by those steps, and each runs under every seed of the fixed list.",
+      "changes_bullets": [
+        "wz-capi-coop tests/group.rs: forty tests open their members in the world and step them by the test's turns, with no read task and no deadline of the host's clock",
+        "A member that answers late is one opened last, so the steps order the answers and no sleep does",
+        "A Close heard before the lease is asked of the world's clock, well inside the lease, and not of a wait's length",
+        "wall-clock-lines.tsv: the row of tests/group.rs falls from 32 lines to 28"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop tests::group by name, all features: 149 passed, 0 failed, 2 ignored, rc 0",
+        "The module builds without a warning of its own in the forms of its legs with the group alone, and with it multicast-declarations and the two ends of a query, connectivity, or liveliness: rc 0 each",
+        "Clippy with warnings denied, all targets, all features: rc 0; the static gates pass on the tip, rc 0",
+        "Broken once each in the same tests: a tick that leaves out the KeepAlive's due, and a get that owes the addressed member's Final alone; each turned its test red under the first seed",
+        "Merged with main, whose unwritable-reply policy the member's refused reply is now read under, in the same world: the same 149 passed, clippy of the default form and of all features rc 0, one leg form of the group's queries checked, the static gates rc 0",
+        "Not run: the whole test suite, and each leg's own run"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The tests of group.rs whose subject is a place held across two threads stay on read tasks: they are owed a move to the model checker's search",
+        "The other files of this crate the register lists as pending stay as they are"
+      ]
     }
   },
   "inventory_entries": {
