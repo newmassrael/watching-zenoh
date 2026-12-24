@@ -1043,7 +1043,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The session's own zid, zero-padded to 16 bytes: [`Self::session_zid`] in the form a
     /// C ABI's id holds, so the two cannot disagree.
     fn zid(&self) -> [u8; 16] {
-        self.session_zid().to_padded()
+        self.session_zid().into_padded()
     }
 
     /// The engine's own clock, in whole milliseconds since an epoch of its choosing: monotonic,
