@@ -70,12 +70,15 @@ fn a_peer_that_listens_on_a_host_by_name_is_reached_where_it_says_it_is() {
     assert_eq!(heard.payload().to_bytes(), b"p".as_slice());
 }
 
-/// A name no resolver answers (RFC 6761 section 6.4) refuses the open. Turned red by an endpoint
-/// passed over, which leaves a peer that listens nowhere.
+/// A name no host can have, its label past the 63 bytes of RFC 1035 section 2.3.4, refuses the open:
+/// the host's resolver answers it itself and asks no server, whose answer or silence would be the
+/// network's. Turned red by an endpoint passed over, which leaves a peer that listens nowhere.
 #[test]
 fn a_peer_told_to_listen_on_a_name_of_no_host_does_not_open() {
-    let nowhere = peer(&["tcp/wz-no-host.invalid:0"], &[]);
-    assert!(zenoh::open(nowhere).wait().is_err());
+    let nowhere = format!("tcp/{}:0", "n".repeat(64));
+    let opened = zenoh::open(peer(&[&nowhere], &[])).wait();
+    let refused = opened.err().expect("no host has the name").to_string();
+    assert!(refused.contains(&nowhere["tcp/".len()..]), "{refused}");
 }
 
 /// A listener's socket is given the buffers the document states for `tcp/` links, and an endpoint's own
