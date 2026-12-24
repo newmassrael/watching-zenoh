@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What the seat of a read team leaves to the pool's owners, and what an owner does at each end
+//! of the faces it owns. The team is driven by the simulated world (`Sim::hand_team`): the seat
+//! and each owner are turned on the test's thread, each only where its wait would end, so which of
+//! them made a call and what ended a wait are the world's and not a host scheduler's. The order of
+//! a seat and an owner on two threads is searched in `tests::listen`.
+
+use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use wz_capi_port::{SubscriberSink, WireKey};
+use wz_runtime_coop::ClockSource;
+use wz_session_core::locality::Locality;
+use wz_session_core::policy::{ConcurrentReads, SessionPolicy};
+use wz_session_core::sink::SampleRef;
+
+use super::listen::{put, world_client, world_listener_under, world_listening_on};
+use super::sim::{each_seed, seat_turns, IpEngine, Sim, TeamSession, SESSION_HOST};
+use super::{client_config, config_zid};
+use crate::CoopConfig;
+
+/// The key the subscribers hear and the peers put on.
+const KEY: &str = "demo/owned/x";
+/// A bound no wait of these tests is spent to: each ends by what it waits on, the clock standing.
+const BOUND_MS: u32 = 60_000;
+
+/// The policies of `config` with `reads` for its concurrent reads.
+fn reading(config: &CoopConfig, reads: ConcurrentReads) -> SessionPolicy {
+    let mut policy = crate::engine::resolve_policy(config);
+    policy
+        .select_concurrent_reads(reads)
+        .expect("a build carrying concurrent-reads admits either");
+    policy
+}
+
+/// A session listening on a stream port of the world, read by a team `width` owners wide under
+/// `reads`, no wait of it bounded within a test.
+fn listening_team(sim: &Sim, width: usize, reads: ConcurrentReads) -> (TeamSession, String) {
+    let (engine, endpoint) = world_listener_under(
+        sim,
+        SESSION_HOST,
+        |config| {
+            config.max_faces = 3;
+            config.idle_wait_ms = BOUND_MS;
+            config.lease_ms = 4 * u64::from(BOUND_MS);
+        },
+        |config| reading(config, reads),
+    );
+    (sim.hand_team(engine, width), endpoint)
+}
+
+/// How many faces of `session` the owners of its team own now.
+fn owned(session: &IpEngine) -> usize {
+    let takes = &session.takes;
+    takes.faces_owned.load(Ordering::SeqCst) - takes.owned_given_back.load(Ordering::SeqCst)
+}
+
+/// What a session's subscriber on [`KEY`] heard.
+#[derive(Clone, Default)]
+struct Heard {
+    /// The samples, in the order they were handed out.
+    samples: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// How many of them a turn of the seat handed out.
+    on_seat: Arc<AtomicUsize>,
+}
+
+impl Heard {
+    /// A subscriber of `session`'s.
+    fn by(session: &IpEngine) -> Self {
+        let heard = Self::default();
+        let into = heard.clone();
+        session
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.samples.lock().unwrap().push(sample.payload.to_vec());
+                        if seat_turns() {
+                            into.on_seat.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        heard
+    }
+
+    fn count(&self) -> usize {
+        self.samples.lock().unwrap().len()
+    }
+
+    fn on_seat(&self) -> usize {
+        self.on_seat.load(Ordering::SeqCst)
+    }
+}
+
+/// Where the faces go to the pool's owners the seat makes no program call: the periodic jobs that
+/// come due while it waits on its port alone are run by an owner. CONTROL: the job ran three times.
+/// Turned red by a seat that runs the due jobs itself (`Session::make_seat_calls`). Run under each
+/// seed of `SEEDS`.
+#[cfg(feature = "ticker")]
+#[test]
+fn the_seat_makes_no_program_call() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let (runs, on_seat) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (count, seated) = (runs.clone(), on_seat.clone());
+        let id = listener
+            .start_ticker(
+                5,
+                wz_capi_port::Tick::shared(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    if seat_turns() {
+                        seated.fetch_add(1, Ordering::SeqCst);
+                    }
+                    true
+                }),
+            )
+            .expect("the listener runs periodic jobs");
+        sim.turns_with_time(5, "CONTROL: the job ran three times", || {
+            runs.load(Ordering::SeqCst) >= 3
+        });
+        listener.stop_ticker(id);
+        assert_eq!(
+            on_seat.load(Ordering::SeqCst),
+            0,
+            "no call in a turn of the seat"
+        );
+        assert!(
+            listener.takes.calls_owed.load(Ordering::SeqCst) >= 1,
+            "the seat owed the runs to an owner"
+        );
+    });
+}
+
+/// The dialling side's measure of a face that comes up in a turn of the seat (4.6.2 of the
+/// Windows I/O note): a client whose link is lost dials again in a turn of its seat, eight times,
+/// and the peer it reaches puts as soon as its own face is up, so its puts lie behind its OpenAck
+/// in what the client has yet to read. Whatever the seat's turn read past the handshake is handed
+/// out by an owner. CONTROL: puts were left with the client's face not up yet, and each was heard
+/// once and in order. Turned red by a turn of the seat that hands out what its handshake's last
+/// read held (`Session::lead`, a face's step before its give). Run under each seed of `SEEDS`.
+#[test]
+fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
+    /// Redials made.
+    const REDIALS: u8 = 8;
+    /// Puts the peer makes at each.
+    const PUTS: u8 = 3;
+    let behind = Cell::new(0);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let steady = |config: &mut crate::tests::Stated| {
+            config.lease_ms = 4 * u64::from(BOUND_MS);
+        };
+        let (first, endpoint) = world_listening_on(&sim, SESSION_HOST, steady);
+        let config = client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xd1),
+                idle_wait_ms: BOUND_MS,
+                lease_ms: 4 * u64::from(BOUND_MS),
+                redial_ms: core::num::NonZeroU64::new(50),
+                ..config
+            })
+            .dial(vec![endpoint.clone()]);
+        let policy = reading(&config, ConcurrentReads::On);
+        let dialler = sim.hand_team(
+            sim.open_ip_keyed(
+                super::listen::host(3),
+                config,
+                policy,
+                crate::OpenKeyIds::none(),
+            )
+            .expect("the client opens"),
+            1,
+        );
+        let heard = Heard::by(&dialler);
+        sim.turns_until("CONTROL: the client's face owned", || {
+            owned(&dialler) == 1 && first.faces_up() == 1
+        });
+        let mut peer = first;
+        let mut sent = Vec::new();
+        for round in 0..REDIALS {
+            let given = dialler.takes.faces_owned.load(Ordering::SeqCst);
+            drop(peer);
+            sim.turns_until("CONTROL: the client's link lost", || {
+                dialler.faces_up() == 0
+            });
+            peer = world_listening_on(&sim, SESSION_HOST, |config| {
+                steady(config);
+                config.set_listen(vec![endpoint.clone()]);
+                config.zid = config_zid(0xa7 + round);
+            })
+            .0;
+            sim.turns_with_time(10, "the listener reached again", || peer.faces_up() == 1);
+            if dialler.faces_up() == 0 {
+                behind.set(behind.get() + 1);
+            }
+            for n in 0..PUTS {
+                put(&peer, KEY, &[round, n]);
+                sent.push(vec![round, n]);
+            }
+            sim.turns_until("the listener's puts heard", || heard.count() >= sent.len());
+            sim.turns_until("CONTROL: the client's face owned again", || {
+                dialler.takes.faces_owned.load(Ordering::SeqCst) > given
+            });
+        }
+        assert_eq!(
+            *heard.samples.lock().unwrap(),
+            sent,
+            "CONTROL: each put heard once, in the order sent"
+        );
+        assert_eq!(
+            heard.on_seat(),
+            0,
+            "the seat's turns of {REDIALS} redials handed out what the peer sent past the handshake"
+        );
+    });
+    assert!(
+        behind.get() > 0,
+        "CONTROL: puts left behind the OpenAck, the client's face not up yet"
+    );
+}
+
+/// A connection that arrives while every face is owned and the seat waits on the ports alone is
+/// taken at once, not at the seat's wait bound: the port is in what the seat waits on, beside the
+/// session's own entry. The world's clock stands from the dial to the second face. CONTROL: the
+/// first face owned and the world at rest as the second client dials. Turned red by a seat whose
+/// wait leaves the port out once its faces are owned (`LinkSupervisor::put_session_waits`), which
+/// takes the connection only at its bound. Run under each seed of `SEEDS`.
+#[test]
+fn a_connection_arriving_while_the_faces_are_owned_is_taken_at_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let _first = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("CONTROL: the first face owned", || owned(&listener) == 1);
+        sim.turns_to_rest();
+        let dialled_us = sim.clock().now_us();
+        let _second = world_client(&sim, &endpoint, 4, 0xc2);
+        sim.turns_until("the second client's face, owned", || owned(&listener) == 2);
+        assert_eq!(
+            sim.clock().now_us(),
+            dialled_us,
+            "the connection was taken with no wait's bound spent"
+        );
+    });
+}
+
+/// A face whose link its peer closes while an owner of the team owns it goes down at once, not at
+/// the seat's wait bound, and its owner gives it back to the seat: the owner's wait on its set
+/// ends at the close, its turn of the face reads the link's end, and a face whose end is over is
+/// no longer the owner's (`Session::keeps_owned`), so the seat, woken by the give-back
+/// (`Session::back_owned`), turns what is left of it, the clock standing. The row is then the next
+/// client's. CONTROL: the face owned before its peer closed. Turned red by an owner that keeps a
+/// row at rest (`Session::keeps_owned`), or a close no wait of the team reads before the seat's
+/// bound. Run under each seed of `SEEDS`.
+#[test]
+fn a_face_whose_link_ends_under_its_owner_goes_down_at_once_and_back_to_the_seat() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let heard = Heard::by(&listener);
+        let peer = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("CONTROL: the face owned", || owned(&listener) == 1);
+        sim.turns_to_rest();
+        let closed_us = sim.clock().now_us();
+        drop(peer);
+        sim.turns_until("the listener's face down and given back", || {
+            listener.faces_up() == 0 && owned(&listener) == 0
+        });
+        let next = world_client(&sim, &endpoint, 4, 0xc2);
+        sim.turns_until("the next client's face, owned", || owned(&listener) == 1);
+        put(&next, KEY, b"next");
+        sim.turns_until("the next client's put", || heard.count() == 1);
+        assert_eq!(
+            sim.clock().now_us(),
+            closed_us,
+            "the end and the next face cost no wait's bound"
+        );
+    });
+}
+
+/// A session whose `concurrent-reads` policy is off, as upstream leaves it, has one reader: its
+/// stack makes sets and the pool would make an owner, yet no face goes to one, each put handed out
+/// in a turn of the seat. CONTROL: the same puts under the policy on are handed out by an owner,
+/// none in a turn of the seat. Two places keep it, so it turns red where neither asks whether the
+/// session has one reader: the start that opens the pool for it (`Session::open_owners`) and the
+/// give (`Session::give_owner`). Run under each seed of `SEEDS`.
+#[test]
+fn a_session_that_has_one_reader_gives_no_face_to_an_owner() {
+    const PUTS: u8 = 20;
+    each_seed(|seed| {
+        for (reads, on_seat) in [
+            (ConcurrentReads::Off, usize::from(PUTS)),
+            (ConcurrentReads::On, 0),
+        ] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listening_team(&sim, 1, reads);
+            let heard = Heard::by(&listener);
+            let peer = world_client(&sim, &endpoint, 3, 0xc1);
+            sim.turns_until("both faces up", || {
+                listener.faces_up() == 1 && peer.faces_up() == 1
+            });
+            sim.turns_to_rest();
+            for n in 0..PUTS {
+                put(&peer, KEY, &[n]);
+                sim.turns_until("CONTROL: the put heard", || heard.count() > usize::from(n));
+            }
+            assert_eq!(heard.on_seat(), on_seat, "handed out in the seat's turns");
+            let takes = &listener.takes;
+            assert_eq!(
+                takes.faces_owned.load(Ordering::SeqCst),
+                usize::from(on_seat == 0),
+                "faces given to an owner"
+            );
+        }
+    });
+}
+
+/// What a send that leaves an owned face's link owing a write wakes is the owner of the face,
+/// which waits on the link, and not the session's seat, which does not: the owner is turned at the
+/// wake, its bound far off. The reader woken is the record its row was laid with (`LinkReader`),
+/// so a link placed after the open takes no memory for it: made, cloned, dropped and woken, it
+/// takes nothing of the heap. CONTROL: one face owned, whose owner a turn of the world with no wake
+/// leaves in its wait. Turned red by a link's reader that is always the seat (`LinkReader::wake`),
+/// or one made in a block of its own (`Session::link_reader`). Run under each seed of `SEEDS`.
+#[test]
+fn a_write_left_owed_on_an_owned_face_wakes_its_owner_and_takes_no_heap() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let _peer = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("CONTROL: the face owned", || owned(&listener) == 1);
+        sim.turns_to_rest();
+        let passes = || listener.takes.owner_passes.load(Ordering::SeqCst);
+        let before = passes();
+        sim.turn();
+        assert_eq!(passes(), before, "CONTROL: nothing ends the owner's wait");
+        let mut woken = 0;
+        let allocations =
+            super::redial_heap::counted(|| woken = listener.wake_owned_links_readers());
+        assert_eq!(woken, 1, "CONTROL: one face owned");
+        assert_eq!(
+            allocations, 0,
+            "the reader of an owned face's link took the heap"
+        );
+        sim.turn();
+        assert_eq!(passes(), before + 1, "the wake ended the owner's wait");
+    });
+}
+
+/// The puts of each of three peers are handed out once each and in the order the peer made them,
+/// while the peers' faces are stepped by the team's two owners, the first puts sent before the seat
+/// gave the faces. CONTROL: every face was given. Turned
+/// red by a face given whose input its owner does not wait on (`Session::give_owner`, the set's
+/// hold), which stalls the puts behind it. Run under each seed of `SEEDS`.
+#[test]
+fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
+    const PUTS: u8 = 200;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening_team(&sim, 2, ConcurrentReads::On);
+        let heard = Heard::by(&listener);
+        let peers = [(3, 0xc1), (4, 0xc2), (5, 0xc3)]
+            .map(|(host, id)| world_client(&sim, &endpoint, host, id));
+        for n in 0..PUTS {
+            for (from, peer) in (0u8..).zip(&peers) {
+                put(peer, KEY, &[from, n]);
+            }
+            // A turn now and then, so a step finds one put here and a batch of them there.
+            if n % 3 == 0 {
+                sim.turn();
+            }
+        }
+        let expected = usize::from(PUTS) * peers.len();
+        sim.turns_until("every put heard", || heard.count() >= expected);
+        sim.turns_to_rest();
+        assert_eq!(owned(&listener), 3, "CONTROL: every face was given");
+        assert_eq!(
+            listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
+            0,
+            "no face stepped by two reads at once"
+        );
+        assert_eq!(
+            listener
+                .takes
+                .faces_left_to_followers
+                .load(Ordering::SeqCst),
+            0,
+            "the seat of a team of owners left no face to a follower"
+        );
+        let samples = heard.samples.lock().unwrap();
+        for from in 0u8..3 {
+            let sent: Vec<u8> = samples
+                .iter()
+                .filter(|sample| sample[0] == from)
+                .map(|sample| sample[1])
+                .collect();
+            assert_eq!(
+                sent,
+                (0..PUTS).collect::<Vec<_>>(),
+                "peer {from}'s puts, each handed out once, in order"
+            );
+        }
+    });
+}

@@ -4720,31 +4720,56 @@ mod lent_handshake {
         assert_eq!(again[2], sent[1], "as the very bytes that went out");
     }
 
-    /// The lend-only Close is handed to its link as its two bytes, header and reason, which the
-    /// link keeps as its last write: it asks no slot, so a link whose slot is too short for it
-    /// still takes it, and nothing is refused. Turned red by a Close written into a lent slot
-    /// (`send_control_lent`), which the short slot refuses.
+    /// Whether the build writes a link's Close in its ring's record, as every frame of it is
+    /// (`TxRoute::send_unframed`), and not as bytes the link takes as its last write.
+    #[cfg(feature = "codec-close")]
+    const CLOSE_IN_RECORD: bool = cfg!(all(
+        wz_ring_place,
+        not(feature = "fragment-pacing"),
+        not(feature = "carries-close-tells-peers")
+    ));
+
+    /// The slots a Close asks its link for: one of its two bytes where it is written in the
+    /// ring's record, and none where the link takes its bytes.
+    #[cfg(feature = "codec-close")]
+    fn asks_of_a_close() -> &'static [usize] {
+        if CLOSE_IN_RECORD {
+            &[2]
+        } else {
+            &[]
+        }
+    }
+
+    /// The lend-only Close leaves as its two bytes, header and reason, by the door its build
+    /// writes a link's own messages by ([`CLOSE_IN_RECORD`]). A link whose slot is too short for it
+    /// still takes the bytes handed to it, and is sent nothing where the Close is written in the
+    /// slot. Turned red by a Close that takes the other door of the two.
     #[cfg(feature = "codec-close")]
     #[test]
-    fn a_lent_close_carries_its_reason_and_asks_no_slot() {
+    fn a_lent_close_carries_its_reason_by_its_builds_door() {
         for width in [512, 1] {
             let link = LendingLink::of_width(width);
             let (actions, _binding) = opener(&link);
             actions.write_close_on_this_link(0x02);
+            assert_eq!(
+                *link.asked.lock().expect("the asks"),
+                asks_of_a_close(),
+                "slot of {width}"
+            );
+            assert_eq!(actions.tx_refusals().no_slot, 0);
             let sent = link.sent.lock().expect("the sends");
+            if CLOSE_IN_RECORD && width < 2 {
+                assert!(sent.is_empty(), "a record too short is sent with nothing");
+                continue;
+            }
             assert_eq!(sent.len(), 1, "slot of {width}");
             assert_eq!(sent[0][0] & 0x1F, wz_codecs::wire_const::T_MID_CLOSE);
             assert_eq!(&sent[0][1..], &[0x02], "the reason, and nothing after it");
-            assert!(
-                link.asked.lock().expect("the asks").is_empty(),
-                "no slot asked"
-            );
-            assert_eq!(actions.tx_refusals().no_slot, 0);
         }
     }
 
     /// A lend-only session taken down at once (`close_for_capacity`) tells the peer why, as every
-    /// profile does: the Close's two bytes go to the link as its last write, no slot asked.
+    /// profile does: the Close's two bytes leave by the door of its build ([`CLOSE_IN_RECORD`]).
     /// Turned red by a lend-only build that sends no Close there.
     #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
     #[test]
@@ -4760,10 +4785,7 @@ mod lent_handshake {
             &[crate::close_reason::CloseReason::Unresponsive as u8],
             "the reason the node gives a session it cannot serve"
         );
-        assert!(
-            link.asked.lock().expect("the asks").is_empty(),
-            "no slot asked"
-        );
+        assert_eq!(*link.asked.lock().expect("the asks"), asks_of_a_close());
     }
 }
 
@@ -4996,10 +5018,10 @@ mod lent_frame_refusal {
 
     /// A put written from the head its publisher's plain way made leaves as the frame its parts
     /// make, for a QoS byte that rides and the one that does not, and its parts' writer does not
-    /// run; a head that does not name the key (another declaration) is not written, so the frame
-    /// is still the key's own, written from its parts. Turned red by a head written for a key it
-    /// does not name, by a head whose bytes differ from the writer's, or by a head the send is
-    /// handed and does not write.
+    /// run but for a put shorter than the head's word; a head that does not name the key (another
+    /// declaration) is not written, so the frame is still the key's own, written from its parts.
+    /// Turned red by a head written for a key it does not name, by a head whose bytes differ from
+    /// the writer's, or by a head the send is handed and does not write.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_put_written_from_its_head_is_the_frame_its_parts_make() {
@@ -5014,23 +5036,29 @@ mod lent_frame_refusal {
             crate::named_key::Prefix::of(id, "home/head"),
         )
         .expect("a key under its declaration");
+        // A put shorter than its head's word is the direct writer's, and a longer one its head's
+        // one run: each payload with how often that writer runs.
+        const PAYLOADS: [(&[u8], usize); 2] = [(b"v", 1), (b"a payload", 0)];
         let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
-        for qos in [
+        for (qos, (payload, direct)) in [
             crate::sample::QosLevel::DEFAULT,
             crate::sample::QosLevel::from_raw(0x1a),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|qos| PAYLOADS.map(|of| (qos, of)))
+        {
             let meta = crate::metadata::PushMetadata {
                 qos: Some(qos),
                 ..Default::default()
             };
             let with_head = |head| super::super::PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: crate::byte_run::RunRef::of(b"v"),
+                value: crate::byte_run::RunRef::of(payload),
                 meta: &meta,
                 head,
             };
             let parts =
-                one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+                one_frame(&|actions| actions.send_plain_put_qos(key, payload, Some(qos), send));
             let own = crate::lent_push::PutHead::new(7, qos).expect("a declared id");
             assert!(with_head(Some(own)).takes_head(key), "qos {:#04x}", qos.raw);
             let before = runs();
@@ -5045,7 +5073,12 @@ mod lent_frame_refusal {
                 "the head of the key, qos {:#04x}",
                 qos.raw
             );
-            assert_eq!(runs(), before, "the head is written, not the parts");
+            assert_eq!(
+                runs() - before,
+                direct,
+                "the head's writer, {} payload bytes",
+                payload.len()
+            );
             let other = crate::lent_push::PutHead::new(8, qos).expect("a declared id");
             assert!(
                 !with_head(Some(other)).takes_head(key),
@@ -5128,9 +5161,9 @@ mod lent_frame_refusal {
     }
 
     /// A Put sent from the head its link kept leaves as the frame its parts make, for a QoS byte
-    /// that rides and the one that does not, and its parts' writer does not run. Turned red by a
-    /// kept send whose tail writes another byte than the one send of its parts, or one that
-    /// writes the parts.
+    /// that rides and the one that does not, and its parts' writer does not run but for a put
+    /// shorter than the head's word. Turned red by a kept send whose tail writes another byte than
+    /// the one send of its parts, or one that writes the parts.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_the_frame_its_parts_make() {
@@ -5146,23 +5179,29 @@ mod lent_frame_refusal {
             crate::named_key::Prefix::of(id, "home/head"),
         )
         .expect("a key under its declaration");
+        // A put shorter than its head's word is the direct writer's, and a longer one its head's
+        // one run: each payload with how often that writer runs.
+        const PAYLOADS: [(&[u8], usize); 2] = [(b"v", 1), (b"a payload", 0)];
         let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
-        for qos in [
+        for (qos, (payload, direct)) in [
             crate::sample::QosLevel::DEFAULT,
             crate::sample::QosLevel::from_raw(0x1a),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|qos| PAYLOADS.map(|of| (qos, of)))
+        {
             let meta = crate::metadata::PushMetadata {
                 qos: Some(qos),
                 ..Default::default()
             };
             let parts = super::super::PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: crate::byte_run::RunRef::of(b"v"),
+                value: crate::byte_run::RunRef::of(payload),
                 meta: &meta,
                 head: crate::lent_push::PutHead::new(7, qos),
             };
             let plain =
-                one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+                one_frame(&|actions| actions.send_plain_put_qos(key, payload, Some(qos), send));
             let before = runs();
             assert_eq!(
                 one_frame(&|actions| {
@@ -5171,7 +5210,7 @@ mod lent_frame_refusal {
                         .send_kept(
                             key,
                             &kept,
-                            crate::byte_run::RunRef::of(b"v"),
+                            crate::byte_run::RunRef::of(payload),
                             send,
                             PushAsk::Send(EgressAsk::Admission),
                         )
@@ -5181,7 +5220,12 @@ mod lent_frame_refusal {
                 "qos {:#04x}",
                 qos.raw
             );
-            assert_eq!(runs(), before, "the kept head is written, not the parts");
+            assert_eq!(
+                runs() - before,
+                direct,
+                "the head's writer, {} payload bytes",
+                payload.len()
+            );
         }
     }
 
@@ -5271,6 +5315,65 @@ mod lent_frame_refusal {
             }
             assert_eq!(frames(windowed, &headed), parts, "in a window {windowed}");
         }
+    }
+
+    /// Puts too long to share a batch are each laid once in a stream of them: the batch a put does
+    /// not fit is told so by the put's length, and the put is laid in the next one. Turned red by a
+    /// full batch that lays the put out to find it does not fit, which leaves the same frames.
+    #[cfg(all(feature = "transport-batching", not(feature = "transport-stats")))]
+    #[test]
+    fn a_stream_of_long_puts_lays_each_of_them_once() {
+        let id = crate::wire_key::MappedId::new(7).expect("not zero");
+        let key = crate::named_key::NamedKey::under(
+            "home/head",
+            crate::named_key::Prefix::of(id, "home/head"),
+        )
+        .expect("a key under its declaration");
+        let meta = crate::metadata::PushMetadata::default();
+        let link = DryLink::of_width(4096, true);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        let laid = || {
+            (
+                crate::lent_push::HEAD_RUNS.with(core::cell::Cell::get),
+                crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get),
+            )
+        };
+        const PUTS: usize = 8;
+        // Within the batch `params` negotiates, which would leave a longer put in fragments, and
+        // past what a batch holding another of it has left.
+        const LONG: &[u8] = &[0x5a; 900];
+        let before = laid();
+        actions.batch_start().expect("a window");
+        for _ in 0..PUTS {
+            let parts = super::super::PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: crate::byte_run::RunRef::of(LONG),
+                meta: &meta,
+                head: crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT),
+            };
+            assert!(parts.takes_head(key), "written from its head");
+            assert_eq!(
+                actions.send_push_qos(
+                    key,
+                    parts,
+                    super::super::SendAs {
+                        reliable: true,
+                        express: false,
+                        priority: Priority::DEFAULT,
+                    },
+                    crate::session_actions::EgressAsk::Admission
+                ),
+                Some(Ok(()))
+            );
+        }
+        actions.batch_stop().expect("the window's end");
+        let frames = link.sent.lock().expect("the sends").len();
+        assert_eq!(frames, PUTS, "CONTROL: no two puts share a batch");
+        assert_eq!(laid(), (before.0 + PUTS, before.1), "{frames} frames");
     }
 
     /// A head whose QoS byte is not the put's is not written: the put leaves with its own QoS, as
@@ -6032,10 +6135,9 @@ mod chain_cut_without_a_stop_fragment {
     }
 
     /// A Request rejoined from its fragments is lent apart from the walk of its message, as a
-    /// `Frame`'s is, once, and the `Frame` after its chain is walked after it: a sink that hands
-    /// Requests apart is handed the query with no walk of records under the hand and the put
-    /// within the walk of its `Frame`. The CONTROL is a sink that hands none apart, handed the
-    /// query within the walk of the rejoined message. Turned red by a rejoined message walked with
+    /// `Frame`'s is, once, and the `Frame` after its chain is walked after it: a sink is handed the
+    /// query with no walk of records under the hand and the put, the CONTROL, within the walk of
+    /// its `Frame`. Turned red by a rejoined message walked with
     /// its Request handed in the walk, by a Request lent twice or not at all, and by a lend that
     /// loses the `Frame` after the chain.
     #[cfg(all(
@@ -6058,10 +6160,9 @@ mod chain_cut_without_a_stop_fragment {
 
         const CAP: usize = 1 << 13;
 
-        /// A host that hands Requests apart while `apart`, and notes each record it is handed
-        /// with whether a walk of records was under the hand.
+        /// A host that notes each record it is handed with whether a walk of records was under the
+        /// hand.
         struct Rejoined {
-            apart: bool,
             walking: bool,
             handed: Vec<(RecordKind, bool)>,
         }
@@ -6073,13 +6174,9 @@ mod chain_cut_without_a_stop_fragment {
                 self.handed.push((record.kind(), self.walking));
             }
 
-            fn hands_requests_apart(&self) -> bool {
-                self.apart
-            }
-
             fn walk_lent(
                 &mut self,
-                walk: crate::driver_loop::LentWalk<'_>,
+                walk: &mut crate::driver_loop::LentWalk<'_>,
             ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
                 self.walking = true;
                 let walked = crate::driver_loop::walk_lent_payload(walk, self);
@@ -6113,7 +6210,7 @@ mod chain_cut_without_a_stop_fragment {
         let sent = link.sent.lock().expect("the sends").clone();
         assert!(sent.len() > 2, "CONTROL: the query is of two fragments");
 
-        let read = |apart: bool| {
+        let read = || {
             let (peer, mut engine) = open_peer(&actions);
             let cells =
                 crate::byte_cells::HeapByteCells::try_new(CAP, 2).expect("the peer's buffers");
@@ -6122,7 +6219,6 @@ mod chain_cut_without_a_stop_fragment {
             );
             let mut reader = crate::drive::DatagramReader::new();
             let mut host = Rejoined {
-                apart,
                 walking: false,
                 handed: Vec::new(),
             };
@@ -6140,14 +6236,9 @@ mod chain_cut_without_a_stop_fragment {
             host.handed
         };
         assert_eq!(
-            read(true),
+            read(),
             [(RecordKind::Request, false), (RecordKind::Push, true)],
             "the query lent apart from the walk, once, then the put"
-        );
-        assert_eq!(
-            read(false),
-            [(RecordKind::Request, true), (RecordKind::Push, true)],
-            "CONTROL: a host that hands none apart is handed the query in the walk"
         );
     }
 
@@ -6235,31 +6326,6 @@ mod chain_cut_without_a_stop_fragment {
         let (handed, paths) = read(&whole, false);
         assert!(handed.is_empty(), "nothing is read with no stage lent");
         assert!(paths.iter().all(|path| *path == DatagramPath::RouterHeld));
-    }
-
-    /// A chain past the reassembly cap leaves nothing, and the number the message's frame took
-    /// is given back: the cap is asked once the first fragment's write has measured the message,
-    /// before that fragment leaves. Turned red by the cap taken out of the chain (the chain
-    /// leaves), or by a number minted for the first fragment before the cap is asked (the next
-    /// frame on SN 1).
-    #[test]
-    fn a_chain_past_the_reassembly_cap_leaves_nothing_and_gives_its_number_back() {
-        let link = CuttingLink::new(usize::MAX, usize::MAX);
-        let actions = session(&link);
-        let long = chain_len(&actions);
-        actions.set_max_reassembly_bytes(long / 2);
-        assert_eq!(
-            put(&actions, long),
-            Some(Err(SendWireError::ExceedsReassemblyCap))
-        );
-        assert_eq!(link.held(), 0, "nothing of the chain left");
-        assert_eq!(put(&actions, 1), Some(Ok(())));
-        let sent = link.sent.lock().expect("the sends");
-        assert_eq!(sent.len(), 1, "only the next put reached the link");
-        assert_eq!(
-            sent[0][1], 0,
-            "the next frame carries the number the chain gave back"
-        );
     }
 }
 
@@ -11107,27 +11173,15 @@ mod keep_alive_pace {
         (actions, link, interval)
     }
 
-    /// A clock that reads one instant, for a send the test stamps at it.
-    #[cfg(feature = "carries-keep-alive-after-send")]
-    struct SentAt(u64);
-
-    #[cfg(feature = "carries-keep-alive-after-send")]
-    impl crate::transport_tx::SendClock for SentAt {
-        fn now_ms(&self) -> u64 {
-            self.0
-        }
-    }
-
     /// A frame handed to the bundle's link by the session's route, its clock read as `at`.
     #[cfg(feature = "carries-keep-alive-after-send")]
     fn send_at(
         actions: &super::SessionLinkActions<super::PlainRuntime, super::StillClock>,
         at: u64,
     ) {
-        let clock = SentAt(at);
         let mut route = actions.route();
         if route.clock.is_some() {
-            route.clock = Some(&clock);
+            route.clock = Some(crate::transport_tx::SendClock::over(&at, |at| *at));
         }
         super::hand_frame(
             &route,
@@ -12646,8 +12700,8 @@ mod unicast_transport {
         );
     }
 
-    /// A Request of a link's `Frame` whose sink hands Requests apart is lent once the walk of its
-    /// frame has returned, and the walk goes on after it. The walk's stop before a Request does not
+    /// A Request of a link's `Frame` is lent once the walk of its frame has returned, and the walk
+    /// goes on after it. The walk's stop before a Request does not
     /// end the frame's records: they end (`EventSink::end_records`) once the Request is lent, as
     /// after a walk, so the Request ends a run of Pushes before it as a record of its frame does.
     /// Of a Frame of a Push, a Request and a Push, the three are handed in wire order, the Request
@@ -12655,8 +12709,7 @@ mod unicast_transport {
     /// its Frame is followed by the datagram's next Frame, admitted and walked. A datagram the link
     /// keeps whose sink leaves Requests (`EventSink::leaves_request`) ends its records before the
     /// Request and lends it on the step that takes it; one the link lets go of is lent whatever
-    /// the sink leaves. The CONTROL is a sink that hands none apart, handed the three within one
-    /// walk. Turned red by a walk that hands a Request itself (no end right after it), by a walk
+    /// the sink leaves. Turned red by a walk that hands a Request itself (no end right after it), by a walk
     /// that ends its records at the stop before a Request, by a lend that reads past its Request
     /// or loses what follows it, by a walk that does not go on after the lent Request, or by a
     /// Request lent that its sink left in a kept datagram.
@@ -12683,10 +12736,9 @@ mod unicast_transport {
         }
         use Told::{End, Record};
 
-        /// A host that hands Requests apart while `apart`, leaves them while `leaves`, and notes
-        /// what it is told and the bytes of each Request it is handed.
+        /// A host that leaves Requests while `leaves`, and notes what it is told and the bytes of
+        /// each Request it is handed.
         struct Apart {
-            apart: bool,
             leaves: bool,
             told: Vec<Told>,
             requests: Vec<Vec<u8>>,
@@ -12710,10 +12762,6 @@ mod unicast_transport {
                 self.leaves
             }
 
-            fn hands_requests_apart(&self) -> bool {
-                self.apart
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -12727,9 +12775,9 @@ mod unicast_transport {
         let between = [&head(1)[..], &push, &seven, &push].concat();
         let two = [&head(1)[..], &seven, &eight].concat();
         let last = [&head(1)[..], &seven, &head(2)[..], &push].concat();
-        // Each lend of `datagram` over one transport to a host of `(apart, leaves)`: what the
+        // Each lend of `datagram` over one transport to a host that leaves Requests or not: what the
         // host was told, the Requests it was handed, and whether the link is to keep the datagram.
-        let lends = |datagram: &[u8], kept: bool, hosts: &[(bool, bool)]| {
+        let lends = |datagram: &[u8], kept: bool, hosts: &[bool]| {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions, OPEN);
             let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
@@ -12740,9 +12788,8 @@ mod unicast_transport {
                 .expect("built");
             hosts
                 .iter()
-                .map(|&(apart, leaves)| {
+                .map(|&leaves| {
                     let mut host = Apart {
-                        apart,
                         leaves,
                         told: Vec::new(),
                         requests: Vec::new(),
@@ -12761,7 +12808,7 @@ mod unicast_transport {
         };
         for kept in [true, false] {
             assert_eq!(
-                lends(&between, kept, &[(true, false)]),
+                lends(&between, kept, &[false]),
                 [(
                     alloc::vec![
                         Record(RecordKind::Push),
@@ -12777,7 +12824,7 @@ mod unicast_transport {
             );
         }
         assert_eq!(
-            lends(&two, true, &[(true, false)]),
+            lends(&two, true, &[false]),
             [(
                 alloc::vec![
                     Record(RecordKind::Request),
@@ -12791,7 +12838,7 @@ mod unicast_transport {
             "two Requests in a row are each lent, in order"
         );
         assert_eq!(
-            lends(&last, true, &[(true, false)]),
+            lends(&last, true, &[false]),
             [(
                 alloc::vec![
                     Record(RecordKind::Request),
@@ -12805,7 +12852,7 @@ mod unicast_transport {
             "the Frame after a lent Request is admitted and walked"
         );
         assert_eq!(
-            lends(&between, true, &[(true, true), (true, false)]),
+            lends(&between, true, &[true, false]),
             [
                 (
                     alloc::vec![Record(RecordKind::Push), End],
@@ -12826,7 +12873,7 @@ mod unicast_transport {
             "a Request left in a kept datagram is lent on the step that takes it"
         );
         assert_eq!(
-            lends(&between, false, &[(true, true)]),
+            lends(&between, false, &[true]),
             [(
                 alloc::vec![
                     Record(RecordKind::Push),
@@ -12839,20 +12886,6 @@ mod unicast_transport {
                 false
             )],
             "a Request of a datagram the link lets go of is lent whatever the host leaves"
-        );
-        assert_eq!(
-            lends(&between, true, &[(false, false)]),
-            [(
-                alloc::vec![
-                    Record(RecordKind::Push),
-                    Record(RecordKind::Request),
-                    Record(RecordKind::Push),
-                    End
-                ],
-                alloc::vec![seven.clone()],
-                false
-            )],
-            "CONTROL: a host that hands none apart is handed the three within one walk"
         );
     }
 
@@ -13142,7 +13175,6 @@ mod group_tx_tests {
         GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         }
@@ -13159,7 +13191,7 @@ mod group_tx_tests {
     /// A group's limits are read off its parameters: the frame budget its batch leaves past the
     /// compression header, the ring its resolution names, its conduits and its compression, and
     /// no bound on a chain. Turned red by a field of
-    /// `GroupTxLimits::of_group` read off another parameter, or by a bound set on a chain.
+    /// `GroupTxLimits::of_group` read off another parameter.
     #[test]
     fn a_groups_limits_are_read_off_its_parameters() {
         let params = crate::multicast_params::MulticastParams {
@@ -13184,7 +13216,6 @@ mod group_tx_tests {
             "the batch less the compression header"
         );
         assert_eq!(limits.sn_mask, crate::sn::mask_from_res(0x01));
-        assert_eq!(limits.max_reassembly_bytes, usize::MAX);
         assert!(limits.qos, "the group runs a conduit per priority");
         assert!(limits.compresses, "the group compresses its batches");
     }
@@ -16720,7 +16751,6 @@ mod link_place {
         let limits = GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         };
@@ -18303,7 +18333,6 @@ mod sent_whole_lend {
         let limits = GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         };
@@ -18530,7 +18559,6 @@ mod ring_lend {
         let limits = GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         };

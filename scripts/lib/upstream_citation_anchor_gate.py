@@ -24,6 +24,8 @@ The file stays only until its importers are ported, and holds only what they use
     UPSTREAM_ROOTS, resolved_spans   depth_axis_census, gate_reason_claims
     ANCHOR_CITE, PICO_ANCHOR_CITE,   wz_config
     PICO_ROOT
+    ZENOH_C_ANCHOR_CITE,             the port's zenoh-c form, for a reader that grades
+    ZENOH_C_ROOT                     the form of a zenoh-c citation it does not resolve
 
 `resolved_spans` reads `RESOLVED_FORMS`, so its minimal closure stays with it:
 the seven forms that tuple names (`GONE_CITE`, `ABSENT_CITE`, `ANCHOR_CITE`,
@@ -118,6 +120,15 @@ PICO_ROOT = "vendor/zenoh-pico"
 _PICO_PATH = rf"{re.escape(PICO_ROOT)}/[\w/.-]+\.(?:c|h|h\.in)(?![\w-]|\.\w)"
 PICO_ANCHOR_CITE = re.compile(
     rf"`({_PICO_PATH})`{_LEADER}@{_LEADER}`([^`\n]{{1,200}})`"
+)
+
+#: zenoh-c, cited by its repository's name: an anchor whose path starts `zenoh-c/` claims the
+#: file of that path in zenoh-c's checkout at the version `scripts/zenoh-c-oracle.pin` states,
+#: which the port resolves. Anchored only: a line or a bare zenoh-c path is in no bucket.
+ZENOH_C_ROOT = "zenoh-c"
+_ZENOH_C_PATH = rf"{re.escape(ZENOH_C_ROOT)}/[\w/.-]+\.(?:rs|h|c|in|toml|txt|cmake)"
+ZENOH_C_ANCHOR_CITE = re.compile(
+    rf"`({_ZENOH_C_PATH})`{_LEADER}@{_LEADER}`([^`\n]{{1,200}})`"
 )
 
 

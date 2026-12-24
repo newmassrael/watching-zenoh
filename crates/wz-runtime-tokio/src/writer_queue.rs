@@ -169,6 +169,7 @@ pub fn outbound_channel_with_capacity(
             carry: None,
             next_seq: 0,
             fence: 0,
+            opened: 0,
             #[cfg(feature = "runtime-zero-copy")]
             pool: None,
             #[cfg(feature = "runtime-zero-copy")]
@@ -1043,11 +1044,15 @@ struct LaneState {
     /// The number the next entry put on a lane is given: entries are numbered in the order they
     /// were queued, across lanes, so "queued before" is a comparison of two numbers.
     next_seq: u64,
-    /// The FENCE ([`OutboundTx::fence`]): the control lane may not leave while a lane that is
-    /// not it holds an entry numbered below this, and until then no entry numbered at or above
-    /// it leaves either. `0` is no fence, and an entry numbered below a fence that has been
-    /// passed never comes back, so a passed fence needs no lowering.
+    /// The FENCE ([`OutboundTx::fence`]): while a lane that is not the control lane holds an
+    /// entry numbered below this, no entry numbered at or above it leaves, and those below it
+    /// keep the order of control frames and data ([`Self::leaves_before`]). `0` is no fence,
+    /// and an entry numbered below a fence that has been passed never comes back.
     fence: u64,
+    /// The number the next entry had when the session was established ([`Self::reshape`]): an
+    /// entry numbered below it is a step of the handshake, which leaves before anything the open
+    /// session sends ([`Self::take_opening`]). `0` once none is queued.
+    opened: u64,
     /// R3239 — ARCHITECTURE section 9.1 under `runtime-zero-copy`: the link's
     /// transmit pool, on a queue built by [`outbound_channel_pooled`] or
     /// [`outbound_channel_datagram`]. While it is here every frame a sender
@@ -1267,8 +1272,10 @@ impl LaneState {
 
     /// R2924 — take the shape an established session gives its link. Frames
     /// already queued keep their lanes and drain as before; only the bounds
-    /// and where new frames go change.
+    /// and where new frames go change. What is queued now is the handshake's, which the
+    /// session's urgent frames stay behind ([`Self::take_opening`]).
     fn reshape(&mut self, shape: wz_session_core::link::TxQueueShape) {
+        self.opened = self.next_seq;
         self.single_lane = !shape.qos;
         self.batch_bytes = shape.batch_bytes;
         // A lane is bounded in the configured unit, not in the batch the link
@@ -1406,17 +1413,15 @@ impl LaneState {
         let freed = self.release_in_flight();
         // A keepalive passes every lane, at this frame boundary: zenoh's tx task writes it
         // between batches, and a lane it queued behind would hold it as long as the data.
-        if let Some(urgent) = self.take_urgent() {
-            return (urgent, freed);
+        if let Some(first) = self.take_opening_or_urgent() {
+            return (first, freed);
         }
-        let held = self.control_held_by_fence();
-        let control = self.control_lane();
-        let fence = self.fence;
+        let before = self.leaves_before();
         for lane in 0..Priority::NUM {
             // While the fence holds, a frame queued after it waits with the control frame, which
             // strict priority sends ahead of it once the fence is passed: a lane above the one the
             // fence is owed would otherwise pass the control frame with frames sent after it.
-            if held && (lane == control || !self.queued_before(lane, fence)) {
+            if !self.queued_before(lane, before) {
                 continue;
             }
             match self.take_from(lane) {
@@ -1439,44 +1444,86 @@ impl LaneState {
         self.lane_of(Priority::Control)
     }
 
-    /// Whether the fence ([`OutboundTx::fence`]) holds the control lane back now: a lane that is
-    /// not it still has an entry that was queued before the fence was raised.
+    /// The number the next take stays below: no entry numbered at or above it may leave now.
+    /// `u64::MAX`, which bounds nothing, unless the fence ([`OutboundTx::fence`]) holds, which
+    /// it does while a lane that is not the control lane still has an entry queued before it was
+    /// raised.
     ///
-    /// Lanes are FIFO, so a lane's first entry is its oldest, and the question is asked of
-    /// that one. A slot a lend has opened and written nothing into holds no frame yet (the
-    /// session lends under the lock of the conduit it sends on, and raises the fence only after
-    /// it has taken every conduit's lock, so no lend that matters is open); it is passed over
-    /// here as `take_from` passes it over, since waiting for it would be waiting for a commit
-    /// or a give-back that wakes no one.
+    /// While it holds, the control lane and the others leave in the order they were queued in,
+    /// because one number stands for every fence that was raised: the data queued before the
+    /// oldest control frame, that control frame ahead of the data queued after it (the puts on
+    /// an alias it declares), and so on to the fence. So whichever side has the older front is
+    /// bounded by the other's, and the side that waits has no entry below the bound.
     ///
-    /// A fence that is found passed is dropped, so the common case, no fence, costs one compare.
-    fn control_held_by_fence(&mut self) -> bool {
+    /// Lanes are FIFO, so a lane's first entry is its oldest. A fence that is found passed is
+    /// dropped, so the common case, no fence, costs one compare.
+    fn leaves_before(&mut self) -> u64 {
         if self.fence == 0 {
-            return false;
+            return u64::MAX;
         }
         let control = self.control_lane();
-        let fence = self.fence;
-        let older = (0..Priority::NUM)
+        let data = (0..Priority::NUM)
             .filter(|&lane| lane != control)
-            .any(|lane| self.queued_before(lane, fence));
-        if !older {
+            .filter_map(|lane| self.front(lane))
+            .min()
+            .filter(|&oldest| oldest < self.fence);
+        let Some(data) = data else {
             self.fence = 0;
+            return u64::MAX;
+        };
+        match self.front(control) {
+            Some(control) if control < data => data,
+            Some(control) => control.min(self.fence),
+            None => self.fence,
         }
-        older
     }
 
-    /// Whether the oldest frame of `lane` was queued before `fence`. Lanes are FIFO, so the
-    /// frames of a lane queued before a fence are the front of it. A slot a lend has written
-    /// nothing into is passed over, as `take_from` passes it over.
-    fn queued_before(&self, lane: usize, fence: u64) -> bool {
+    /// The number of the oldest frame of `lane`. A slot a lend has opened and written nothing
+    /// into holds no frame yet (the session lends under the lock of the conduit it sends on, and
+    /// raises the fence only after it has taken every conduit's lock, so no lend that matters is
+    /// open); it is passed over as `take_from` passes it over, since waiting for it would be
+    /// waiting for a commit or a give-back that wakes no one.
+    fn front(&self, lane: usize) -> Option<u64> {
         self.lanes[lane]
             .iter()
             .find(|entry| !entry.holds_nothing_yet())
-            .is_some_and(|entry| entry.seq() < fence)
+            .map(Entry::seq)
     }
 
-    /// The next urgent frame, if one is waiting: the keepalive that passes the lanes.
-    fn take_urgent(&mut self) -> Option<Taken> {
+    /// Whether the oldest frame of `lane` was queued before the entry numbered `before`. Lanes
+    /// are FIFO, so the frames of a lane queued before it are the front of it.
+    fn queued_before(&self, lane: usize, before: u64) -> bool {
+        self.front(lane).is_some_and(|oldest| oldest < before)
+    }
+
+    /// The oldest step of the handshake still queued when the session was established, the
+    /// acceptor's OpenAck, `None` when none is left. The peer awaits it and ends the
+    /// establishment on any other message
+    /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+    /// `"Received an invalid message in response to an OpenSyn on {}: {:?}",`), so neither the
+    /// keepalive due at the establishment nor data a fence is owed goes ahead of it.
+    fn take_opening(&mut self) -> Option<Taken> {
+        if self.opened == 0 {
+            return None;
+        }
+        let opened = self.opened;
+        let Some(lane) = (0..Priority::NUM).find(|&lane| self.queued_before(lane, opened)) else {
+            self.opened = 0;
+            return None;
+        };
+        Some(self.take_from(lane).on_lane(lane))
+    }
+
+    /// What every take asks before the lanes: the handshake's last step, then the next urgent
+    /// frame, the keepalive that passes the lanes. The step goes ahead only of what would pass it,
+    /// an urgent frame: the lanes take it first otherwise, ahead of the data a fence is owed too
+    /// ([`Self::leaves_before`]), and pack what is queued behind it.
+    fn take_opening_or_urgent(&mut self) -> Option<Taken> {
+        if !self.urgent.is_empty() {
+            if let Some(opening) = self.take_opening() {
+                return Some(opening);
+            }
+        }
         let home = self.lane_of(Priority::Control);
         self.urgent
             .pop_front()
@@ -1484,11 +1531,15 @@ impl LaneState {
     }
 
     /// The urgent frames alone, made the taker's: what a thread that carries only the
-    /// session's liveness takes ([`OutboundTx::send_urgent`]), so that it writes a keepalive
-    /// and never someone's data.
+    /// session's liveness takes ([`OutboundTx::send_urgent`]), so that it writes a keepalive,
+    /// and the handshake's step it must follow, and never someone's data.
     fn take_urgent_only(&mut self) -> (Taken, bool) {
         let freed = self.release_in_flight();
-        (self.take_urgent().unwrap_or(Taken::Empty), freed)
+        // With no urgent frame waiting, a step of the handshake is the writer's.
+        if self.urgent.is_empty() {
+            return (Taken::Empty, freed);
+        }
+        (self.take_opening_or_urgent().unwrap_or(Taken::Empty), freed)
     }
 
     /// The next item of `lane`, made the writer's.
@@ -1668,16 +1719,13 @@ impl LaneState {
         }
         let freed = self.release_in_flight();
         // The keepalive leaves alone, ahead of the lanes (see `take_next`).
-        if let Some(urgent) = self.take_urgent() {
-            return (urgent, freed);
+        if let Some(first) = self.take_opening_or_urgent() {
+            return (first, freed);
         }
-        // Asked once, before any frame is taken: the control lane is held if a lane behind it
-        // has a frame the fence is owed (see `take_next`), and the take then packs the frames
-        // queued before the fence and none queued after it, which wait for the control frame.
-        let held = self.control_held_by_fence();
-        let control = self.control_lane();
-        let before = if held { self.fence } else { u64::MAX };
-        let lanes = (0..Priority::NUM).filter(move |&lane| !held || lane != control);
+        // Asked once, before any frame is taken: the take packs what may leave before the frames
+        // that wait for it (see `leaves_before`) and none of those.
+        let before = self.leaves_before();
+        let lanes = 0..Priority::NUM;
         (self.pack_heap(lanes, budget, before), freed)
     }
 
@@ -1698,14 +1746,12 @@ impl LaneState {
     /// is taken as `take_next` takes it.
     fn take_lane_packed(&mut self, budget: usize) -> (Taken, bool) {
         let freed = self.release_in_flight();
-        if let Some(urgent) = self.take_urgent() {
-            return (urgent, freed);
+        if let Some(first) = self.take_opening_or_urgent() {
+            return (first, freed);
         }
-        let held = self.control_held_by_fence();
-        let control = self.control_lane();
-        let before = if held { self.fence } else { u64::MAX };
+        let before = self.leaves_before();
         for lane in 0..Priority::NUM {
-            if held && (lane == control || !self.queued_before(lane, before)) {
+            if !self.queued_before(lane, before) {
                 continue;
             }
             #[cfg(feature = "runtime-zero-copy")]
@@ -2240,8 +2286,9 @@ impl OutboundTx {
 
     /// Queue `frame` as an URGENT frame: a whole wire frame that carries no sequence number (the
     /// keepalive), which the writer takes ahead of every lane at its next frame boundary, as
-    /// zenoh's tx task writes a keepalive between batches. It is not counted against a lane's
-    /// bound and is never refused for room.
+    /// zenoh's tx task writes a keepalive between batches. Only what was queued before the link
+    /// took its established shape ([`Self::reshape`]), the handshake, leaves before it. It is
+    /// not counted against a lane's bound and is never refused for room.
     ///
     /// The writer of a link whose runtime is short of CPU may not run for seconds, and a
     /// keepalive that waits for it is a peer's lease spent for nothing; so on a link that can be
@@ -2313,8 +2360,9 @@ impl OutboundTx {
         Ok(())
     }
 
-    /// Raise the FENCE: what is on the lanes now leaves before any control frame does, however
-    /// full the other lanes are. A control frame queued before, or after, waits for it alike.
+    /// Raise the FENCE: what is on the lanes now leaves before any control frame queued from now
+    /// on, however full the other lanes are, and keeps its order with the control frames already
+    /// queued: a declaration still on its lane leaves ahead of the puts that were queued after it.
     ///
     /// The lanes are served in strict priority, so a control frame (a declaration, its
     /// retraction) leaves ahead of every data frame that is queued, including the ones that were
@@ -4325,6 +4373,86 @@ mod tests {
         );
     }
 
+    /// What the link queued before its established shape is the handshake, and an urgent frame
+    /// stays behind it: the thread that sends the keepalive writes the OpenAck the writer has not
+    /// reached, then the keepalive, and leaves the data to the writer. With one lane and with a
+    /// lane per priority alike, since the handshake was queued before either.
+    #[tokio::test]
+    async fn an_urgent_frame_written_inline_stays_behind_the_handshake() {
+        for qos in [false, true] {
+            let (tx, mut rx) = outbound_channel();
+            let link = FakeLink::new(usize::MAX, 0);
+            tx.set_inline_write(link.clone());
+            tx.send(Priority::Control, b"openack,".to_vec())
+                .expect("open");
+            tx.reshape(session_shape(qos));
+            tx.send(Priority::Data, b"data".to_vec()).expect("open");
+
+            tx.send_urgent(b"keepalive".to_vec()).expect("open");
+
+            assert_eq!(link.bytes(), b"openack,keepalive", "qos {qos}");
+            assert_eq!(rx.try_recv(), Some(b"data".to_vec()), "qos {qos}");
+        }
+    }
+
+    /// The writer keeps the same order in each way it takes frames: the handshake, the urgent
+    /// frame, the data. Once the handshake has left, an urgent frame passes every lane.
+    #[tokio::test]
+    async fn an_urgent_frame_the_writer_takes_stays_behind_the_handshake() {
+        for mode in ["one", "packed", "by lane"] {
+            let (tx, rx) = outbound_channel();
+            let mut rx = if mode == "by lane" {
+                rx.with_stream_lanes()
+            } else {
+                rx
+            };
+            tx.send(Priority::Control, b"openack".to_vec())
+                .expect("open");
+            tx.reshape(session_shape(true));
+            tx.send(Priority::Control, b"ctl".to_vec()).expect("open");
+            tx.send_urgent(b"ka-1".to_vec()).expect("open");
+            let mut order = Vec::new();
+            for turn in 0..4 {
+                let wire = match mode {
+                    "one" => rx.recv_wire().await,
+                    "packed" => rx.recv_wire_packed().await,
+                    _ => rx.recv_wire_by_lane().await.map(|(_, wire)| wire),
+                };
+                order.push(wire.expect("a frame").into_vec());
+                if turn == 1 {
+                    tx.send_urgent(b"ka-2".to_vec()).expect("open");
+                }
+            }
+            assert_eq!(
+                order,
+                [
+                    b"openack".to_vec(),
+                    b"ka-1".to_vec(),
+                    b"ka-2".to_vec(),
+                    b"ctl".to_vec()
+                ],
+                "{mode}"
+            );
+        }
+    }
+
+    /// On a pooled queue the handshake lies in a slot, and an urgent frame stays behind it too.
+    #[cfg(feature = "runtime-zero-copy")]
+    #[test]
+    fn an_urgent_frame_stays_behind_the_handshake_in_a_slot() {
+        let (tx, mut rx) = outbound_channel_pooled();
+        tx.send_framed(Priority::Control, b"", b"openack")
+            .expect("a slot");
+        tx.reshape(session_shape(true));
+        tx.send_framed(Priority::Data, b"", b"data")
+            .expect("a slot");
+        tx.send_urgent(b"keepalive".to_vec()).expect("open");
+
+        assert_eq!(rx.try_recv(), Some(b"openack".to_vec()));
+        assert_eq!(rx.try_recv(), Some(b"keepalive".to_vec()));
+        assert_eq!(rx.try_recv(), Some(b"data".to_vec()));
+    }
+
     /// Without a way to write from another thread an urgent frame waits for the writer, which
     /// takes it before every lane at its next frame boundary, whatever the lanes hold.
     #[tokio::test]
@@ -4337,6 +4465,91 @@ mod tests {
         assert_eq!(rx.recv().await.expect("a frame"), b"keepalive");
         assert_eq!(rx.recv().await.expect("a frame"), b"first");
         assert_eq!(rx.recv().await.expect("a frame"), b"second");
+    }
+
+    /// The keepalive due at the establishment does not pass the handshake's last step, which the
+    /// writer had not written when the session was established: the peer ends the establishment
+    /// on any message but the OpenAck it awaits. It still passes the data queued behind it. Held
+    /// for every take of the queue, over a session with QoS and one without. Turned red by
+    /// `take_opening_or_urgent` taking the urgent frame first.
+    #[test]
+    fn a_keepalive_at_the_establishment_follows_the_handshakes_last_step() {
+        type Take = fn(&mut LaneState) -> (Taken, bool);
+        let takes: [(&str, Take); 3] = [
+            ("one", |st| st.take_next()),
+            ("packed", |st| st.take_next_packed(BATCH_BYTES)),
+            ("by lane", |st| st.take_lane_packed(BATCH_BYTES)),
+        ];
+        for qos in [true, false] {
+            for (name, take) in takes {
+                let (tx, rx) = outbound_channel();
+                tx.send(Priority::Control, b"open-ack".to_vec())
+                    .expect("open");
+                tx.reshape(established_shape(qos));
+                tx.send(Priority::Data, b"put".to_vec()).expect("open");
+                tx.send_urgent(b"keepalive".to_vec()).expect("open");
+
+                let mut st = rx.shared.state.lock().expect("lanes");
+                let order: Vec<Vec<u8>> = std::iter::from_fn(|| match take(&mut st).0 {
+                    Taken::Frame(_, Out::Heap(frame, _)) => Some(frame),
+                    _ => None,
+                })
+                .collect();
+                assert_eq!(
+                    order,
+                    [&b"open-ack"[..], b"keepalive", b"put"],
+                    "{name}, qos {qos}"
+                );
+            }
+        }
+    }
+
+    /// The thread that sends the keepalive writes the handshake's step ahead of it itself, so a
+    /// starved writer holds neither, and leaves the data to the writer. Turned red by
+    /// `take_urgent_only` taking the urgent frame alone.
+    #[test]
+    fn an_inline_keepalive_writes_the_handshakes_last_step_ahead_of_it() {
+        let (tx, rx) = outbound_channel();
+        let link = FakeLink::new(usize::MAX, 0);
+        tx.set_inline_write(link.clone());
+        tx.send(Priority::Control, b"open-ack,".to_vec())
+            .expect("open");
+        tx.reshape(established_shape(true));
+        tx.send(Priority::Data, b"put".to_vec()).expect("open");
+
+        tx.send_urgent(b"keepalive".to_vec()).expect("open");
+
+        assert_eq!(link.bytes(), b"open-ack,keepalive");
+        assert!(rx.shared.has_queued(), "the put is still the writer's");
+    }
+
+    /// A fence raised once the session is open does not hold the handshake's last step behind
+    /// the data the fence is owed. Turned red by `take_opening` not asked before the lanes.
+    #[test]
+    fn a_fence_does_not_hold_the_handshakes_last_step() {
+        let (tx, mut rx) = outbound_channel();
+        tx.send(Priority::Control, b"open-ack".to_vec())
+            .expect("open");
+        tx.reshape(established_shape(true));
+        tx.send(Priority::Data, b"put".to_vec()).expect("open");
+        tx.fence();
+        tx.send(Priority::Control, b"undeclare".to_vec())
+            .expect("open");
+
+        assert_eq!(rx.try_recv(), Some(b"open-ack".to_vec()));
+        assert_eq!(rx.try_recv(), Some(b"put".to_vec()));
+        assert_eq!(rx.try_recv(), Some(b"undeclare".to_vec()));
+    }
+
+    /// The shape an established session gives its link's queue, with or without QoS.
+    fn established_shape(qos: bool) -> wz_session_core::link::TxQueueShape {
+        wz_session_core::link::TxQueueShape {
+            sizes: [DEFAULT_QUEUE_SIZE; Priority::NUM],
+            qos,
+            batch_bytes: BATCH_BYTES,
+            queue_unit_bytes: BATCH_BYTES,
+            pipeline: wz_session_core::link::TxPipeline::DEFAULT,
+        }
     }
 
     /// An urgent frame is never refused for room: a full lane is where a keepalive is most
@@ -5491,6 +5704,70 @@ mod tests {
             order.push(String::from_utf8(frame).expect("ascii"));
         }
         assert_eq!(order, ["data", "bg-1", "ctl", "rt"]);
+    }
+
+    /// Control frames and data fenced in turn leave in the order they were queued: the fence a
+    /// later control frame raises does not hold back an earlier one, whose declaration the data
+    /// between the two is sent on. In each way a writer takes frames.
+    #[tokio::test]
+    async fn control_frames_and_data_fenced_in_turn_leave_in_the_order_queued() {
+        for mode in ["one", "packed", "by lane"] {
+            let (tx, rx) = outbound_channel();
+            let mut rx = if mode == "by lane" {
+                rx.with_stream_lanes()
+            } else {
+                rx
+            };
+            tx.reshape(session_shape(true));
+            let mut queued = Vec::new();
+            for (priority, frame) in [
+                (Priority::Control, "declare-1"),
+                (Priority::Data, "put-1"),
+                (Priority::Control, "declare-2"),
+                (Priority::RealTime, "put-2"),
+                (Priority::Control, "undeclare-1"),
+            ] {
+                if priority == Priority::Control {
+                    tx.fence();
+                }
+                tx.send(priority, frame.as_bytes().to_vec())
+                    .expect("enqueue");
+                queued.push(frame);
+            }
+            drop(tx);
+
+            let mut left = Vec::new();
+            while let Some(wire) = match mode {
+                "one" => rx.recv_wire().await,
+                "packed" => rx.recv_wire_packed().await,
+                _ => rx.recv_wire_by_lane().await.map(|(_, wire)| wire),
+            } {
+                left.push(String::from_utf8(wire.into_vec()).expect("ascii"));
+            }
+            assert_eq!(left, queued, "{mode}");
+        }
+    }
+
+    /// The same order on a pooled queue, whose slots are numbered as heap frames are.
+    #[cfg(feature = "runtime-zero-copy")]
+    #[test]
+    fn slots_of_control_frames_and_data_fenced_in_turn_leave_in_the_order_queued() {
+        let (tx, mut rx) = outbound_channel_pooled();
+        for (priority, frame) in [
+            (Priority::Control, b"declare-1"),
+            (Priority::Data, b"put-on-1."),
+            (Priority::Control, b"declare-2"),
+        ] {
+            if priority == Priority::Control {
+                tx.fence();
+            }
+            tx.send_framed(priority, b"", frame).expect("a slot");
+        }
+
+        assert_eq!(rx.try_recv(), Some(b"declare-1".to_vec()));
+        assert_eq!(rx.try_recv(), Some(b"put-on-1.".to_vec()));
+        assert_eq!(rx.try_recv(), Some(b"declare-2".to_vec()));
+        assert_eq!(rx.try_recv(), None);
     }
 
     /// A fence waits for what was queued before it and for nothing queued later: once those
