@@ -56,7 +56,6 @@ crates/wz-capi-coop/src/tests/router_links.rs	6
 crates/wz-capi-coop/src/tests/router_role.rs	7
 crates/wz-capi-coop/src/tests/scout_answer.rs	5
 crates/wz-capi-coop/src/tests/scout_autoconnect.rs	9
-crates/wz-capi-coop/src/tests/scouting_clock.rs	4
 crates/wz-capi-coop/src/tests/send_lock.rs	29
 crates/wz-capi-coop/src/tests/step_host.rs	4
 crates/wz-capi-coop/src/tests/transmit_hold.rs	1
