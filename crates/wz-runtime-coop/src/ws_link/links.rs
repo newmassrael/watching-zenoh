@@ -32,7 +32,7 @@ use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
-    BodyPlace, DialBegun, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
+    BodyPlace, KeepDial, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
     SessionLinks, WaitOn, WsLocator,
 };
 use crate::stream_link::{
@@ -730,9 +730,10 @@ where
     fn begin_initiator_in(
         &self,
         to: Locator,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<S::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        self.begin_initiator_for(to, DialPeer::NONE, place)
+    ) -> Result<(), LinkOpenError> {
+        self.begin_initiator_for(to, DialPeer::NONE, keep, place)
     }
 
     // A dial is handed the endpoint it reaches: a `ws/` request names its host, and a secure channel
@@ -741,16 +742,19 @@ where
         &self,
         to: Locator,
         peer: DialPeer<'_>,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<S::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+    ) -> Result<(), LinkOpenError> {
         match to.as_ws() {
             Some(at) => self
                 .dial_ws(at, peer)
-                .map(|dial| DialBegun::Pending(WsLinksDial::Ws(dial))),
-            None => self
-                .links
-                .begin_initiator_for(to, peer, place)
-                .map(|begun| begun.map(WsLinksDial::Links)),
+                .map(|dial| keep.keep(WsLinksDial::Ws(dial))),
+            None => self.links.begin_initiator_for(
+                to,
+                peer,
+                |dial| keep.keep(WsLinksDial::Links(dial)),
+                place,
+            ),
         }
     }
 

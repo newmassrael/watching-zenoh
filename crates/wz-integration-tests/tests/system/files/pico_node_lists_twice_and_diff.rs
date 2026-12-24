@@ -21,6 +21,7 @@ use wz_integration_tests::common::{
     compile_pico_source, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
     zenoh_pico_shared_library,
 };
+use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 use wz_session_wire_fixtures::{craft_initack_wire_with_caps, craft_openack_wire};
 
 /// A session of the mode and to the endpoint the command line gives.
@@ -196,8 +197,20 @@ fn a_client_lists_the_peer_it_dialled_as_each_library_does() {
     let on_pico = compiled(dir.path(), &pico_libdir, "zenohpico", PROBE);
 
     let answers = |routers: u8, peers: u8| format!("routers={routers}\npeers={peers}\n");
-    assert_eq!(lists(&on_pico, &pico_libdir, "client"), answers(1, 0));
-    assert_eq!(lists(&on_wz, wz_libdir, "client"), answers(0, 1));
+    each_its_own(
+        &[
+            JudgedCell::named("z_info_routers_zid 0 scene-client-of-a-peer"),
+            JudgedCell::named("z_info_peers_zid 0 scene-client-of-a-peer"),
+        ],
+        Answer {
+            said: lists(&on_pico, &pico_libdir, "client"),
+            own: answers(1, 0),
+        },
+        Answer {
+            said: lists(&on_wz, wz_libdir, "client"),
+            own: answers(0, 1),
+        },
+    );
     assert_eq!(lists(&on_pico, &pico_libdir, "peer"), answers(0, 1));
     assert_eq!(lists(&on_wz, wz_libdir, "peer"), answers(0, 1));
 }

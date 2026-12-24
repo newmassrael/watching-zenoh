@@ -58,6 +58,7 @@ use std::path::PathBuf;
 
 use libloading::{Library, Symbol};
 use wz_integration_tests::common::{wz_capi_pico_cdylib, zenoh_pico_shared_library};
+use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
 /// pico `ZENOH_ID_SIZE`.
 const ID_SIZE: usize = 16;
@@ -1168,10 +1169,22 @@ fn clock_arithmetic_agrees_with_the_real_pico_library() {
                 1,
             ),
         ];
-        for (name, nanos) in [
-            ("zp_clock_elapsed_us_since", 1_000),
-            ("zp_clock_elapsed_ms_since", 1_000_000),
-            ("zp_clock_elapsed_s_since", 1_000_000_000),
+        for (name, nanos, borrow) in [
+            (
+                "zp_clock_elapsed_us_since",
+                1_000,
+                JudgedCell::named("zp_clock_elapsed_us_since 0 scene-nanosecond-borrow"),
+            ),
+            (
+                "zp_clock_elapsed_ms_since",
+                1_000_000,
+                JudgedCell::named("zp_clock_elapsed_ms_since 0 scene-nanosecond-borrow"),
+            ),
+            (
+                "zp_clock_elapsed_s_since",
+                1_000_000_000,
+                JudgedCell::named("zp_clock_elapsed_s_since 0 scene-nanosecond-borrow"),
+            ),
         ] {
             let symbol = format!("{name}\0").into_bytes();
             let wz_fn: Symbol<unsafe extern "C" fn(*mut TimePair, *mut TimePair) -> u64> =
@@ -1183,15 +1196,26 @@ fn clock_arithmetic_agrees_with_the_real_pico_library() {
                 let held = u64::try_from(interval.max(0) / nanos).expect("not negative");
                 let (mut li, mut le) = (instant, epoch);
                 let (mut ri, mut re) = (instant, epoch);
-                assert_eq!(
-                    wz_fn(&mut li, &mut le),
-                    held,
-                    "wz's {name}({instant:?}, {epoch:?})"
-                );
-                assert_eq!(
-                    pico_fn(&mut ri, &mut re),
-                    held + over,
-                    "upstream's {name}({instant:?}, {epoch:?})"
+                let wz_said = wz_fn(&mut li, &mut le);
+                let pico_said = pico_fn(&mut ri, &mut re);
+                if over == 0 {
+                    assert_eq!(
+                        (wz_said, pico_said),
+                        (held, held),
+                        "{name}({instant:?}, {epoch:?}), on wz and on upstream"
+                    );
+                    continue;
+                }
+                each_its_own(
+                    &[borrow],
+                    Answer {
+                        said: pico_said,
+                        own: held + over,
+                    },
+                    Answer {
+                        said: wz_said,
+                        own: held,
+                    },
                 );
             }
         }

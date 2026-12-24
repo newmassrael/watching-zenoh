@@ -70,10 +70,7 @@ fn snapshot(engine: &EngineHold<IpEngine>) -> Arc<Mutex<Leg>> {
         &wz_capi_port::GetOrder::plain(
             ASKED_KEY,
             &WireKey::literal(),
-            wz_capi_port::GetOf::Tokens {
-                timeout_ms: 0,
-                told: DeadlineTold::Reply,
-            },
+            wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
         ),
         None,
         callback,

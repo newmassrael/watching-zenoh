@@ -231,8 +231,8 @@ fn held_for(
     to: Locator,
     peer: DialPeer<'_>,
 ) -> Result<Held, LinkOpenError> {
-    HeldDial::begin(&links.link_cells(), |place| {
-        links.begin_initiator_for(to, peer, place)
+    HeldDial::begin(&links.link_cells(), |keep, place| {
+        links.begin_initiator_for(to, peer, keep, place)
     })
 }
 

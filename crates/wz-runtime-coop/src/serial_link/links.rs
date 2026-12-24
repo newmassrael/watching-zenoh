@@ -41,7 +41,7 @@ use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, RxOf, TxOf};
 use crate::session_drive::{
-    BodyPlace, DialBegun, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
+    BodyPlace, KeepDial, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
     SerialLocator, SessionLinks, WaitOn,
 };
 use crate::stream_link::{StreamFlow, StreamFraming, Taken, OPEN_WAIT_US};
@@ -974,9 +974,10 @@ where
     fn begin_initiator_in(
         &self,
         to: Locator,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<S::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE, place)
+    ) -> Result<(), LinkOpenError> {
+        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE, keep, place)
     }
 
     // The wrapped stack's dial is handed the endpoint it reaches, as a secure channel there checks
@@ -985,16 +986,19 @@ where
         &self,
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<S::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+    ) -> Result<(), LinkOpenError> {
         match to.as_serial() {
             Some(at) => self
                 .dial_serial(at)
-                .map(|dial| DialBegun::Pending(SerialLinksDial::Serial(dial))),
-            None => self
-                .links
-                .begin_initiator_for(to, peer, place)
-                .map(|begun| begun.map(SerialLinksDial::Links)),
+                .map(|dial| keep.keep(SerialLinksDial::Serial(dial))),
+            None => self.links.begin_initiator_for(
+                to,
+                peer,
+                |dial| keep.keep(SerialLinksDial::Links(dial)),
+                place,
+            ),
         }
     }
 

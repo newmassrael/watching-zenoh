@@ -1105,7 +1105,7 @@ wz-capture = { path = "../wz-capture", default-features = false, features = ["re
 # private copy of. The copies were a bind-read-DROP probe whose port was handed
 # to `z_open` afterwards, and the gap between the two is what took Layer C1cc
 # red on run 32198505957.
-# `tls-fixtures` for the self-signed `localhost` certificate `link_kinds_roundtrip` hands a
+# `tls-fixtures` for the self-signed `localhost` certificate the `tests/system` files hand a
 # `tls/` listener by path, the fixture wz-capi-pico's TLS tests use. The crate names no engine:
 # a dependency that did would hand the library under test the engine's features its own build
 # does not name.
@@ -1113,15 +1113,9 @@ wz-host-test-support = { path = "../wz-host-test-support", features = ["tls-fixt
 # The model checker: a unit test whose subject is the order of threads runs them under every
 # schedule up to its bound, and one that waits on the host's clock runs on the model's.
 wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
-# The scouting files' stand-in (`tests/it/scout_stand_in.rs`) answers a Scout through the core's
-# pure decision, over a socket joined to its group as a multicast link of the engine joins it.
-# Dev-only; both crates are already in the graph.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = [
-    "alloc",
-    "codec-scout",
-    "codec-hello",
-] }
-wz-host-net = { path = "../wz-host-net" }
+# The member of a session's scouting group that reads the TTL of its Scouts
+# (`tests/system/files/groups.rs`) shares the group's port, which std binds no socket to.
+socket2 = { version = "0.6", features = ["all"] }
 # `listener_auth_zenohd_interop` makes the RSA identities a node and a zenohd state
 # (`generate_keypair` and the PKCS#1 encoders it re-exports). Dev-only; already in the graph.
 wz-auth = { path = "../wz-auth" }
@@ -1136,7 +1130,7 @@ tempfile = "3"
 # Dev-only, std-only, and already in `Cargo.lock`.
 wz-codegen-build = { path = "../wz-codegen-build" }
 
-# `scouting_ttl` reads the IP TTL of a Scout off a receiver joined to the group, which is
+# `tests/system/files/groups.rs` reads the IP TTL of a Scout off a member of its group, which is
 # `IP_RECVTTL` and `recvmsg`: no std spelling, and the test is Linux only. The serial test
 # opens a pseudo-terminal (`posix_openpt`) on Linux and macOS alike. The optional `libc` above
 # is for the SHM arm; this is the dev-only half and is already in `Cargo.lock`.
@@ -1165,3 +1159,9 @@ says = "are what a TLS link provides"
 [[test]]
 name = "wz_capi_c_it"
 path = "tests/it/main.rs"
+
+# The tests whose subject is the host itself (`docs/design/system-test-place.md`), a process of
+# their own.
+[[test]]
+name = "wz_capi_c_system"
+path = "tests/system/main.rs"
