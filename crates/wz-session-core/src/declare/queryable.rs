@@ -18,8 +18,6 @@ use crate::bounded::{Profile, Storage};
 
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::transport_profile::owned::DeclareOwnedVariant;
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(feature = "alloc")]
 use crate::decl_sink::{BoxedDeclSink, BoxedUndeclSink};
@@ -1122,32 +1120,6 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
             body,
             peer_keyexpr_table,
             super::remote::LocalMatch::new(&querier_half(local_matching)),
-        );
-    }
-
-    /// `Self::dispatch_declare_with_local` for a `Declare` the in-place receive path lends
-    /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same arms, refusals and fan-out over the declaration
-    /// as it is decoded where its frame lies.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
-        &mut self,
-        peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
-        body: &DeclareVariant<'f>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local_matching: &dyn Fn(&QuerierCriterion) -> bool,
-    ) {
-        let (peer, lent) = peer.into_lent();
-        let keys = lent.keys();
-        self.0.dispatch_declare_view_with_local(
-            KIND,
-            &mut peer.0,
-            keys,
-            body,
-            peer_keyexpr_table,
-            crate::declare::remote::Reads::every(super::remote::LocalMatch::new(&querier_half(
-                local_matching,
-            ))),
-            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
     }
 

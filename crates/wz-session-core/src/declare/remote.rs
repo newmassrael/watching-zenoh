@@ -1518,7 +1518,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// it is decoded where its frame lies. Only the reading differs: a key that has to be composed
     /// is composed in `out`. Whether it moved a row whose key `reads` says the session watches: one
     /// refused or not resolved is read as moving it ([`Self::missed`]), and a declaration of
-    /// another kind, a token's among them, moves no row of this table.
+    /// another kind, a token's among them, moves no row of this table. A Final is the subscribers'
+    /// kind's to take, `interest_id` the Interest its Declare names: whether it ended the peer's
+    /// first declarations, which what the session reads of them moves with.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
@@ -1527,6 +1529,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         peer: &mut RemoteDeclPeer<Q>,
         keys: &Q::Keys,
         body: &DeclareVariant<'f>,
+        interest_id: Option<u64>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         reads: Reads<'_>,
         out: KeyexprOut<'_>,
@@ -1548,6 +1551,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             }
             (DeclKind::Queryable, DeclareVariant::CodecZenohUndeclQueryable(undecl)) => {
                 return self.apply_undeclared(kind, peer, keys, undecl.id, reads);
+            }
+            (DeclKind::Subscriber, DeclareVariant::CodecZenohDeclFinal(_)) => {
+                return peer.final_arrived(ends_first_declarations(true, interest_id));
             }
             _ => return false,
         };
@@ -1785,22 +1791,19 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let declare = declare.view();
         // A peer learnt to answer Interests reads every row it holds by another rule
         // (`KeyRule::for_peer`), whatever key the record names.
-        let learnt = peer.interest_named(declare.interest_id.as_option().copied());
-        let met = self.dispatch_declare_view_with_local(
+        let interest_id = declare.interest_id.as_option().copied();
+        let learnt = peer.interest_named(interest_id);
+        let moved = self.dispatch_declare_view_with_local(
             kind,
             peer,
             keys,
             &declare.body,
+            interest_id,
             MappingSpaces::from_sender(peer_keyexpr_table.into(), sender),
             reads,
             out,
         );
-        let ended = kind == DeclKind::Subscriber
-            && peer.final_arrived(ends_first_declarations(
-                matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_)),
-                declare.interest_id.as_option().copied(),
-            ));
-        learnt | met | ended
+        learnt | moved
     }
 }
 
@@ -2079,6 +2082,7 @@ mod tests {
             peer,
             &keys,
             body,
+            None,
             MappingSpaces::with_own(&theirs, &own),
             Reads {
                 local: LocalMatch::new(&|_| false),
@@ -2306,6 +2310,7 @@ mod tests {
             peer,
             &keys,
             &body,
+            None,
             MappingSpaces::with_own(&theirs, own),
             Reads {
                 local: LocalMatch::new(&|_| false),
@@ -2535,6 +2540,7 @@ mod tests {
                 &mut peer,
                 &keys,
                 &body,
+                None,
                 spaces,
                 Reads::every(LocalMatch::new(&|_| false)),
                 (&mut KeyexprBuf::new()).into(),
