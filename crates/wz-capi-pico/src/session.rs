@@ -3259,8 +3259,8 @@ mod open_persistence_tests {
 mod listen_set_open_tests {
     use super::open_persistence_tests::endpoints_of;
     use super::{
-        judged_endpoints, open_config, read_open, ConfigState, OpenPersistence, OpenRefused, Side,
-        ZResult, Z_CONFIG_LISTEN_KEY,
+        judged_endpoints, open_config, read_open, ConfigState, OpenPersistence, OpenRefused,
+        ReadEndpoints, Side, ZResult, Z_CONFIG_LISTEN_KEY,
     };
     use crate::result::{Z_ERR_TRANSPORT_OPEN_FAILED, Z_OK};
     use wz_session_core::caps;

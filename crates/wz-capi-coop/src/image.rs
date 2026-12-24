@@ -22,7 +22,7 @@ use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 
 #[cfg(wz_rows_late)]
-use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef};
+use wz_heap::late_commit::{commit_span, LateBlock, LateRef};
 use wz_own::RetiresFirst;
 use wz_runtime_coop::kept::{Kept, KeptHold, SharedClaim, SharedPlace};
 #[cfg(not(wz_on_use))]

@@ -1127,7 +1127,6 @@ impl<'a> KeyValues<'a> {
 
     /// How many values [`Self::iter`] walks.
     // Out of line: the open counts the locators of two keys.
-    #[cfg(feature = "peer")]
     #[inline(never)]
     pub(crate) fn count(self) -> usize {
         self.iter().count()
