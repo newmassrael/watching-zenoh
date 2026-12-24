@@ -1334,6 +1334,18 @@
 "wz-capi-coop:engine::owners:::171274a2 queryable" = ""
 "wz-capi-coop:engine::owners:::171274a2 wz-session-core/limits-zenoh" = ""
 
+# An owner of the pool turns each session's faces in the span that session was opened in, where the
+# platform carries spans across threads (`wz-platform`'s `tracing-instrument`, which the facade's
+# feature of that name turns on). The module's legs run the test's control, without it.
+"wz-capi-coop:engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in:6d08c411" = "wz-capi-coop|hook|engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in|"
+"wz-capi-coop:engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in:6d08c411 driven-reader" = ""
+"wz-capi-coop:engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in:6d08c411 listen" = ""
+"wz-capi-coop:engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in:6d08c411 query" = ""
+"wz-capi-coop:engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in:6d08c411 queryable" = ""
+"wz-capi-coop:engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in:6d08c411 read-team" = ""
+"wz-capi-coop:engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in:6d08c411 wz-platform/tracing-instrument" = ""
+"wz-capi-coop:engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in:6d08c411 wz-session-core/limits-zenoh" = ""
+
 # What an open runs of the tasks a path asks (`engine::path_task_admission::`): in the form
 # that runs a receive task (`link-tasks`, beside the listening host's leg) and in one that does
 # not (`link-settings` alone), whose open refuses it.
