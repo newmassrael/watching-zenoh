@@ -171,7 +171,7 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-3 | a request from outside and a move of the link's session told by the due word; the facts told only where a mark says so; a quiet step reads one word a row | the asks of 12, 13's second, 14 where nothing moved, 22, 24's of the facts | 80 to 110 instructions | made |
 | ST-RX3-4 | `GATED` and `PLACING` in the work word. Neither fact is in the build of one thread | the words of 9 and 11 | 5 instructions, with a router or with threads | open |
 | ST-RX3-5 | the walk of a build of one face reads its link's own due word and asks the session nothing | `ASKS_OUT_OF_BAND` in that build | the 80 B of section 8.1 | open |
-| ST-RX3-6 | the session's answer about a unit goes back to the link by the call's return, and whether the link keeps its input goes with the unit (section 9.2, A) | `SessionDatagramLink::keep`, `read_on` and `keeps_input` for a link of one peer; the asks of `Asked` between them | 2 to 3 lines **E** | open |
+| ST-RX3-6 | the session's answer about a unit goes back to the link by the call's return, and whether the link keeps its input goes with the unit (section 9.2, A) | `SessionDatagramLink::keep`, `read_on` and `keeps_input` for a link of one peer; the asks of `Asked` between them | 2 to 3 lines **E** | made |
 | ST-RX3-7 | the receive answers what it leaves in the link (section 9.2, B) | the two calls of `input_held` and the one of `waits_for_buffer` in a turn | 5 to 6 lines **E** | open |
 | ST-RX3-8 | the turn answers whether its row rests and when it is due (section 9.2, C) | `SiteFacts::turned_to_rest`; the second reading of the row's dues in `turn_marked` | 4 lines **E** | open |
 | `CHAINS` | row 17 as a bit | | the build of one thread pays nothing for 17 as it is | open: made only if a count in the build of threads shows it pays |
@@ -320,10 +320,12 @@ All of it is read off the source **R** at `9bcc1bda5d0`.
 
 ### 9.2 The joined forms
 
-**A. The unit's answer is the call's return (ST-RX3-6).** `OnUnit::call` hands the unit with whether its link keeps input,
-and returns one of `Nothing`, `Keep`, `ReadOn`. The link writes `Asked` once from it. The one caller in the engine that
-answers a link of one peer is `take_input` **R**, so `keep`, `read_on` and `keeps_input` leave that trait with every body
-that forwards them. A group's receive has its own `keep` and is not touched. `Asked` stays a cell of the link and does not
+**A. The unit's answer is the call's return (ST-RX3-6, made).** `OnUnit::call` hands the unit with whether its link keeps
+input, and returns an `AfterUnit`: passed, read on, or keep. The link writes `Asked` once from it. The one caller in the
+engine that answers a link of one peer is `take_input` **R**, so `keep`, `read_on` and `keeps_input` left that trait with
+every body that forwarded them. `leaves_lent` stays: it is asked only where a dispatch stopped, which no plain turn does,
+and it has to be asked then, as a pool may be told of from inside the call. A group's receive has its own `keep` and is
+not touched. `Asked` stays a cell of the link and does not
 become a flag of the loop: the compiler copies the whole loop for a flag that its first turn sets, as the body's comment
 says. Three asks through the tag and three loads go, about 26 instructions, 2 to 3 lines **E**.
 
