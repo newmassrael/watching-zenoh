@@ -40,7 +40,7 @@ use crate::key_tree::HeldKey;
 
 /// How many changed keys the log keeps. A cache consulted by every message is never this far behind;
 /// one that is drops its routes instead.
-const LOG_CAPACITY: usize = 4096;
+pub(crate) const LOG_CAPACITY: usize = 4096;
 
 /// The entries of one chunk of the log ([`ChangeLog`]).
 const LOG_CHUNK: usize = 64;
