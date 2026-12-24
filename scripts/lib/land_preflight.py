@@ -112,6 +112,8 @@ judges the same before it submits.
                                     [--ledger-only] [--base <rev>]
       the commit (HEAD) against origin/main (or `<rev>`: land.sh names main's tip it fetched, since
       its fetch moves no remote-tracking ref) and the queue's open items
+  python3 scripts/lib/land_preflight.py --ahead [--bx <path>]
+      the commits of the queue's open items, one a line: what lands before an item submitted now
   python3 scripts/lib/land_preflight.py --selftest
 
 Exit codes: 0 the queue would take the item as far as this says; 1 it would return it (a conflict
@@ -1123,6 +1125,22 @@ def ungenerated(root: Path, base: str, head: str, fleet: str | None, bx: str | N
     return ([] if kept else read), ""
 
 
+def cmd_ahead(root: Path, bx: str | None) -> int:
+    """`--ahead`: the commits of the open items, fetched, one a line in the queue's order. An item landed now
+    lands after every one of them; one whose commit cannot be fetched is said and left out."""
+    queue, why = read_queue(root, bx) if bx is not None else (None, "no bx on PATH or at ~/.local/bin/bx")
+    if queue is None:
+        print(f"land preflight: the queue was not read: {why}", file=sys.stderr)
+        return EXIT_USAGE
+    fetch_items(root, queue)
+    for item in queue:
+        if _has_commit(root, item.commit):
+            print(item.commit)
+        else:
+            print(f"land preflight: {item.name()} is left out: its commit is not in this clone", file=sys.stderr)
+    return EXIT_OK
+
+
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
               head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] = TIP_GATES,
               reader: str | None = None, clock: Callable[[], float] = still) -> int:
@@ -1257,7 +1275,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                  for name in ln.partition("(")[2].rstrip(")").split(", ")]
         # Red when a step runs untimed, or its time is not said.
         expect("land.sh: what each step took is said in one line",
-               steps == ["fetch", "descriptor", "round", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
+               steps == ["fetch", "descriptor", "round", "ahead", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
         rc, said, took, after = land(start, "--commit", start, "--ledger-only", *told)
         expect("land.sh: a round alone lands with --ledger-only",
                rc == 0 and took == [after] and _text(root, "rev-parse", f"{after}^").strip() == start, (rc, said))
@@ -1362,6 +1380,20 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         names = _text(root, "ls-tree", "-r", "--name-only", after, "--", "deploy/test-sets/pending").split()
         expect("land.sh: the same commit carries the tests main's runs ran that its records lack",
                names == [f"deploy/test-sets/pending/{test_sets.pending_name('C1z', ran_there['C1z'])}"], (names, said))
+        # Red when a landing carries again what an open item does: two files of one test met in a merge, and
+        # the count the filing derives from both was refused of each author.
+        (tools / "queue.json").write_text(json.dumps({"order": [7, 8], "items": [
+            {"seq": 7, "id": "id7", "commit": queued, "branch": "b7", "state": "open"},
+            {"seq": 8, "id": "id8", "commit": after, "branch": "b8", "state": "open"}]}), encoding="utf-8")
+        git(root, "reset", "-q", "--hard", theirs)
+        beside = fx.commit({"c.txt": "another item's\n"})
+        rc, said, took, after = land(beside, "--commit", beside, *told)
+        expect("land.sh: what an open item carries of main's runs is not carried again",
+               rc == 0 and took == [after] and receipts_in(after) == []
+               and not _text(root, "ls-tree", "-r", "--name-only", after, "--", "deploy/test-sets/pending").split(),
+               (rc, said))
+        (tools / "queue.json").write_text(json.dumps({"order": [7], "items": [
+            {"seq": 7, "id": "id7", "commit": queued, "branch": "b7", "state": "open"}]}), encoding="utf-8")
         rc, said, took, after = land(theirs, "--commit", theirs)
         expect("land.sh: a landing with no round is submitted as it was named", rc == 0 and took == [theirs], (rc, said))
         hub.write_text("#!/bin/sh\necho 'no network' >&2\nexit 1\n", encoding="utf-8")
@@ -2126,8 +2158,10 @@ def main(argv: list[str]) -> int:
         if not rest:
             return run_check(Path.cwd(), bx, new_round, ledger_only, head, base, reader=find_bx("bx-fleet"),
                              clock=time.monotonic)
+    if argv[:1] == ["--ahead"] and (len(argv) == 1 or (len(argv) == 3 and argv[1] == "--bx")):
+        return cmd_ahead(Path.cwd(), argv[2] if len(argv) == 3 else find_bx())
     print("usage: land_preflight.py --check [--bx <path>] [--commit <sha>] [--new-round] [--ledger-only] "
-          "[--base <rev>] | --selftest", file=sys.stderr)
+          "[--base <rev>] | --ahead [--bx <path>] | --selftest", file=sys.stderr)
     return EXIT_USAGE
 
 
