@@ -12409,6 +12409,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.direct.dial().words.read.marks.owes_parts() {
             return 0;
         }
+        // A publish dropped behind a send on one face is kept for the others from a thread that
+        // found the session held (`Session::hand_off`): the end of the read's pass sends it
+        // (`Self::settle_pass`), so a read that finds nothing else owed makes one.
+        #[cfg(all(feature = "push", wz_one_lock))]
+        if self.owed.load(Ordering::SeqCst) {
+            return 0;
+        }
         self.due.due_us(self.epoch_us).unwrap_or(0)
     }
 
