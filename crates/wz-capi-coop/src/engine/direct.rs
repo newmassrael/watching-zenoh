@@ -8074,7 +8074,7 @@ enum FaceStep {
 /// What a read's steps of its links came to, the most any step came to, which the read returns
 /// (`Session::read_took`): empty where the engine's threads read, as no program's read asks it.
 #[derive(Clone, Copy)]
-pub(super) struct Took(#[cfg(not(feature = "threads"))] super::ReadTook);
+pub(crate) struct Took(#[cfg(not(feature = "threads"))] super::ReadTook);
 
 impl Took {
     /// A read that took nothing.
@@ -9400,7 +9400,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and as it was where the read found the seat taken. A build whose session takes the dial role's
     /// face alone keeps no due beside the lock (`SessionDue`): it reads the clock under its holds
     /// and leaves `at` as it was.
-    pub(super) fn read_direct(&self, most_us: u64, at: &mut StepRead) -> Result<Took, StepRefused> {
+    pub(crate) fn read_direct(&self, most_us: u64, at: &mut StepRead) -> Result<Took, StepRefused> {
         let read = self.read_seated(most_us, at);
         #[cfg(feature = "threads")]
         self.hand_over_close();
@@ -9606,7 +9606,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// step rows with nobody in the seat.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
-    pub(super) fn stands_quiet(&self, at: &mut StepRead) -> bool {
+    pub(crate) fn stands_quiet(&self, at: &mut StepRead) -> bool {
         use wz_runtime_coop::session_drive::LinkWaits;
         if !tells_what_is_held(self.rooms.waits()) {
             return false;
@@ -19042,27 +19042,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn sits_in_the_seat(&self) -> usize {
         self.seat.sits_made()
-    }
-
-    /// A step bounded at nothing whose seat is taken only after `between` ran, its door having looked
-    /// before: what another thread's step does beside it.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "push",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads",
-        not(feature = "quic")
-    ))]
-    pub(crate) fn steps_after(&self, between: impl FnOnce()) {
-        let mut at = StepRead::default();
-        let quiet = self.stands_quiet(&mut at);
-        between();
-        if !quiet {
-            let _ = self.read_direct(0, &mut at);
-        }
     }
 
     /// Wake the session's reads as a change of its own would (`Session::reader_wake`): the read
