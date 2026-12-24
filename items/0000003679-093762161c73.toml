@@ -1,9 +1,20 @@
 seq = 3679
 id = "093762161c73"
-order = 3680
 
 [submit]
 commit = "cd1f06799af399930328c61eb1ae5b9f7fb07044"
 base = "9abbb2846805330751a21f71f1d94ce6db97b103"
 machine = "mf977c53d872e"
 at = 1798085242
+
+[return]
+reason = "derive-failed"
+detail = "the derive actions wz-config-write abi-file file-round: abi-file failed (exit 1)"
+report = "m4ebcafa55b94:0000003679-093762161c73/attempt-2.log"
+at = 1798093291
+
+[[return.actions]]
+name = "abi-file"
+state = "fail"
+exit = 1
+tail = ["failed to load manifest for dependency `wz-fuzz-ingress-common`", "Caused by:", "failed to read `Cargo.toml`", "Caused by:", "No such file or directory (os error 2)", "action `wz-config-write` exited with exit status: 1; nothing was applied"]
