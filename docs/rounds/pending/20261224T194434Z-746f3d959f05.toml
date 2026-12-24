@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A build of one thread marks a link's send half held and names a send of a chain with a load and a store where a build of threads has a read-modify-write, and the two places the program's own thread reaches beside the library's calls, the table of its transport's links and the wake of a link's waits, stay behind the lock of threads there. Before, both were behind the build's own lock, which is a flag in that build: a hand-in of another thread while a step waited was taken beside the step with nothing between them, and its wake was lost. A send that ends in its call takes its conduit once: its build compiles no retry. The counts of a session's memory stay locked, and no package builds the library for one thread, until a hand-in wakes a session with no count of its own.
+'''
+changes = '''
+- crates/wz-host-sync: ONE_THREAD; RawCondvar and the typed Condvar over the lock their owner names, the wait keyed on that lock and not on the build; in a build of one thread under the model checker a thread may be switched to while a flag is held
+- crates/wz-platform/src/sync.rs: ThreadsLock, the lock of threads in every build of a host; wz-session-core app_transport.rs holds the table behind it, wz-runtime-coop app_link.rs the link's wake behind the same lock
+- crates/wz-runtime-coop/src/stream_link.rs: TxHalf::mark_held; wz-capi-coop engine/room_wait.rs: next_sender; wz-session-core transport_tx.rs: one take of a conduit where sends end in their call
+- tests: the locked instructions of a put counted by the processor's trap; a hand-in beside a waiting step, the lock of threads and its condition variable searched by the model checker; both arms of the two words read in every build
+- docs/size/steps/one-thread.md, deploy/size-steps/register/OT-1.toml and OT-2.toml, five test legs
+'''
+verification = '''
+- on c37da459422, in the build of one thread: files::hand_in_beside_a_step 1 passed (with model), files::locked_instructions 2 passed; clippy rc 0 of wz-capi-coop and wz-session-core, default features, all targets
+- before main 4023e06d37b was merged, on 3cc99c633a6: one_thread_models 2 passed, tests::one_thread 3 passed, a_threads_lock_keeps_a_thread_out_in_every_build 1 passed in the default form and in the one-thread form, a_mark_of_the_send_half 1 passed, each_send_is_named_apart 1 passed, files::handshake 157 passed, the conduit tests of wz-session-core 18 passed; clippy rc 0 of wz-capi-pico (default, and the two one-thread forms), wz-host-sync (one-thread, and with model), wz-platform and wz-runtime-coop
+- on c37da459422: a_final_sent_blocking_waits_for_its_held_conduit 1 passed, send_place::tests 51 passed
+- turned red on purpose, not committed here: the wake behind the build's flag (a wait outlasts the hand-in by 100 ms of the model's clock), the table behind it (a lock of a build of one thread is taken while it is held)
+- a put in an open batch runs at most 4 locked instructions and one sent alone at most 16 with its pass, both held by the test; the compared stack built for one thread runs none
+- size against 4023e06d37b: nostd -224, api -288, pdef -288 bytes of flash, RAM 0 in each; ship was not measured
+- 14 static gates and 4 wz-verify checks rc 0; fact_owner_gate --entities rc 1, naming nothing of this change
+'''
+carry = '''
+- The counts of a session's memory in a build of one thread, 4 of a put in an open batch and 8 of one sent alone, stay locked until OT-2, which also turns the package's switch. What the one take of a conduit gives back of the bytes an earlier step added is not measured per case. group_tx_tests::a_frame_sent_ahead_and_given_up_for_room_drops_its_message_once fails without this change too, in a feature form no leg runs.
+'''
