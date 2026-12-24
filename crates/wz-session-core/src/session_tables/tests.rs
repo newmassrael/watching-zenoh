@@ -8318,17 +8318,22 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
     let own = Some(tables.declared_space());
     let mut out = KeyexprBuf::new();
     assert_eq!(
-        resolve_wireexpr_into_over(&sender, spaces, own.as_ref(), &mut out),
+        resolve_wireexpr_into_over(&sender, spaces, own.as_ref(), (&mut out).into()),
         Ok(Some("peers/temp")),
         "M=1 reads the peer's aliases"
     );
     assert_eq!(
-        resolve_wireexpr_into_over(&receiver, spaces, own.as_ref(), &mut out),
+        resolve_wireexpr_into_over(&receiver, spaces, own.as_ref(), (&mut out).into()),
         Ok(Some("ours/temp")),
         "M=0 reads the table set's declarations under the same id"
     );
     assert_eq!(
-        resolve_wireexpr_into_over(&receiver, spaces, None::<&OwnSpace<'_, Static>>, &mut out),
+        resolve_wireexpr_into_over(
+            &receiver,
+            spaces,
+            None::<&OwnSpace<'_, Static>>,
+            (&mut out).into()
+        ),
         Ok(None),
         "CONTROL: with no own space handed the M=0 key resolves to nothing"
     );
@@ -8340,7 +8345,7 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
         Some(&installed as &dyn OwnMappingSpace),
     );
     assert_eq!(
-        resolve_wireexpr_into_over(&receiver, with_handle, own.as_ref(), &mut out),
+        resolve_wireexpr_into_over(&receiver, with_handle, own.as_ref(), (&mut out).into()),
         Ok(Some("installed/temp")),
         "a space installed on the pair is read before the tables"
     );
@@ -8753,17 +8758,24 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
         let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(wire))
             .expect("it decodes");
         let mut answered = Vec::new();
-        peer.take_link_interest(&keys, tables, &view, 0, keeps, &mut |_, interest| {
-            assert_eq!(interest.key, LinkKey::Key("a/*"), "its key, resolved");
-            answered.push((
-                interest.id,
-                interest.subscribers,
-                interest.queryables,
-                interest.aggregate,
-                interest.kept,
-            ));
-            interest.aggregate && interest.kept.is_some()
-        });
+        peer.take_link_interest(
+            &keys,
+            tables,
+            &view,
+            0,
+            keeps,
+            crate::pubsub::OnLinkInterest::new(&mut |_, interest| {
+                assert_eq!(interest.key, LinkKey::Key("a/*"), "its key, resolved");
+                answered.push((
+                    interest.id,
+                    interest.subscribers,
+                    interest.queryables,
+                    interest.aggregate,
+                    interest.kept,
+                ));
+                interest.aggregate && interest.kept.is_some()
+            }),
+        );
         answered
     };
     let both = (true, true, true);
@@ -8858,10 +8870,17 @@ fn a_links_current_only_interest_is_answered_and_listed_by_no_key() {
         let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(wire))
             .expect("it decodes");
         let mut answered = 0usize;
-        peer.take_link_interest(&keys, &mut tables, &view, 0, true, &mut |_, _| {
-            answered += 1;
-            false
-        });
+        peer.take_link_interest(
+            &keys,
+            &mut tables,
+            &view,
+            0,
+            true,
+            crate::pubsub::OnLinkInterest::new(&mut |_, _| {
+                answered += 1;
+                false
+            }),
+        );
         answered
     };
     let current = lent_interest(7, InterestKinds::SUBSCRIBERS, (true, false, false), "a/*");
@@ -8931,9 +8950,16 @@ fn a_links_keyless_interest_is_listed_by_no_key_and_handed_over_with_none() {
         let PeerTables {
             subscribers, keys, ..
         } = &mut peer;
-        subscribers.take_link_interest(keys, &mut tables, &view, 0, true, &mut |_, _| {
-            unreachable!("a FUTURE Interest alone is not answered")
-        });
+        subscribers.take_link_interest(
+            keys,
+            &mut tables,
+            &view,
+            0,
+            true,
+            crate::pubsub::OnLinkInterest::new(&mut |_, _| {
+                unreachable!("a FUTURE Interest alone is not answered")
+            }),
+        );
     }
     assert_eq!(
         peer.subscribers.interest_count(&peer.keys),
@@ -9000,9 +9026,16 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     ] {
         let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
             .expect("it decodes");
-        peer.take_link_interest(&keys, &mut tables, &view, 0, true, &mut |_, _| {
-            unreachable!("a FUTURE Interest alone is not answered")
-        });
+        peer.take_link_interest(
+            &keys,
+            &mut tables,
+            &view,
+            0,
+            true,
+            crate::pubsub::OnLinkInterest::new(&mut |_, _| {
+                unreachable!("a FUTURE Interest alone is not answered")
+            }),
+        );
     }
     assert_eq!(peer.interest_count(&keys,), 2, "both are kept");
     let mut told = Vec::new();

@@ -365,14 +365,13 @@ pub unsafe extern "C" fn z_declare_querier(
     #[cfg(feature = "switch-doors")]
     {
         // SAFETY: the caller's; null options state no set.
-        unsafe {
-            crate::link_sets::zext_declare_querier(zs, querier, keyexpr, options, core::ptr::null())
-        }
+        unsafe { crate::link_sets::querier_on(zs, querier, keyexpr, options, core::ptr::null()) }
     }
     #[cfg(not(feature = "switch-doors"))]
     {
         crate::door::declare(
             &QUERIER,
+            QUERIER_MOVES,
             zs,
             querier.cast(),
             keyexpr,
@@ -386,7 +385,7 @@ pub unsafe extern "C" fn z_declare_querier(
 pub(crate) static QUERIER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_querier_t>(),
-    declare: crate::door::Declare::Entity(&QUERIER_FACTS),
+    declare: crate::door::Declare::Entity(QUERIER_FACTS),
     background: false,
 };
 
@@ -395,16 +394,18 @@ pub(crate) static QUERIER: crate::door::DeclareRow = crate::door::DeclareRow {
 /// `_Z_CLEAN_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &querier->_key, keyexpr), _z_undeclare_querier(querier));`)
 /// and its gets are issued on that declaration, then takes its id and makes its write filter, whose
 /// Interest ends by its id alone.
-pub(crate) static QUERIER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) const QUERIER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Querier,
     retraction: crate::door::Retraction::ById,
     lends_key: true,
     door: crate::refusal::Door::WriteFilter,
-    ask: crate::door::AskOf::Filter {
-        ask: querier_asks,
-        encoding: crate::option_fields::field_at!(z_querier_options_t, encoding: *mut c_void),
-    },
+    encoding_at: crate::door::encoding_place(
+        crate::option_fields::field_at!(z_querier_options_t, encoding: *mut c_void),
+    ),
 };
+
+/// A querier's ask, handed by its doors beside their row.
+pub(crate) const QUERIER_MOVES: crate::door::Moves = crate::door::Moves::Filter(querier_asks);
 
 /// What a querier's options ask of its session: the shape its gets ask with and its encoding
 /// (`Z_EINVAL` for a packed id the word cannot hold), on a write filter that counts queryables, the
@@ -414,7 +415,7 @@ pub(crate) static QUERIER_FACTS: crate::door::EntityFacts = crate::door::EntityF
 ///
 /// # Safety
 /// `options` is null or valid querier options.
-unsafe fn querier_asks<'k>(
+pub(crate) unsafe fn querier_asks<'k>(
     options: *const c_void,
     encoding: Option<EncodingRef<'k>>,
     handle: &PicoSessionHandle,

@@ -1,0 +1,34 @@
+title = "the faces, the link's admission and the scout's record read by type"
+design = "docs/size/steps/reloc-free.md"
+section = "3.6.2"
+status = "branch"
+branch = "rl8c-1224"
+change = "I6353710cb35427baf7448a3e2b2aa4ca3f0b229b"
+families = ["payload", "links", "rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Read on the shared library at 12b609b2c825: FaceSets 96, FaceNodes 32, OtherSets 32,
+# LinkAdmission 72, HelloRecord 56, two thread bodies 64, the log line's Arguments 32 B.
+# FaceSets is on the way of each Declare received; its calls become direct.
+# Measured at 2420b5cb13e with every step of the branch: the shared library's written data 5,808
+# to 4,728 B (.data.rel.ro -1,024, .got -56), its .text +704. A put +0 instructions, a receive
+# +2, a get over one link 0, eight gets over two
+# +96 against main, 12 a get, not counted as owed: the same copies from the same callers, whose
+# cost reads one of two values in 39 runs whatever the code, by the place of the stack it seems.
+# Owed before the replacement ends: an open +211 over one link and +164 over two; and a link
+# reopened +6,920, two a call of publish_verdicts_at (2,027 calls), its arguments moved before the
+# compare, and three of serve_session (1,012 calls), whose cause is not read yet.
+# Stack: one session's peak 6,440 to 7,176 B, over its 6,624, two sessions' 9,176 as before. The
+# frame of assemble_unpublished is +736: the config, 672 B, is copied into it as it is entered,
+# about 100 of the open's instructions too. ST-8d2 hands the assembly its input by its place, which
+# leaves no value to copy; the two together are not measured yet.
+estimate = [0, 384]
+deletes = [
+    "the &dyn FaceSets and &dyn FaceNodes of every reader",
+    "trait OtherSets, BesideSets, NoOtherSets and others_of",
+    "the placed &dyn LinkAdmission and as_link_admission",
+    "every &mut dyn HelloRecord",
+    "the Box<dyn FnOnce() + Send> of a thread's start",
+    "the &dyn Display of a dropped answer's log line",
+]
+after = ["RL-8b", "RL-9c"]

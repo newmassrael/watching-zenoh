@@ -3,20 +3,21 @@
 
 //! A session over `ws/` on the slot profile, end to end on the lwIP loopback, counted by a
 //! counting allocator: the engine's slot stack wraps lwIP's TCP streams in the WebSocket framing
-//! (`wz_runtime_coop::ws_link::WsStack`), a dial writes the opening request and waits for the
-//! answer, and the accepting node's `WsAcceptor` answers it from a row of its handshake table.
+//! (`wz_runtime_coop::ws_link::WsStack`), a dial writes the opening request, the accepting node's
+//! `WsAcceptor` answers it from a row of its handshake table, and the dialled link reads the answer
+//! on its session's turns.
 //! What must hold:
 //!
-//! - a dial, the handshake it waits for, the accepted session and its close cost the heap
+//! - a dial, the answer to its request, the accepted session and its close cost the heap
 //!   nothing: every buffer is a cell of a table the image declared;
 //! - an acceptor whose every row holds a handshake does not take the next connection: it stays
 //!   queued on the port, and is taken once a row is free.
 //!
 //! The two nodes are in one program on one lwIP stack and one cooperative thread, as
-//! `session_over_tcp` runs its pair. A dial waits for the server's answer inside its stream's polls,
-//! so the dialler's polls run the accepting node's acceptor (`LwipTcpDial::with_service`), as an
-//! image's polls run what else it serves; the link the acceptor yields is kept for the test to open
-//! a session over.
+//! `session_over_tcp` runs its pair. A dial waits for its connection inside its stream's polls, which
+//! run the accepting node's acceptor (`LwipTcpDial::with_service`), as an image's polls run what
+//! else it serves. It returns once its request is written, so the acceptor's own turns read and
+//! answer that; the link they yield is kept for the test to open a session over.
 //!
 //! It runs on the node's real profile: `session-slot` for the session tables and
 //! `static-link-storage` for the connections, since a connection made on the heap allocates.
@@ -169,8 +170,9 @@ thread_local! {
     static ACCEPTED: RefCell<Option<Driver>> = const { RefCell::new(None) };
 }
 
-/// One turn of the accepting node's acceptor, run by every poll of the dialler's streams. A poll
-/// that the acceptor's own turn makes finds it held and does nothing.
+/// One turn of the accepting node's acceptor, run by every poll of the dialler's streams and, once
+/// the dial has returned, by the test. A poll that the acceptor's own turn makes finds it held and
+/// does nothing.
 fn serve() {
     SERVER.with(|server| {
         let Ok(mut server) = server.try_borrow_mut() else {
@@ -202,9 +204,10 @@ static ACCEPT_TX: ByteCells<2_050, 1> = ByteCells::new();
 const PORT: u16 = 47_731;
 
 /// One node dials `ws/`, the other accepts; both sessions establish over the WebSocket link, and
-/// the dialler's close ends the acceptor's. The dial, its handshake, the accepted session, the
-/// exchange and the close are each counted, and none allocates. Turned red by a `ws/` dial the
-/// slot stack does not carry (the dial is refused), or by a link that claims memory of the heap.
+/// the dialler's close ends the acceptor's. The dial, the answer to its request, the accepted
+/// session, the exchange and the close are each counted, and none allocates. Turned red by a `ws/`
+/// dial the slot stack does not carry (the dial is refused), or by a link that claims memory of the
+/// heap.
 #[test]
 fn a_session_opens_over_ws_between_slot_nodes_and_costs_the_heap_nothing() {
     let (_serial, link) = wz_link_lwip::lwip_test_link();
@@ -256,7 +259,7 @@ fn a_session_opens_over_ws_between_slot_nodes_and_costs_the_heap_nothing() {
         )
     });
     let dialled = dialled.unwrap_or_else(|why| panic!("the dial was refused: {why:?}"));
-    assert_eq!(n, 0, "the dial and its handshake cost the heap nothing");
+    assert_eq!(n, 0, "the dial and its request cost the heap nothing");
     assert_eq!(DIAL_RX.in_use(), 1, "the link took a receive buffer");
     assert_eq!(DIAL_TX.in_use(), 1, "and a frame buffer");
     assert_eq!(
@@ -265,9 +268,18 @@ fn a_session_opens_over_ws_between_slot_nodes_and_costs_the_heap_nothing() {
         "the accepted link took its buffers in its row"
     );
 
-    let driver = ACCEPTED
-        .with(|accepted| accepted.borrow_mut().take())
-        .expect("the acceptor answered the dial's request");
+    let (driver, n) = m.count("the answer to the dial's request", || {
+        for _ in 0..256 {
+            serve();
+            let answered = ACCEPTED.with(|accepted| accepted.borrow_mut().take());
+            if answered.is_some() {
+                return answered;
+            }
+        }
+        None
+    });
+    let driver = driver.expect("the acceptor answered the dial's request");
+    assert_eq!(n, 0, "the answer costs the heap nothing");
     assert!(
         matches!(&driver, LinkBody::Flow(flow) if !flow.is_datagram())
             && !driver.batch_length_prefixed(),

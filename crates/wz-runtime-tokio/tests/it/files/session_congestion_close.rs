@@ -180,6 +180,79 @@ async fn a_blocking_message_on_a_congested_link_ends_the_running_session_without
     );
 }
 
+/// What the thread that wrote them was told on the link target: the binary's tests share the
+/// process's logger, and each reads its own thread's.
+struct ToldOfLinks;
+
+thread_local! {
+    static TOLD_OF_LINKS: std::cell::RefCell<Vec<(wz_session_core::diag::Level, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl wz_session_core::diag::Sink for ToldOfLinks {
+    fn write(
+        &self,
+        level: wz_session_core::diag::Level,
+        target: &str,
+        args: std::fmt::Arguments<'_>,
+    ) {
+        if target == wz_session_core::diag::LINK_TARGET {
+            TOLD_OF_LINKS.with_borrow_mut(|told| told.push((level, args.to_string())));
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+static LINK_LOGGER: wz_session_core::diag::Logger<ToldOfLinks> =
+    wz_session_core::diag::Logger::new(ToldOfLinks);
+
+/// A message that may not be dropped, lost as its wait for room ends, is told once as a warning on
+/// the link target, with whether its session closes for it: by default it does, and under
+/// `tx-expiry-keeps-session` it is kept. CONTROL: nothing is told before the send. Turned red by
+/// an expiry that settles in silence (`SessionLinkActions::settle_blocking_expiry`).
+#[tokio::test]
+async fn a_blocking_message_lost_for_want_of_room_is_told_on_the_link_target() {
+    use wz_session_core::diag::{install, set_level, Level};
+    install(&LINK_LOGGER).expect("no other test of the binary installs a logger");
+    set_level(Some(Level::Warn));
+    for (keeps, ends) in [(false, "the session closes"), (true, "the session is kept")] {
+        let mut params = fixture_session_init_params();
+        params.tx_queue.expiry_keeps_session = keeps;
+        let actions = new_session_actions(
+            Arc::new(FullLink {
+                written: Arc::default(),
+            }),
+            params,
+            TokioTime::new(),
+        )
+        .expect("the heap has room");
+        let mut engine = new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        engine.process_event(SessionFsmUnicastEvent::OutboundStart);
+        engine.process_event(SessionFsmUnicastEvent::LinkOpened);
+        engine.process_event(SessionFsmUnicastEvent::InitAckReceived);
+        engine.process_event(SessionFsmUnicastEvent::OpenAckReceived);
+        assert_eq!(
+            TOLD_OF_LINKS.take(),
+            [],
+            "CONTROL: nothing is told before the send"
+        );
+        let sent = actions.send_declare_keyexpr(1, "home/k");
+        assert_eq!(
+            sent.is_err(),
+            keeps,
+            "a kept session's sender is told: {sent:?}"
+        );
+        assert_eq!(actions.congestion_close_ordered(), !keeps);
+        let told = TOLD_OF_LINKS.take();
+        assert!(
+            matches!(told.as_slice(), [(Level::Warn, text)] if text.ends_with(ends)),
+            "one warning that says {ends:?}: {told:?}"
+        );
+    }
+}
+
 /// An outbound link whose every lane has room.
 #[cfg(feature = "codec-push")]
 struct RoomyLink;

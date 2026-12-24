@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The shared C ABI library on x86-64 Linux with every function it imports bound when it is loaded
+# (`-z now`), and its C compiled for that: named on the command line after the configuration of the
+# form without `std`, with the host's own target, from `crates/`:
+#
+#   cargo build -p wz-capi-pico-lib --no-default-features --features abi/os-host,abi/link-udp \
+#       --profile capi-nostd --config .cargo/capi-nostd.toml \
+#       --config .cargo/capi-bind-now.toml --target x86_64-unknown-linux-gnu
+#
+# The Rust side calls an import through its address in the global offset table, and so asks for no
+# stub. C compiled by default calls it through a stub of the procedure linkage table with a second
+# address of its own, which only a library bound at the first call has a use for. The C a build
+# script compiles into the library follows this flag (`wz_cdylib_build::target_c_no_plt`): it calls
+# as the Rust does, one address an import. A call to a function of the library itself is made
+# direct again by the linker, one byte longer than it was.
+#
+# For the shared library alone: a static library's calls are bound by its program's link, and an
+# image of a board has no loader. x86-64 alone: another architecture's linker leaves such a call to
+# the library's own function reading its address from the table.
+[target.'cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))']
+rustflags = ["-C", "link-arg=-Wl,-z,now"]

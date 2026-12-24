@@ -18,8 +18,8 @@
 //!
 //! Everything a pool and a table do to their rows (taking a row off the free list, linking it into
 //! a table, walking, unlinking, giving rows back, counting) is done once, by an untyped core that
-//! knows a kind of row only as values: the bytes of a row, where it keeps its link, and how its item
-//! is dropped ([`RowShape`]). The core is compiled once for every kind of row and every bound, and
+//! knows a kind of row only as values: the bytes of a row, whether it starts with
+//! its id ([`RowShape`]), and how its item is dropped ([`RowKind::DROP`]). The core is compiled once for every kind of row and every bound, and
 //! its entry points are kept out of line so an optimizer does not copy them back into each caller.
 //! A table's bound `N` reaches it as a value.
 //!
@@ -111,13 +111,17 @@ pub struct RowShape {
     layout: usize,
     /// Whether a row starts with its id, a `u64` ([`Keyed`]).
     keyed: bool,
-    /// Drops the item at a row in place; `None` when the item needs no drop.
-    drop: Option<unsafe fn(NonNull<u8>)>,
 }
 
+/// Drops the item at a row in place ([`RowKind::DROP`]).
+///
+/// Handed to what drops rows beside their shape and not held in it: a shape that held an address
+/// would be written by the loader in a shared library.
+type DropRow = unsafe fn(NonNull<u8>);
+
 impl RowShape {
-    /// The shape of rows that are a `Row`.
-    const fn of<Row>(keyed: bool, drop: Option<unsafe fn(NonNull<u8>)>) -> Self {
+    /// The shape of rows that are a `Row`, whose item needs a drop where `dropped`.
+    const fn of<Row>(keyed: bool, #[cfg(feature = "peer-row-pools")] dropped: bool) -> Self {
         assert!(
             align_of::<Row>() <= crate::slot_map::MARK_BYTES,
             "a row asks for more alignment than its slot's metadata ends on"
@@ -125,9 +129,8 @@ impl RowShape {
         Self {
             slot_bytes: size_of::<Row>(),
             #[cfg(feature = "peer-row-pools")]
-            layout: Self::layout_of::<Row>(keyed, drop.is_some()),
+            layout: Self::layout_of::<Row>(keyed, dropped),
             keyed,
-            drop,
         }
     }
 
@@ -171,18 +174,6 @@ impl RowShape {
             return None;
         }
         ChainSlots::column_bytes(rows, self.slot_bytes)
-    }
-}
-
-/// Drop the item the row at `row` holds, where its kind's items need it.
-///
-/// # Safety
-/// The row holds an item of the kind `shape` describes, which nothing reaches after: it is dropped
-/// once, here.
-unsafe fn drop_item(shape: &RowShape, row: NonNull<u8>) {
-    if let Some(drop) = shape.drop {
-        // SAFETY: the caller's contract; `drop` is the kind's, made for its rows.
-        unsafe { drop(row) }
     }
 }
 
@@ -505,25 +496,26 @@ impl RawRows {
         // the row, holding none after, leaves the table.
         unsafe {
             ptr::copy_nonoverlapping(row.as_ptr(), out.as_ptr(), shape.slot_bytes);
-            self.detach(space, shape, place, false);
+            self.detach(space, shape, place, None);
         }
         true
     }
 
     /// Take the row at `place` out of the table, the order of the rest kept, and where the walk
-    /// goes next. With `drop` its item is dropped here; a drop that panics leaks the row rather than
-    /// dropping it twice.
+    /// goes next. With `drop`, the kind's, its item is dropped here; a drop that panics leaks the
+    /// row rather than dropping it twice.
     ///
     /// # Safety
-    /// `place` is a place of a walk over this table in `space`. Without `drop` its item was moved
-    /// out: the row holds none.
+    /// `place` is a place of a walk over this table in `space`, and `drop` the kind's
+    /// ([`RowKind::DROP`]). Without `drop` its item needs none or was moved out: the row holds
+    /// none.
     #[inline(never)]
     unsafe fn detach(
         &mut self,
         space: RawSpace,
         shape: &RowShape,
         place: Place,
-        drop: bool,
+        drop: Option<DropRow>,
     ) -> Option<Place> {
         let pool = space.0?;
         let next = next_of(pool, place.at);
@@ -533,10 +525,11 @@ impl RawRows {
             set_next_of(pool, place.prev, next);
         }
         self.len = self.len.saturating_sub(1);
-        if drop {
-            // SAFETY: the row holds an item, dropped once; no table links to it any more, and it
-            // goes back after, so a drop that panics leaks the row.
-            unsafe { drop_item(shape, pool.row(place.at, shape.slot_bytes)) };
+        if let Some(drop) = drop {
+            // SAFETY: the row holds an item of the kind `drop` was made for, dropped once; no
+            // table links to it any more, and it goes back after, so a drop that panics leaks the
+            // row.
+            unsafe { drop(pool.row(place.at, shape.slot_bytes)) };
         }
         // SAFETY: the row is held, holds no item now, and no table links to it.
         unsafe { pool.release(place.at) };
@@ -550,19 +543,20 @@ impl RawRows {
     /// each other row's item is dropped and the row given back.
     ///
     /// # Safety
-    /// `space` is the table's owner's.
+    /// `space` is the table's owner's, and `drop` the kind's ([`RowKind::DROP`]).
     #[inline(never)]
     unsafe fn retain(
         &mut self,
         space: RawSpace,
         shape: &RowShape,
+        drop: Option<DropRow>,
         keep: &mut dyn FnMut(NonNull<u8>) -> bool,
     ) {
         let mut at = self.start(space);
         while let Some((place, row)) = self.step(space, shape, &mut at) {
             if !keep(row) {
                 // SAFETY: the place is one of this walk, its row holding an item.
-                at = unsafe { self.detach(space, shape, place, true) };
+                at = unsafe { self.detach(space, shape, place, drop) };
             }
         }
     }
@@ -571,11 +565,11 @@ impl RawRows {
     /// the table holds. A drop that panics leaks the rows after it rather than dropping one twice.
     ///
     /// # Safety
-    /// `space` is the table's owner's.
+    /// `space` is the table's owner's, and `drop` the kind's ([`RowKind::DROP`]).
     #[inline(never)]
-    unsafe fn clear(&mut self, space: RawSpace, shape: &RowShape) {
+    unsafe fn clear(&mut self, space: RawSpace, shape: &RowShape, drop: Option<DropRow>) {
         // SAFETY: the caller's contract.
-        unsafe { self.retain(space, shape, &mut |_: NonNull<u8>| false) };
+        unsafe { self.retain(space, shape, drop, &mut |_: NonNull<u8>| false) };
     }
 }
 
@@ -586,7 +580,8 @@ impl RawRows {
 /// # Safety
 ///
 /// [`Self::SHAPE`] states the kind's rows as they are: a row is `slot_bytes` long; a keyed kind's
-/// rows start with their id, a `u64`; and `drop` drops an item where it lies. A row's link lies in
+/// rows start with their id, a `u64`. [`Self::DROP`] drops an item where it lies, and is `None` only
+/// where an item needs no drop. A row's link lies in
 /// its slot's metadata, apart from the row. A kind is made by this module alone: [`RowShape`] has no
 /// constructor outside it.
 pub unsafe trait RowKind {
@@ -603,6 +598,9 @@ pub unsafe trait RowKind {
 
     /// The kind's rows, as the core lays them out.
     const SHAPE: &'static RowShape;
+
+    /// Drops the item at a row of the kind in place; `None` when the item needs no drop.
+    const DROP: Option<unsafe fn(NonNull<u8>)>;
 
     /// Write `item` into the row at `row`.
     ///
@@ -661,12 +659,15 @@ unsafe impl<T> RowKind for Seq<T> {
 
     const SHAPE: &'static RowShape = &RowShape::of::<T>(
         false,
-        if needs_drop::<T>() {
-            Some(drop_as::<T> as unsafe fn(NonNull<u8>))
-        } else {
-            None
-        },
+        #[cfg(feature = "peer-row-pools")]
+        needs_drop::<T>(),
     );
+
+    const DROP: Option<DropRow> = if needs_drop::<T>() {
+        Some(drop_as::<T>)
+    } else {
+        None
+    };
 
     #[inline]
     unsafe fn put(row: NonNull<u8>, item: T) {
@@ -735,12 +736,15 @@ unsafe impl<V> RowKind for Keyed<V> {
 
     const SHAPE: &'static RowShape = &RowShape::of::<KeyedSlot<V>>(
         true,
-        if needs_drop::<V>() {
-            Some(drop_value::<V> as unsafe fn(NonNull<u8>))
-        } else {
-            None
-        },
+        #[cfg(feature = "peer-row-pools")]
+        needs_drop::<V>(),
     );
+
+    const DROP: Option<DropRow> = if needs_drop::<V>() {
+        Some(drop_value::<V>)
+    } else {
+        None
+    };
 
     #[inline]
     unsafe fn put(row: NonNull<u8>, (id, value): (u64, V)) {
@@ -1194,7 +1198,7 @@ impl<K: RowKind, const N: usize> LentRows<'_, K, N> {
     #[inline]
     pub fn clear(&mut self) {
         // SAFETY: the space is the table's (`PooledRows::lend`'s contract).
-        unsafe { self.raw.clear(self.space, K::SHAPE) };
+        unsafe { self.raw.clear(self.space, K::SHAPE, K::DROP) };
     }
 
     /// Take the item of the row at `place` out of the table, the row given back.
@@ -1207,7 +1211,7 @@ impl<K: RowKind, const N: usize> LentRows<'_, K, N> {
         // none, then leaves the table.
         unsafe {
             let item = K::take(row);
-            self.raw.detach(self.space, K::SHAPE, place, false);
+            self.raw.detach(self.space, K::SHAPE, place, None);
             item
         }
     }
@@ -1226,8 +1230,12 @@ impl<T, const N: usize> LentRows<'_, Seq<T>, N> {
         };
         // SAFETY: the space is the table's (`PooledRows::lend`'s contract).
         unsafe {
-            self.raw
-                .retain(self.space, <Seq<T> as RowKind>::SHAPE, &mut keep_row);
+            self.raw.retain(
+                self.space,
+                <Seq<T> as RowKind>::SHAPE,
+                <Seq<T> as RowKind>::DROP,
+                &mut keep_row,
+            );
         }
     }
 
@@ -2254,7 +2262,7 @@ mod tests {
         assert_eq!(raw_values(&raw, space), [7, 8]);
         assert_eq!(pool.counts().used, 2, "of the pool");
         // SAFETY: the head holds rows of `space` alone.
-        unsafe { raw.clear(space, shape) };
+        unsafe { raw.clear(space, shape, None) };
         assert_eq!((raw.first, raw.len), (0, 0), "its last row given back");
         assert_eq!(pool.counts().used, 0);
         let mut made = RawRows::new();
@@ -2265,7 +2273,7 @@ mod tests {
         );
         assert!(raw_push(&mut made, space, 4, 9));
         // SAFETY: as above.
-        unsafe { made.clear(space, shape) };
+        unsafe { made.clear(space, shape, None) };
     }
 
     /// A kind reaches the core as values alone: its rows' bytes, whether it is keyed and whether its
@@ -2275,14 +2283,18 @@ mod tests {
     fn a_kind_reaches_the_core_as_its_shape_alone() {
         let seq = <Seq<u32> as RowKind>::SHAPE;
         assert_eq!(seq.slot_bytes, 4, "a four-byte value and nothing more");
-        assert!(!seq.keyed && seq.drop.is_none());
+        assert!(!seq.keyed && <Seq<u32> as RowKind>::DROP.is_none());
         assert!(
-            <Seq<Rc<()>> as RowKind>::SHAPE.drop.is_some(),
+            <Seq<Rc<()>> as RowKind>::DROP.is_some() && <Keyed<Rc<()>> as RowKind>::DROP.is_some(),
             "an item that needs a drop"
+        );
+        assert!(
+            size_of::<RowShape>() <= 3 * size_of::<usize>(),
+            "a shape is its bytes, its layout and whether it is keyed, and no address"
         );
         let keyed = <Keyed<[u32; 3]> as RowKind>::SHAPE;
         assert_eq!(keyed.slot_bytes, size_of::<KeyedSlot<[u32; 3]>>());
-        assert!(keyed.keyed && keyed.drop.is_none());
+        assert!(keyed.keyed && <Keyed<[u32; 3]> as RowKind>::DROP.is_none());
         assert_eq!(
             <Keyed<crate::key_arena::KeyRef> as RowKind>::SHAPE.slot_bytes,
             size_of::<(u64, crate::key_arena::KeyRef)>(),
@@ -2332,7 +2344,7 @@ mod tests {
         raw.step(space, shape, &mut at).expect("a first row");
         let (middle, _) = raw.step(space, shape, &mut at).expect("a second row");
         // SAFETY: the place is one of a walk; the `u32` needs no drop, so dropping is moving out.
-        let next = unsafe { raw.detach(space, shape, middle, true) };
+        let next = unsafe { raw.detach(space, shape, middle, <Seq<u32> as RowKind>::DROP) };
         let mut after = next;
         let (_, row) = raw.step(space, shape, &mut after).expect("a row after it");
         // SAFETY: a row of a walk holds a `u32`.
@@ -2346,7 +2358,7 @@ mod tests {
             "the row taken out was taken again"
         );
         // SAFETY: the space is the table's.
-        unsafe { raw.clear(space, shape) };
+        unsafe { raw.clear(space, shape, None) };
         assert_eq!(
             (raw.len(), pool.counts().used),
             (0, 0),
@@ -2380,7 +2392,7 @@ mod tests {
         assert!(walk.next(shape).is_none(), "none past the last");
         assert_eq!(walk.hint(), (0, Some(0)));
         // SAFETY: the space is the table's.
-        unsafe { raw.clear(space, shape) };
+        unsafe { raw.clear(space, shape, None) };
 
         let space = pool.space();
         let mut table = PooledRows::<Seq<u32>, 4>::new();
@@ -2408,7 +2420,7 @@ mod tests {
         assert!(!raw_push(&mut raw, RawSpace::NONE, 4, 2));
         assert_eq!(raw_values(&raw, pool), [1]);
         // SAFETY: the table is cleared in its pool.
-        unsafe { raw.clear(pool, shape) };
+        unsafe { raw.clear(pool, shape, None) };
     }
 
     /// Many tables, each bounded at sixteen rows, each holding three, fit a pool of the rows they

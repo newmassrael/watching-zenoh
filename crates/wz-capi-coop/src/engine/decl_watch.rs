@@ -39,7 +39,7 @@ use wz_capi_port::Refusal as Declined;
 use wz_platform::os::{self, Mutex};
 use wz_runtime_coop::faces::{FacePlaces, PeerLink};
 use wz_runtime_coop::ClockSource;
-use wz_session_core::bounded::{LendRefused, Storage};
+use wz_session_core::bounded::{BoundedString, LendRefused, Static, Storage};
 use wz_session_core::callbacks::DeclWatchCallback;
 use wz_session_core::caps;
 use wz_session_core::decl_sink::{BoxedDeclSink, DeclSink, DeclView, UndeclSink};
@@ -643,13 +643,11 @@ fn held_of(
 
 /// One event as a watch is handed it, its key copied out of what the session holds, so it is
 /// handed with no lock held.
-#[derive(Clone)]
 pub(super) struct Told {
     kind: DeclEventKind,
     id: u64,
     peer: Option<SessionZid>,
-    key: [u8; caps::MAX_KEYEXPR_BYTES],
-    len: usize,
+    key: BoundedString<{ caps::MAX_KEYEXPR_BYTES }, Static>,
 }
 
 impl Default for Told {
@@ -659,8 +657,7 @@ impl Default for Told {
             kind: DeclEventKind::Lost,
             id: 0,
             peer: None,
-            key: [0; caps::MAX_KEYEXPR_BYTES],
-            len: 0,
+            key: BoundedString::new_static(),
         }
     }
 }
@@ -675,16 +672,21 @@ impl Told {
         keyexpr: &str,
         peer: Option<SessionZid>,
     ) -> bool {
-        let bytes = keyexpr.as_bytes();
-        let Some(key) = self.key.get_mut(..bytes.len()) else {
+        if keyexpr.len() > caps::MAX_KEYEXPR_BYTES {
             return false;
-        };
-        key.copy_from_slice(bytes);
+        }
+        self.key.clear();
+        let fits = self.key.push_str(keyexpr).is_ok();
         self.kind = kind;
         self.id = id;
         self.peer = peer;
-        self.len = bytes.len();
-        true
+        fits
+    }
+
+    /// The event `heard` in the place of this one, its key's own bytes copied and no more.
+    fn take_in(&mut self, heard: &Self) {
+        // Its key fits, as this one's room is the same.
+        let _ = self.set(heard.kind, heard.id, &heard.key, heard.peer);
     }
 
     /// The loss of `count` events, which names no declaration and no peer.
@@ -692,7 +694,7 @@ impl Told {
         self.kind = DeclEventKind::Lost;
         self.id = count;
         self.peer = None;
-        self.len = 0;
+        self.key.clear();
     }
 
     /// The event, borrowed for the call.
@@ -700,12 +702,7 @@ impl Told {
         DeclEvent {
             kind: self.kind,
             id: self.id,
-            // Copied whole from a `&str`, so it reads back whole.
-            keyexpr: self
-                .key
-                .get(..self.len)
-                .and_then(|bytes| core::str::from_utf8(bytes).ok())
-                .unwrap_or_default(),
+            keyexpr: &self.key,
             peer: self.peer.as_deref(),
         }
     }
@@ -864,7 +861,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
             let table = os::mutex_place_in(NonNull::new_unchecked(addr_of_mut!((*at).table)));
             Table::init_at(table, watches);
             let rows = addr_of_mut!((*at).rows).cast::<Row<W>>();
-            for n in 0..caps::MAX_DECL_WATCHES {
+            for n in 0..rows_of(core::marker::PhantomData::<WatchRows<W>>) {
                 let row = rows.add(n);
                 addr_of_mut!((*row).watch).write(UnsafeCell::new(None));
                 Cell::init_at(NonNull::new_unchecked(addr_of_mut!((*row).cell)));
@@ -1115,7 +1112,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
                 room.handed();
                 continue;
             };
-            told.clone_from(&heard.told);
+            told.take_in(&heard.told);
             room.row = at.saturating_add(1);
             return Some(WatchCall::begun(cell));
         }

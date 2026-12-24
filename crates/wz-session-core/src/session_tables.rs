@@ -9921,6 +9921,15 @@ impl PinReach<'_, '_> {
     }
 }
 
+/// The last of the entity ids `told`, 0 for none.
+// Out of line and cold: only a walk whose room is full asks, and it is generic code, which each
+// record's read would hold a copy of.
+#[cold]
+#[inline(never)]
+fn last_id(told: impl Iterator<Item = EntityId>) -> EntityId {
+    told.max().unwrap_or(0)
+}
+
 impl<'k> PinnedFanOut<'k> {
     /// The walk of the subscribers a peer's message on `key` reaches, from the table's first row:
     /// `class` is the row of the image's allowance the session found for the peer, which the key
@@ -10025,7 +10034,7 @@ impl<'k> PinnedFanOut<'k> {
                 self.next = place;
                 // The rows told are every subscriber the tables held as the list was read, so one
                 // declared since holds a later id than each of them.
-                self.fence_at(told.map(|(_, row)| row.id).max().unwrap_or(0));
+                self.fence_at(last_id(told.map(|(_, row)| row.id)));
                 return Some(false);
             }
             if let Some(call) = begin(&row.callback) {

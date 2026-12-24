@@ -72,7 +72,7 @@ async fn deliver(
 /// An initiator that sent its OpenSyn and is given the InitAck again (a peer whose first answer
 /// it already took): `fail` ends the attempt INVALID, `ignore` keeps waiting and the OpenAck that
 /// follows still completes the establishment.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_policy() {
     for value in [HandshakeStrayMessage::Fail, HandshakeStrayMessage::Ignore] {
         let Some((actions, mut engine)) = session_under(value) else {
@@ -126,7 +126,7 @@ async fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_polic
 /// as they were, though the repeat names another node, another role and a narrower batch. The
 /// policy drops such a message "before anything is taken from it". Turned red by a receipt that
 /// records an Init's facts before the machine's step has admitted it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_repeated_init_ack_dropped_under_ignore_takes_nothing_from_the_session() {
     for value in [
         HandshakeStrayMessage::Ignore,
@@ -182,7 +182,7 @@ async fn a_repeated_init_ack_dropped_under_ignore_takes_nothing_from_the_session
 /// which is what an owner that brings a link up asks. Turned red by a reading of the
 /// establishment's time stamp as the state, which stays set through `Closing`, or by a completed
 /// handshake read off the machine's state.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_session_in_closing_is_not_established() {
     let Some((actions, mut engine)) = session_under(HandshakeStrayMessage::Fail) else {
         return;
@@ -209,7 +209,7 @@ async fn a_session_in_closing_is_not_established() {
 }
 
 /// An OpenAck that reaches an initiator still waiting for its InitAck is out of its step too.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_open_ack_before_the_init_ack_fails_or_is_dropped_by_the_policy() {
     for value in ALL_VALUES {
         let Some((actions, mut engine)) = session_under(value) else {
@@ -237,7 +237,7 @@ async fn an_open_ack_before_the_init_ack_fails_or_is_dropped_by_the_policy() {
 /// A late InitAck that reaches an ESTABLISHED session: under `ignore` it is dropped and is no
 /// sign of the peer's life, so the lease stamp it would have set stays unset; under `fail` the
 /// session keeps upstream's rule, where every message the peer sends counts for the lease.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_late_init_ack_keeps_out_of_the_lease_only_under_ignore() {
     for value in ALL_VALUES {
         let Some((actions, mut engine)) = session_under(value) else {
@@ -282,7 +282,7 @@ async fn a_late_init_ack_keeps_out_of_the_lease_only_under_ignore() {
 /// The acceptor's side: an InitAck where an InitSyn is awaited, and the InitSyn again where the
 /// OpenSyn is awaited (a peer that resent its first message because the InitAck was late).
 #[cfg(feature = "session-unicast-accept")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_acceptor_judges_a_message_out_of_its_step_by_the_policy() {
     use wz_session_wire_fixtures::craft_initsyn_wire;
     for value in [HandshakeStrayMessage::Fail, HandshakeStrayMessage::Ignore] {
@@ -364,7 +364,7 @@ fn recording_session_of(
 /// `ignore-and-replay`, initiator: the InitAck repeated after the OpenSyn went out is answered
 /// with the very OpenSyn bytes sent first, the step keeps waiting, the OpenAck still completes
 /// the establishment, and the establishment lets go of the held answer.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_repeated_init_ack_is_answered_with_the_open_syn_sent_first() {
     let Some((driver, actions, mut engine)) =
         recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)
@@ -421,7 +421,7 @@ fn init_ack_with_cookie(cookie: &[u8]) -> Vec<u8> {
 /// `ignore-and-replay`, initiator, on the heap profile, which keeps a peer's cookie at any
 /// length: an OpenSyn echoing a cookie longer than `HANDSHAKE_COOKIE_BYTES` is held whole and
 /// replayed as it went out, as one with a short cookie is.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_open_syn_echoing_a_long_cookie_is_held_whole_and_replayed() {
     use wz_session_core::session_actions::HELD_ANSWER_MAX;
     let Some((driver, actions, mut engine)) =
@@ -460,7 +460,7 @@ async fn an_open_syn_echoing_a_long_cookie_is_held_whole_and_replayed() {
 /// with the very InitAck bytes sent first (the cookie in it is the one already issued), and the
 /// acceptor still awaits the OpenSyn.
 #[cfg(feature = "session-unicast-accept")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_repeated_init_syn_is_answered_with_the_init_ack_sent_first() {
     use wz_session_wire_fixtures::craft_initsyn_wire;
     let Some((driver, actions, mut engine)) =
@@ -489,8 +489,144 @@ async fn a_repeated_init_syn_is_answered_with_the_init_ack_sent_first() {
     assert_eq!(engine.get_current_state(), S::SentInitAck);
 }
 
+/// What `ignore-and-replay` does with `repeat` given to a session that took `first` in its step
+/// (an initiator its InitAck, an acceptor its InitSyn): the outcome, how many messages it sent in
+/// answer, and the state the machine is left in. `None` when the build leaves the value out.
+async fn replay_of(
+    acceptor: bool,
+    first: Vec<u8>,
+    repeat: Vec<u8>,
+) -> Option<(DriverLoopOutcome, usize, S)> {
+    let (driver, actions, mut engine) =
+        recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)?;
+    if acceptor {
+        engine.process_event(E::InboundStart);
+    } else {
+        engine.process_event(E::OutboundStart);
+        engine.process_event(E::LinkOpened);
+    }
+    let _ = deliver(&actions, &mut engine, first).await;
+    let awaiting = if acceptor {
+        S::SentInitAck
+    } else {
+        S::GotInitAck
+    };
+    assert_eq!(
+        engine.get_current_state(),
+        awaiting,
+        "the step took the first"
+    );
+    let before = driver.snapshot().sends.len();
+    let outcome = deliver(&actions, &mut engine, repeat).await;
+    let answered = driver.snapshot().sends.len() - before;
+    Some((outcome, answered, engine.get_current_state()))
+}
+
+/// `ignore-and-replay`, initiator: the held OpenSyn answers only the InitAck it was made for, so
+/// a repeat that differs from that InitAck in its version, its role, its zid, its batch, its patch
+/// level or its cookie is dropped as `ignore` drops it, nothing is sent, and the step keeps
+/// waiting. CONTROL: the same InitAck again is answered. Turned red by a replay that answers any
+/// InitAck the step does not await (`drive::step_verdict`).
+#[tokio::test]
+async fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered() {
+    use wz_session_wire_fixtures::craft_initack_wire_with_patch;
+    let cookie = [0x44; 8];
+    let first = || craft_initack_wire(&cookie);
+    let Some(control) = replay_of(false, first(), first()).await else {
+        return;
+    };
+    assert!(
+        matches!(control.0, DriverLoopOutcome::HandshakeStrayReplayed),
+        "CONTROL: the same InitAck is answered: {control:?}"
+    );
+    assert_eq!(control.1, 1, "CONTROL: one message, the held OpenSyn");
+
+    let edited = |at: usize, byte: u8| {
+        let mut wire = first();
+        wire[at] = byte;
+        wire
+    };
+    let repeats = [
+        ("another version", edited(1, 0x08)),
+        ("another role", edited(2, 0x30)),
+        ("another zid", edited(3, 0x77)),
+        (
+            "another batch",
+            craft_initack_wire_with_caps(&cookie, 0x00, 512),
+        ),
+        (
+            "another patch level",
+            craft_initack_wire_with_patch(&cookie, 1),
+        ),
+        ("another cookie", craft_initack_wire(&[0x45; 8])),
+    ];
+    for (what, repeat) in repeats {
+        let (outcome, answered, state) = replay_of(false, first(), repeat)
+            .await
+            .expect("the build holds the value, as the CONTROL showed");
+        assert!(
+            matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
+            "{what}: dropped, {outcome:?}"
+        );
+        assert_eq!(answered, 0, "{what}: nothing is sent");
+        assert_eq!(state, S::GotInitAck, "{what}: the step keeps waiting");
+    }
+}
+
+/// `ignore-and-replay`, acceptor: the held InitAck answers only the InitSyn it was made for, so a
+/// repeat that differs from it in its version, its role, its zid, its batch or its patch level is
+/// dropped unanswered and the acceptor still awaits the OpenSyn. CONTROL: the same InitSyn again
+/// is answered. Turned red by a replay that answers any InitSyn
+/// (`drive::step_verdict`).
+#[cfg(feature = "session-unicast-accept")]
+#[tokio::test]
+async fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered() {
+    use wz_session_wire_fixtures::{craft_initsyn_wire, craft_initsyn_wire_with_patch};
+    let first = || craft_initsyn_wire_with_patch(1);
+    let Some(control) = replay_of(true, first(), first()).await else {
+        return;
+    };
+    assert!(
+        matches!(control.0, DriverLoopOutcome::HandshakeStrayReplayed),
+        "CONTROL: the same InitSyn is answered: {control:?}"
+    );
+    assert_eq!(control.1, 1, "CONTROL: one message, the held InitAck");
+
+    let edited = |at: usize, byte: u8| {
+        let mut wire = first();
+        wire[at] = byte;
+        wire
+    };
+    let mut narrower = first();
+    // The batch, LE, after the 4-byte zid and the resolution byte.
+    narrower[8..10].copy_from_slice(&512u16.to_le_bytes());
+    let repeats = [
+        ("another version", edited(1, 0x08)),
+        ("another role", edited(2, 0x32)),
+        ("another zid", edited(3, 0x77)),
+        ("a narrower batch", narrower),
+        ("a higher patch level", craft_initsyn_wire_with_patch(2)),
+        ("no patch level", craft_initsyn_wire()),
+    ];
+    for (what, repeat) in repeats {
+        let (outcome, answered, state) = replay_of(true, first(), repeat)
+            .await
+            .expect("the build holds the value, as the CONTROL showed");
+        assert!(
+            matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
+            "{what}: dropped, {outcome:?}"
+        );
+        assert_eq!(answered, 0, "{what}: nothing is sent");
+        assert_eq!(
+            state,
+            S::SentInitAck,
+            "{what}: the acceptor still awaits the OpenSyn"
+        );
+    }
+}
+
 /// Under `ignore` nothing is held, so the same repeat sends nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn under_ignore_no_answer_is_held_or_sent_again() {
     let Some((driver, actions, mut engine)) =
         recording_session_under(HandshakeStrayMessage::Ignore)
@@ -529,7 +665,7 @@ fn init_ack_cookie(init_ack: &[u8]) -> Vec<u8> {
 /// waiting, and the OpenSyn echoing the minted cookie still opens the session. Red while the
 /// acceptor drops every refused cookie silently whatever the policy.
 #[cfg(feature = "session-unicast-accept")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_open_syn_with_a_refused_cookie_is_judged_by_the_policy() {
     use wz_codecs::wire_const::{T_MID_CLOSE, T_MID_OPEN};
     use wz_runtime_tokio::session_glue::CloseReason;
