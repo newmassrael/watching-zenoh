@@ -61,11 +61,15 @@ fn a_client_reaches_a_peer_over_udp_through_a_named_device() {
 
 /// The WebSocket upgrade and its framing carry the session over the host's TCP. Turned red by links
 /// built without the WebSocket stack (the `ws/` endpoint is a scheme the stack does not carry and
-/// neither open answers `Z_OK`), or by framing that drops or alters what it carries.
+/// neither open answers `Z_OK`), or by framing that drops or alters what it carries. The host is
+/// named and not numbered at both ends: a name refused, to listen on or to dial, before the
+/// network's resolver is asked turns it red too.
 #[cfg(feature = "transport_ws")]
 #[test]
 fn a_client_reaches_a_peer_over_ws() {
-    a_put_crosses_the_link_of("ws", "");
+    let peer = listening("ws/localhost:0", &[]);
+    let at = format!("ws/localhost:{}", port_of(&peer));
+    a_put_crosses(&dialled(&at, &[]), &peer, "wz/links/ws", 9);
 }
 
 /// A plain `tcp/` client at a `ws/` listener's port opens nothing: the listener reads a WebSocket
