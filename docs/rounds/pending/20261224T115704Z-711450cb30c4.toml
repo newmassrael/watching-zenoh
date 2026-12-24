@@ -1,0 +1,29 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The open lent a session its tables in one call and answered with them, so the rows of the transport, the links' waits, the callbacks' places, the look's place, the admission and the program's queues each stood as a value in the open's frame before they were written where the engine keeps them. Each is made at that write now, over the arena laid out for it, and what the lend still hands back is only what is read once more after it. An open of a build with a TLS link also read the session's twelve TLS keys and every endpoint in a frame of its own whatever the session stated; the material is read only where a session states a key or an endpoint of a link that reads one.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/open/region.rs and open.rs: lend_session makes each table at the write that keeps it; the links' waits are made in the rooms, the admission over its rows
+- crates/wz-capi-coop/src/arena.rs: each table of the transport is read from its rows by a door of its own; the chain source is named where the tables read it, as a build that grows with its peers and lays its block out reads none
+- crates/wz-capi-pico/src/tls_config.rs: resolve_session_tls asks what the session states and reads the material (read_session_tls) only where it states any; tls_endpoints is the one list of the endpoints whose links read a key
+- deleted: TransportRows::laid and the value of all the transport's tables where the arena holds them; session_waits by value; LentBeside.groups and .room_places; OpenPlaces.rooms_at and .admission_at; Lent.waits
+- tests added: a_session_that_states_nothing_is_made_of_what_no_key_gives, an_endpoints_keys_are_read_where_the_session_states_none
+- docs/size/steps: the steps' order, the frames' sums, the memories a session's head may come from, the three bodies the open that returns has yet to lose, and which count each of the open's two rests is
+'''
+verification = '''
+- size at cc57128a354 against 404df62b5f2: nostd -128, api -272, pdef -368, RAM +0; what follows it is documents, an import, and a body no image of the three builds, so it was not measured again; the merge at 711450cb30c was not measured apart
+- stack, single-threaded package form, read at 78e6abb20fb: open of session 1 6,240 to 5,472 B, of session 2 6,272 to 5,824, against cbb475cae40
+- clippy with -D warnings, --all-targets, exit 0, at f6e59f384a3: wz-capi-c in its default form, and wz-capi-coop in the form of its feature leg 329fc648 (grow-with-peers, the tables laid out)
+- clippy with -D warnings, --all-targets, exit 0, at cc57128a354: wz-capi-coop in its default form and with tables-on-use and listen
+- clippy with -D warnings, --all-targets, exit 0, at 5cd8205f0d2: wz-capi-pico with tls-mbedtls and link-dtls, and with transport-link-quic and host-std
+- tests passed, at cc57128a354, wz-capi-coop: default 70 named open, 16 named region, 27 named congestion; with tables-on-use and listen 82 named open; with runtime-plan 48 named plan
+- tests passed, at 5cd8205f0d2: 24 of wz-capi-pico with tls-mbedtls and link-dtls named tls_config
+- clippy with -D warnings, --all-targets, exit 0, at 711450cb30c, the merge with the repeated Push kept in one room: wz-capi-c default, wz-capi-coop in the form of leg 329fc648 and in its default form
+- tests passed, at 711450cb30c: 16 of wz-capi-coop named push, default form
+- the static gates, exit 0 at 711450cb30c; fact_owner_gate --entities lists the names held twice that main holds
+- not run: the full suites, the feature legs, mutations, the ship image
+'''
+carry = '''
+- the open's stack is not won: 5,408 B for a listening session in the single-threaded package form against 3,224; the next of ST-8j writes what the open reads where the session keeps it
+- 5,472 B of it was measured, on a tip that held other steps too, so how much of the fall is this step's is not read apart; the 64 B after it are counted from the frames, not measured
+'''

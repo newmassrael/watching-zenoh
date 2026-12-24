@@ -286,7 +286,6 @@
         "wz-runtime-posix::windows::posted",
         "wz-capi-coop::engine::Line",
         "wz-capi-coop::engine::RoomTable",
-        "wz-capi-coop::engine::open::LentBeside.room_places",
         "wz-capi-coop::engine::state_places::StatePlaces.room_places"
       ],
       "basis": {
