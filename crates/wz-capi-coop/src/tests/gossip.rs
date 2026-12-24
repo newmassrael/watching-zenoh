@@ -614,7 +614,8 @@ fn a_face_that_takes_nothing_holds_back_no_other_and_hears_the_list_first() {
 /// A put on another thread beside the turns that bring C up on M, in every order they meet in.
 #[cfg(all(feature = "threads", feature = "model", not(wz_told_at_once)))]
 mod searches {
-    use super::super::sim::{every_schedule, recorded_beside, CatchAll};
+    use super::super::sim::{every_schedule, recorded_beside};
+    use super::super::CatchAll;
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use wz_host_sync::model::scope;
