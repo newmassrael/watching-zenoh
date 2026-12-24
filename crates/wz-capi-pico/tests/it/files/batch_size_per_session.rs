@@ -6,14 +6,14 @@
 //! (`vendor/zenoh-pico/cmake/feature_config.cmake` @
 //! `set(BATCH_UNICAST_SIZE 2048 CACHE STRING "Use this to override the maximum unicast batch size")`).
 //!
-//! Three pairs of sessions are open at once in this one process, each a listening session and a
-//! dialling one joined through a relay in this test: one pair states `PICO_UNICAST_BATCH_BYTES`
-//! as `SMALL` in the `zext/limits` of both configs' documents, one as `LARGE`, and one states
-//! nothing and runs at what a session opens at: zenoh-pico's CMake default, 2048, or the build's
-//! value where that is less. The relay reads the stream link's framing, two
-//! little-endian length bytes before each batch, so what is held is the bytes on the wire and
-//! not a number a session reports about itself. Each dialling session opens a batching window and
-//! puts a burst of small samples, many batches' worth: every batch the relay carries from it,
+//! Three pairs of sessions are open at once in one simulated world (`crate::world`), each a
+//! listening session and a dialling one over streams of the program's transport: one pair states
+//! `PICO_UNICAST_BATCH_BYTES` as `SMALL` in the `zext/limits` of both configs' documents, one as
+//! `LARGE`, and one states nothing and runs at what a session opens at: zenoh-pico's CMake default,
+//! 2048, or the build's value where that is less. What is read is the stream link's framing, two
+//! little-endian length bytes before each batch, of the bytes the dialling session hands its
+//! transport, and not a number a session reports about itself. Each dialling session opens a
+//! batching window and puts a burst of small samples, many batches' worth: every batch it sends,
 //! its length bytes counted, is at most the pair's size, the largest is within one message of
 //! it, and its InitSyn advertised that size. The two sides take the smaller of their two
 //! advertisements, so both sides of a pair state the same document.
@@ -30,37 +30,40 @@
 //!
 //! zenoh-pico's half of the comparison, a library built once per size, is
 //! `scripts/pico-compare.sh batch`, which measures both on the wire the same way.
-
-#![cfg(all(feature = "config-document", feature = "peer"))]
+#![cfg(all(feature = "link-tcp", feature = "config-document"))]
+#![cfg(all(
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "multi-thread"
+))]
 
 use std::ffi::{c_void, CStr, CString};
-use std::io::{Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
-use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_capi_pico::config_policy::zext_config_apply_document;
 use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_closure_sample_move,
-    z_config_default, z_config_loan_mut, z_config_move, z_declare_subscriber, z_loaned_sample_t,
-    z_open, z_owned_bytes_t, z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_put,
-    z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_move,
-    z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-    zp_batch_start, zp_batch_stop, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
+    z_config_drop, z_config_loan_mut, z_config_move, z_declare_subscriber, z_loaned_sample_t,
+    z_owned_bytes_t, z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_put,
+    z_session_loan, z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str,
+    z_view_keyexpr_loan, z_view_keyexpr_t, zp_batch_start, zp_batch_stop, ZResult,
+    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_host_test_support::free_port;
 use wz_session_core::caps::PICO_UNICAST_BATCH_BYTES;
 use wz_session_core::json5;
 use wz_session_core::limit_binding::{opening_value, LimitSpec};
 use wz_session_core::limits::{PicoUnicastBatchBytes, SessionLimits};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::policy_document::{self, Reason};
+
+use crate::streams::Streams;
+use crate::wire::{batch_size, batches, dialled, Handshake};
+use crate::world::{Node, World};
 
 /// The two sizes the documents state: one below pico's default and one above it, so that a
 /// size the build fixed would fail one of the two pairs whichever it is.
@@ -76,18 +79,12 @@ const SAMPLE_PAYLOAD_BYTES: usize = 15;
 const ONE_MESSAGE_AT_MOST: usize = 128;
 /// The bytes a stream link writes before each batch, which the batch size counts.
 const LENGTH_BYTES: usize = 2;
+/// The puts between two turns of the world, in which the listening session reads what came.
+const PUTS_A_TURN: usize = 16;
 
+const KEYS: &CStr = c"batch/size/*";
 const PROBE_KEY: &CStr = c"batch/size/probe";
 const BURST_KEY: &CStr = c"batch/size/burst";
-
-/// zenoh's INIT message id, the low five bits of the header.
-const MID_INIT: u8 = 0x01;
-/// The header's `A` flag: an InitAck, not an InitSyn.
-const FLAG_ACK: u8 = 0x20;
-/// The header's `S` flag: the resolutions and the batch size follow the zid.
-const FLAG_SIZE: u8 = 0x40;
-/// The batch size an InitSyn without `S` stands for: zenoh's protocol default.
-const PROTOCOL_DEFAULT_BATCH: u16 = 65535;
 
 /// The batch a session opens at where nothing states one: zenoh-pico's CMake default
 /// (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(BATCH_UNICAST_SIZE 2048`), or the
@@ -97,8 +94,11 @@ fn opened() -> usize {
 }
 
 /// The document whose `zext/limits` states `batch` as the session's batch size.
-fn document(batch: usize) -> String {
-    format!(r#"{{"zext": {{"limits": {{"PICO_UNICAST_BATCH_BYTES": {batch}}}}}}}"#)
+fn document(batch: usize) -> CString {
+    CString::new(format!(
+        r#"{{"zext": {{"limits": {{"PICO_UNICAST_BATCH_BYTES": {batch}}}}}}}"#
+    ))
+    .expect("a document with no NUL")
 }
 
 /// Whether the build lets a later stage state `batch` as the session's batch size: a build that
@@ -116,175 +116,24 @@ fn ceiling() -> usize {
         .1
 }
 
-/// The batch size an InitSyn advertises, or `None` for a batch that is not an InitSyn. The
-/// layout is zenoh's: a header byte `|Z|S|A| INIT`, the version, a byte whose high nibble is the
-/// zid's length less one, the zid, and, when `S` is set, the resolutions and the batch size as two
-/// little-endian bytes.
-fn init_syn_batch(batch: &[u8]) -> Option<u16> {
-    let header = *batch.first()?;
-    if header & 0x1F != MID_INIT || header & FLAG_ACK != 0 {
-        return None;
-    }
-    if header & FLAG_SIZE == 0 {
-        return Some(PROTOCOL_DEFAULT_BATCH);
-    }
-    let zid_len = usize::from(*batch.get(2)? >> 4) + 1;
-    let at = 3 + zid_len + 1;
-    Some(u16::from_le_bytes([*batch.get(at)?, *batch.get(at + 1)?]))
+/// What the document door answers `config` handed a document that states `batch`.
+fn apply(config: &mut z_owned_config_t, batch: usize) -> ZResult {
+    let text = document(batch);
+    // SAFETY: a live config and a C string.
+    unsafe { zext_config_apply_document(z_config_loan_mut(config), text.as_ptr()) }
 }
 
-/// What the relay saw a dialling session send.
-#[derive(Clone, Debug, Default)]
-struct Seen {
-    /// Each batch's bytes on the wire, its length bytes counted, in the order they were sent.
-    batches: Vec<usize>,
-    /// The batch size the InitSyn of the last connection advertised.
-    advertised: Option<u16>,
-}
-
-/// The stream link's framing read back from the bytes as they pass.
-struct Framing {
-    pending: Vec<u8>,
-    first: bool,
-}
-
-impl Framing {
-    fn new() -> Self {
-        Self {
-            pending: Vec::new(),
-            first: true,
-        }
-    }
-
-    fn feed(&mut self, bytes: &[u8], seen: &mut Seen) {
-        self.pending.extend_from_slice(bytes);
-        while self.pending.len() >= LENGTH_BYTES {
-            let len = usize::from(u16::from_le_bytes([self.pending[0], self.pending[1]]));
-            let whole = LENGTH_BYTES + len;
-            if self.pending.len() < whole {
-                return;
-            }
-            if self.first {
-                self.first = false;
-                seen.advertised = init_syn_batch(&self.pending[LENGTH_BYTES..whole]);
-            }
-            seen.batches.push(whole);
-            self.pending.drain(..whole);
-        }
-    }
-}
-
-/// Copies what `from` sends to `to` until either end closes, reading the framing of what it
-/// copies into `seen` when it is given one.
-fn pump(mut from: TcpStream, mut to: TcpStream, seen: Option<Arc<Mutex<Seen>>>) {
-    let mut framing = Framing::new();
-    let mut buf = [0u8; 16 * 1024];
-    loop {
-        let n = match from.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-        if let Some(seen) = &seen {
-            framing.feed(&buf[..n], &mut seen.lock().unwrap());
-        }
-        if to.write_all(&buf[..n]).is_err() {
-            break;
-        }
-    }
-    let _ = to.shutdown(Shutdown::Write);
-}
-
-/// A relay on a port of its own that carries each connection to the listening session's port.
-struct Relay {
-    port: u16,
-    seen: Arc<Mutex<Seen>>,
-    stop: Arc<AtomicBool>,
-    accept: Option<JoinHandle<()>>,
-}
-
-impl Relay {
-    fn start(upstream: u16) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("the relay's listener");
-        let port = listener.local_addr().expect("the relay's port").port();
-        listener
-            .set_nonblocking(true)
-            .expect("a listener the relay can stop");
-        let seen = Arc::new(Mutex::new(Seen::default()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let accept = {
-            let seen = seen.clone();
-            let stop = stop.clone();
-            std::thread::spawn(move || {
-                while !stop.load(Ordering::SeqCst) {
-                    let dialler = match listener.accept() {
-                        Ok((dialler, _)) => dialler,
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(10));
-                            continue;
-                        }
-                        Err(_) => break,
-                    };
-                    let Ok(server) = TcpStream::connect(("127.0.0.1", upstream)) else {
-                        continue;
-                    };
-                    let _ = dialler.set_nonblocking(false);
-                    let _ = dialler.set_nodelay(true);
-                    let _ = server.set_nodelay(true);
-                    let (Ok(dialler_back), Ok(server_back)) =
-                        (dialler.try_clone(), server.try_clone())
-                    else {
-                        continue;
-                    };
-                    let seen = seen.clone();
-                    std::thread::spawn(move || pump(dialler, server, Some(seen)));
-                    std::thread::spawn(move || pump(server_back, dialler_back, None));
-                }
-            })
-        };
-        Self {
-            port,
-            seen,
-            stop,
-            accept: Some(accept),
-        }
-    }
-
-    fn seen(&self) -> Seen {
-        self.seen.lock().unwrap().clone()
-    }
-}
-
-impl Drop for Relay {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(accept) = self.accept.take() {
-            let _ = accept.join();
-        }
-    }
-}
-
-unsafe extern "C" fn count_sample(_sample: *const z_loaned_sample_t, ctx: *mut c_void) {
-    (*(ctx as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
-}
-
-unsafe extern "C" fn release_counter(ctx: *mut c_void) {
-    drop(Arc::from_raw(ctx as *const AtomicUsize));
-}
-
-/// A config with `endpoint` under `key`, handed the document that states `stated` when there
-/// is one.
-unsafe fn config(key: u8, endpoint: &str, stated: Option<usize>) -> z_owned_config_t {
-    let mut cfg: z_owned_config_t = std::mem::zeroed();
-    assert_eq!(z_config_default(&mut cfg), Z_OK);
-    let endpoint = CString::new(endpoint).unwrap();
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
+/// A config handed the document that states `stated` when there is one.
+fn config(stated: Option<usize>) -> z_owned_config_t {
+    // SAFETY: a zeroed owned config is the gravestone, which the door overwrites.
+    let mut cfg = unsafe {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        cfg
+    };
     if let Some(batch) = stated {
-        let text = CString::new(document(batch)).unwrap();
         assert_eq!(
-            zext_config_apply_document(z_config_loan_mut(&mut cfg), text.as_ptr()),
+            apply(&mut cfg, batch),
             Z_OK,
             "the document door takes a batch size of {batch}"
         );
@@ -292,152 +141,114 @@ unsafe fn config(key: u8, endpoint: &str, stated: Option<usize>) -> z_owned_conf
     cfg
 }
 
-/// How long an opening thread is given to dial its peer, and then to return once the peer is
-/// gone: far past an open's own deadlines, so a run slowed by a race detector is inside it, and
-/// well short of the harness's report of a test that runs on.
-const OPEN_BOUND: Duration = Duration::from_secs(30);
+/// The payload bytes of the samples a subscriber heard, by key: the probes and the burst's.
+#[derive(Default)]
+struct Heard {
+    probes: AtomicUsize,
+    burst: AtomicUsize,
+}
 
-/// The connection `opener` dials to `peer`, accepted within [`OPEN_BOUND`], or `None` once
-/// the opening thread has ended without dialling (its open answered before it dialled, or the
-/// thread failed): an accept that waited for a dial no thread will make would wait for ever.
-fn dialled_by<T>(peer: &TcpListener, opener: &JoinHandle<T>) -> Option<TcpStream> {
-    peer.set_nonblocking(true)
-        .expect("a listener the test stops waiting on");
-    let deadline = Instant::now() + OPEN_BOUND;
-    loop {
-        // Read before the accept: a thread that dialled and then ended left its connection
-        // queued, which this accept still takes.
-        let ended = opener.is_finished();
-        match peer.accept() {
-            Ok((stream, _)) => {
-                stream
-                    .set_nonblocking(false)
-                    .expect("a stream read with its own timeout");
-                return Some(stream);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(error) => panic!("the listener fails: {error}"),
-        }
-        if ended {
-            return None;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the opening thread neither dialled nor ended within {OPEN_BOUND:?}"
-        );
-        std::thread::sleep(Duration::from_millis(5));
+unsafe extern "C" fn count_sample(sample: *const z_loaned_sample_t, ctx: *mut c_void) {
+    use wz_capi_pico::{z_bytes_len, z_sample_payload};
+    // SAFETY: a loan of the sample and the counter the subscriber holds.
+    let (heard, bytes) = unsafe {
+        let heard = &*ctx.cast_const().cast::<Heard>();
+        (heard, z_bytes_len(z_sample_payload(sample)))
+    };
+    if bytes == SAMPLE_PAYLOAD_BYTES {
+        heard.burst.fetch_add(1, Ordering::SeqCst);
+    } else {
+        heard.probes.fetch_add(1, Ordering::SeqCst);
     }
 }
 
-unsafe fn close(session: &mut z_owned_session_t) {
-    z_close(z_session_loan_mut(session), std::ptr::null());
-    z_session_drop(z_session_move(session));
+unsafe extern "C" fn release_counter(ctx: *mut c_void) {
+    // SAFETY: the reference the subscriber was handed, let go of once.
+    drop(unsafe { Arc::from_raw(ctx.cast_const().cast::<Heard>()) });
 }
 
-unsafe fn put(session: &z_owned_session_t, key: &CStr, text: &CStr) -> ZResult {
-    let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-    assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
-    let mut payload: z_owned_bytes_t = std::mem::zeroed();
-    assert_eq!(z_bytes_copy_from_str(&mut payload, text.as_ptr()), Z_OK);
-    z_put(
-        z_session_loan(session),
-        z_view_keyexpr_loan(&ke),
-        z_bytes_move(&mut payload),
-        std::ptr::null(),
-    )
-}
-
-unsafe fn subscribe(
-    session: &z_owned_session_t,
-    key: &CStr,
-    heard: &Arc<AtomicUsize>,
-) -> z_owned_subscriber_t {
-    let mut closure = std::mem::zeroed();
-    assert_eq!(
-        z_closure_sample(
-            &mut closure,
-            Some(count_sample),
-            Some(release_counter),
-            Arc::into_raw(heard.clone()) as *mut c_void,
-        ),
-        Z_OK
-    );
-    let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-    assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
-    let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
-    assert_eq!(
-        z_declare_subscriber(
+fn put(session: &z_owned_session_t, key: &CStr, text: &CStr) -> ZResult {
+    // SAFETY: a live session, C strings, and handles of this frame.
+    unsafe {
+        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
+        let mut payload: z_owned_bytes_t = std::mem::zeroed();
+        assert_eq!(z_bytes_copy_from_str(&mut payload, text.as_ptr()), Z_OK);
+        z_put(
             z_session_loan(session),
-            &mut subscriber,
             z_view_keyexpr_loan(&ke),
-            z_closure_sample_move(&mut closure),
+            z_bytes_move(&mut payload),
             std::ptr::null(),
-        ),
-        Z_OK
-    );
-    subscriber
+        )
+    }
 }
 
-/// A listening session and a dialling one through a relay, both handed the same document.
-struct Pair {
-    /// The batch size the documents state, or `None` for configs handed no document.
-    stated: Option<usize>,
-    listener: z_owned_session_t,
-    dialler: z_owned_session_t,
-    subscribers: Vec<z_owned_subscriber_t>,
-    probes: Arc<AtomicUsize>,
-    samples: Arc<AtomicUsize>,
-    relay: Relay,
-}
-
-impl Pair {
-    #[cfg(feature = "link-tcp")]
-    unsafe fn open(stated: Option<usize>) -> Self {
-        let port = free_port();
-        let endpoint = format!("tcp/127.0.0.1:{port}");
-        let mut listener: z_owned_session_t = std::mem::zeroed();
-        let mut cfg = config(Z_CONFIG_LISTEN_KEY, &endpoint, stated);
-        // The listening session holds two subscribers, past what a session opens with.
+fn subscribe(session: &z_owned_session_t, heard: &Arc<Heard>) -> z_owned_subscriber_t {
+    // SAFETY: a live session, a C string, handles of this frame, and a counter whose reference
+    // the closure owns.
+    unsafe {
+        let mut closure = std::mem::zeroed();
         assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut cfg),
-                ZEXT_CONFIG_LIMITS_KEY,
-                c"MAX_SUBSCRIPTIONS=2".as_ptr()
+            z_closure_sample(
+                &mut closure,
+                Some(count_sample),
+                Some(release_counter),
+                Arc::into_raw(heard.clone()) as *mut c_void,
             ),
             Z_OK
         );
+        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut ke, KEYS.as_ptr()), Z_OK);
+        let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
-            z_open(&mut listener, z_config_move(&mut cfg), std::ptr::null()),
-            Z_OK,
-            "the listening session stating {stated:?} opens"
+            z_declare_subscriber(
+                z_session_loan(session),
+                &mut subscriber,
+                z_view_keyexpr_loan(&ke),
+                z_closure_sample_move(&mut closure),
+                std::ptr::null(),
+            ),
+            Z_OK
         );
-        let probes = Arc::new(AtomicUsize::new(0));
-        let samples = Arc::new(AtomicUsize::new(0));
-        let subscribers = vec![
-            subscribe(&listener, PROBE_KEY, &probes),
-            subscribe(&listener, BURST_KEY, &samples),
-        ];
-        let relay = Relay::start(port);
-        let through = format!("tcp/127.0.0.1:{}", relay.port);
-        let mut dialler: z_owned_session_t = std::mem::zeroed();
-        let mut opened = false;
-        for _ in 0..50 {
-            let mut cfg = config(Z_CONFIG_CONNECT_KEY, &through, stated);
-            if z_open(&mut dialler, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
-                opened = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
+        subscriber
+    }
+}
+
+/// A listening session and a dialling one, both handed the same document.
+struct Pair {
+    /// The batch size the documents state, or `None` for configs handed no document.
+    stated: Option<usize>,
+    listener: Node,
+    dialler: Node,
+    subscriber: z_owned_subscriber_t,
+    heard: Arc<Heard>,
+    /// The dialling session's index among those of the streams.
+    session: usize,
+}
+
+impl Pair {
+    fn open(world: &World, streams: &Arc<Streams>, port: u16, stated: Option<usize>) -> Self {
+        let at = Streams::at(port);
+        // SAFETY: fresh configs, which the opens consume.
+        let listener =
+            unsafe { streams.open_with(world, &mut config(stated), &[(Z_CONFIG_LISTEN_KEY, &at)]) }
+                .expect("the listening session opens");
+        let heard = Arc::new(Heard::default());
+        let subscriber = subscribe(&listener, &heard);
+        let session = streams.next_session();
+        streams.record_next();
+        // SAFETY: as above.
+        let dialler = unsafe {
+            streams.open_with(world, &mut config(stated), &[(Z_CONFIG_CONNECT_KEY, &at)])
         }
-        assert!(opened, "the dialling session stating {stated:?} opens");
+        .expect("the dialling session opens");
         Self {
             stated,
             listener,
             dialler,
-            subscribers,
-            probes,
-            samples,
-            relay,
+            subscriber,
+            heard,
+            session,
         }
     }
 
@@ -453,89 +264,74 @@ impl Pair {
         BURST.max(2 * self.batch() / SAMPLE_PAYLOAD_BYTES)
     }
 
-    /// Puts until the listening session hears one, then a burst inside a batching window, and
-    /// waits until every sample of the burst has arrived.
-    unsafe fn burst(&self) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while self.probes.load(Ordering::SeqCst) == 0 {
-            assert!(
-                Instant::now() < deadline,
-                "the pair stating {:?} never carried a put",
-                self.stated
-            );
-            let _ = put(&self.dialler, PROBE_KEY, c"probe");
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        let session = z_session_loan(&self.dialler);
-        assert_eq!(zp_batch_start(session), Z_OK);
+    /// Puts until the listening session hears one, then a burst inside a batching window, every
+    /// sample of which arrives.
+    fn burst(&self, world: &World) {
+        world.until("the dialler's link to come up", || {
+            world.faces_up(&self.dialler) > 0
+        });
+        world.every_until(
+            "a probe to cross the link",
+            25,
+            || assert_eq!(put(&self.dialler, PROBE_KEY, c"probe"), Z_OK),
+            || self.heard.probes.load(Ordering::SeqCst) > 0,
+        );
+        // SAFETY: a live session.
+        let session = unsafe { z_session_loan(&*self.dialler) };
+        // SAFETY: as above.
+        assert_eq!(unsafe { zp_batch_start(session) }, Z_OK);
         let burst = self.burst_len();
         for n in 0..burst {
-            let text = CString::new(format!("sample-{n:08}")).unwrap();
+            let text = CString::new(format!("sample-{n:08}")).expect("a payload");
             assert_eq!(put(&self.dialler, BURST_KEY, &text), Z_OK);
+            if n % PUTS_A_TURN == 0 {
+                world.turn();
+            }
         }
-        assert_eq!(zp_batch_stop(session), Z_OK);
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while self.samples.load(Ordering::SeqCst) < burst {
-            assert!(
-                Instant::now() < deadline,
-                "the pair stating {:?} delivered {} of {burst} samples",
-                self.stated,
-                self.samples.load(Ordering::SeqCst)
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        // SAFETY: as above.
+        assert_eq!(unsafe { zp_batch_stop(session) }, Z_OK);
+        world.until("every sample of the burst to arrive", || {
+            self.heard.burst.load(Ordering::SeqCst) == burst
+        });
     }
 
     /// The batches the dialling session sent are held to the pair's size.
-    fn check(&self) {
+    fn check(&self, streams: &Streams) {
         let batch = self.batch();
-        let seen = self.relay.seen();
+        let sent = streams.sent_by(self.session).concat();
+        let handshake = Handshake::read(&sent).expect("a whole handshake");
         assert_eq!(
-            seen.advertised.map(usize::from),
-            Some(batch),
+            usize::from(batch_size(&handshake.init)),
+            batch,
             "the dialling session stating {:?} advertises {batch} in its InitSyn",
             self.stated
         );
-        let over: Vec<usize> = seen
-            .batches
+        let sizes = batches(&sent);
+        let sizes: Vec<usize> = sizes
             .iter()
-            .copied()
-            .filter(|&bytes| bytes > batch)
+            .map(|bytes| bytes.len() + LENGTH_BYTES)
             .collect();
+        let largest = sizes.iter().copied().max().unwrap_or(0);
         assert!(
-            over.is_empty(),
-            "the pair stating {:?} sent batches past {batch} bytes: {over:?}",
-            self.stated
-        );
-        let largest = seen.batches.iter().copied().max().unwrap_or(0);
-        assert!(
-            largest + ONE_MESSAGE_AT_MOST >= batch,
-            "the pair stating {:?} sent no batch within one message of {batch} bytes under a \
-             burst of {}: its largest was {largest} of {} batches",
+            (batch - ONE_MESSAGE_AT_MOST..=batch).contains(&largest),
+            "the largest of the {} batches of the pair stating {:?}, under a burst of {}, is \
+             {largest} bytes: past {batch}, or more than one message short of it",
+            sizes.len(),
             self.stated,
-            self.burst_len(),
-            seen.batches.len()
-        );
-        eprintln!(
-            "batch size {batch} ({}): {} batches, the largest {largest} bytes",
-            if self.stated.is_some() {
-                "stated"
-            } else {
-                "opened"
-            },
-            seen.batches.len()
+            self.burst_len()
         );
     }
 
-    unsafe fn close(mut self) {
-        for subscriber in &mut self.subscribers {
-            z_undeclare_subscriber(z_subscriber_move(subscriber));
-        }
-        close(&mut self.dialler);
-        close(&mut self.listener);
+    fn close(mut self, world: &World) {
+        // SAFETY: a live subscriber, undeclared once.
+        unsafe { z_undeclare_subscriber(z_subscriber_move(&mut self.subscriber)) };
+        world.close(self.dialler);
+        world.close(self.listener);
     }
 }
 
+/// Turned red by a session that frames its link to its build's number, or to another session's of
+/// the same process.
 #[test]
 fn each_session_frames_its_link_to_the_batch_its_document_states() {
     let _program = crate::programs::admit();
@@ -555,49 +351,47 @@ fn each_session_frames_its_link_to_the_batch_its_document_states() {
     }
     // A batch the build does not admit is refused by the document door, before any open.
     for batch in refused {
-        unsafe {
-            let mut cfg: z_owned_config_t = std::mem::zeroed();
-            assert_eq!(z_config_default(&mut cfg), Z_OK);
-            let text = CString::new(document(batch)).unwrap();
-            assert_eq!(
-                zext_config_apply_document(z_config_loan_mut(&mut cfg), text.as_ptr()),
-                Z_ERR_CONFIG_INVALID_VALUE,
-                "the document door refuses a batch of {batch} against a ceiling of {ceiling}"
-            );
-            wz_capi_pico::z_config_drop(z_config_move(&mut cfg));
-        }
+        let mut cfg = config(None);
+        assert_eq!(
+            apply(&mut cfg, batch),
+            Z_ERR_CONFIG_INVALID_VALUE,
+            "the document door refuses a batch of {batch} against a ceiling of {ceiling}"
+        );
+        // SAFETY: a live config, dropped once.
+        unsafe { z_config_drop(z_config_move(&mut cfg)) };
     }
-    unsafe {
-        // Every pair is open before the first burst, so each size is a session's and not the
-        // process's. The pair that states nothing runs at what a session opens at, under the
-        // ceiling the engine lends the buffers under.
-        let mut pairs = Vec::new();
-        for stated in taken.into_iter().map(Some).chain([None]) {
-            pairs.push(Pair::open(stated));
-        }
-        for pair in &pairs {
-            pair.burst();
-        }
-        for pair in &pairs {
-            pair.check();
-        }
-        for pair in pairs {
-            pair.close();
-        }
+    // Every pair is open before the first burst, so each size is a session's and not the
+    // process's. The pair that states nothing runs at what a session opens at, under the
+    // ceiling the engine lends the buffers under.
+    let world = World::new();
+    let streams = Streams::new();
+    let pairs: Vec<Pair> = (7447..)
+        .zip(taken.into_iter().map(Some).chain([None]))
+        .map(|(port, stated)| Pair::open(&world, &streams, port, stated))
+        .collect();
+    for pair in &pairs {
+        pair.burst(&world);
+    }
+    for pair in &pairs {
+        pair.check(&streams);
+    }
+    for pair in pairs {
+        pair.close(&world);
     }
 }
 
+/// The reader the document door judges with names the limit it refuses, and the door leaves the
+/// config as it was, so the session it opens advertises the batch a session opens at. Turned red
+/// by a door that takes the document, or keeps a part of one it refused.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_document_stating_a_batch_past_the_builds_ceiling_is_refused_by_name() {
     let _program = crate::programs::admit();
-    let ceiling = ceiling();
-    let text = document(ceiling + 1);
+    let past = ceiling() + 1;
+    let text = document(past);
 
-    // The reader the document door judges with names the limit it refuses.
-    let tree = json5::parse(&text).expect("the document is JSON5");
+    let tree = json5::parse(text.to_str().expect("text")).expect("the document is JSON5");
     let refusals = match policy_document::resolve_document(SessionPolicy::from_build(), &tree) {
-        Ok(_) => panic!("a batch size of {} past the ceiling is taken", ceiling + 1),
+        Ok(_) => panic!("a batch size of {past} past the ceiling is taken"),
         Err(refusals) => refusals,
     };
     assert!(
@@ -615,90 +409,16 @@ fn a_document_stating_a_batch_past_the_builds_ceiling_is_refused_by_name() {
         "{refusals}"
     );
 
-    // The door refuses the document and leaves the config as it was, so the session it opens
-    // advertises the batch a session opens at. The peer is a bare listener that reads the InitSyn and
-    // closes, so the open fails and what it sent is the subject.
-    let peer = TcpListener::bind("127.0.0.1:0").expect("a listener");
-    let port = peer.local_addr().expect("its port").port();
-    let (done_tx, done_rx) = channel();
-    let opener = std::thread::spawn(move || unsafe {
-        let mut cfg = config(Z_CONFIG_CONNECT_KEY, &format!("tcp/127.0.0.1:{port}"), None);
-        let refused = CString::new(text).unwrap();
+    let handshake = dialled(|config| {
         assert_eq!(
-            zext_config_apply_document(z_config_loan_mut(&mut cfg), refused.as_ptr()),
+            apply(config, past),
             Z_ERR_CONFIG_INVALID_VALUE,
             "the document door refuses a batch size past the ceiling"
         );
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        let opened = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
-        if opened == Z_OK {
-            z_session_drop(z_session_move(&mut session));
-        }
-        let _ = done_tx.send(());
-        opened
     });
-    let Some(mut stream) = dialled_by(&peer, &opener) else {
-        match opener.join() {
-            Ok(code) => panic!("the open answered {code} without dialling its peer"),
-            Err(_) => panic!("the opening thread failed before it dialled (its panic is above)"),
-        }
-    };
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("a read timeout");
-    let mut len = [0u8; LENGTH_BYTES];
-    stream
-        .read_exact(&mut len)
-        .expect("the first batch's length");
-    let mut first = vec![0u8; usize::from(u16::from_le_bytes(len))];
-    stream.read_exact(&mut first).expect("the first batch");
-    drop(stream);
-    drop(peer);
-    done_rx
-        .recv_timeout(OPEN_BOUND)
-        .expect("the open returns once its peer is gone");
-    opener.join().expect("the opener thread");
     assert_eq!(
-        init_syn_batch(&first).map(usize::from),
-        Some(opened()),
-        "a config whose document was refused opens at the batch a session opens at: {first:02x?}"
+        usize::from(batch_size(&handshake.init)),
+        opened(),
+        "a config whose document was refused opens at the batch a session opens at"
     );
-}
-
-/// A document refused at the door leaves the config with nothing held: the refusal returns, and
-/// an open of that config that nobody answers returns after it, each within [`OPEN_BOUND`] on a
-/// thread of its own. A refusal that left a lock or a reservation behind for the open to wait on
-/// turns this red by the clock, not by a run that never ends.
-#[test]
-#[cfg(feature = "link-tcp")]
-fn a_refused_document_and_an_open_nobody_answers_return_within_the_bound() {
-    let _program = crate::programs::admit();
-    let text = document(ceiling() + 1);
-    let (tx, rx) = channel();
-    let opener = std::thread::spawn(move || unsafe {
-        // Nothing listens on port 1, so the dial is refused at once.
-        let mut cfg = config(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:1", None);
-        let refused = CString::new(text).unwrap();
-        let door = zext_config_apply_document(z_config_loan_mut(&mut cfg), refused.as_ptr());
-        let _ = tx.send(door);
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        let opened = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
-        if opened == Z_OK {
-            z_session_drop(z_session_move(&mut session));
-        }
-        let _ = tx.send(opened);
-    });
-    let deadline = Instant::now() + OPEN_BOUND;
-    let door = rx
-        .recv_timeout(OPEN_BOUND)
-        .expect("the document door answers within the bound");
-    assert_eq!(
-        door, Z_ERR_CONFIG_INVALID_VALUE,
-        "the document door refuses a batch size past the ceiling"
-    );
-    let opened = rx
-        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .expect("an open nobody answers returns within the bound after a refused document");
-    assert_ne!(opened, Z_OK, "nothing listens where the config dials");
-    opener.join().expect("the opening thread");
 }

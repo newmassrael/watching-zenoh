@@ -4548,12 +4548,16 @@
 "wz-capi-pico:--test=admin_space_roundtrip:176f90eb time-base" = ""
 
 # A session's batch size stated by its config's document (`zext/limits`) through the document door:
-# three pairs of sessions open at once in one process, each held on the wire to its own size, and a
-# size past the build's ceiling refused by name (`batch_size_per_session`, behind `config-document`
-# on top of the default `peer`). Two tests.
+# three pairs of sessions of the simulated world open at once, each held on the wire to its own size,
+# and a size past the build's ceiling refused by name (`batch_size_per_session`, behind
+# `config-document` and the world's doors on top of the default `peer`). Two tests.
 "wz-capi-pico:--test=batch_size_per_session:6775da02" = "wz-capi-pico|hook|--test=batch_size_per_session|"
+"wz-capi-pico:--test=batch_size_per_session:6775da02 app-transport" = ""
 "wz-capi-pico:--test=batch_size_per_session:6775da02 config-document" = ""
+"wz-capi-pico:--test=batch_size_per_session:6775da02 config-drive" = ""
 "wz-capi-pico:--test=batch_size_per_session:6775da02 object-pool" = ""
+"wz-capi-pico:--test=batch_size_per_session:6775da02 session-step" = ""
+"wz-capi-pico:--test=batch_size_per_session:6775da02 time-base" = ""
 
 # A client's and a dialling peer's declared publisher heard at the peer they dial, both sessions
 # driven by the program on its own time over streams of the program's transport
@@ -5492,11 +5496,15 @@
 "wz-capi-pico:files::key_ids:::ecab29a3 time-base" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3 unstable-api" = ""
 
-# The lease a document states (`tests/it/files/lease_door.rs`, `config-document`; `it` needs
-# `object-pool`).
+# The lease a document states (`tests/it/files/lease_door.rs`, `config-document` and the doors of
+# the simulated world; `it` needs `object-pool`).
 "wz-capi-pico:files::lease_door:::6775da02" = "wz-capi-pico|hook|files::lease_door::|"
+"wz-capi-pico:files::lease_door:::6775da02 app-transport" = ""
 "wz-capi-pico:files::lease_door:::6775da02 config-document" = ""
+"wz-capi-pico:files::lease_door:::6775da02 config-drive" = ""
 "wz-capi-pico:files::lease_door:::6775da02 object-pool" = ""
+"wz-capi-pico:files::lease_door:::6775da02 session-step" = ""
+"wz-capi-pico:files::lease_door:::6775da02 time-base" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b" = "wz-capi-pico|hook|files::link_facts_doors::|"
 "wz-capi-pico:files::link_facts_doors:::37120f9b app-transport" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b config-drive" = ""
@@ -5942,26 +5950,36 @@
 # beside the receive task and refuses it alone.
 "wz-capi-pico:link_settings:::48f66ad6" = "wz-capi-pico|hook|link_settings::|"
 "wz-capi-pico:link_settings:::48f66ad6 app-transport" = ""
+"wz-capi-pico:link_settings:::48f66ad6 config-drive" = ""
 "wz-capi-pico:link_settings:::48f66ad6 link-dispatch" = ""
 "wz-capi-pico:link_settings:::48f66ad6 object-pool" = ""
+"wz-capi-pico:link_settings:::48f66ad6 session-step" = ""
+"wz-capi-pico:link_settings:::48f66ad6 time-base" = ""
 
 # What one link is opened with apart from the session's (`link-settings`), its times among it
 # (`link-times`): the door's unit
-# tests and the integration file that reads it on the wire (`files::link_settings::`), each
-# with the program's transport (`app-transport`) its stack and group tests need, and the
-# target `it` built with `object-pool`. The one filter names both.
+# tests, the integration file that reads it on the wire (`files::link_settings::` of `it`) in the
+# simulated world, whose doors it needs, and the one of a session over both stacks on the host's
+# sockets (`files::link_settings::` of `system`), both targets built with `object-pool`. The one
+# filter names all three.
 "wz-capi-pico:link_settings:::b81a045f" = "wz-capi-pico|hook|link_settings::|"
 "wz-capi-pico:link_settings:::b81a045f app-transport" = ""
+"wz-capi-pico:link_settings:::b81a045f config-drive" = ""
 "wz-capi-pico:link_settings:::b81a045f link-settings" = ""
 "wz-capi-pico:link_settings:::b81a045f link-times" = ""
 "wz-capi-pico:link_settings:::b81a045f object-pool" = ""
+"wz-capi-pico:link_settings:::b81a045f session-step" = ""
+"wz-capi-pico:link_settings:::b81a045f time-base" = ""
 
 # The path door where the build runs a path's receive task (`link-tasks`): the door holds
 # it, and the integration file reads the statements on the wire in that build too.
 "wz-capi-pico:link_settings:::faf7b601" = "wz-capi-pico|hook|link_settings::|"
 "wz-capi-pico:link_settings:::faf7b601 app-transport" = ""
+"wz-capi-pico:link_settings:::faf7b601 config-drive" = ""
 "wz-capi-pico:link_settings:::faf7b601 link-tasks" = ""
 "wz-capi-pico:link_settings:::faf7b601 object-pool" = ""
+"wz-capi-pico:link_settings:::faf7b601 session-step" = ""
+"wz-capi-pico:link_settings:::faf7b601 time-base" = ""
 
 # A link statement for any address of a listen list is admitted (`listen-set`).
 "wz-capi-pico:link_settings::tests::a_statement_for_each_address_of_a_listen_list_is_admitted:38a0a1f7" = "wz-capi-pico|hook|link_settings::tests::a_statement_for_each_address_of_a_listen_list_is_admitted|"

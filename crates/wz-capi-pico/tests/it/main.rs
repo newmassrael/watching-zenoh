@@ -84,3 +84,14 @@ mod world;
 ))]
 #[path = "../support/program_streams.rs"]
 mod streams;
+
+// The readers of what the sessions of that world sent.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "multi-thread"
+))]
+#[path = "../support/program_wire.rs"]
+mod wire;
