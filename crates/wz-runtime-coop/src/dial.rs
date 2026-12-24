@@ -110,17 +110,17 @@ impl HostWalk {
         Some(self.link.locator(at))
     }
 
-    /// Hand the host `name` to `resolve`, which writes its addresses in the walk's room, and pass to
-    /// the first of them: a dial's host and a listener's (`TransportState::listen_row`) are resolved
-    /// and walked by this one.
+    /// Have `resolve` write a host's addresses in the walk's room, each opened as a `link`, and pass
+    /// to the first of them: a dial's host and a listener's (`TransportState::listen_row`) are
+    /// resolved and walked by this one.
     #[inline(always)]
     pub(crate) fn begin(
         &mut self,
-        name: &NamedHost<'_>,
-        resolve: impl FnOnce(&NamedHost<'_>, &mut [SocketAddr]) -> usize,
+        link: NamedLink,
+        resolve: impl FnOnce(&mut [SocketAddr]) -> usize,
     ) -> Option<Locator> {
-        self.link = name.link();
-        let found = resolve(name, &mut self.addresses);
+        self.link = link;
+        let found = resolve(&mut self.addresses);
         self.resolved(found);
         self.next_locator()
     }
@@ -318,7 +318,7 @@ pub(crate) fn begin_planned<D>(
 ) -> Result<(), Refusal> {
     let to = match (plan.read)(plan.endpoint).map_err(Refusal::Locator)? {
         DialTarget::At(to) => Some(to),
-        DialTarget::Named(name) => begun.walk.begin(&name, resolve),
+        DialTarget::Named(name) => begun.walk.begin(name.link(), |found| resolve(&name, found)),
     };
     begun
         .begin_next(to, LinkOpenError::Refused, begin_at)

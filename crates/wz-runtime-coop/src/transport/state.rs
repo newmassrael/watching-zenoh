@@ -46,6 +46,8 @@ use super::LinkCalls;
 use super::{GroupHalves, GroupRecord};
 use crate::dial::DialOver;
 #[cfg(feature = "listen")]
+use crate::dial::HostWalk;
+#[cfg(feature = "listen")]
 use crate::faces::Accepted;
 #[cfg(feature = "listen")]
 use crate::faces::PortsFound;
@@ -54,7 +56,7 @@ use crate::faces::{
 };
 use crate::link_cells::{CellRef, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
-use crate::locator_text::parse_listen_locator;
+use crate::locator_text::{read_listen_target, DialTarget};
 use crate::reassembly_rx::{
     ChainStore, SessionReassembly, SESSION_CHAIN_CAP, SESSION_REASSEMBLY_SLOTS,
 };
@@ -74,7 +76,7 @@ use wz_session_core::placed::{ValuePlace, ValueWritten};
 use wz_session_core::reassembly_dispatch::ChainPeers;
 use wz_session_core::row_link::{RowGate, RowPlace};
 use wz_session_core::runtime_cell::WordCell;
-#[cfg(feature = "listen-host-names")]
+#[cfg(feature = "listen")]
 use wz_session_core::transport_refusal::DialRefused;
 #[cfg(any(feature = "group", feature = "listen"))]
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -1040,32 +1042,25 @@ impl<T: TransportFaces> TransportState<T> {
             |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
         // Asked of the links, so over a stack whose constant says it resolves no name the walk of a
         // host's addresses is no code.
-        #[cfg(feature = "listen-host-names")]
-        let resolves = self.links.links().resolves();
-        #[cfg(feature = "listen-host-names")]
-        let mut walk = crate::dial::HostWalk::NONE;
-        let text = self.endpoints.listen_text(row);
-        let at = match parse_listen_locator(text) {
-            #[cfg(feature = "listen-host-names")]
-            Err(DialRefused::BadAddress) if resolves => {
-                let links = self.links.links();
-                crate::locator_text::read_listen_host(text)
-                    .and_then(|name| walk.begin(&name, |name, found| links.resolve(name, found)))
-                    .ok_or(DialRefused::BadAddress)
+        let links = self.links.links();
+        let resolves = cfg!(feature = "listen-host-names") && links.resolves();
+        let mut walk = HostWalk::NONE;
+        let mut next = match read_listen_target(self.endpoints.listen_text(row), resolves) {
+            Ok(DialTarget::At(at)) => Some(at),
+            Ok(DialTarget::Named(name)) => {
+                walk.begin(name.link(), |found| links.resolve(&name, found))
             }
-            read => read,
+            Err(why) => return Err(refused(Refusal::Locator(why))),
         };
-        let mut at = at.map_err(|why| refused(Refusal::Locator(why)))?;
-        loop {
-            let Err(why) = self.listen_at(row, at) else {
-                return Ok(());
-            };
-            #[cfg(feature = "listen-host-names")]
-            let next = if resolves { walk.next_locator() } else { None };
-            #[cfg(not(feature = "listen-host-names"))]
-            let next = None;
-            at = next.ok_or(refused(Refusal::Link(why)))?;
+        let mut why = Refusal::Locator(DialRefused::BadAddress);
+        while let Some(at) = next {
+            match self.listen_at(row, at) {
+                Ok(()) => return Ok(()),
+                Err(link) => why = Refusal::Link(link),
+            }
+            next = if resolves { walk.next_locator() } else { None };
         }
+        Err(refused(why))
     }
 
     /// Listen at `at`, the locator of the endpoint the config lists in `row`.

@@ -27,7 +27,7 @@ use alloc::vec::Vec;
 
 use wz_platform::secret_bytes::SecretBytes;
 use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, SessionTls, TlsRole};
-use wz_runtime_coop::locator_text::{read_listen_target, DialTarget};
+use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::session_drive::WaitOn;
 #[cfg(feature = "link-expiry")]
 use wz_runtime_coop::stream_link::WallClock;
@@ -296,14 +296,15 @@ enum ListenedAt {
 impl ListenedAt {
     /// What the text `endpoint` names, `None` for one no listener reads.
     fn of(endpoint: &str) -> Option<Self> {
-        // Read as over a network that resolves: over one that does not, the listener refuses a
-        // host before it asks for its material.
-        match read_listen_target(endpoint, true) {
-            Ok(DialTarget::At(locator)) => locator.as_ip().map(|ip| Self::Address(ip.at)),
+        match parse_listen_locator(endpoint) {
+            Ok(locator) => locator.as_ip().map(|ip| Self::Address(ip.at)),
+            // Read as over a network that resolves: over one that does not, the listener refuses a
+            // host before it asks for its material.
             #[cfg(feature = "listen-host-names")]
-            Ok(DialTarget::Named(_)) => Some(Self::Host(String::from(endpoint))),
+            Err(_) => wz_runtime_coop::locator_text::read_listen_target(endpoint, true)
+                .ok()
+                .map(|_| Self::Host(String::from(endpoint))),
             #[cfg(not(feature = "listen-host-names"))]
-            Ok(DialTarget::Named(_)) => None,
             Err(_) => None,
         }
     }
