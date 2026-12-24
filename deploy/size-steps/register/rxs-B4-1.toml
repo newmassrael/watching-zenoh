@@ -2,7 +2,7 @@ title = "the receive buffer of a payload found where the payload is kept, not fo
 design = "docs/size/steps/receive-hand.md"
 section = "2"
 status = "branch"
-branch = "rx-lent-1224"
+branch = "rxs-lent2-1225"
 change = "I2a1234a963f39984ab1870272031bc3c4b82f9e8"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
@@ -17,4 +17,6 @@ after = ["rxs-M", "rxs-B1"]
 # Sizes, of this step and the marked turn under it together (23e56125455f to c8eee1037ab): nostd -112, pdef
 # +1,040, api +1,024, ship +1,100, RAM 0 in each. This step's symbols: api +64 (shared_head +125, try_clone
 # +83, write_cell +16, write_kept -21, the read's hand -139).
+# NOTED on V1 with multi-listen's front of a Push (129f22701c7): the ask for a payload of no bytes stands
+# where the payload is kept, no longer in each lent one. Not measured there.
 deletes = ["payload_cell_in", "FaceWires::payload_cell and its body", "the payload's cell written for each sample of a stretch"]
