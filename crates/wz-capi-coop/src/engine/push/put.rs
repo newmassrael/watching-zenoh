@@ -5511,12 +5511,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         payload: &[u8],
         facts: &wz_session_core::session_tables::FilterFacts,
     ) -> Option<Result<usize, FanoutError>> {
-        self.put_from_plan(filter, RunRef::of(payload), facts, WriteOwn::NONE)
+        self.put_from_plan(
+            filter,
+            RunRef::of(payload),
+            facts,
+            WriteOwn::NONE,
+            #[cfg(wz_kept_asks)]
+            None,
+        )
     }
 
     /// The session's [`SessionApi::publish_kept_own`]: [`Self::publish_kept`] for a write that
-    /// brings `own`, by the same steps.
-    #[inline(never)]
+    /// brings `own`, by the same steps. One that asks something of the faces it goes to
+    /// (`WriteOwn::asks`) is sent from the same plan, narrowed to the faces it names and noted in its
+    /// report first (`Self::ask_of_kept`); `None` in a build whose faces tell no node, and for a set
+    /// sent to all of its nodes or none.
+    #[inline(always)]
     pub fn publish_kept_own(
         &self,
         filter: FilterId,
@@ -5524,7 +5534,67 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         facts: &wz_session_core::session_tables::FilterFacts,
         own: &WriteOwn<'_>,
     ) -> Option<Result<usize, FanoutError>> {
-        self.put_from_plan(filter, *payload, facts, *own)
+        match own.asks {
+            None => self.put_own(
+                filter,
+                payload,
+                facts,
+                own,
+                #[cfg(wz_kept_asks)]
+                None,
+            ),
+            #[cfg(wz_kept_asks)]
+            Some(asks) => self.put_own_asking(filter, payload, facts, own, asks),
+            #[cfg(not(wz_kept_asks))]
+            Some(_) => None,
+        }
+    }
+
+    /// The body of every write a plan stands for that brings something of its own
+    /// (`Self::publish_kept_own`), whatever door it came by, with what it asks of the faces, where it
+    /// does.
+    #[inline(never)]
+    fn put_own(
+        &self,
+        filter: FilterId,
+        payload: &RunRef<'_>,
+        facts: &wz_session_core::session_tables::FilterFacts,
+        own: &WriteOwn<'_>,
+        #[cfg(wz_kept_asks)] asked: Option<&direct::KeptAsks<'_>>,
+    ) -> Option<Result<usize, FanoutError>> {
+        self.put_from_plan(
+            filter,
+            *payload,
+            facts,
+            *own,
+            #[cfg(wz_kept_asks)]
+            asked,
+        )
+    }
+
+    /// [`Self::put_own`] of a write that asks `asks` of the faces it goes to.
+    // Out of line: the entries of its report lie in this frame, which a write that asks nothing
+    // never makes.
+    #[cfg(wz_kept_asks)]
+    #[inline(never)]
+    fn put_own_asking(
+        &self,
+        filter: FilterId,
+        payload: &RunRef<'_>,
+        facts: &wz_session_core::session_tables::FilterFacts,
+        own: &WriteOwn<'_>,
+        asks: &wz_session_core::publish_options::WriteAsks<'_>,
+    ) -> Option<Result<usize, FanoutError>> {
+        if !statements::carries_asks(asks) {
+            return None;
+        }
+        self.put_own(
+            filter,
+            payload,
+            facts,
+            own,
+            Some(&direct::KeptAsks::of(asks)),
+        )
     }
 
     /// A write of `filter`'s entity sent from the plan a take of the filter kept, under each face's
@@ -5540,6 +5610,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         payload: RunRef<'_>,
         facts: &wz_session_core::session_tables::FilterFacts,
         own: WriteOwn<'_>,
+        #[cfg(wz_kept_asks)] asked: Option<&direct::KeptAsks<'_>>,
     ) -> Option<Result<usize, FanoutError>> {
         #[cfg(wz_prepared_puts)]
         {
@@ -5561,60 +5632,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = (filter, payload, facts, own);
             None
         }
-    }
-
-    /// The body of every put a plan stands for (`Self::publish_kept`), whatever door it came by, on
-    /// the levels and the body the write brings, and with what it asks of the faces, where it does.
-    #[cfg(wz_prepared_puts)]
-    #[inline(never)]
-    fn put_kept(
-        &self,
-        filter: FilterId,
-        payload: &RunRef<'_>,
-        #[cfg(wz_send_lock)] facts: &wz_session_core::session_tables::FilterFacts,
-        (levels, body): (wz_session_core::qos::OwnLevels, Option<&WriteBody<'_>>),
-        #[cfg(wz_kept_asks)] asked: Option<&direct::KeptAsks<'_>>,
-    ) -> Option<Result<usize, FanoutError>> {
-        let own = WriteOwn {
-            levels,
-            body,
-            asks: None,
-        };
-        self.put_prepared(
-            filter,
-            payload,
-            own,
-            #[cfg(wz_send_lock)]
-            self.drops_put(&PutBy::Bare(facts, own)),
-            #[cfg(wz_kept_asks)]
-            asked,
-        )
-    }
-
-    /// [`Self::put_kept`] of a write that asks `asks` of the faces it goes to.
-    // Out of line: the entries of its report lie in this frame, which a write that asks nothing
-    // never makes.
-    #[cfg(wz_kept_asks)]
-    #[inline(never)]
-    fn put_kept_asking(
-        &self,
-        filter: FilterId,
-        payload: &RunRef<'_>,
-        #[cfg(wz_send_lock)] facts: &wz_session_core::session_tables::FilterFacts,
-        own: (wz_session_core::qos::OwnLevels, Option<&WriteBody<'_>>),
-        asks: &wz_session_core::publish_options::WriteAsks<'_>,
-    ) -> Option<Result<usize, FanoutError>> {
-        if !statements::carries_asks(asks) {
-            return None;
-        }
-        self.put_kept(
-            filter,
-            payload,
-            #[cfg(wz_send_lock)]
-            facts,
-            own,
-            Some(&direct::KeptAsks::of(asks)),
-        )
     }
 
     /// The session's [`SessionApi::publish_filtered`]: the put named and handed to the one body

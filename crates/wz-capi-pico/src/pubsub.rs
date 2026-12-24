@@ -5429,10 +5429,11 @@ pub(crate) unsafe fn write_family(
 /// take of its filter kept, as a bare put is ([`bare_put`]), with what the parts carry after its
 /// key and riding by the levels `stated` lays over the publisher's where it states any. The payload
 /// is read where the program holds it, in however many pieces, and spent once the write is
-/// answered. `stated`, where a door states anything, states its levels alone
-/// ([`WriteStatements::states_levels_alone`]) and is told what became of the write. `None`, with
-/// nothing sent and the payload not spent, for what the family answers: no plan, no payload for a
-/// put, an attachment refused its join, or levels the options state.
+/// answered. `stated`, where a door states anything, states its levels and what it asks of the faces
+/// alone ([`WriteStatements::goes_by_plan`]) and is told what became of the write. `None`, with
+/// nothing sent and the payload not spent, for what the family answers: no plan, as a publisher
+/// addressed to one node keeps none, no payload for a put, an attachment refused its join, levels
+/// the options state, or nodes named on a session that lets none be addressed.
 ///
 /// # Safety
 /// As [`bare_put`]'s, `payload` read only for a put.
@@ -5451,10 +5452,20 @@ unsafe fn kept_write(
         // SAFETY: the caller's.
         unsafe {
             on_plan(publisher, |engine, filter, facts| {
+                // A write that names nodes is refused by the family where its session lets none be
+                // addressed.
+                #[cfg(feature = "publication-targets")]
+                if stated.is_some_and(WriteStatements::names_nodes)
+                    && !PublisherBits(facts.word().load(Ordering::Relaxed)).admits_targets()
+                {
+                    return None;
+                }
+                let asks = stated.and_then(WriteStatements::asks);
                 let own = WriteOwn {
                     levels: stated
                         .map_or(OwnLevels::NONE, |stated| stated.own_levels(facts.levels())),
                     body: body.as_ref(),
+                    asks: asks.as_ref(),
                 };
                 engine.publish_kept_own(filter, run, facts, &own)
             })

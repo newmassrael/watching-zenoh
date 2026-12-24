@@ -5777,7 +5777,7 @@ mod sessions {
     /// second write to a list, and its delete that asks what became of it on each link, are sent
     /// from the plan its first made. Turned red by a list judged as a set, by an empty one sent to
     /// every node, by a list past the policy, or by a plan that sends what the door refuses
-    /// (`publisher_kept`).
+    /// (`kept_write`).
     #[cfg(feature = "publication-reached-targets")]
     #[test]
     fn a_write_to_a_list_of_nodes_reaches_each_of_them_that_is_reached() {
