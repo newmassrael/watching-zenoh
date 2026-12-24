@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The register of size steps names each body one step deletes. OL-8d1 and LC-9 both named the push of one message of publish-tx, so the register's gate failed for every tip over main. LC-9 is the step that merges those bodies into the one send below the walk, so its row keeps them and OL-8d1 keeps the write's carrier.
+'''
+changes = '''
+- deploy/size-steps/register/OL-8d1.toml no longer lists TxRoute::push, PushOn and FrameEmit among what it deletes, and says that LC-9 holds them
+- no code changed
+'''
+verification = '''
+- size_register_gate --check: exit 1 on main 3d42cc1a496 merged into another branch, naming the two steps; exit 0 on this branch
+- row_table --check: exit 0 on this branch
+- not run: the other static gates, sizes, clippy, tests; the change is one register row
+'''
+carry = '''
+OL-8d1 and LC-9 are both not started. Neither row's estimate was changed by this.
+'''
