@@ -3343,6 +3343,37 @@ mod tests {
         );
     }
 
+    /// What a face is owed of a node let go of is not told of the node that takes its row: the
+    /// face hears of the second only what it is owed of the second. Turned red by a debt kept under
+    /// the number of the row.
+    #[test]
+    fn what_is_owed_of_a_node_let_go_of_is_told_of_no_other() {
+        fn check<S: GossipStore>(store: S) {
+            let mut table = GossipTable::new(store, &zid(9), WhatAmI::Peer).expect("a zid");
+            table.face_up(1, hub_seen(&zid(1)));
+            take_lists(&mut table);
+            table.face_up(3, identity(3, WIRE_PEER, None).seen());
+            assert!(table.owes_list(1), "CONTROL: the hub is owed node 3");
+            let row = table.row_of(&Zid::from_slice(&zid(3)));
+            table.face_down(3);
+            let named = hub_bootstrap(&[locator(1)], &[4]);
+            table.received(1, &view(&named), &mut Owed::growing(&mut Vec::new()));
+            assert_eq!(
+                table.row_of(&Zid::from_slice(&zid(4))),
+                row,
+                "CONTROL: node 4 took its row"
+            );
+            let told: Vec<Option<Vec<u8>>> = take_lists(&mut table)
+                .iter()
+                .flat_map(|(_, list)| read(list))
+                .map(|entry| entry.zid)
+                .collect();
+            assert!(!told.contains(&Some(zid(4))), "told of node 4: {told:?}");
+        }
+        check(Ample::new());
+        check(GrowingGossipStore::new());
+    }
+
     /// The dials of a span read back as they were written: zid and locators, in order.
     #[test]
     fn owed_dials_read_back_as_written() {
