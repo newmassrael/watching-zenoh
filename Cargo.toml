@@ -326,6 +326,9 @@ members = [
     # The port pickers and TLS certificates of the tests, naming no engine, so a test build of
     # the cooperative engine reaches them without the tokio test-support crate.
     "crates/wz-host-test-support",
+    # Ends a test process when a thread that is no test's panics; it depends on nothing, so a test
+    # binary of any crate links it.
+    "crates/wz-test-panics",
     # R311mo (Level B) — isolated multicast-only test crate for the tokio
     # Session API. Like the wz-mcu-* crates it CANNOT join the `--workspace`
     # unification (the workspace pulls transport-unicast in from siblings,

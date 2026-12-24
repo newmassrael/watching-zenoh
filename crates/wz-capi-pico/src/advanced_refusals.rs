@@ -223,19 +223,20 @@ fn an_advanced_call_answers_what_the_plain_one_answers_around_its_link() {
 }
 
 /// A put of a payload no message can carry, past the 32-bit length the protocol writes, is the
-/// generic error of the plain publisher and of the advanced one, and nothing of it is heard. The
-/// CONTROL is the put of one byte, heard of both, that shows the write filter lets the put
-/// through. Turned red by an advanced put that answers a payload past its capacity as a
-/// transport's refusal, or as sent.
+/// failed send of the plain publisher and of the advanced one, and nothing of it is heard:
+/// zenoh-pico's write tells any failure of its send, its encoding's too, so
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl, NULL) != _Z_RES_OK) {`). The CONTROL is the
+/// put of one byte, heard of both, that shows the write filter lets the put through. Turned red by
+/// an advanced put that answers a payload past its capacity as another cause than the plain one's
+/// (`pubsub::publish_code`), or as sent.
 // The payload's pages come zeroed from the system and none is written, where the test build's own
 // allocator would write each; its length is refused before a byte of it is read. A 32-bit address
 // space has no such slice.
 #[cfg(target_pointer_width = "64")]
 #[test]
-fn an_advanced_put_past_what_a_message_carries_answers_the_generic_error() {
+fn an_advanced_put_past_what_a_message_carries_answers_the_failed_send() {
     use std::alloc::{GlobalAlloc, Layout, System};
-
-    use crate::Z_ERR_GENERIC;
 
     let world = World::new();
     let listening = world.listening();
@@ -254,7 +255,8 @@ fn an_advanced_put_past_what_a_message_carries_answers_the_generic_error() {
     assert!(!pages.is_null(), "4 GiB of address space");
     // SAFETY: the block just taken, zeroed, read through this borrow alone until it is given back.
     let payload = unsafe { core::slice::from_raw_parts(pages, layout.size()) };
-    assert_eq!(both.put(payload), (Z_ERR_GENERIC, Z_ERR_GENERIC));
+    let unsent = (Z_ERR_TRANSPORT_TX_FAILED, Z_ERR_TRANSPORT_TX_FAILED);
+    assert_eq!(both.put(payload), unsent);
     // SAFETY: the block taken above under this layout, which nothing reads any more.
     unsafe { System.dealloc(pages, layout) };
     world.turns_to_rest();

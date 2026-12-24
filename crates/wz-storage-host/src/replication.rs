@@ -16,23 +16,23 @@
 //! aligner a peer then asks are the session's own.
 
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use zenoh::pubsub::Subscriber;
 use zenoh::sample::{Locality, Sample};
 use zenoh::{Session, Wait};
 
-use wz_host_sync::ThreadRole;
+use wz_host_sync::{monotonic_ns, ThreadRole};
 use wz_node_time::timestamp_source::{wall_clock_ntp64, wall_clock_unix_ms};
 use wz_storage::replica_exchange::{
     digest_frame, digest_keyexpr_zid_hex, digest_subscribe_keyexpr, peer_divergence,
 };
 use wz_storage::storage_backend::StorageBackend;
 use wz_storage::storage_replication::{DigestDiff, JitterSequence, ReplicationConfig};
-use wz_storage::storage_service::SharedState;
+use wz_storage::storage_service::{Lock, SharedState};
+use wz_storage::storage_state::StorageState;
 
-use crate::periodic::Periodic;
+use crate::periodic::{Periodic, Sleeper};
 use crate::session_zid;
 
 /// The publication of a storage's digest every `interval` of its [`ReplicationConfig`], on a
@@ -60,52 +60,80 @@ impl DigestPublisher {
         B: StorageBackend + Send + 'static,
     {
         let session = session.clone();
-        let zid = session_zid(&session);
         let storage = Arc::downgrade(&state);
         drop(state);
         static CYCLES: ThreadRole = ThreadRole::new("zext-digest");
         let cycles = Periodic::spawn(&CYCLES, move |sleeper| {
-            if !sleeper.sleep(config.alignment_delay_ms(wall_clock_unix_ms())) {
-                return;
-            }
-            let mut jitter = JitterSequence::for_replica(zid.as_slice());
-            loop {
-                let cycle_start = Instant::now();
-                if !sleeper.sleep(config.propagation_delay_ms()) {
-                    return;
-                }
-                let Some(state) = storage.upgrade() else {
-                    return;
-                };
-                let (keyexpr, digest) =
-                    digest_frame(&state, &config, zid.as_slice(), wall_clock_ntp64());
-                drop(state);
-                // The jitter sits between the read and the put: it spreads when the fleet sends,
-                // while the digest still describes the moment the propagation delay ended.
-                let publication_delay = config.publication_delay_ms(jitter.next_draw());
-                if !sleeper.sleep(publication_delay) {
-                    return;
-                }
-                // A put the session refuses is lost: the next cycle publishes the whole digest
-                // again.
-                let _ = session.put(keyexpr.as_str(), digest).wait();
-                let elapsed = u64::try_from(cycle_start.elapsed().as_millis()).unwrap_or(u64::MAX);
-                match config.post_publication_delay_ms(elapsed) {
-                    Ok(rest) => {
-                        if !sleeper.sleep(rest) {
-                            return;
-                        }
-                    }
-                    // A cycle longer than the interval starts the next at once, as upstream's
-                    // does; the line is the one sign that the configuration defeats itself.
-                    Err(overrun) => log::warn!(
-                        "{overrun} (incl. delay: {} ms)",
-                        publication_delay.saturating_add(config.propagation_delay_ms())
-                    ),
-                }
-            }
+            publish_cycles(&session, &storage, &config, sleeper);
         })?;
         Ok(Self { _cycles: cycles })
+    }
+}
+
+/// What the cycles of a [`DigestPublisher`] wait by, and the clock their length is read from.
+trait Cadence {
+    /// Sleep `ms` milliseconds: `true` when they passed, `false` when the publications are to end.
+    fn sleep(&self, ms: u64) -> bool;
+
+    /// The time of a clock that only goes forward, in nanoseconds.
+    fn now_ns(&self) -> u64;
+}
+
+impl Cadence for Sleeper {
+    fn sleep(&self, ms: u64) -> bool {
+        Self::sleep(self, ms)
+    }
+
+    fn now_ns(&self) -> u64 {
+        monotonic_ns()
+    }
+}
+
+/// The cycles of a [`DigestPublisher`], one after another until a sleep of `cadence` says they are
+/// to end or the storage is dropped.
+fn publish_cycles<B: StorageBackend>(
+    session: &Session,
+    storage: &Weak<Lock<StorageState<B>>>,
+    config: &ReplicationConfig,
+    cadence: &impl Cadence,
+) {
+    let zid = session_zid(session);
+    if !cadence.sleep(config.alignment_delay_ms(wall_clock_unix_ms())) {
+        return;
+    }
+    let mut jitter = JitterSequence::for_replica(zid.as_slice());
+    loop {
+        let cycle_start_ns = cadence.now_ns();
+        if !cadence.sleep(config.propagation_delay_ms()) {
+            return;
+        }
+        let Some(state) = storage.upgrade() else {
+            return;
+        };
+        let (keyexpr, digest) = digest_frame(&state, config, zid.as_slice(), wall_clock_ntp64());
+        drop(state);
+        // The jitter sits between the read and the put: it spreads when the fleet sends, while the
+        // digest still describes the moment the propagation delay ended.
+        let publication_delay = config.publication_delay_ms(jitter.next_draw());
+        if !cadence.sleep(publication_delay) {
+            return;
+        }
+        // A put the session refuses is lost: the next cycle publishes the whole digest again.
+        let _ = session.put(keyexpr.as_str(), digest).wait();
+        let elapsed_ms = cadence.now_ns().saturating_sub(cycle_start_ns) / 1_000_000;
+        match config.post_publication_delay_ms(elapsed_ms) {
+            Ok(rest) => {
+                if !cadence.sleep(rest) {
+                    return;
+                }
+            }
+            // A cycle longer than the interval starts the next at once, as upstream's does; the
+            // line is the one sign that the configuration defeats itself.
+            Err(overrun) => log::warn!(
+                "{overrun} (incl. delay: {} ms)",
+                publication_delay.saturating_add(config.propagation_delay_ms())
+            ),
+        }
     }
 }
 

@@ -507,7 +507,7 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 
 Each step lands as it is ready and is read by the measuring session at its tip; its deltas go in
 the row. Order: S2Q-5, then S2Q-1b, S2Q-1c and S2Q-1d, then S2Q-4 once the ST lane's steps that write the
-same files have landed, then S2Q-2 and S2Q-3. S2Q-6 to S2Q-9 are section 9's: S2Q-9 after S2Q-7,
+same files have landed, then S2Q-2 and S2Q-3. S2Q-6 to S2Q-10 are section 9's: S2Q-9 after S2Q-7,
 then S2Q-2b, then S2Q-8.
 
 ### 5.4 ST-8i withdrawn
@@ -871,6 +871,32 @@ Their bytes are not read, and no step of S2 takes them yet.
 | `LinkCells` | `crates/wz-capi-coop/src/engine/direct.rs` | the reader's waker, which the face's place keeps too (`FaceSite::tell_reader_or_next`), and the link's session, whose state is the link's record |
 | `RowSend` | the same | one field, `RowTx` |
 | `WRITTEN_ENDS` with `LinkTexts` | `crates/wz-session-core/src/face.rs` | the two ends of a row, written as text beside the row that names them |
+
+### 9.6 S2Q-10: a datagram that ends in a Query is taken once
+
+S2Q-9 has the link keep the datagram of a Query it left, so a datagram whose last record is the Query,
+which is a query's usual one, was lent a second time for nothing. The take now ends such a datagram where
+the bytes lie on until the Query is handed, and its link passes over it.
+
+| where the batch lies | its last record a Query |
+| --- | --- |
+| the receive buffer the link has of its own, which its next receive alone writes | passed over, not lent again |
+| a buffer of a pool, which another link may read into first | kept, as in S2Q-9 |
+| a place of the stream's own, let go of as the receive ends | kept |
+| the buffer a link holds while the pool its session told it of waits | kept: the receive that takes the pool lets go of it |
+| a batch inflated into the reader's buffer | kept: the buffer lies as long as the stop stands |
+| a link that does not say (the provided form of `leaves_lent`) | kept |
+
+The link says it from inside the lend (`SessionDatagramLink::leaves_lent`), and is asked only of a
+datagram whose walk stopped, so a datagram with no Query left asks nothing. A Query with a record
+behind it stops the walk as before: the datagram is kept, and read on from there.
+
+The three images read at `48d1283af78` against S2Q-9's tip, with the commits that take back what a
+received message paid **M**: nostd +176, pdef +256, api +256, static RAM 0. Of the instructions, read in
+the form of one thread before this step **M**: a query takes 404 to 430 more than before S2Q-9, its link
+asked to receive three times and not two; a message received 3 fewer. `a_query_that_ends_its_datagram_has_it_taken_once`
+counts the lends and the receives of a query against a world whose links do not say the datagram
+lies on, which costs one more of each. What the step leaves of the query's instructions is not read yet.
 
 ## 10. After S2: a Request's view under its delivery
 
