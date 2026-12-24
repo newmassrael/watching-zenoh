@@ -427,7 +427,7 @@ impl KeyTree {
     }
 
     /// [`Self::hashed`] of a text the caller gives away.
-    #[cfg(feature = "router")]
+    #[cfg(any(test, feature = "router"))]
     pub(crate) fn hashed_owned(&self, key: String) -> HashedKey<String> {
         HashedKey {
             hash: self.hash_of(&key),
@@ -442,7 +442,7 @@ impl KeyTree {
     }
 
     /// The key of the node at `place` with its hash, which the node keeps.
-    #[cfg(feature = "router")]
+    #[cfg(any(test, feature = "router"))]
     pub(crate) fn hashed_at(&self, place: Place) -> HashedKey<&str> {
         let node = &self.nodes[place];
         HashedKey {

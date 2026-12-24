@@ -516,8 +516,8 @@ impl<V: Clone> DeclaredRows<V> {
     }
 
     /// Take the declaration at `at` off its key's list, for the caller to
-    /// [`release`](KeyTree::release) the key's node.
-    fn unlink_key(&mut self, keys: &mut KeyTree, at: Place) {
+    /// [`release`](KeyTree::release) the key's node, and say whether it was its face's last there.
+    fn unlink_key(&mut self, keys: &mut KeyTree, at: Place) -> bool {
         let Declaration {
             face, node, on_key, ..
         } = self.declarations[at];
@@ -535,6 +535,7 @@ impl<V: Clone> DeclaredRows<V> {
             self.declarations.at_mut(after).on_key.before = on_key.before;
         }
         keys.head(node, self.store, first, faces);
+        last
     }
 
     /// Say what `face` holds on `keyexpr`, in place of what it held there. Such a declaration has
@@ -565,11 +566,21 @@ impl<V: Clone> DeclaredRows<V> {
 
     /// Withdraw `id` of `face`, returning the key it named.
     pub fn remove_id(&mut self, keys: &mut KeyTree, face: FaceId, id: u64) -> Option<HeldKey> {
+        self.remove(keys, face, id).map(|(key, _)| key)
+    }
+
+    /// [`Self::remove_id`], and whether no other id of `face` names the key.
+    pub(crate) fn remove(
+        &mut self,
+        keys: &mut KeyTree,
+        face: FaceId,
+        id: u64,
+    ) -> Option<(HeldKey, bool)> {
         // Looked up before anything is written, so that an id the face does not hold copies
         // nothing.
         let at = self.on(keys).place_of(face, id)?;
         let key = keys.key(self.declarations[at].node).clone();
-        self.unlink_key(keys, at);
+        let last = self.unlink_key(keys, at);
         keys.release(self.declarations[at].node);
         let Beside { before, after } = self.declarations[at].of_face;
         if let Some(after) = after {
@@ -586,7 +597,7 @@ impl<V: Clone> DeclaredRows<V> {
         }
         self.by_id.leave(&mut self.declarations, at);
         self.declarations.remove(at);
-        Some(key)
+        Some((key, last))
     }
 
     /// Withdraw every declaration of `face`, telling `gone` each distinct key it held, and say
