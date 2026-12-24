@@ -1059,6 +1059,21 @@ def declaration_refusal(text: str, reader: str | None) -> tuple[str, str]:
     return "\n".join(said[start:][:GATE_LINES_SHOWN]) or "bx-fleet decl validate refused it and said nothing", ""
 
 
+def check_declaration(root: Path, rev: str, reader: str | None, index: str | None = None) -> int:
+    """`--declaration <rev>`: whether the integrator's reader takes the bx.toml of `rev`, or of the index
+    (`:`), the one at `index` where a hook names it: `git commit -- <paths>` builds one of its own, and
+    the repository's still holds the text before the commit. Where nothing read it, the end is 2 and
+    what was missing is said."""
+    held = git(root, "show", f"{'' if rev == ':' else rev}:{BX_TOML}",
+               env={"GIT_INDEX_FILE": os.path.abspath(index)} if index else None).decode("utf-8", "replace")
+    refused, unread = declaration_refusal(held, reader)
+    for line in refused.splitlines():
+        print(f"land-preflight: {line}", file=sys.stderr)
+    if unread:
+        print(f"land-preflight: {unread}", file=sys.stderr)
+    return EXIT_FAIL if refused else EXIT_USAGE if unread else EXIT_OK
+
+
 def kept_result(root: Path, fleet: str, bx: str, within: float) -> tuple[bool, str]:
     """Whether a result of the generator is kept for the inputs of the checkout at `root`, on this
     machine or at the fleet's site, and why that was not found out, or nothing.
@@ -1936,6 +1951,21 @@ def selftest() -> int:
                rc == EXIT_FAIL and "      bx.toml: TOML parse error at line 2\n      unknown field strange\n" in said_so
                and "not part of it" not in said_so and "warning" not in said_so and "every item after" in said_so,
                (rc, said_so))
+        # Red when a commit's bx.toml is not read as the integrator reads it before the commit is made.
+        with contextlib.redirect_stderr(io.StringIO()) as told:
+            of_commits = [check_declaration(root, rev, with_reader) for rev, with_reader in (
+                (strange, str(reader)), (fine, str(reader)), (blind, str(reader)), (fine, None))]
+        expect("a commit's bx.toml is asked of the same reader, and one nothing read is no pass",
+               of_commits == [EXIT_FAIL, EXIT_OK, EXIT_USAGE, EXIT_USAGE] and "unknown field strange" in told.getvalue(),
+               (of_commits, told.getvalue()))
+        of_hook = root / ".git" / "fx-index"
+        for tree in (fine, strange):
+            git(root, "read-tree", tree, env={"GIT_INDEX_FILE": str(of_hook)})
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc = check_declaration(root, ":", str(reader), str(of_hook))
+            # Red when the index a hook commits is not the one read, but the repository's.
+            expect(f"the index a commit is made from is the one asked ({'taken' if tree == fine else 'refused'})",
+                   rc == (EXIT_OK if tree == fine else EXIT_FAIL), rc)
         # Nothing read the queue, so a check that refuses nothing ends 2.
         for what, commit, onto in (("a bx.toml it reads", fine, held), ("an item that leaves bx.toml alone", aside, held),
                                    ("an item beside a bx.toml main itself cannot read", beside, strange),
@@ -2178,7 +2208,9 @@ def main(argv: list[str]) -> int:
                              clock=time.monotonic)
     if argv[:1] == ["--ahead"] and (len(argv) == 1 or (len(argv) == 3 and argv[1] == "--bx")):
         return cmd_ahead(Path.cwd(), argv[2] if len(argv) == 3 else find_bx())
-    print("usage: land_preflight.py --check [--bx <path>] [--commit <sha>] [--new-round] [--ledger-only] "
+    if argv[:1] == ["--declaration"] and len(argv) == 2:
+        return check_declaration(Path.cwd(), argv[1], find_bx("bx-fleet"), os.environ.get("GIT_INDEX_FILE"))
+    print("usage: land_preflight.py --declaration <rev>|: | --check [--bx <path>] [--commit <sha>] [--new-round] [--ledger-only] "
           "[--base <rev>] | --ahead [--bx <path>] | --selftest", file=sys.stderr)
     return EXIT_USAGE
 

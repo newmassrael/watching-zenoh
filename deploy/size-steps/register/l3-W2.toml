@@ -13,5 +13,5 @@ owner = "one-owner-1218"
 # A get's executor cell (get.md 10.8): the pump is 214 Ir of the asking side's 391. With PC-4's
 # row_turn the two end at most at 165, zenoh-pico's being 173.
 estimate = [5810, 5810]
-deletes = ["KeptWaits", "OnKept", "Turned", "Session::pass_on_kept", "Session::step_kept", "Session::goes_on", "Session::end_at_bound", "Session::settle_kept", "Session::rows_due_us"]
+deletes = ["KeptWaits", "OnKept", "Turned", "Session::pass_on_kept", "Session::step_kept", "Session::goes_on", "Session::end_at_bound", "Session::settle_kept"]
 after = ["l3-W2-PW2", "l3-W2-PW3"]

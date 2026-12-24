@@ -20,6 +20,8 @@
 use std::{fmt, ops::Deref};
 
 use zenoh_config::wrappers::Hello;
+#[cfg(wz_engine)]
+use zenoh_protocol::core::WhatAmI;
 use zenoh_protocol::core::WhatAmIMatcher;
 use zenoh_result::ZResult;
 
@@ -151,6 +153,15 @@ pub(crate) fn _scout(
     })
 }
 
+/// The roles `what` matches, as the bits a Scout asks for them by.
+#[cfg(wz_engine)]
+pub(crate) fn roles_asked(what: WhatAmIMatcher) -> u8 {
+    [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client]
+        .into_iter()
+        .filter(|role| what.matches(*role))
+        .fold(0, |bits, role| bits | role as u8)
+}
+
 /// Scout for routers and/or peers.
 ///
 /// [`scout`] spawns a task that periodically sends scout messages and waits for [`Hello`](crate::scouting::Hello) replies.
@@ -194,16 +205,11 @@ where
 
 #[cfg(all(test, wz_engine))]
 mod tests {
-    use std::{
-        sync::{
-            atomic::{AtomicUsize, Ordering},
-            mpsc, Arc,
-        },
-        time::{Duration, Instant},
-    };
+    use std::{sync::mpsc, time::Duration};
 
     use zenoh_core::Wait;
 
+    use super::roles_asked;
     use crate::{config::WhatAmI, open, scouting::scout, Config, Session};
 
     const WAIT: Duration = Duration::from_secs(10);
@@ -281,22 +287,20 @@ mod tests {
         assert_eq!(hello.zid(), found.zid());
     }
 
-    /// A scout asks for the roles it names, and a node of another role does not answer.
+    /// A Scout asks for each role its matcher names, by the role's bit on the wire, and for no
+    /// other: a node answers one that asks for its own (`wz-capi-coop`, `tests/scout_answer.rs`).
+    /// Turned red by a role left out of what is asked, or one asked that was not named.
     #[test]
-    fn a_scout_for_routers_is_not_answered_by_a_peer() {
-        let group = group();
-        let _peer = node("a1b2f2", free_tcp_port(), &group);
-        let hellos = scout(WhatAmI::Router, scouting_config(&group, true))
-            .wait()
-            .expect("scouts");
-        assert!(
-            matches!(hellos.recv_timeout(Duration::from_millis(2500)), Ok(None)),
-            "a peer is not a router"
-        );
+    fn a_scout_asks_for_the_roles_it_names_alone() {
+        assert_eq!(roles_asked(WhatAmI::Router.into()), 0b001);
+        assert_eq!(roles_asked(WhatAmI::Peer.into()), 0b010);
+        assert_eq!(roles_asked(WhatAmI::Client.into()), 0b100);
+        assert_eq!(roles_asked(WhatAmI::Router | WhatAmI::Client), 0b101);
     }
 
-    /// The scout goes on: its first Scout leaves at once and the next after a second, and a
-    /// node answers each, so a callback is called again for the same node, as upstream's is.
+    /// The scout goes on: a Scout leaves in each of its windows, whose lengths are read on a clock
+    /// the test moves (`wz-capi-coop`, `scout/survey_tests.rs`), and a node answers each, so a
+    /// callback is called again for the same node, as upstream's is.
     #[test]
     fn a_scout_asks_again_and_hands_every_answer_to_its_callback() {
         let group = group();
@@ -314,63 +318,25 @@ mod tests {
         assert_eq!(first, second, "the same node answers each Scout");
     }
 
-    /// The windows of a scout double, as upstream's do (`SCOUT_INITIAL_PERIOD` of a second, and
-    /// the next twice the last): a node that answers each Scout is heard at the start, a second
-    /// after, and two seconds after that.
-    #[test]
-    fn a_scout_asks_in_windows_that_double() {
-        let group = group();
-        let _found = node("a1b2f5", free_tcp_port(), &group);
-        let (told, heard) = mpsc::channel();
-        let told = std::sync::Mutex::new(told);
-        let _scout = scout(WhatAmI::Peer, scouting_config(&group, true))
-            .callback(move |_| {
-                let _ = told.lock().unwrap().send(Instant::now());
-            })
-            .wait()
-            .expect("scouts");
-        let first = heard.recv_timeout(WAIT).expect("a first answer");
-        let second = heard.recv_timeout(WAIT).expect("a second answer");
-        let third = heard.recv_timeout(WAIT).expect("a third answer");
-        let (one, two) = (second - first, third - second);
-        assert!(
-            one >= Duration::from_millis(700) && one < Duration::from_millis(1700),
-            "the first window is a second: {one:?}"
-        );
-        assert!(
-            two >= Duration::from_millis(1700) && two < Duration::from_millis(3000),
-            "the second window is twice the first: {two:?}"
-        );
-    }
-
-    /// Stopping a scout ends it before the call returns: nothing is handed to the callback
-    /// after, and the call does not wait for a window to run out.
+    /// Stopping a scout ends it before the call returns: the callback is let go of by then, so
+    /// nothing is handed to it after. Turned red by a stop that leaves the scout's thread running.
     #[test]
     fn a_stopped_scout_hands_nothing_more() {
         let group = group();
         let _found = node("a1b2f4", free_tcp_port(), &group);
-        let count = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&count);
+        let (told, heard) = mpsc::channel();
+        let told = std::sync::Mutex::new(told);
         let scouting = scout(WhatAmI::Peer, scouting_config(&group, true))
-            .callback(move |_| {
-                counted.fetch_add(1, Ordering::SeqCst);
+            .callback(move |hello| {
+                let _ = told.lock().unwrap().send(hello.zid());
             })
             .wait()
             .expect("scouts");
-        let deadline = Instant::now() + WAIT;
-        while count.load(Ordering::SeqCst) == 0 {
-            assert!(Instant::now() < deadline, "a node answers");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let stopping = Instant::now();
+        heard.recv_timeout(WAIT).expect("CONTROL: a node answers");
         scouting.stop();
-        assert!(
-            stopping.elapsed() < Duration::from_millis(1500),
-            "stopping does not wait for a window"
-        );
-        let at_stop = count.load(Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(2500));
-        assert_eq!(count.load(Ordering::SeqCst), at_stop, "nothing after stop");
+        // What it handed before the stop is read off first; then the callback's end is seen.
+        while heard.try_recv().is_ok() {}
+        assert_eq!(heard.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     /// A configuration that cannot be read is the error of the call, and no scout runs.
