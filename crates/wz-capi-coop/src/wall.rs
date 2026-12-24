@@ -21,7 +21,7 @@ pub(crate) fn told_by<C: ClockSource + Clone>(clock: &C) -> Option<ToldWall<C>> 
 
 /// Refuse a session whose clock tells a wall clock's time, where `stamps` reads the host's. Only a
 /// clock of a simulated world tells one, so this ends a test and no program's session.
-#[cfg(feature = "router")]
+#[cfg(any(test, feature = "router"))]
 #[inline(always)]
 pub(crate) fn none_is_told_to<C: ClockSource + Clone>(clock: &C, stamps: &str) {
     assert!(
@@ -83,7 +83,6 @@ mod tests {
 
     /// What stamps by the host's wall clock is refused a session of a world, and no other. Turned
     /// red by a router with no node's clock left to stamp a world's data by the host's.
-    #[cfg(feature = "router")]
     #[test]
     #[should_panic(expected = "a router stamps by the host's wall clock")]
     fn what_stamps_by_the_hosts_wall_is_refused_a_session_of_a_world() {
