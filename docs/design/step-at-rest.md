@@ -28,7 +28,7 @@ of them the port's ask (`asked_when_ready`) and two its accept, at steps that ac
 
 ## 2. Where the step goes
 
-`Session::step_reported` (engine.rs) runs `step_at`, then `read_within`, `read_direct`,
+`Session::step_reported` (engine.rs) runs `step_at`, then `read_for_program`, `read_direct`,
 `read_seated` and `pump` (direct.rs), whose `pump_wait` gathers the wait in `seat_wait` and
 ends the pass at once when it is idle: quiet, waited, and nothing found. Otherwise the pass walks
 the rows (`turn_rows`, `row_turn`) and ends with the session's turn (`end_pass`,
