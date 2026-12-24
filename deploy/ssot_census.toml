@@ -38,7 +38,7 @@
 
 [totals.type_twin]
 items = 411
-bytes = 242656
+bytes = 242165
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -6145,7 +6145,7 @@ why = "one compound name in 3 crates, 0 member(s) in common: the window as each 
 
 [totals.second_form]
 items = 238
-bytes = 339908
+bytes = 339912
 
 [[second_form]]
 key = "form:wz-ext-pubsub::advanced_subscriber::state::Outlet~wz-ext-pubsub::advanced_subscriber::state::State"
