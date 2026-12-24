@@ -5000,10 +5000,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         // SAFETY: the link is borrowed alone, so no other right reads its socket meanwhile.
         let mut right = unsafe { ReadRight::of_one_socket() };
+        // A link whose close ended has no due, and one whose peer is still to be read has a due past
+        // naught (`Self::close_turn_by`): read as naught, the first is read once by the same loop.
+        let due_us = if due_us == CLOSE_ENDED {
+            CLOSE_UNTIMED
+        } else {
+            due_us
+        };
         let mut clock = CloseClock::default();
-        while !self.read_to_peer_end(right.lend()) && due_us != CLOSE_ENDED {
+        while !self.read_to_peer_end(right.lend()) {
             if clock.now_us() >= due_us {
-                tell_peer_unread();
+                if due_us != CLOSE_UNTIMED {
+                    tell_peer_unread();
+                }
                 return;
             }
             self.stream_socket()
