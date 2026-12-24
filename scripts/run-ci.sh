@@ -25114,9 +25114,9 @@ layer_z_zenohd_interop() {
     # group. Built with `router-node`, `advanced` and `group`, the last two off in the crate's
     # default. In this crate for the reason the legs above give. A seventh leg puts a stock peer
     # (the pinned zenoh's `z_pub` example, from the same provisioning) in the south of a peer node
-    # that dials it: its put reaches a wz peer in another subregion through the node, and its own
-    # matching listener says it matches. No leg judges by a time: one whose event never comes waits
-    # until whoever runs it ends it, and says what it waits for.
+    # that dials it: its put reaches a wz peer in another subregion through the node. No leg judges
+    # by a time: one whose event never comes waits until whoever runs it ends it, and says what it
+    # waits for.
     wz_test_args wz-capi-c router_node_zenohd_interop
     _runci_leg router-node-zenohd-interop -- _runci_guarded_test "Z router_node_zenohd_interop" env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
         --features router-node,advanced,group "${WZ_TEST_ARGS[@]}" -- --ignored \
