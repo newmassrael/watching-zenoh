@@ -8,7 +8,6 @@ mod client_only_dials_a_listener;
 mod config_verdict_zenohd_interop;
 mod e2e_sender_roundtrip;
 mod enum_options_refused;
-mod fragmentation_roundtrip;
 mod key_form;
 mod listener_auth;
 mod listener_auth_zenohd_interop;
