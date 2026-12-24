@@ -11,7 +11,7 @@
 //! `.recv_init_syn((&mut state.transport.ext_mlink, init_syn.ext_mlink))` is
 //! mapped by the `map_err` after it to `close::reason::GENERIC`). wz takes the `establishment.ext_rejected` arm for
 //! it. The reason value is asserted here, as the auth arm's is in
-//! `usrpwd_handshake_e2e` and the `QoSLink` arm's in `init_qos_link_reject`:
+//! `usrpwd_handshake_e2e` and the `QoSLink` arm's in the session core's `init_qos_link_reject`:
 //! an arm that set the wrong reason would otherwise still tear the session
 //! down and pass every test that only looks at the state.
 

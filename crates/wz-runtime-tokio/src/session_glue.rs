@@ -380,8 +380,8 @@ pub type SessionActionsBinding<R = TokioRuntime, T = TokioTime> =
 // wz-session-core::peer_init_caps (pure no_std/no_alloc; the decoder is
 // feature-independent since R311kl). Re-exported so the
 // `crate::session_glue::PeerInitCaps` callsites (the
-// inbound_peer_init_caps slot, the InitSyn dispatch arm, and the
-// session_fsm_accepting_path tests) resolve unchanged. The live
+// inbound_peer_init_caps slot and the InitSyn dispatch arm) resolve
+// unchanged. The live
 // `R::Mutex<Option<PeerInitCaps>>` slot stays below (runtime-bound). DP3 leaf.
 pub use wz_session_core::peer_init_caps::PeerInitCaps;
 

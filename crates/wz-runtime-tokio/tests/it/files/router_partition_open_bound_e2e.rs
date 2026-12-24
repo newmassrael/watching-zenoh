@@ -6,7 +6,7 @@
 //! partitioned announces, on every session the production `peer_loop` opens,
 //! the bound its partition gives the far end.
 //!
-//! The session half is unit-tested in `open_remote_bound.rs`: a session told a
+//! The session half is the session core's `open_remote_bound.rs`: a session told a
 //! partition puts the bound on its Open. What those tests cannot see is whether
 //! the node tells its sessions anything. The pin decides the bound from the one
 //! config its routing also reads (`zenoh/src/net/runtime/region.rs`
