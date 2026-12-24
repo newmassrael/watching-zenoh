@@ -181,8 +181,7 @@ fn quoted(path: &std::path::Path) -> String {
 /// A `tls/` hub presents the certificate its config names, and a client that trusts it as its
 /// root reaches it; one that names no root does not. The certificate is issued to `localhost`,
 /// and the client dials that name, which a `tls/` dial checks against the certificate; the hub
-/// listens on it by the name too. Turned red by a listener of a name bound without the material
-/// its endpoint states.
+/// listens on it by the name too. Turned red by a listener that reads an address alone.
 #[test]
 fn a_tls_hub_is_reached_by_a_client_that_trusts_its_certificate() {
     let (cert, key) = localhost_cert_key_pem();
