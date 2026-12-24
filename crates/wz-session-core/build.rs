@@ -227,20 +227,6 @@ fn main() {
         println!("cargo:rustc-cfg=wz_data_send");
     }
 
-    // Whether the build compiles more than one send place: a group's, and a link's, which exists
-    // where a data send does. Only then is the places' one body compiled once over `dyn`
-    // adapters (`send_place::as_body`); a build with one place compiles it for that place, its
-    // adapter's calls inlined, as a copy shared with no other would gain nothing from the
-    // indirect calls.
-    println!("cargo:rustc-check-cfg=cfg(wz_place_one_body)");
-    if on("CARGO_FEATURE_SESSION_MULTICAST")
-        && session_unicast
-        && on("CARGO_FEATURE_STORAGE_PROFILE")
-        && data_send
-    {
-        println!("cargo:rustc-cfg=wz_place_one_body");
-    }
-
     // Whether a send made under promised room goes on to its end
     // (`SessionLinkActions::promise_frames`): a chain longer than the link's ring is promised the
     // room of its first fragment, and its place keeps the rest for the sender that comes back for

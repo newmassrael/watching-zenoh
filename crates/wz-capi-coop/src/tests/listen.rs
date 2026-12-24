@@ -2493,12 +2493,53 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
     });
 }
 
+/// How long the reads' thread is given to step a link's end, of the host's time.
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
+const END_STEPPED_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A read held before its look at a link whose session its step ended (`hold_the_ended_look`).
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
+struct EndedLook {
+    ended: std::sync::mpsc::Receiver<()>,
+    look: std::sync::mpsc::Sender<()>,
+}
+
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
+impl EndedLook {
+    /// Wait until the read stepped the end, the face's send place let go of by that step.
+    fn ended(&self) {
+        self.ended
+            .recv_timeout(END_STEPPED_WITHIN)
+            .expect("the read steps the end of the face's link");
+    }
+
+    /// Let the read look at the loss.
+    fn goes_on(&self) {
+        let _ = self.look.send(());
+    }
+}
+
+/// Hold the next read of `session` that steps a link's end before its look at that loss: where a
+/// send that takes the face's place holds it as the face goes. A send that holds it before holds
+/// the step back for its write (`DirectSink::sends`).
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
+fn hold_the_ended_look(session: &IpEngine) -> EndedLook {
+    let (ended, ends) = std::sync::mpsc::channel();
+    let (look, looks) = std::sync::mpsc::channel::<()>();
+    session.takes.before_ended_look.set(Box::new(move || {
+        let _ = ended.send(());
+        let _ = looks.recv();
+    }));
+    EndedLook { ended: ends, look }
+}
+
 /// A link taken while a send still holds the parts of the last link of the one row the listener
 /// has room for is refused, as one past `max_faces` is: a row whose last link's parts are held is
 /// not a free place, the read waits for no send, and a face never waits for one
-/// (`Session::row_for`). The client whose face holds the row goes while the test's thread holds
-/// the row's place, and a connection made then is closed, its row passed over, no face up; the
-/// reads, on a thread of their own, return while the place is held. Once the place is let go of,
+/// (`Session::row_for`). The client whose face holds the row goes, the test's thread taking the row's
+/// place between the read's step of that end and its look at it (`hold_the_ended_look`), and a
+/// connection made while the place is held is closed, its row passed over, no face up; the reads,
+/// on a thread of their own, return while the place is held. Once the place is let go of,
 /// the next client's link is taken into that row and its face comes up. The order of the locks
 /// bars a read inside a send's hold on one thread, so the reads run on a second thread, joined
 /// inside the hold.
@@ -2545,10 +2586,13 @@ fn a_link_taken_while_its_only_row_holds_the_last_links_parts_is_refused_and_the
         // Dialled once the held face went, and read on the read's thread, which outlives the hold.
         let refused = std::sync::OnceLock::new();
         std::thread::scope(|scope| {
+            let look = hold_the_ended_look(session);
+            first.send(super::Command::Close);
+            let going = scope.spawn(|| reads_until(&|| session.faces_up() == 0));
+            look.ended();
             let held = listener.holding_the_send_place_of(1, || {
-                first.send(super::Command::Close);
-                scope
-                    .spawn(|| reads_until(&|| session.faces_up() == 0))
+                look.goes_on();
+                going
                     .join()
                     .expect("the read's thread returns while the place is held");
                 assert_eq!(listener.faces_up(), 0, "the held face went");
@@ -2584,9 +2628,9 @@ fn a_link_taken_while_its_only_row_holds_the_last_links_parts_is_refused_and_the
 /// A link taken while a send still holds the parts of the last link of the first free row is
 /// taken into the next free row, at once: the held row is passed over, as it is not a free place
 /// yet (`Session::row_for`), and the read waits for no send. The client whose face holds the first
-/// row goes while the test's thread holds that row's place; the next client's link is taken at
-/// the second row while the place is still held, the reads on a thread of their own, and its face
-/// comes up.
+/// row goes, the test's thread taking that row's place between the read's step of that end and its
+/// look at it (`hold_the_ended_look`); the next client's link is taken at the second row while the
+/// place is still held, the reads on a thread of their own, and its face comes up.
 ///
 /// # Control
 ///
@@ -2627,10 +2671,13 @@ fn a_link_taken_while_the_first_free_row_holds_the_last_links_parts_takes_the_ne
             }
         };
         let second = std::thread::scope(|scope| {
+            let look = hold_the_ended_look(session);
+            first.send(super::Command::Close);
+            let going = scope.spawn(|| reads_until(&|| session.faces_up() == 0));
+            look.ended();
             let held = listener.holding_the_send_place_of(1, || {
-                first.send(super::Command::Close);
-                scope
-                    .spawn(|| reads_until(&|| session.faces_up() == 0))
+                look.goes_on();
+                going
                     .join()
                     .expect("the read's thread returns while the place is held");
                 assert_eq!(listener.faces_up(), 0, "the held face went");
