@@ -2307,6 +2307,13 @@ name = "wz_capi_pico_it"
 path = "tests/it/main.rs"
 required-features = ["object-pool"]
 
+# The tests whose subject is the host itself (`docs/design/system-test-place.md`), a process of
+# their own that states its share of the pools as the one above does.
+[[test]]
+name = "wz_capi_pico_system"
+path = "tests/system/main.rs"
+required-features = ["object-pool"]
+
 # The object pools driven through their doors: a process of its own, as the pools are the
 # process's. Each open's config states the held values the program reserved through the limits key,
 # which a build reads only with `config-limits`.
