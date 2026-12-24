@@ -191,7 +191,7 @@ impl PlainCondvar {
         let suspended = guard.holds.suspend();
         #[cfg(test)]
         if stand_in::stands() {
-            parking_lot::MutexGuard::unlocked(&mut guard.guard, || stand_in::wait(None));
+            parking_lot::MutexGuard::unlocked(&mut guard.guard, || stand_in::wait(self, None));
             guard.holds.resume(suspended);
             return Ok(guard);
         }
@@ -214,8 +214,9 @@ impl PlainCondvar {
         let suspended = guard.holds.suspend();
         #[cfg(test)]
         if stand_in::stands() {
-            let timed_out =
-                parking_lot::MutexGuard::unlocked(&mut guard.guard, || stand_in::wait(Some(limit)));
+            let timed_out = parking_lot::MutexGuard::unlocked(&mut guard.guard, || {
+                stand_in::wait(self, Some(limit))
+            });
             guard.holds.resume(suspended);
             return Ok((guard, WaitTimeoutResult(timed_out)));
         }
@@ -226,11 +227,15 @@ impl PlainCondvar {
 
     /// Wake one waiter, if there is one.
     pub fn notify_one(&self) {
+        #[cfg(test)]
+        stand_in::notify(self, false);
         self.0.notify_one();
     }
 
     /// Wake every waiter.
     pub fn notify_all(&self) {
+        #[cfg(test)]
+        stand_in::notify(self, true);
         self.0.notify_all();
     }
 }

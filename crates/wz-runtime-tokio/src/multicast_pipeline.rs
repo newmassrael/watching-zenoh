@@ -1601,7 +1601,7 @@ mod tests {
 
     /// What the push of `item` is answered while a blocking push of the Data band, whose lane
     /// `fill` filled, waits for room, and the waits both made, the blocking one's first. The
-    /// blocking push finds no room.
+    /// blocking push finds no room, so its one wait runs out.
     fn push_beside_a_blocked_one(
         waits: &Waits,
         producer: &MulticastTxProducer,
@@ -1643,9 +1643,9 @@ mod tests {
         assert_eq!(outcome, Ok(PushOutcome::Congested));
         assert_eq!(
             waited,
-            [Some(CLOSE_WAIT), Some(CLOSE_WAIT)],
+            [Some(CLOSE_WAIT)],
             "the droppable push, on a lane marked congested, waited for nothing, and the \
-             blocking one went on waiting"
+             blocking one waited its time out"
         );
     }
 
@@ -1678,7 +1678,7 @@ mod tests {
         assert_eq!(outcome, Ok(PushOutcome::Held));
         assert_eq!(
             waited,
-            [Some(CLOSE_WAIT), Some(CLOSE_WAIT)],
+            [Some(CLOSE_WAIT)],
             "the push behind the blocking one waited for nothing"
         );
     }
@@ -1705,7 +1705,7 @@ mod tests {
         );
         assert_eq!(
             waited,
-            [Some(CLOSE_WAIT), Some(CLOSE_WAIT)],
+            [Some(CLOSE_WAIT)],
             "the RealTime push waited for nothing"
         );
     }
