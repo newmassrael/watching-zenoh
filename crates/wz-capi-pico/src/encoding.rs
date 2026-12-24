@@ -289,11 +289,29 @@ fn mark_for(encoding: EncodingRef<'_>) -> Option<*mut c_void> {
     fits.then(|| core::ptr::without_provenance_mut(mark_of(encoding.packed_id, len)))
 }
 
-/// An encoding a program moved into a call, read where the program holds it and let go of when this
-/// is dropped, as zenoh-pico's put reads the one it is handed in place and drops it at its end
+/// The wire word of the encoding the handle word `handle` is of alone, one of no schema; `None` for one
+/// whose schema lies elsewhere, in the words after the handle or behind it, and for the null encoding.
+fn id_alone(handle: *mut c_void) -> Option<u32> {
+    let word = handle.addr();
+    (is_mark(handle) && word >> LEN_AT == 0).then_some((word & ID_BITS) as u32)
+}
+
+/// An encoding a program moved into a call, let go of when this is dropped. One of no schema is its
+/// word, taken as it is moved: a message that states a well-known encoding reads and lets go of nothing
+/// in the program's memory after that. Any other is read where the program holds it, as zenoh-pico's
+/// put reads the one it is handed in place and drops it at its end
 /// (`vendor/zenoh-pico/src/api/api.c` @ `_z_encoding_t *encoding = _z_encoding_from_moved(opt.encoding);`).
 #[derive(Debug)]
-pub(crate) struct OwnedEncoding(core::ptr::NonNull<z_owned_encoding_t>);
+pub(crate) enum OwnedEncoding {
+    /// An encoding of no schema, by its wire word; the program's is null already.
+    Id(u32),
+    /// One with a schema, where the program holds it.
+    Moved(MovedEncoding),
+}
+
+/// An encoding where the program that moved it holds it, let go of when this is dropped.
+#[derive(Debug)]
+pub(crate) struct MovedEncoding(core::ptr::NonNull<z_owned_encoding_t>);
 
 /// A state shown by what it reads.
 impl core::fmt::Debug for EncodingState {
@@ -304,19 +322,32 @@ impl core::fmt::Debug for EncodingState {
 
 // SAFETY: a moved encoding is the call's alone until this lets it go (`take_moved_encoding`), so it is
 // read and let go of from whichever thread holds this.
-unsafe impl Send for OwnedEncoding {}
-unsafe impl Sync for OwnedEncoding {}
+unsafe impl Send for MovedEncoding {}
+unsafe impl Sync for MovedEncoding {}
 
 impl OwnedEncoding {
+    /// The encoding.
+    pub(crate) fn view(&self) -> EncodingRef<'_> {
+        match self {
+            Self::Id(packed_id) => EncodingRef {
+                packed_id: *packed_id,
+                schema: None,
+            },
+            Self::Moved(moved) => moved.view(),
+        }
+    }
+}
+
+impl MovedEncoding {
     /// The encoding, read where it lies. One body out of line for the doors that read one.
     #[inline(never)]
-    pub(crate) fn view(&self) -> EncodingRef<'_> {
+    fn view(&self) -> EncodingRef<'_> {
         // SAFETY: a live moved encoding, which stays where it is for as long as this holds it.
         unsafe { encoding_view(self.0.as_ptr().cast_const().cast()) }.unwrap_or(NULL_READS_AS)
     }
 }
 
-impl Drop for OwnedEncoding {
+impl Drop for MovedEncoding {
     #[inline(never)]
     fn drop(&mut self) {
         // SAFETY: the moved encoding this alone holds, let go of once.
@@ -536,9 +567,13 @@ pub(crate) unsafe fn encoding_view<'a>(ptr: *const z_loaned_encoding_t) -> Optio
 /// `moved` is null or a valid moved encoding, which the program leaves alone until the call ends.
 pub(crate) unsafe fn take_moved_encoding(moved: *mut c_void) -> Option<OwnedEncoding> {
     let owned = core::ptr::NonNull::new(moved.cast::<z_owned_encoding_t>())?;
-    // SAFETY: the caller's.
-    let is_set = unsafe { !(*owned.as_ptr()).handle.is_null() };
-    is_set.then_some(OwnedEncoding(owned))
+    // SAFETY: the caller's: a valid owned encoding, this call's alone.
+    let handle = unsafe { &mut (*owned.as_ptr()).handle };
+    if let Some(packed_id) = id_alone(*handle) {
+        *handle = core::ptr::null_mut();
+        return Some(OwnedEncoding::Id(packed_id));
+    }
+    (!handle.is_null()).then_some(OwnedEncoding::Moved(MovedEncoding(owned)))
 }
 
 // --- exports ---------------------------------------------------------------
@@ -621,7 +656,11 @@ pub unsafe extern "C" fn z_encoding_equals(
         let view = unsafe { encoding_view(encoding) }.unwrap_or(NULL_READS_AS);
         (view.packed_id >> 1, view.schema.unwrap_or_default())
     };
-    read(left) == read(right)
+    let ((left, left_schema), (right, right_schema)) = (read(left), read(right));
+    // A callback that asks each message for one encoding asks two of no schema: no bytes are compared.
+    left == right
+        && left_schema.len() == right_schema.len()
+        && (left_schema.is_empty() || left_schema == right_schema)
 }
 
 /// Replace an encoding's schema from a NUL-terminated string (pico
@@ -840,6 +879,14 @@ pub unsafe extern "C" fn z_encoding_clone(
     guarded(|| {
         if dst.is_null() {
             return Z_ERR_NULL;
+        }
+        let handle = this_
+            .as_ref()
+            .map_or(core::ptr::null_mut(), |this_| this_.handle);
+        if is_mark(handle) {
+            // Its words are the whole of it, wherever they lie; a constant's are the marks after its own.
+            this_.cast::<z_owned_encoding_t>().copy_to(dst, 1);
+            return Z_OK;
         }
         *dst = z_owned_encoding_t::null_value();
         match encoding_view(this_) {
@@ -1481,10 +1528,11 @@ mod tests {
         assert!(unsafe { encoding_view(&z_loaned_encoding_t::unbound()) }.is_none());
     }
 
-    /// A moved encoding is read where the program holds it, whichever form it has, and let go of when
-    /// the call's hold of it is dropped: its struct reads as null then and its slot is given back; a
-    /// null one is none. Turned red by a take that copies the encoding out, or a hold whose drop
-    /// leaves the slot out.
+    /// A moved encoding with a schema is read where the program holds it, and let go of when the call's
+    /// hold of it is dropped: its struct reads as null then and its slot is given back. One of no
+    /// schema is its word, and its struct reads as null at once; a null one is none. Turned red by a
+    /// take that copies a schema out or that takes one with a schema for its id alone, or by a hold
+    /// whose drop leaves the slot out.
     #[test]
     fn a_moved_encoding_is_read_in_place_and_let_go_of_at_the_calls_end() {
         for schema in [&b""[..], &b"utf8"[..], &PAST_WORDS[..]] {
@@ -1496,6 +1544,10 @@ mod tests {
                     let lent = lent.map(<[u8]>::as_ptr);
                     let taken = take_moved_encoding(z_encoding_move(&mut owned).cast());
                     let taken = taken.expect("an encoding");
+                    let by_word = matches!(taken, OwnedEncoding::Id(_));
+                    assert_eq!(by_word, schema.is_empty());
+                    assert_eq!(z_internal_encoding_check(&owned), !by_word);
+                    assert_eq!(taken.view().packed_id >> 1, 4);
                     assert_eq!(taken.view().schema.unwrap_or_default(), schema);
                     assert_eq!(taken.view().schema.map(<[u8]>::as_ptr), lent, "not copied");
                     drop(taken);
@@ -1506,6 +1558,48 @@ mod tests {
         }
         // SAFETY: null moves nothing.
         assert!(unsafe { take_moved_encoding(core::ptr::null_mut()) }.is_none());
+    }
+
+    /// A clone is a value of its own of the same encoding whichever form holds it, and two encodings
+    /// are equal by their id and their schema's bytes alone. Turned red by a clone that copies a slot's
+    /// address, one that leaves a schema in the words behind, or an equality that reads the lengths
+    /// or the ids alone.
+    #[test]
+    fn a_clone_equals_its_source_and_outlives_it() {
+        let schemas = [&b""[..], b"utf8", b"utf7", b"utf-8", &PAST_WORDS[..]];
+        for (nth, schema) in schemas.into_iter().enumerate() {
+            let mut source = plain_with(schema);
+            let mut clone = z_owned_encoding_t::null_value();
+            // SAFETY: live locals, each let go of once.
+            unsafe {
+                assert_eq!(z_encoding_clone(&mut clone, z_encoding_loan(&source)), Z_OK);
+                assert!(z_encoding_equals(
+                    z_encoding_loan(&source),
+                    z_encoding_loan(&clone)
+                ));
+                z_encoding_drop(z_encoding_move(&mut source));
+                let view = encoding_view(z_encoding_loan(&clone)).expect("a value of its own");
+                assert_eq!(view.schema.unwrap_or_default(), schema);
+                for (other, schema) in schemas.into_iter().enumerate() {
+                    let mut beside = plain_with(schema);
+                    let equal =
+                        z_encoding_equals(z_encoding_loan(&beside), z_encoding_loan(&clone));
+                    assert_eq!(equal, nth == other, "{nth} {other}");
+                    z_encoding_drop(z_encoding_move(&mut beside));
+                }
+                assert!(!z_encoding_equals(
+                    z_encoding_application_json(),
+                    z_encoding_loan(&clone)
+                ));
+                z_encoding_drop(z_encoding_move(&mut clone));
+            }
+        }
+        let mut none = plain_with(b"utf8");
+        // SAFETY: a live local, whose schema is in its words and so may be written over.
+        unsafe {
+            assert_eq!(z_encoding_clone(&mut none, core::ptr::null()), Z_OK);
+            assert!(!z_internal_encoding_check(&none));
+        }
     }
 
     /// A schema of each length the encoding's own words hold lies in them, takes no slot, and is a

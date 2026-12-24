@@ -87,9 +87,11 @@ The one promise that narrows is wz's own: `zext_encoding_get_parts` hands the ad
 which outlived a move of a pooled encoding. The header said it is valid while the encoding is; it
 says while the encoding lies where it was read, which is what zenoh-pico's own loan of it is.
 
-A call reads a moved encoding where the program holds it and lets go of it at its end, as zenoh-pico's
-`z_put` does. The value the engine's side holds for the call is then one address: `OwnedEncoding`'s two
-forms, a constant's word and a slot, are deleted, and no stack holds the five words.
+A call reads a moved encoding with a schema where the program holds it and lets go of it at its end, as
+zenoh-pico's `z_put` does; no stack holds the five words. One of no schema is taken as its word, the
+program's struct null at once: a message that states a well-known encoding then opens no form and lets go of
+nothing after the send. The three doors every message of an encoding passes answer such a one from its
+word too: the clone copies the words, and the equality a callback asks compares the ids and no bytes.
 
-Deleted: `OwnedEncoding::Constant`, `OwnedEncoding::Held`, `HandleWord`, `encoding_held`,
+Deleted: `OwnedEncoding::Held`, `HandleWord`, `encoding_held`,
 `held_by`, and the second making of an owned encoding in the schema's setter.

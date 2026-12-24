@@ -11,6 +11,6 @@ owner = "relocation"
 # made nor dropped. Counted as EN-1's: 622 instructions before the step and 248 after it. The two steps
 # together, against main d6bae3f19e2: nostd +224, pdef -32, api +352 bytes of flash, no memory.
 deletes = [
-    "the two forms of a moved encoding, a constant's word and a slot",
+    "the slot a call holds for a moved encoding, a second holder of it",
     "the second making of an owned encoding in the schema's setter",
 ]
