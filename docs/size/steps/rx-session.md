@@ -1068,6 +1068,105 @@ Estimated at 120 to 160 of the 637 from the door's answer to the read. Not measu
 beside a byte that left room for them. What the turn still holds after it is its frame: `turn_marked`, `row_turn` and
 the link's read each save and restore their own registers.
 
+### 2.19 One door for every read the program makes (ST-RX1)
+
+The door of 2.12 to 2.14 opened for a step bounded at nothing (`zext_session_step(.., 0)`) alone. A program of
+one thread drives a session by `zp_spin_once`, twice for each message: once with the message there, once with
+nothing. Its config bounds a read's wait at nothing (`PICO_SOCKET_TIMEOUT_MS` 0), so its reads wait no longer than
+such a step, but they gathered a whole wait to find it out.
+
+**The one condition.** A read's wait is the lesser of what its caller gives and what the config does
+(`Session::program_wait_us`), known before the seat and with no lock. Where it is nothing the door is asked
+(`Session::read_for_program`). `zp_spin_once`, `zp_read` and the session step enter here, and the door that stood
+in `step_at` goes. The read task and the driven read enter past it, at `read_direct`, as before.
+
+Measured by d9 on main `3277bf771a9`, the one-thread form, instructions for a message of 8 B: 5,910, against
+4,250; L1 misses 373 against 205. What follows is estimated and not a result.
+
+| step | now | with the door |
+|---|---:|---:|
+| the empty step: `zp_spin_once` 36, `read_direct` 42, `pump` 126, `seat_wait` 217, and the wait asked of the stack | 421 and the wait | 170 |
+| the receiving step: the same head, then the row's turn and the walk | the head as above | the head becomes the door and `turn_marked` |
+| both, for a message of 8 B | 5,910 | 3,800 to 4,200 |
+| L1 misses | 373 | 240 |
+
+At the upper end 50 instructions are left under the target; B1 (-148) lies on top of this step and is not in
+it. About 30 L1 misses stay over the target: the lines of `read_direct` and `walk_lent`, and the walk's unit.
+A message passes the same bodies below the door as before: the door ends only the step that finds nothing.
+
+**The stack is not less.** The deepest chain goes through the turn of a row to the walk, with no frame of
+`seat_wait` under it.
+
+Measured by d9 on `eae609a9fac` against main `9abbb284680`, the one-thread form. The branch holds rxs-M (2.14) too,
+which that main does not, so what follows is the two steps together: the door opens, and past it rxs-M turns the
+marked row.
+
+| scene | main | branch | target |
+|---|---:|---:|---:|
+| instructions, receive 8 B | 6,173 | 5,069 | 4,250 |
+| instructions, receive 1,024 B | 6,411 | 5,307 | 4,259 |
+| instructions, undeclare a publisher, second session | 4,508 | 3,493 | 4,238 |
+| instructions, a warm open's second session | 32,646 | 27,623 | 30,094 |
+| L1 misses, receive | 383 | 384 | 206 |
+| L1 misses, undeclare a publisher, second session | 245 | 277 | 240 |
+| L1 misses, declare a publisher, second session | 281 | 319 | 307 |
+| stack at its peak, second session | 7,768 | 7,864 | |
+
+The receive did not reach the 3,800 to 4,200 estimated: what is left is under the door (`read_direct`, `row_turn`, the
+walk). Its L1 misses did not fall, and two scenes grew by 32 and 38: `read_direct` and `row_turn` lie side by side, and
+the step that makes them one body is rxs-U.
+
+**What the stack grew by, and what gives it back.** The frames of the peak, inner ones equal to the byte:
+`row_turn` 272 to 256, `pump` 176 gone for `read_direct` 224, `zp_spin_once` 48 to 112. The last was
+the door's own: what it left the read (`StepRead`) was six words of the program's frame, and four registers were saved
+for values the door kept over its call of the clock. It leaves two words now (the clock, and how long from
+there nothing is due), the marks read anew in the seat, and reads the clock before the words it holds against it. The 48 of `read_direct` over `pump` go with rxs-U.
+
+**The branch whole.** Measured by d9 at `9e1b333940e` against main `cbb475cae40`, the one-thread form: rxs-K, rxs-Q, rxs-F,
+rxs-M, ST-RX1 and ST-RX2 together, no step's share known apart. Of 766 cells 151 were lost and 134 are: 20 lost no more,
+3 lost now.
+
+| scene | main | branch | target |
+|---|---:|---:|---:|
+| instructions, publish 8 B | 4,392 | 2,944 | 8,823 |
+| instructions, receive 8 B | 6,148 | 5,033 | 4,286 |
+| instructions, undeclare a publisher, second session | 4,538 | 3,423 | 4,238 |
+| instructions, a warm open's second session | 32,461 | 27,382 | 30,217 |
+| L1 misses, a gathered receive | 376 | 508 | 168 |
+| L1 misses, a gathered receive of deletes with options | 428 | 553 | 521 |
+| L1 misses, declare a publisher, second session | 297 | 315 | 298 |
+| L1 misses, declare a subscriber, second session | 747 | 822 | 825 |
+| stack at its peak, second session | 7,320 | 7,384 | 5,656 |
+
+No cell's instructions grew. The L1 misses grew where many messages are gathered and in the second session's
+declarations; the last three L1 rows are the cells lost now, the subscriber's judged so at 822 against 825. What made
+them grow is not known: no line count was made at this tip. The next step, ST-RX3, is judged by the gathered
+receive. The stack grew 64, its frames not counted anew. The images against the same main: nostd -16, pdef
++1,312 (`seat_wait` 848 of it), api +1,296, RAM +0 in the three; ship not finished when this was written.
+
+**The empty step (ST-RX2).** Every message has three of them in the compared scene, so a line of the door counts three
+times. Taken out of it: whether the thread delivers (asked where something is there, before the seat), a second read
+of the thread's word in a session its application drives, a second count of the links up and the remainder of the
+division a wait becomes milliseconds by. About 70 instructions a message, estimated from the lines and not measured.
+
+**What stays**
+
+| left | why | estimate |
+|---|---|---:|
+| a session that joined a group | the walk of the group's row tells a read of no flow (`ReadTook::NoDatagram`), and the marks that would open the door leave a group's out | it keeps the 1,700 to 2,100 for each message this step takes elsewhere |
+| a build whose stack tells no input held (sockets alone) | the door reads marks, which only the program's transport keeps | the door is not compiled |
+| a build whose session takes its dial role's face alone | it keeps no due beside the lock | the door is not compiled |
+
+**What must not change**: a session whose config gives a read a wait keeps its sleep, its deadline and its wake.
+Its bound was already held to the config's in every wait gathered (`Timing::own_waits`), so the lesser of the two is
+the wait it made.
+
+| said | test |
+|---|---|
+| a read of a session that waits for nothing ends at the door | `a_read_of_a_session_that_waits_for_nothing_ends_as_a_step_does` |
+| a read of a session that waits makes its wait, though a step left word that nothing is there | `a_read_of_a_session_that_waits_makes_its_wait_though_a_step_found_nothing` |
+| its wait is ended by a wake | `a_get_asked_during_a_programs_read_ends_its_wait` |
+
 ## 3. Axis 1: the read of the link
 
 ### 3.1 What the simulator's wz reads through

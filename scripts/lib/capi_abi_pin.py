@@ -77,7 +77,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
 
 # The pinned pair. Edit BOTH halves deliberately -- see the module doc.
-EXPECTED_VERSION = 73
+EXPECTED_VERSION = 74
 
 # R2108 (open-debt item 525) -- THE RECORD'S LAYOUT, pinned HERE and read from
 # the artifact through `wz_dissect_record_layout`.
@@ -605,6 +605,13 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # one-key door takes, both read during the call, and a `char*` released by
     # `wz_dissect_string_free`. One symbol; the memory rule does not move.
     "wz_dissect_declarations_from_proto_many": 73,
+    # (ABI 74) -- the values and the row facts with at most a given number of
+    # bytes of each value: the values asked for by a list of a new struct,
+    # `wz_dissect_value_question`, read during the call, into a `char*` released
+    # by `wz_dissect_string_free`; the row facts into the caller's buffer, as
+    # their flagged door. Two symbols; the memory rule does not move.
+    "wz_dissect_live_field_values_asked": 74,
+    "wz_dissect_live_row_facts_limited": 74,
     # R311y851 — the four analysis planes' door. Both halves moved together,
     # which is the whole of what this gate asks.
     "wz_dissect_pcap_census": 3,
