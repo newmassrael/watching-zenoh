@@ -308,7 +308,8 @@ unsafe impl Send for OwnedEncoding {}
 unsafe impl Sync for OwnedEncoding {}
 
 impl OwnedEncoding {
-    /// The encoding, read where it lies.
+    /// The encoding, read where it lies. One body out of line for the doors that read one.
+    #[inline(never)]
     pub(crate) fn view(&self) -> EncodingRef<'_> {
         // SAFETY: a live moved encoding, which stays where it is for as long as this holds it.
         unsafe { encoding_view(self.0.as_ptr().cast_const().cast()) }.unwrap_or(NULL_READS_AS)
@@ -316,6 +317,7 @@ impl OwnedEncoding {
 }
 
 impl Drop for OwnedEncoding {
+    #[inline(never)]
     fn drop(&mut self) {
         // SAFETY: the moved encoding this alone holds, let go of once.
         unsafe { let_go(self.0.as_ptr()) }

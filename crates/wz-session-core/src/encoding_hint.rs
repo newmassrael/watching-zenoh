@@ -116,11 +116,38 @@ pub fn hint_from_bytes(s: &[u8]) -> EncodingHint {
 /// on the first separator, a prefix the table names takes its id, and otherwise the whole input is
 /// the schema under the default id.
 pub fn ref_from_bytes(s: &[u8]) -> EncodingRef<'_> {
-    let mut halves = s.splitn(2, |byte| *byte == SEPARATOR);
-    match halves.next().and_then(lookup_id) {
-        Some(id) => ref_from_schema_bytes(id, halves.next().unwrap_or_default()),
+    let (name, schema) = match separator_at(s).and_then(|at| s.split_at_checked(at)) {
+        Some((name, rest)) => (name, rest.get(1..).unwrap_or_default()),
+        None => (s, &[][..]),
+    };
+    match lookup_id(name) {
+        Some(id) => ref_from_schema_bytes(id, schema),
         None => ref_from_schema_bytes(ENCODING_ID_DEFAULT, s),
     }
+}
+
+/// Where the first separator of `s` is, a word of bytes asked at once: an encoding is made of a text
+/// at each put that states one, and a name is up to 35 bytes long.
+fn separator_at(s: &[u8]) -> Option<usize> {
+    const WORD: usize = core::mem::size_of::<usize>();
+    /// One in each byte, and the high bit of each.
+    const ONES: usize = usize::MAX / 0xff;
+    const HIGHS: usize = ONES << 7;
+    let mut at = 0;
+    let mut rest = s;
+    while let Some((word, after)) = rest.split_first_chunk::<WORD>() {
+        // A byte of `other` is zero where the word holds the separator, and the lowest high bit set
+        // is of the first such byte: a borrow marks only bytes after it.
+        let other = usize::from_le_bytes(*word) ^ (ONES * SEPARATOR as usize);
+        let found = other.wrapping_sub(ONES) & !other & HIGHS;
+        if found != 0 {
+            return Some(at + found.trailing_zeros() as usize / 8);
+        }
+        at += WORD;
+        rest = after;
+    }
+    let past = rest.iter().position(|byte| *byte == SEPARATOR)?;
+    Some(at + past)
 }
 
 /// [`hint_from_str`] in an explicit dialect.
@@ -308,6 +335,28 @@ mod tests {
         let empty = ref_from_bytes(b"");
         assert_eq!(empty.packed_id, u32::from(ENCODING_ID_DEFAULT) << 1);
         assert_eq!(empty.schema, None);
+    }
+
+    /// The search of a word at once answers as one of a byte at a time, for a text of each length up
+    /// to a few words, the separator at each place, twice or nowhere, among bytes that differ from it
+    /// by a borrow or by the high bit. Turned red by a high bit that is not masked off, or by the
+    /// bytes past the last whole word left out.
+    #[test]
+    fn the_separator_is_found_where_a_walk_of_each_byte_finds_it() {
+        for filler in [0, SEPARATOR - 1, SEPARATOR + 1, SEPARATOR | 0x80, u8::MAX] {
+            for len in 0..=3 * core::mem::size_of::<usize>() + 1 {
+                let mut text = alloc::vec![filler; len];
+                assert_eq!(separator_at(&text), None, "{filler} {len}");
+                for first in 0..len {
+                    text[first] = SEPARATOR;
+                    assert_eq!(separator_at(&text), Some(first), "{filler} {len}");
+                    text[len - 1] = SEPARATOR;
+                    assert_eq!(separator_at(&text), Some(first), "{filler} {len}, twice");
+                    text[len - 1] = filler;
+                    text[first] = filler;
+                }
+            }
+        }
     }
 
     /// The separator splits on the FIRST `;`, and the prefix is looked up.
