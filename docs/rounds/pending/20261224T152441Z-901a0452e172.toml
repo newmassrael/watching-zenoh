@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What wz-runtime-posix's tests ask the Windows kernel moved to the crate's tests/system, beside what they ask of Linux and macOS. One body serves every host: it names the host's sockets, links and waits by wz_runtime_posix::host, and a host by name only where the question is that host's alone. What a completion port answers is asked in a file of its own, files/port.rs.
+The unit tests that stay beside the Windows code are of its private parts. Each ends at an event it caused, and none waits out a time or judges how long a wait took.
+'''
+changes = '''
+- wz-runtime-posix: tests/system runs on Windows too, with files/port.rs for the session's completion port
+- src/windows: the tests of public calls left with their second bodies; the ones that stay wait for an event and hold no sleep
+- multicast.rs and scouting.rs: the helpers that two links on one port are read by end at a last datagram to each group, not after a window of time, and take a port the system chose
+- tests/system/files/datagram.rs: a dial's text names a port the test holds, and no fixed one
+- A bound test that measured a wait of less than a clock's tick is gone: how long the host sleeps is no verdict
+'''
+verification = '''
+- Linux, wz_runtime_posix_system: 74 of 74 with the host features, 68 of 68 with the default ones
+- Linux, the group tests that Layer M runs (multicast::tests, ignored elsewhere): 4 of 4, in a network of their own
+- clippy of wz-runtime-posix, all targets: Linux default and all features; Windows with serial, and with every host feature
+- land_preflight.py --check: 0 over main a3c5f5a8c1c; 14 static gates and the four wz-verify gates: 0
+- Not run on Windows: the tests of this step were compiled and linted for it and have not been executed there; the Platform night's capi-coop row is their first run
+'''
+carry = '''
+- A Windows failure of wz_runtime_posix_system in the Platform night belongs to this step
+- The slot form on Windows no longer runs the moved tests
+'''
