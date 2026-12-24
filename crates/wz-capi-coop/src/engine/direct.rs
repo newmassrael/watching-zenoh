@@ -1951,18 +1951,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let Some(declare) = record.lent_declare() else {
                     return false;
                 };
+                let mut held = held;
                 #[cfg(feature = "liveliness")]
                 if DeclKind::named_by(&declare.view().body) == Some(DeclKind::Token) {
-                    self.declare_token(held, declare);
-                    return true;
+                    let Some(kept) = self.declare_token(held, declare) else {
+                        return true;
+                    };
+                    held = kept;
+                } else {
+                    self.declare(&mut held.0, declare, None);
                 }
-                let mut held = held;
-                self.declare(
-                    &mut held.0,
-                    declare,
-                    #[cfg(feature = "liveliness")]
-                    None,
-                );
+                #[cfg(not(feature = "liveliness"))]
+                self.declare(&mut held.0, declare);
                 self.end_declare(held);
                 true
             }
@@ -2380,7 +2380,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and
     /// lent in the room this keeps for it. An alive token answering a pending liveliness get is
     /// then handed to that get as a reply is (`replies`); any other token is handed to each
-    /// liveliness subscriber it reaches once the lock is let go of (`tokens`).
+    /// liveliness subscriber it reaches once the lock is let go of (`tokens`). `None` for a token
+    /// handed, which lets go of the hold; one that lent nothing gives it back, for its caller to end
+    /// as every other Declare's (`Self::end_declare`).
     // Out of line: the room holds a key's whole text, which would stand on the stack under every
     // other declaration's chain of calls.
     #[cfg(feature = "liveliness")]
@@ -2389,7 +2391,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         &mut self,
         mut held: LiveCore<'a, L, C, Abi>,
         declare: LentDeclare<'_, '_, '_>,
-    ) {
+    ) -> Option<LiveCore<'a, L, C, Abi>> {
         use super::registry::{TokenLent, TokenRoom};
         #[cfg(test)]
         self.engine
@@ -2423,8 +2425,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     false,
                 );
             }
-            TokenLent::Nothing => self.end_declare(held),
+            TokenLent::Nothing => return Some(held),
         }
+        None
     }
 }
 
