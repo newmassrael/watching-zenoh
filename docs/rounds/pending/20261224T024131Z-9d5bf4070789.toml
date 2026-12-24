@@ -1,0 +1,56 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Twenty more groups of session tests of the zenoh-c library no longer read a host's port, sleep or clock to reach their verdict. Those with two sessions run in the simulated world, on one thread and on the world's own time. Each sends once when the world is at rest and counts what arrived exactly.
+
+What each counts, reckoned by hand. A subscriber asking every 50 ms asks 4 times in 200 ms. A matching listener is told once a change. An access rule that denies takes 5 puts to 0; a low-pass limit takes 3 to 0; a message of twice the batch, sent 2 times, goes to 0. A rule of 1 Hz lets 1 of 40 puts through, and 1 more after 2,000 ms. A put reaches its own session's subscriber once unless either end says remote, and a peer's once unless its destination is the session alone: 3 face counts by 4 destinations by 2 origins, 24 cases. A get over two faces asks a queryable once and is answered once. Three puts by the shared key form carry the key's text 0, 0 and 1 times, and by the literal form 1, 1 and 1. A put by a key joined to a declared one gives 1 sample of 9 bytes, and none on the shorter key.
+
+The offloaded subscriber's tests keep their second thread, which is what they are about, and wait for its own word instead of a clock.
+
+Where two tests held one fact, one is kept.
+
+Eleven further groups leave the host's port, sleep, clock, environment and child process as well: 43 pending rows of the three C crates where 74 stood before both.
+
+The listen set and the accept bounds run in the simulated world. What each counts, reckoned by hand. A listen with a budget of 10 ms and pauses of 1, 2, 4 and then the 3 ms left asks 5 times. A listen refused twice and then given asks 3 times. Pauses of 100, 200 and 400 ms behind an open make 4 asks. An accept bounded at 400 ms, and one at 10,000 ms, end within 10 ms of the bound on the world's time. One link may wait to be accepted.
+
+Where the order of two threads is what a test is about, the model checker runs the test under every order of them, up to two switches away from a thread that could go on: the sample channels, the mutex, the condition variable, the drive's thread and the lane of an offloaded callback. A lane of 3 places fed 5 samples refuses 2 and delivers 0, 1, 2 under reject; under keep latest it drops 2 and delivers 0, 1, 4.
+
+Where only the clock is needed, it is the model's: a supervised checkpoint of 30 ms stands at 29 and is expired at 30, and a scout of 150 ms takes 150 ms exactly.
+
+The identity of a key is held to a digest computed apart from the code, in place of a Python process. The configuration's environment variable is handed to its door as a value.
+
+A thread of an offloaded lane is started through the host crate, so that the model schedules it. That is the one change of product code with an effect a program could see, and its name and behaviour stay as they were.
+'''
+changes = '''
+- wz-capi-c src/session/coop_engine/tests: new files matching, advanced, put_routing, interceptors, locality, put_options, get_refusals, get_shm_value, switch_doors, key_ids, connectivity and local_delivery; the tests of tests/it/files they replace are removed
+- the token holder tests join tokens.rs, and the joined key's put joins puts.rs
+- wz-capi-c src/timestamp.rs and the platform clock tests: each clock door is read between two reads of the same clock, with no sleep
+- wz-capi-c tests/it/files/subscriber_offload.rs: waits on a lock and a condition the callback signals
+- a_put_the_configs_access_control_denies is removed with its leg and weight: the interceptor tests hold the same fact on both paths
+- docs/deterministic-tests/system-layer.tsv: twenty pending rows of wz-capi-c leave, 56 to 36 in the first half
+- docs/zenoh-logic-as-sce-kinds/files.md, nondefault_test_legs.toml and c1bnl_leg_weights.tsv: the new files, and the legs that chose a moved test by its old path
+- wz-capi-c src/offload.rs: the lane's thread starts through ThreadRole::spawn of wz-host-sync, which main gained meanwhile; the second way to do it that this branch had written is gone; Cargo.toml takes the model checker as a development dependency
+- wz-capi-c src/config.rs: the door of ZENOH_CONFIG reads the variable through a reader its test stands in for
+- wz-capi-c src/log.rs: in a test build alone, a count of the deliveries that ended
+- wz-capi-c src/session/coop_engine/tests: listen_set and accept_bounds, new; the files of tests/it/files they replace are removed
+- wz-capi-c src handlers, sync, drive_mode, supervision, scout, offload, identity, log and config: their tests run on the model or on values
+- the put by a key joined to a declared one waits until the peers were told the declaration
+- the offloaded subscriber's tests hold a callback off the test's thread alone, so one that ran inside the put fails instead of hanging
+- docs/deterministic-tests/system-layer.tsv: eleven pending rows of wz-capi-c leave, 36 to 25; wall-clock-lines.tsv: six rows leave
+- docs/config-key-effect-witnesses.tsv, docs/design/session-listen-set.md and docs/zenoh-logic-as-sce-kinds/files.md: the new places of the moved tests
+'''
+verification = '''
+- on 9d5bf407078, which has main 9abbb284680 in it: clippy of wz-capi-c, all targets and warnings denied, exit 0 in three forms: by default, with the features of the key form's own leg (app-transport, config-drive, session-step, shared-key-ids, time-base), and with the features of the whole-crate leg with the shared key ids, the shared memory, the offload, the supervision and the identity maker on
+- on 9d5bf407078, with the last of those forms: the moved modules of wz-capi-c, 78 library tests, and 8 of the offloaded subscriber passed; the static gates and the ported gates a lane may run, exit 0
+- on 6f5c268878d, an earlier commit of the first half: the key form's test in its leg's build, 9 passed; the shared-memory get in its leg's build, 1 passed; the switch doors in their leg's build, 9 passed
+- on f80aa594f93, before main 9abbb284680 was taken in: clippy of wz-host-sync with the model checker, exit 0; the library of wz-capi-c checks without a warning with the host and peer features alone
+- on cf1902e9015 the entity-holders census exits 1 with 5 of 10 entities in one place; this change touches none of the types it names, and main's own count was not taken beside it
+- red by mutation, on commits thrown away since: 33 tests of the first half, and of the second 15 changes of the code made together turned 22 library tests and 4 of the offloaded subscriber red, at least one in each of the nine modules moved to the model or to values, and among them the joined key's put, the key form's test and the shared-memory get; as those changes were made together, a red is not tied to one of them alone. Of the listen set and the accept bounds 6 tests turned red under changes of their own, and of the switch doors 5
+- not yet seen red: two tests of the listen set named in the carry; the test of a taken endpoint tried once, whose fact those changes keep; the control of the local delivery; the subscriber declared after the puts; the interceptors' control with no policy; four tests of the switch doors that state nothing
+- the count of census jobs of Layer C1cn is written again by the landing queue; this branch does not write it
+- not run: the whole suites, Layer C1bnl, sizes
+- 9d5bf407078 has the same tree, byte for byte, as 1ce5712afed, on which these ran before the merge of main was written again
+'''
+carry = '''
+- 25 pending rows of wz-capi-c, 14 of wz-capi-core and 4 of wz-capi-pico remain, 43 where 74 stood.
+- a_session_that_states_two_listeners and a_table_of_listeners stayed green under a change that cut the listeners' texts to one: that change did not reach them, and they are not yet seen red.
+'''

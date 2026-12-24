@@ -256,9 +256,12 @@
 "wz-capi-c:*:262a6fb0 time-base" = ""
 
 # The same four as the zenoh-c ABI's doors (`wz_capi_c_*`): the unit tests of each module, which
-# a build made as the reference is compiles none of.
+# a build made as the reference is compiles none of. The program's transport, clock, drive and step
+# make the simulated world the switch doors' tests open their sessions in.
 "wz-capi-c:*:ad9df26f" = "wz-capi-c|hook||"
+"wz-capi-c:*:ad9df26f app-transport" = ""
 "wz-capi-c:*:ad9df26f clock-source" = ""
+"wz-capi-c:*:ad9df26f config-drive" = ""
 "wz-capi-c:*:ad9df26f config-surface" = ""
 "wz-capi-c:*:ad9df26f event-ring" = ""
 "wz-capi-c:*:ad9df26f identity-make" = ""
@@ -267,8 +270,10 @@
 "wz-capi-c:*:ad9df26f resource-snapshot" = ""
 "wz-capi-c:*:ad9df26f rx-callback-offload" = ""
 "wz-capi-c:*:ad9df26f segment-sender" = ""
+"wz-capi-c:*:ad9df26f session-step" = ""
 "wz-capi-c:*:ad9df26f supervision" = ""
 "wz-capi-c:*:ad9df26f switch-doors" = ""
+"wz-capi-c:*:ad9df26f time-base" = ""
 "wz-capi-c:*:ad9df26f transfer-endpoint" = ""
 
 # The node a `z_open` holds behind a session handle (`router-node`): the roles file's one test
@@ -299,9 +304,15 @@
 "wz-capi-c:app_transport::tests:::46149011 session-step" = ""
 
 # The config's `zext/key-ids` through this ABI's doors, read into what the open hands its
-# session (`config::tests::wz_member`, its key-id tests built with `shared-key-ids`).
+# session (`config::tests::wz_member`, its key-id tests built with `shared-key-ids`). The other
+# four are the simulated world's, which the leg of `tests::key_ids` below is built with, so that one
+# build runs both.
 "wz-capi-c:config::tests::wz_member:::821ad718" = "wz-capi-c|hook|config::tests::wz_member::|"
+"wz-capi-c:config::tests::wz_member:::821ad718 app-transport" = ""
+"wz-capi-c:config::tests::wz_member:::821ad718 config-drive" = ""
+"wz-capi-c:config::tests::wz_member:::821ad718 session-step" = ""
 "wz-capi-c:config::tests::wz_member:::821ad718 shared-key-ids" = ""
+"wz-capi-c:config::tests::wz_member:::821ad718 time-base" = ""
 
 # The application's drive (`config-drive`) and, with `session-step`, the step's refusals: a
 # close or a step off the drive thread, a step inside a step. The filter is the module.
@@ -311,11 +322,6 @@
 "wz-capi-c:drive_mode::tests:::46149011 config-drive" = ""
 "wz-capi-c:drive_mode::tests:::46149011 os-host" = ""
 "wz-capi-c:drive_mode::tests:::46149011 session-step" = ""
-
-# A put over a link that shares key ids and over one that does not (`tests/it/files/key_ids_put.rs`,
-# `shared-key-ids` beside the default `peer`).
-"wz-capi-c:files::key_ids_put:::821ad718" = "wz-capi-c|hook|files::key_ids_put::|"
-"wz-capi-c:files::key_ids_put:::821ad718 shared-key-ids" = ""
 
 # The router on the cooperative engine: a router asked to aggregate its session's declarations
 # opens through the C ABI and keeps them, as a peer does.
@@ -497,13 +503,7 @@
 "wz-capi-c:session::coop_engine::tests::a_publication_cache_is_refused_a_session_that_stamps_nothing:19adef5c queryable" = ""
 "wz-capi-c:session::coop_engine::tests::a_publication_cache_is_refused_a_session_that_stamps_nothing:19adef5c timestamping" = ""
 
-# The traffic policy on the cooperative engine: a config's access control is the session's
-# through `z_open` (`interceptors`), and a build without it refuses the config by its key.
-"wz-capi-c:session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber:0294e4d1" = "wz-capi-c|hook|session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber|"
-"wz-capi-c:session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber:0294e4d1 -default" = ""
-"wz-capi-c:session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber:0294e4d1 interceptors" = ""
-"wz-capi-c:session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber:0294e4d1 os-host" = ""
-"wz-capi-c:session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber:0294e4d1 peer" = ""
+# A querying subscriber on the cooperative engine: a peer's cached history, then its puts.
 "wz-capi-c:session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts:508b9fe8" = "wz-capi-c|hook|session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts|"
 "wz-capi-c:session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts:508b9fe8 -default" = ""
 "wz-capi-c:session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts:508b9fe8 local-subscriber" = ""
@@ -564,6 +564,24 @@
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa -default" = ""
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa os-host" = ""
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa peer" = ""
+
+# A get whose value is a chunk of shared memory (`zenoh-c-shared-memory`), answered by the
+# session's own queryable, in the simulated world. The filter is the module.
+"wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f" = "wz-capi-c|hook|session::coop_engine::tests::get_shm_value::|"
+"wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f session-step" = ""
+"wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f time-base" = ""
+"wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f zenoh-c-shared-memory" = ""
+
+# A put over a link that shares key ids and over one that does not (`shared-key-ids`), between two
+# sessions of the simulated world.
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33" = "wz-capi-c|hook|session::coop_engine::tests::key_ids::|"
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 session-step" = ""
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 shared-key-ids" = ""
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 time-base" = ""
 
 # A peer's expired lease on the cooperative engine with `lease-expiry-close` named: the session
 # tells the peer with a Close carrying the expiry, as zenoh-pico's lease task does, where the

@@ -1108,6 +1108,9 @@ wz-capture = { path = "../wz-capture", default-features = false, features = ["re
 # a dependency that did would hand the library under test the engine's features its own build
 # does not name.
 wz-host-test-support = { path = "../wz-host-test-support", features = ["tls-fixtures"] }
+# The model checker: a unit test whose subject is the order of threads runs them under every
+# schedule up to its bound, and one that waits on the host's clock runs on the model's.
+wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 # The scouting files' stand-in (`tests/it/scout_stand_in.rs`) answers a Scout through the core's
 # pure decision, over a socket joined to its group as a multicast link of the engine joins it.
 # Dev-only; both crates are already in the graph.
