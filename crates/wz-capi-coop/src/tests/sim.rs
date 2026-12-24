@@ -1462,6 +1462,7 @@ impl SessionDatagramLink for SimEnd {
         let Ok(mut rx) = self.rx.try_borrow_mut() else {
             return false;
         };
+        WORLD.with(|world| world.receives.set(world.receives.get() + 1));
         if !self.kept.replace(false) {
             let Some(datagram) = self.next_admitted() else {
                 return false;
@@ -1470,7 +1471,10 @@ impl SessionDatagramLink for SimEnd {
             uncounted(|| run_beside_the_last_receive(&self.net, self.local));
         }
         self.keeping.set(false);
-        WORLD.with(|world| world.lending.set(true));
+        WORLD.with(|world| {
+            world.lending.set(true);
+            world.lends.set(world.lends.get() + 1);
+        });
         f(rx.as_slice());
         WORLD.with(|world| world.lending.set(false));
         self.kept.set(self.keeping.replace(false));
@@ -1498,6 +1502,12 @@ impl SessionDatagramLink for SimEnd {
     // A datagram is a receive of its own: what a session asks is counted alone.
     fn read_on(&self) {
         WORLD.with(|world| world.read_ons.set(world.read_ons.get() + 1));
+    }
+
+    // The buffer is the end's own, written by a receive alone; unless the test has the world's
+    // links say nothing of it (`Sim::links_lend_again`), as a link of a pool's buffers does.
+    fn leaves_lent(&self) -> bool {
+        self.keeps_input() && !WORLD.with(|world| world.lends_again.get())
     }
 
     // The buffer is written by a receive alone, so what a receive lent lies there until the next.
@@ -2928,6 +2938,13 @@ struct World {
     blocks: Cell<bool>,
     /// Whether the world's links keep no datagram (`Sim::links_keep_nothing`).
     keeps_nothing: Cell<bool>,
+    /// Whether the world's links leave unsaid that a datagram passed over lies on
+    /// (`Sim::links_lend_again`).
+    lends_again: Cell<bool>,
+    /// How often the world's links were asked to receive (`Sim::receives`).
+    receives: Cell<usize>,
+    /// How many datagrams they lent, one lent again counted again (`Sim::lends`).
+    lends: Cell<usize>,
     /// Whether a link of the world is lending a datagram now (`link_lends`).
     lending: Cell<bool>,
     /// How many datagrams the world's links were asked to read on from (`Sim::read_ons`).
@@ -3371,6 +3388,9 @@ impl Sim {
             world.spends_idle.set(false);
             world.blocks.set(false);
             world.keeps_nothing.set(false);
+            world.lends_again.set(false);
+            world.receives.set(0);
+            world.lends.set(0);
             world.lending.set(false);
             world.read_ons.set(0);
             #[cfg(all(feature = "router", debug_assertions))]
@@ -4719,6 +4739,33 @@ impl Sim {
         self.net.state().fragment_fault.is_none()
     }
 
+    /// Have the datagram the end at `from` sent last, not read yet, arrive ahead of the `ahead`
+    /// queued before it, as UDP may deliver it.
+    #[cfg(all(
+        feature = "std",
+        feature = "interest-answer",
+        any(feature = "listen", wz_dial_alone),
+        feature = "query",
+        feature = "queryable",
+        feature = "push",
+        debug_assertions,
+        wz_place_waits
+    ))]
+    pub(super) fn overtake(&self, from: SocketAddr, ahead: usize) {
+        let mut net = self.net.state();
+        let queue = net
+            .queues
+            .values_mut()
+            .find(|queue| queue.back().is_some_and(|last| last.from == from))
+            .expect("the end's last datagram waits to be read");
+        let last = queue.pop_back().expect("the queue just found holds it");
+        let at = queue
+            .len()
+            .checked_sub(ahead)
+            .expect("as many datagrams wait before it");
+        queue.insert(at, last);
+    }
+
     /// From now on every write of a datagram end to `peer` is dropped as one whose writer is gone
     /// (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends fail for
     /// good: a session learns of it only from the drop of its first write after, which closes its
@@ -4795,6 +4842,12 @@ impl Sim {
             feature = "model",
             feature = "listen",
             feature = "push"
+        ),
+        all(
+            wz_place_waits,
+            not(wz_dial_alone),
+            wz_runtime_link_owes,
+            feature = "push"
         )
     ))]
     pub(super) fn beside_stream_writes(&self, beside: impl FnMut() + 'static) {
@@ -4815,6 +4868,12 @@ impl Sim {
             feature = "driven-reader",
             feature = "model",
             feature = "listen",
+            feature = "push"
+        ),
+        all(
+            wz_place_waits,
+            not(wz_dial_alone),
+            wz_runtime_link_owes,
             feature = "push"
         )
     ))]
@@ -4913,6 +4972,27 @@ impl Sim {
     ))]
     pub(super) fn links_keep_nothing(&self) {
         WORLD.with(|world| world.keeps_nothing.set(true));
+    }
+
+    /// Have the world's links not say that a datagram passed over lies on
+    /// (`SessionDatagramLink::leaves_lent`), as a link does whose buffer another link may read
+    /// into, so a session has them keep one it left a query of and lend it again.
+    #[cfg(all(feature = "push", feature = "queryable"))]
+    pub(super) fn links_lend_again(&self) {
+        WORLD.with(|world| world.lends_again.set(true));
+    }
+
+    /// How often the world's links were asked to receive (`SessionDatagramLink::recv_with`),
+    /// whether or not anything was there.
+    #[cfg(all(feature = "push", feature = "queryable"))]
+    pub(super) fn receives(&self) -> usize {
+        WORLD.with(|world| world.receives.get())
+    }
+
+    /// How many datagrams the world's links lent, one kept and lent again counted again.
+    #[cfg(all(feature = "push", feature = "queryable"))]
+    pub(super) fn lends(&self) -> usize {
+        WORLD.with(|world| world.lends.get())
     }
 
     /// How many datagrams the world's links were asked to read on from

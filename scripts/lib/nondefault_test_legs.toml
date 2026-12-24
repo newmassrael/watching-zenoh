@@ -178,14 +178,18 @@
 "wz-ap-demo:args::stock_config_tests:::f1f88273" = "wz-ap-demo|hook|args::stock_config_tests::|"
 "wz-ap-demo:args::stock_config_tests:::f1f88273 zenoh-config" = ""
 
-# The advanced roles on both engines, in the build whose zenoh crate runs the cooperative one: the
-# whole-crate leg's preset asks that crate for its tokio engine, where the cooperative run is refused.
-"wz-ap-demo:files::coop_single_session_advanced_binary:::e1e7c838" = "wz-ap-demo|hook|files::coop_single_session_advanced_binary::|"
-"wz-ap-demo:files::coop_single_session_advanced_binary:::e1e7c838 advanced" = ""
-"wz-ap-demo:files::coop_single_session_advanced_binary:::e1e7c838 engine-coop" = ""
-"wz-ap-demo:files::sessions_driver_advanced_binary:::e1e7c838" = "wz-ap-demo|hook|files::sessions_driver_advanced_binary::|"
-"wz-ap-demo:files::sessions_driver_advanced_binary:::e1e7c838 advanced" = ""
-"wz-ap-demo:files::sessions_driver_advanced_binary:::e1e7c838 engine-coop" = ""
+# The roles on both engines, the `--coop-engine` run and the cooperative engine's own reading of a
+# document, in the build whose zenoh crate runs that engine: the whole-crate leg's preset asks the
+# crate for its tokio engine, where the cooperative run is refused.
+"wz-ap-demo:coop_demo:::e1e7c838" = "wz-ap-demo|hook|coop_demo::|"
+"wz-ap-demo:coop_demo:::e1e7c838 advanced" = ""
+"wz-ap-demo:coop_demo:::e1e7c838 engine-coop" = ""
+"wz-ap-demo:sessions_coop:::e1e7c838" = "wz-ap-demo|hook|sessions_coop::|"
+"wz-ap-demo:sessions_coop:::e1e7c838 advanced" = ""
+"wz-ap-demo:sessions_coop:::e1e7c838 engine-coop" = ""
+"wz-ap-demo:sessions_driver:e1e7c838" = "wz-ap-demo|hook|sessions_driver|"
+"wz-ap-demo:sessions_driver:e1e7c838 advanced" = ""
+"wz-ap-demo:sessions_driver:e1e7c838 engine-coop" = ""
 "wz-app-frame:*:006e5c43" = "wz-app-frame|hook||"
 "wz-app-frame:*:006e5c43 proto-text" = ""
 
@@ -2779,6 +2783,17 @@
 "wz-capi-coop:tests::in_place:::f39242fc" = "wz-capi-coop|hook|tests::in_place::|"
 "wz-capi-coop:tests::in_place:::f39242fc query" = ""
 
+# A peer's Interest met while a send holds the face's place, in the build of the dial role's face
+# alone: no leg else answers a link's Interest in it.
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d" = "wz-capi-coop|hook|tests::interest_past_a_held_place::|"
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d -default" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d interest-answer" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d push" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d query" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d queryable" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d std" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d threads" = ""
+
 # The closed key set a session asks its declarations of (`key-set-closed`,
 # `Session::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
 "wz-capi-coop:tests::key_set:::86cab9f8" = "wz-capi-coop|hook|tests::key_set::|"
@@ -2852,6 +2867,18 @@
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 link-facts" = ""
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 listen" = ""
 
+# A peer's Interests in the send-lock form (`wz_send_lock`). No other leg answers a link's
+# Interest in a build with threads and without each face's own send place.
+"wz-capi-coop:tests::link_interest:::38295bd1" = "wz-capi-coop|hook|tests::link_interest::|"
+"wz-capi-coop:tests::link_interest:::38295bd1 -default" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 interest-answer" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 listen" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 push" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 query" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 queryable" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 std" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 threads" = ""
+
 # What the checker searches of a listener read as a team (`tests::listen::searches`) and of a
 # read that answers its client's Interest while another thread's send holds the face's place
 # (`tests::link_interest::searches`), both over links that keep what their stream did not take
@@ -2867,6 +2894,18 @@
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f queryable" = ""
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f read-team" = ""
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f reader-never-waits" = ""
+
+# The same search of a read that answers its client's Interest, in the send-lock form.
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203" = "wz-capi-coop|lane|tests::link_interest::searches::|"
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 -default" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 interest-answer" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 listen" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 model" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 push" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 query" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 queryable" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 std" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 threads" = ""
 
 # Each message names its link's peer (`link-peer`), in the listener's simulated world
 # (`tests::link_peer::`, with `local-queryable` as above).
@@ -3215,6 +3254,27 @@
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde queryable" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde shared-key-ids" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde std" = ""
+
+# What a peer sends while the answer to its Interest waits for the face's place, which another send
+# holds, in the build of the dial role's face alone and in the send-lock form. The leg of the wide
+# build runs them where each face keeps a send place of its own.
+"wz-capi-coop:tests::owed_interests:::1045350d" = "wz-capi-coop|hook|tests::owed_interests::|"
+"wz-capi-coop:tests::owed_interests:::1045350d -default" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d interest-answer" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d push" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d query" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d queryable" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d std" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d threads" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1" = "wz-capi-coop|hook|tests::owed_interests::|"
+"wz-capi-coop:tests::owed_interests:::38295bd1 -default" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 interest-answer" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 listen" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 push" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 query" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 queryable" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 std" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 threads" = ""
 
 # What the seat of a read team leaves to the pool's owners, and what each end of an owned face
 # makes them do, the team turned by the simulated world (`tests::owned_faces`), in the team's
@@ -4077,11 +4137,6 @@
 "wz-capi-core:faces::face_reception_tests:::e5734ccf router-node" = ""
 "wz-capi-core:faces::face_reception_tests:::e5734ccf scout" = ""
 "wz-capi-core:faces::face_reception_tests:::e5734ccf shared-key-ids" = ""
-
-# A session that delivers to none of its own subscribers counts none of them, in the build that
-# has neither local value compiled (`local-subscriber`, `local-queryable`), which is zenoh-pico's.
-"wz-capi-core:faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them:43253f51" = "wz-capi-core|hook|faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them|"
-"wz-capi-core:faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them:43253f51 -default" = ""
 
 # A put of an shm chunk nobody in the node hears lets the chunk go without waiting on the local
 # plane (`faces::shm_owner_release_tests::`, built with `transport-shm` on Linux). Same build.
@@ -6895,12 +6950,6 @@
 # census had to say so: a leg only runs what its own feature list builds, so
 # a crate that gains a non-default feature and keeps its old row reports
 # green over tests nothing compiled.
-# MEASURED before widening, per this block's own rule: `cargo test -p wz-rest
-# --features rest-sse-subscribe,adminspace-plugins-handlers` = 21 passed /
-# 0 failed, 11s. Ten of those seconds were one test, `rest_admin_plugin_e2e`,
-# whose admin GET was also routed to a far face that never finals. The test now
-# asks the bridge's own node, which has no far face, so it is not reaped at the
-# bridge's `QUERY_TIMEOUT_MS`; not measured since.
 "wz-rest:*:8749a640" = "wz-rest|hook||"
 "wz-rest:*:8749a640 adminspace-plugins-handlers" = ""
 "wz-rest:*:8749a640 rest-sse-subscribe" = ""
@@ -10887,6 +10936,12 @@
 "zenoh-protocol:core::endpoint::empty_:a4c83025" = "zenoh-protocol|hook|core::endpoint::empty_|"
 "zenoh-protocol:core::endpoint::empty_:a4c83025 internal" = ""
 
+# The watchdog a test of a crate above stands still (`zenoh_shm::watchdog::stand_still`,
+# `test-support`), a door upstream's crate does not have (`WZ_EXTENSION` in
+# `feature_public_surface_census.py`): the crate's own tests in the build that has it.
+"zenoh-shm:*:0b7f5cf9" = "zenoh-shm|hook||"
+"zenoh-shm:*:0b7f5cf9 test-support" = ""
+
 # ── the top crate `zenoh`, which carries upstream's feature names (docs/zenoh-api-on-the-engine.md) ──
 #
 # `unstable` gates the cancellation token, the priority conversions and the selector accessors
@@ -11037,21 +11092,12 @@
 "zenoh:api::session::coop_engine:::c7d90385 transport_udp" = ""
 
 # The cooperative engine's groups (`coop_engine::group`) in a build without the UDP link, which
-# refuses a listened group by name and a group to dial in upstream's words. The wide legs of the
-# module build with `transport_udp` and run the members' tests.
+# refuses a listened group by name and a group to dial in upstream's words. What the members of a
+# group hear of each other is run by the leg of `tests/system/`.
 "zenoh:api::session::coop_engine::group::tests:::9aa07ca0" = "zenoh|hook|api::session::coop_engine::group::tests::|"
 "zenoh:api::session::coop_engine::group::tests:::9aa07ca0 -default" = ""
 "zenoh:api::session::coop_engine::group::tests:::9aa07ca0 engine-coop" = ""
 "zenoh:api::session::coop_engine::group::tests:::9aa07ca0 transport_tcp" = ""
-
-# The transports of a session that joined a group, a door of `unstable`: each member a multicast
-# transport from its beacon until its Close, after a unicast CONTROL.
-"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff" = "zenoh|hook|api::session::coop_engine::group::tests::transports::|"
-"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff -default" = ""
-"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff engine-coop" = ""
-"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff transport_tcp" = ""
-"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff transport_udp" = ""
-"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff unstable" = ""
 
 # The cooperative engine's tls/ and quic/ links made of the document's certificate material
 # (`coop_engine::links`): two sessions meet over each, and material that cannot make a channel
@@ -11092,14 +11138,6 @@
 "zenoh:api::session::coop_engine::links::family_tests:::c507bb3f transport_tcp" = ""
 "zenoh:api::session::coop_engine::links::family_tests:::c507bb3f transport_unixsock-stream" = ""
 
-# A close inside a callback of the read team returning and closing the session, in the build of
-# the leg of two peers' callbacks at once.
-"zenoh:api::session::coop_engine::tests::a_close_inside_a_read_teams_callback_returns_and_closes_the_session:d7d4e010" = "zenoh|hook|api::session::coop_engine::tests::a_close_inside_a_read_teams_callback_returns_and_closes_the_session|"
-"zenoh:api::session::coop_engine::tests::a_close_inside_a_read_teams_callback_returns_and_closes_the_session:d7d4e010 -default" = ""
-"zenoh:api::session::coop_engine::tests::a_close_inside_a_read_teams_callback_returns_and_closes_the_session:d7d4e010 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::a_close_inside_a_read_teams_callback_returns_and_closes_the_session:d7d4e010 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::a_close_inside_a_read_teams_callback_returns_and_closes_the_session:d7d4e010 transport_udp" = ""
-
 # A document's plugin section passed over by the cooperative engine's open, in the build of the row
 # of `api::plugins::`.
 "zenoh:api::session::coop_engine::tests::a_document_that_configures_a_plugin_opens_on_this_engine:5b69e0e8" = "zenoh|hook|api::session::coop_engine::tests::a_document_that_configures_a_plugin_opens_on_this_engine|"
@@ -11109,49 +11147,6 @@
 "zenoh:api::session::coop_engine::tests::a_document_that_configures_a_plugin_opens_on_this_engine:5b69e0e8 plugins" = ""
 "zenoh:api::session::coop_engine::tests::a_document_that_configures_a_plugin_opens_on_this_engine:5b69e0e8 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::a_document_that_configures_a_plugin_opens_on_this_engine:5b69e0e8 unstable" = ""
-
-# A watch of the faces on the cooperative engine, a door of `unstable`.
-"zenoh:api::session::coop_engine::tests::a_face_:be04c196" = "zenoh|hook|api::session::coop_engine::tests::a_face_|"
-"zenoh:api::session::coop_engine::tests::a_face_:be04c196 -default" = ""
-"zenoh:api::session::coop_engine::tests::a_face_:be04c196 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::a_face_:be04c196 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::a_face_:be04c196 unstable" = ""
-
-# A get inside a callback of the read team refused by name, in the build of the leg of two peers'
-# callbacks at once.
-"zenoh:api::session::coop_engine::tests::a_get_inside_a_read_teams_callback_is_refused_by_name:d7d4e010" = "zenoh|hook|api::session::coop_engine::tests::a_get_inside_a_read_teams_callback_is_refused_by_name|"
-"zenoh:api::session::coop_engine::tests::a_get_inside_a_read_teams_callback_is_refused_by_name:d7d4e010 -default" = ""
-"zenoh:api::session::coop_engine::tests::a_get_inside_a_read_teams_callback_is_refused_by_name:d7d4e010 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::a_get_inside_a_read_teams_callback_is_refused_by_name:d7d4e010 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::a_get_inside_a_read_teams_callback_is_refused_by_name:d7d4e010 transport_udp" = ""
-
-# Where the cooperative engine's ports are reached, a port named 0 among them, and its
-# transports.
-# Where the session's ports are reached, a port named 0 among them, and its transports.
-"zenoh:api::session::coop_engine::tests::a_port_:be04c196" = "zenoh|hook|api::session::coop_engine::tests::a_port_|"
-"zenoh:api::session::coop_engine::tests::a_port_:be04c196 -default" = ""
-"zenoh:api::session::coop_engine::tests::a_port_:be04c196 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::a_port_:be04c196 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::a_port_:be04c196 unstable" = ""
-
-# A plugin started on a cooperative engine's peer, checking each write of its configuration that
-# comes by the runtime admin space (`plugins`, with `unstable` and `internal`), whose test names
-# begin `a_started_plugin_`.
-"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8" = "zenoh|hook|api::session::coop_engine::tests::a_started_plugin_|"
-"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 -default" = ""
-"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 internal" = ""
-"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 plugins" = ""
-"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 unstable" = ""
-
-# An undeclaration inside a callback of the read team returning at once, in the build of the leg
-# of two peers' callbacks at once.
-"zenoh:api::session::coop_engine::tests::an_undeclaration_inside_a_read_teams_callback_returns_at_once:d7d4e010" = "zenoh|hook|api::session::coop_engine::tests::an_undeclaration_inside_a_read_teams_callback_returns_at_once|"
-"zenoh:api::session::coop_engine::tests::an_undeclaration_inside_a_read_teams_callback_returns_at_once:d7d4e010 -default" = ""
-"zenoh:api::session::coop_engine::tests::an_undeclaration_inside_a_read_teams_callback_returns_at_once:d7d4e010 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::an_undeclaration_inside_a_read_teams_callback_returns_at_once:d7d4e010 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::an_undeclaration_inside_a_read_teams_callback_returns_at_once:d7d4e010 transport_udp" = ""
 
 # A peer's gossip on the cooperative engine (`coop_engine::tests::gossip`): the leaves a hub
 # introduces, its gossip off, and a target refused. The peers meet in the simulated world over the
@@ -11178,35 +11173,35 @@
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 unstable" = ""
 
-# The NICs the host's stack names for a link of the cooperative engine over the host's loopback
-# (`unstable`). The filter is the module.
-"zenoh:api::session::coop_engine::tests::links_host:::be04c196" = "zenoh|hook|api::session::coop_engine::tests::links_host::|"
-"zenoh:api::session::coop_engine::tests::links_host:::be04c196 -default" = ""
-"zenoh:api::session::coop_engine::tests::links_host:::be04c196 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::links_host:::be04c196 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::links_host:::be04c196 unstable" = ""
+# A plugin started on a cooperative engine's peer, checking each write of its configuration that
+# comes by the runtime admin space (`plugins`, with `unstable` and `internal`), in the simulated
+# world (`app-transport`, `program-driver`). The filter is the module.
+"zenoh:api::session::coop_engine::tests::plugins:::9739ad13" = "zenoh|hook|api::session::coop_engine::tests::plugins::|"
+"zenoh:api::session::coop_engine::tests::plugins:::9739ad13 -default" = ""
+"zenoh:api::session::coop_engine::tests::plugins:::9739ad13 app-transport" = ""
+"zenoh:api::session::coop_engine::tests::plugins:::9739ad13 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::plugins:::9739ad13 internal" = ""
+"zenoh:api::session::coop_engine::tests::plugins:::9739ad13 plugins" = ""
+"zenoh:api::session::coop_engine::tests::plugins:::9739ad13 program-driver" = ""
+"zenoh:api::session::coop_engine::tests::plugins:::9739ad13 time-base" = ""
+"zenoh:api::session::coop_engine::tests::plugins:::9739ad13 transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::plugins:::9739ad13 unstable" = ""
 
 # Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
 # names `engine-tokio` does not compile, so the leg builds without the default features: a
 # put, a declared publisher's put, a value and a reply in shared memory each way, a large one
 # copied from the threshold, a link whose document turns it off, and the messages the document
-# lists to copy. The filter is the module, so a test added there is run. MEASURED: 7 passed.
+# lists to copy, in the simulated world (`app-transport`, `program-driver`). The filter is the
+# module, so a test added there is run.
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537" = "zenoh|hook|api::session::coop_engine::tests::shared_memory::|"
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 -default" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 app-transport" = ""
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 program-driver" = ""
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 shared-memory" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 time-base" = ""
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 unstable" = ""
-
-# A session's read team on the cooperative engine with only its transports beside it, the form
-# no policy feature changes: two peers' callbacks at once. The legs of the module turn the
-# policies on; this and the three legs of a call inside a callback of the team hold the build a
-# program takes.
-"zenoh:api::session::coop_engine::tests::two_peers_callbacks_run_at_once_on_the_read_teams_owners:d7d4e010" = "zenoh|hook|api::session::coop_engine::tests::two_peers_callbacks_run_at_once_on_the_read_teams_owners|"
-"zenoh:api::session::coop_engine::tests::two_peers_callbacks_run_at_once_on_the_read_teams_owners:d7d4e010 -default" = ""
-"zenoh:api::session::coop_engine::tests::two_peers_callbacks_run_at_once_on_the_read_teams_owners:d7d4e010 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::two_peers_callbacks_run_at_once_on_the_read_teams_owners:d7d4e010 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::two_peers_callbacks_run_at_once_on_the_read_teams_owners:d7d4e010 transport_udp" = ""
 
 # The span witness on the tokio engine with `tracing-instrument` on. The default build runs the
 # tokio engine's control. The faces' test of the same form is the leg of its name.
@@ -11313,6 +11308,18 @@
 # the tokio engine refuses an open handed one by the door's name.
 "zenoh:api::time_base::tests:::0a17fd74" = "zenoh|hook|api::time_base::tests::|"
 "zenoh:api::time_base::tests:::0a17fd74 time-base" = ""
+
+# The sessions of the cooperative engine whose subject is the host itself (`tests/system/`): the
+# receive runtime's threads, the ports, buffers and NICs of its sockets, a multicast group and a
+# driver on the program's thread, in the build a program takes, which turns no policy feature on.
+# The filter is the module every file of the target is in, and no other target has one of the name.
+"zenoh:files:::9c18b97a" = "zenoh|hook|files::|"
+"zenoh:files:::9c18b97a -default" = ""
+"zenoh:files:::9c18b97a engine-coop" = ""
+"zenoh:files:::9c18b97a program-driver" = ""
+"zenoh:files:::9c18b97a transport_tcp" = ""
+"zenoh:files:::9c18b97a transport_udp" = ""
+"zenoh:files:::9c18b97a unstable" = ""
 
 # The simulated world as a crate above this one has it, through `zenoh::test_support` alone: the
 # feature names what the world needs, so no other door is named beside it.

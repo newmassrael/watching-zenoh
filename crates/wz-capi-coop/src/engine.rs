@@ -321,6 +321,9 @@ mod face_stats;
 // A build without a read task, or whose read task reaches each value under a lock of its own
 // (`build.rs`): the read steps each face's link session itself (`direct`).
 mod direct;
+// The leave to write on a face's link through the handle its read keeps apart from the place.
+#[cfg(feature = "interest-answer")]
+mod link_writer;
 // The face's row's acts that a module beside `direct` takes: a group's and the router's, and a
 // send's wait that reads the one its link states.
 #[cfg(any(
