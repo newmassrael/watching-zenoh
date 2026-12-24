@@ -3868,7 +3868,13 @@ mod tests {
 
         let mut place = alloc::boxed::Box::<PlanRoom>::new_uninit();
         // SAFETY: the box's place is aligned for a room, holds none and does not move.
-        unsafe { PlanRoom::init_at(core::ptr::NonNull::from(&mut *place).cast(), 1) };
+        unsafe {
+            PlanRoom::init_at(
+                core::ptr::NonNull::from(&mut *place).cast(),
+                crate::engine::table_rows::TableRows::for_a_test(0),
+                1,
+            )
+        };
         // SAFETY: written whole above.
         let room = unsafe { place.assume_init() };
         let mut slot = room

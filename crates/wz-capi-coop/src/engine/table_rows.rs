@@ -39,6 +39,13 @@ pub(super) struct TableRows<T, const N: usize> {
 }
 
 impl<T, const N: usize> TableRows<T, N> {
+    /// The bytes the rows take in the arena, a constant of the build.
+    #[cfg(wz_rows_apart)]
+    const SPAN: usize = match Arena::table_bytes::<T>(N) {
+        Some(bytes) => bytes,
+        None => panic!("the rows of a table of the engine pass the address space"),
+    };
+
     /// None: the table will hold its own.
     #[cfg(not(wz_rows_apart))]
     const INLINE: Self = Self {
@@ -65,7 +72,7 @@ impl<T, const N: usize> TableRows<T, N> {
     pub(super) fn for_a_test(fill: u8) -> Self {
         #[cfg(wz_rows_apart)]
         {
-            let bytes = span_of::<T, N>();
+            let bytes = Self::SPAN;
             let words = std::vec![u128::from_ne_bytes([fill; 16]); bytes / 16];
             let base = core::ptr::NonNull::from(std::boxed::Box::leak(words.into_boxed_slice()));
             // SAFETY: the words are the test's, on an arena's alignment, and never given back.
@@ -83,21 +90,12 @@ impl<T, const N: usize> TableRows<T, N> {
     }
 }
 
-/// The bytes the rows of a table take in the arena, a constant of the build.
-#[cfg(wz_rows_apart)]
-const fn span_of<T, const N: usize>() -> usize {
-    match Arena::table_bytes::<T>(N) {
-        Some(bytes) => bytes,
-        None => panic!("the rows of a table of the engine pass the address space"),
-    }
-}
-
 /// The rows of every table of the engine's own, each handed to its table's maker once. `Row` is a
 /// subscriber's row of the session's tables, which the lists published name.
 pub(super) struct EngineRows<Row> {
     /// The periodic jobs'.
     #[cfg(feature = "ticker")]
-    pub(super) jobs: TableRows<super::TickerRow, { wz_session_core::caps::MAX_TICKERS }>,
+    pub(super) jobs: super::TickerRows,
     /// The queries' whose answers a node waits for.
     #[cfg(feature = "replay-cache")]
     pub(super) waited: super::answered::WaitedRows,
@@ -117,7 +115,7 @@ pub(super) struct EngineRows<Row> {
 #[cfg(wz_rows_apart)]
 fn next_rows<T, const N: usize>(laid: &Laid, next: &mut At) -> TableRows<T, N> {
     let at = *next;
-    *next = at.past(span_of::<T, N>());
+    *next = at.past(TableRows::<T, N>::SPAN);
     TableRows {
         rows: laid.unmade(at, N),
     }
@@ -130,16 +128,13 @@ impl<Row> EngineRows<Row> {
     pub(super) const BYTES: usize = {
         let spans = [
             #[cfg(feature = "ticker")]
-            span_of::<super::TickerRow, { wz_session_core::caps::MAX_TICKERS }>(),
+            super::TickerRows::SPAN,
             #[cfg(feature = "replay-cache")]
-            span_of::<super::answered::Waited, { super::answered::MOST_WAITED }>(),
+            super::answered::WaitedRows::SPAN,
             #[cfg(wz_pushes_apart)]
-            (2 * span_of::<
-                super::push::published::Named<Row>,
-                { super::push::published::MOST_NAMED },
-            >()),
+            (2 * super::push::published::NamedRows::<Row>::SPAN),
             #[cfg(wz_plans)]
-            span_of::<super::plan::PlanPlace, { wz_session_core::caps::PLAN_SLOTS }>(),
+            super::plan::PlanRows::SPAN,
         ];
         let (mut bytes, mut at) = (0, 0);
         while at < spans.len() {
@@ -209,7 +204,7 @@ mod tests {
         let read = || [0, 1, 2, 3].map(|at| unsafe { first.add(at).read() });
         let other = u64::from_ne_bytes([OTHER; 8]);
         assert_eq!(read(), [other; 4], "the making wrote one");
-        assert_eq!(table.push(7), Ok(()));
+        assert!(table.push(7).is_ok());
         assert_eq!(read(), [7, other, other, other]);
         assert_eq!(table.capacity(), 4);
     }

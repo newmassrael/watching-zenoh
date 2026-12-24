@@ -581,9 +581,12 @@ type JobMoves = wz_session_core::periodic_jobs::NoMoves;
 #[cfg(feature = "ticker")]
 type Tickers =
     wz_session_core::periodic_jobs::PeriodicJobs<Tick, JobHold, JobMoves, table_rows::RowsHeld>;
-/// The row of one of them.
+/// Their rows, which the open hands their maker.
 #[cfg(feature = "ticker")]
-type TickerRow = wz_session_core::periodic_jobs::JobRow<Tick, JobHold>;
+type TickerRows = table_rows::TableRows<
+    wz_session_core::periodic_jobs::JobRow<Tick, JobHold>,
+    { caps::MAX_TICKERS },
+>;
 use wz_session_core::replay_pacing::ReplayPacing;
 
 #[cfg(any(

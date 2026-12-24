@@ -36,7 +36,7 @@ use core::ptr::addr_of_mut;
 use core::ptr::NonNull;
 
 use wz_platform::os;
-use wz_session_core::caps::MAX_SUBSCRIPTIONS as MOST_NAMED;
+use wz_session_core::caps::MAX_SUBSCRIPTIONS;
 use wz_session_core::session_tables::RowsPublished;
 
 use crate::engine::table_rows::{EngineTable, TableRows};
@@ -76,10 +76,10 @@ pub(crate) struct PublishedRows<Row> {
     sleeps: AtomicUsize,
 }
 
-/// A row a list names, and its place.
-pub(in crate::engine) type Named<Row> = (usize, *const Row);
+/// The rows of one list: each a row it names, and that row's place.
+pub(in crate::engine) type NamedRows<Row> = TableRows<(usize, *const Row), MAX_SUBSCRIPTIONS>;
 /// The rows of the two lists, which the engine's open hands their maker.
-pub(in crate::engine) type ListRows<Row> = [TableRows<Named<Row>, MOST_NAMED>; 2];
+pub(in crate::engine) type ListRows<Row> = [NamedRows<Row>; 2];
 
 /// One of the two lists, and the count of the readers that hold it.
 struct Side<Row> {
@@ -92,7 +92,7 @@ struct RowList<Row> {
     /// The rows named, at most the build's bound of subscribers, to which the tables hold their
     /// subscribers' rows. A row told past it leaves the lists short of a row for good, and a
     /// reader then pins under the session's hold instead (`Reading::rows`).
-    rows: EngineTable<Named<Row>, MOST_NAMED>,
+    rows: EngineTable<(usize, *const Row), MAX_SUBSCRIPTIONS>,
     /// A row was told that the list had no room for: it names fewer than the tables hold.
     short: bool,
     /// Whether the key gate admits a peer's message without asking anything of it.
@@ -263,7 +263,7 @@ impl<Row> Side<Row> {
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and nothing borrows it.
-    unsafe fn init_at(at: *mut Self, rows: TableRows<Named<Row>, MOST_NAMED>) {
+    unsafe fn init_at(at: *mut Self, rows: NamedRows<Row>) {
         // SAFETY: the caller's; an `UnsafeCell` lies as what it holds does.
         unsafe {
             addr_of_mut!((*at).readers).write(AtomicUsize::new(0));

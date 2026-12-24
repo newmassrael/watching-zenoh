@@ -16,10 +16,6 @@ use crate::atomic::{AtomicBool, Ordering};
 use wz_capi_port::{AfterAnswer, AfterRefused, EngineCallbacks, QueryRow};
 use wz_platform::os::{self, Mutex};
 use wz_session_core::after_answer::AnswerWaits;
-#[cfg(wz_rows_apart)]
-pub(super) use wz_session_core::after_answer::{
-    WaitedQuery as Waited, MOST_QUERIES as MOST_WAITED,
-};
 
 use super::table_rows::{RowsHeld, TableRows};
 
