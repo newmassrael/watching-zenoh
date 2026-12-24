@@ -210,9 +210,6 @@
 # `TransportState` or `LinkSupervisor`, some behind an `any(..)`, which the second clause reads.
 "axis_reachable wz-runtime-coop listen" = ""
 
-# `listen-host-names` joins with its OFF_AXIS row: its site is inside a `pub mod`, nested.
-"axis_reachable wz-runtime-coop listen-host-names" = ""
-
 # `listen-in-background` joins with its OFF_AXIS row: methods of `LinkSupervisor` in
 # `pub mod faces` (the pace of a port refused after the open).
 "axis_reachable wz-runtime-coop listen-in-background" = ""
@@ -1241,11 +1238,6 @@
 # inside an `impl`, the shape `udp-listen`'s have.
 "off_axis wz-runtime-coop link-times" = ""
 "off_axis wz-runtime-coop listen" = ""
-
-# `listen-host-names` joins: the reader of a named host in a text to listen on
-# (`locator_text::read_listen_host`, inside a `pub mod`), selected by `wz-capi-coop`'s
-# feature of the same name, which the zenoh crate's engine turns on.
-"off_axis wz-runtime-coop listen-host-names" = ""
 "off_axis wz-runtime-coop listen-in-background" = ""
 
 # `listen-set` joins: the hold of the ports of a listener entry whose handshakes are as many as it

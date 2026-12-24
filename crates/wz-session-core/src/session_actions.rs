@@ -715,7 +715,7 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// (`HandshakeFacts::answer_node`), as a word of the runtime's for the reason
     /// `peer_open_lease_ms` is one: a send that waits and the keep-alive's deadlines read them
     /// (`Self::lease_terms`). Written with the facts' node, in the same hold (`pace_word`).
-    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    #[cfg(wz_answers_node)]
     answered_pace: R::Word,
     /// The peer's gates where the runtime keeps no row of the peer (`SessionRuntime::KernelPeer`);
     /// nothing where it does. Every call that judges or seeds the gates is lent the peer
@@ -1290,11 +1290,7 @@ impl HandshakeFacts {
     /// answered as the link's own statement says, `caps` as they are.
     // Read where an InitSyn is recorded or a cookie restored; a build that does neither names no
     // node to answer.
-    #[cfg(all(
-        feature = "link-settings",
-        feature = "session-unicast-accept",
-        any(feature = "codec-init-body", feature = "accept-cookie")
-    ))]
+    #[cfg(wz_answers_node)]
     pub(crate) fn answer_node(&mut self, caps: PeerInitCaps) -> PeerInitCaps {
         let node = self
             .remote_peer_zid
@@ -1870,20 +1866,20 @@ const NO_STAMP: u64 = u64::MAX;
 
 /// The bits of the word of a node's pace (`SessionLinkActions::answered_pace`) that hold its
 /// lease; the keep-alives lie above them.
-#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+#[cfg(wz_answers_node)]
 const PACE_LEASE_BITS: u32 = 40;
 
 /// The bits of the word of a node's pace that hold its lease, and those above them that hold its
 /// keep-alives (`PACE_LEASE_BITS`).
-#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+#[cfg(wz_answers_node)]
 const PACE_LEASE: u64 = (1 << PACE_LEASE_BITS) - 1;
-#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+#[cfg(wz_answers_node)]
 const PACE_KEEP_ALIVE: u64 = u64::MAX >> PACE_LEASE_BITS;
 
 /// The word of the pace `node` states: its lease in milliseconds, one more, in the low
 /// `PACE_LEASE_BITS`, and its keep-alives in one lease, one more, above them; each 0 where the
 /// node states none, as for no node, and each held at the most its bits hold.
-#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+#[cfg(wz_answers_node)]
 fn pace_word(node: Option<&crate::link_settings::LinkSettings>) -> u64 {
     let Some(node) = node else {
         return 0;
@@ -1898,14 +1894,14 @@ fn pace_word(node: Option<&crate::link_settings::LinkSettings>) -> u64 {
 }
 
 /// The lease a word of a node's pace holds (`pace_word`), `None` where it states none.
-#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+#[cfg(wz_answers_node)]
 fn pace_lease_ms(word: u64) -> Option<u64> {
     (word & PACE_LEASE).checked_sub(1)
 }
 
 /// The keep-alives in one lease a word of a node's pace holds (`pace_word`), `None` where it
 /// states none.
-#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+#[cfg(wz_answers_node)]
 fn pace_keep_alive(word: u64) -> Option<u32> {
     (word >> PACE_LEASE_BITS)
         .checked_sub(1)
@@ -2679,19 +2675,8 @@ enum Dispatched {
     Chain,
 }
 
-/// How a publication is sent ([`SessionLinkActions::send_plain_put_qos`] and its twins): on
-/// the reliable or the best-effort channel of `priority`'s conduit, and flushed at once when
-/// `express`, past the batching window.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SendAs {
-    /// The reliable channel, or the best-effort one.
-    pub reliable: bool,
-    /// Sent at once, past the batching window.
-    pub express: bool,
-    /// The conduit's priority.
-    pub priority: Priority,
-}
+pub use crate::publish_options::SendAs;
 
 /// Whether a put on a link at rest is written into the bytes its link lends and handed over in the
 /// call that sends it ([`SessionLinkActions::send_put`]): a build whose links each lend their one
@@ -2964,6 +2949,69 @@ impl PushWire<'_> {
                 crate::lent_push::write_publication(out, mapping_id, suffix, kind, self.value, meta)
             }
         }
+    }
+}
+
+/// A Put a take kept, as every link it goes to is sent it ([`SessionLinkActions::send_kept`]): the
+/// message its link's dispatch reads, made once of the head the take kept and the payload the put
+/// brings ([`Self::lend`]) and handed down by address, so no leg writes a fact of it again.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+pub struct KeptPut<'a> {
+    message: crate::transport_tx::OutboundMessage<'a>,
+    /// Sent at once, past the batching window.
+    express: bool,
+    /// What a link that judges the Put or counts it reads beside the message.
+    #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
+    parts: KeptParts<'a>,
+}
+
+/// What a kept Put is made of ([`KeptPut::parts`]).
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[cfg(any(wz_egress_gate, feature = "transport-stats"))]
+struct KeptParts<'a> {
+    key: crate::named_key::NamedKey<'a>,
+    #[cfg(wz_egress_gate)]
+    head: crate::lent_push::KeptHead,
+    value: crate::byte_run::RunRef<'a>,
+}
+
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+impl KeptPut<'_> {
+    /// Lend `f` the Put of `value` on `key` from the head [`PushParts::kept_head`] kept, sent as
+    /// `send` says.
+    #[inline(always)]
+    pub fn lend<R>(
+        key: crate::named_key::NamedKey<'_>,
+        head: crate::lent_push::KeptHead,
+        value: crate::byte_run::RunRef<'_>,
+        send: SendAs,
+        f: impl FnOnce(&KeptPut<'_>) -> R,
+    ) -> R {
+        let crate::lent_push::KeptHead(head) = head;
+        // The link lends a slot of this size, which the writer fills in its one pass.
+        let size = crate::transport_tx::size_hint(|| head.len_with(&value));
+        let write = move |out: &mut crate::tx_buf::Layout<'_>| head.write(out, &value);
+        #[cfg(not(any(wz_egress_gate, feature = "transport-stats")))]
+        let _ = key;
+        f(&KeptPut {
+            message: crate::transport_tx::OutboundMessage::publication(
+                send.priority,
+                send.reliable,
+                head.qos(),
+                size,
+                // Each link counts the Put by its own keys (`SessionLinkActions::send_kept`).
+                crate::stats::NetworkStatsClass::unread(),
+                crate::tx_buf::WireWriter::new(&write),
+            ),
+            express: send.express,
+            #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
+            parts: KeptParts {
+                key,
+                #[cfg(wz_egress_gate)]
+                head: crate::lent_push::KeptHead(head),
+                value,
+            },
+        })
     }
 }
 
@@ -4344,7 +4392,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "routing-namespace")]
                 namespace_egress: namespace_egress,
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
-                #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                #[cfg(wz_answers_node)]
                 answered_pace: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 // No Open admitted, no rule: the gates' seed writes it.
                 kernel_peer: <R::KernelPeer as crate::peer_row::KernelPeer<R::Word>>::of_ring(
@@ -12206,6 +12254,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         wz_data_send
     ))]
     pub fn send_join(&self, params: &crate::multicast_params::MulticastParams) -> bool {
+        // No handshake offers a group's compression: its members read every datagram of the link
+        // as the group's parameters say, the JOIN that establishes it among them.
+        #[cfg(feature = "transport-compression")]
+        if !self.is_established() {
+            self.fact_is_compression(|compresses| *compresses = params.compression);
+            self.link.tx.settle_compression(params.compression);
+        }
         let route = self.route();
         let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());
         route.advertise(self.negotiated_sn_mask(), &mut next);
@@ -14802,8 +14857,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::send_put`]'s body, for a Push asked as `ask` says: a promised Push
     /// ([`Self::send_promised_push`]) is sent at its stage under the room it holds, its gate asked
     /// when the room was.
-    // Out of line: the one frame a Push its form is judged for passes before the dispatch, the
-    // tail it shares with a kept put inlined in it (`Self::put_written`).
+    // Out of line: a Push its form is judged for is made here alone.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
     #[inline(never)]
     fn put_by(
@@ -14846,7 +14900,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             qos: push_qos(parts.meta.qos),
             form,
         };
-        self.put_written(&write, class, send, ask)
+        let (value, qos) = (write.value, write.qos);
+        let encode = crate::tx_buf::WireWriter::of(&write, PushWire::write_wire);
+        // The Push's own size, worked out from its parts where they say it: a Push has no size
+        // constant (its payload's bound is a u32 length), and the link lends a slot of this size,
+        // which the writer above fills in its one pass. A Push the writer refuses is zero, and the
+        // dispatch's own run of the writer refuses it with the same error, which it reports.
+        let size = crate::transport_tx::size_hint(|| match write.form {
+            PushForm::Head(head) => head.len_with(value),
+            PushForm::Plain => {
+                let (mapping_id, suffix) = write.named;
+                crate::lent_push::plain_put_len(mapping_id, suffix, value, qos)
+            }
+            #[cfg(feature = "transport-tx-lend")]
+            PushForm::Publication(..) => crate::tx_buf::encoded_len(encode),
+        });
+        let message = crate::transport_tx::OutboundMessage::publication(
+            send.priority,
+            send.reliable,
+            qos,
+            size,
+            class,
+            encode,
+        );
+        Some(self.send_push_message(&message, send.express, ask))
     }
 
     /// The class a Push of `kind` on `key`, `len` bytes of payload with `meta` beside them, is
@@ -14881,54 +14958,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// The one tail of every Push's send, from a Push its form was judged for ([`Self::put_by`])
-    /// or kept with ([`Self::send_kept`]): `write` sized and handed to the transport's one send
-    /// of a network message, counted in `class`, at the stage `ask` names, as [`Self::put_by`]
-    /// says. Inlined in each of the two, so a Push passes one frame of the session's between its
-    /// leg and the dispatch.
+    /// The one body below every Push, one its form was judged for ([`Self::put_by`]) and one a take
+    /// kept ([`Self::send_kept`]): `message` handed by address to the transport's one send of a
+    /// network message, at the stage `ask` names, as [`Self::put_by`] says, and flushed at once
+    /// when `express`.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    #[inline(always)]
-    fn put_written(
+    fn send_push_message(
         &self,
-        write: &PushWire<'_>,
-        class: crate::stats::NetworkStatsClass,
-        send: SendAs,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+        express: bool,
         ask: PutAsk,
-    ) -> Option<Result<Probed, SendWireError>> {
-        let SendAs {
-            reliable,
-            express,
-            priority,
-        } = send;
-        let (mapping_id, suffix) = write.named;
-        let (value, qos, form) = (write.value, write.qos, write.form);
-        let encode = crate::tx_buf::WireWriter::of(write, PushWire::write_wire);
-        // The Push's own size, worked out from its parts where they say it: a Push has no size
-        // constant (its payload's bound is a u32 length), and the link lends a slot of this size,
-        // which the writer above fills in its one pass. A Push the writer refuses is zero, and the
-        // dispatch's own run of the writer refuses it with the same error, which it reports.
-        let size = crate::transport_tx::size_hint(|| match form {
-            PushForm::Head(head) => head.len_with(value),
-            PushForm::Plain => crate::lent_push::plain_put_len(mapping_id, suffix, value, qos),
-            #[cfg(feature = "transport-tx-lend")]
-            PushForm::Publication(..) => crate::tx_buf::encoded_len(encode),
-        });
+    ) -> Result<Probed, SendWireError> {
         let mut stage = match ask {
             PutAsk::Asked(PushAsk::Send(_)) => DispatchStage::Fresh,
             PutAsk::Asked(PushAsk::Offer(_) | PushAsk::Pass | PushAsk::Try) => DispatchStage::Probe,
             PutAsk::Asked(PushAsk::Spent) => DispatchStage::Spent,
             PutAsk::Promised(stage) => stage,
         };
-        let message = crate::transport_tx::OutboundMessage::publication(
-            priority, reliable, qos, size, class, encode,
-        );
         // The Push enters the chokepoint itself, asking for room as the session's owner named for
         // a send of the caller's own (`Self::asked_pass`); a chain that a send asking once met
         // goes round as one that waits.
         let mut owner_asks = true;
         loop {
             let (pass, asked) = self.asked_pass(stage, owner_asks);
-            let sent = match self.dispatch_network_message_in(pass, &message) {
+            let sent = match self.dispatch_network_message_in(pass, message) {
                 Ok(Dispatched::NoRoom) if asked != RoomAsk::Waits => Err(self.refused_for_room()),
                 #[cfg(feature = "transport-fragmentation")]
                 Ok(Dispatched::Chain) if asked != RoomAsk::Waits => {
@@ -14939,7 +14992,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             };
             #[cfg(feature = "transport-batching")]
             let sent = match sent {
-                Ok(sent) if express => self.flush_express(priority).map(|()| sent),
+                Ok(sent) if express => self
+                    .flush_express(message.outbound.conduit.priority)
+                    .map(|()| sent),
                 sent => sent,
             };
             #[cfg(not(feature = "transport-batching"))]
@@ -14947,7 +15002,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // A send that ends in its call asked the one way there is, and goes round once.
             let how = match ask {
                 PutAsk::Asked(how) if !R::SENDS_END_IN_CALL => how,
-                _ => return Some(sent.map(Probed::of)),
+                _ => return sent.map(Probed::of),
             };
             let own = match sent {
                 #[cfg(feature = "transport-fragmentation")]
@@ -14961,64 +15016,65 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // A session whose owner asks its sends to try answers the second send's want of
                 // room as a refusal, which is this call's `Probed::NoRoom`.
                 Err(SendWireError::NoRoom) if how == PushAsk::Try => {
-                    return Some(Ok(Probed::NoRoom));
+                    return Ok(Probed::NoRoom);
                 }
                 _ => false,
             };
             if !own {
-                return Some(sent.map(Probed::of));
+                return sent.map(Probed::of);
             }
             stage = DispatchStage::Fresh;
             owner_asks = true;
         }
     }
 
-    /// A Put of `value` on `key` from the head [`PushParts::kept_head`] kept, sent as `send` says and
-    /// asked as `how` says, as [`Self::send_put`] sends one: the head written as it was judged,
-    /// its form not asked again. Where the link's egress gate may refuse the Put or give it
-    /// another QoS, the Put is handed to [`Self::send_put`] whole, the gate's to judge.
-    // Out of line: the one frame a kept put passes between its face's leg, which inlines its call
-    // in every pass that sends one, and the dispatch.
+    /// A Put a take kept, asked as `how` says, as [`Self::send_put`] sends one: the head written as
+    /// it was judged, its form not asked again. Where the link's egress gate may refuse the Put or
+    /// give it another QoS, the Put is handed to [`Self::send_put`] whole, the gate's to judge.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    #[inline(never)]
+    #[inline(always)]
     pub fn send_kept(
         &self,
-        key: crate::named_key::NamedKey<'_>,
-        kept: &crate::lent_push::KeptHead,
-        value: crate::byte_run::RunRef<'_>,
-        send: SendAs,
+        put: &KeptPut<'_>,
         how: PushAsk,
     ) -> Option<Result<Probed, SendWireError>> {
         #[cfg(wz_egress_gate)]
         {
+            let crate::lent_push::KeptHead(head) = put.parts.head;
             let meta = crate::metadata::PushMetadata {
-                qos: Some(kept.0.qos()),
+                qos: Some(head.qos()),
                 ..Default::default()
             };
             let parts = PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value,
+                value: put.parts.value,
                 meta: &meta,
-                head: Some(kept.0),
+                head: Some(head),
             };
-            self.send_put(key, parts, send, how)
+            let conduit = put.message.outbound.conduit;
+            let send = SendAs {
+                reliable: conduit.reliable,
+                express: put.express,
+                priority: conduit.priority,
+            };
+            self.send_put(put.parts.key, parts, send, how)
         }
-        #[cfg(not(wz_egress_gate))]
+        #[cfg(all(not(wz_egress_gate), feature = "transport-stats"))]
         {
-            let write = PushWire {
-                named: (key.wire().id(), key.wire().suffix()),
-                value: &value,
-                qos: kept.0.qos(),
-                form: PushForm::Head(&kept.0),
-            };
             let class = self.push_class(
-                key,
+                put.parts.key,
                 crate::sample::SampleKind::Put,
-                value.len(),
+                put.parts.value.len(),
                 &crate::metadata::PushMetadata::default(),
             );
-            self.put_written(&write, class, send, PutAsk::Asked(how))
+            let message = crate::transport_tx::OutboundMessage {
+                count: crate::transport_tx::TxCount::new(class),
+                ..put.message
+            };
+            Some(self.send_push_message(&message, put.express, PutAsk::Asked(how)))
         }
+        #[cfg(not(any(wz_egress_gate, feature = "transport-stats")))]
+        Some(self.send_push_message(&put.message, put.express, PutAsk::Asked(how)))
     }
 
     /// The caller's own send of the Put or the Del `parts` hold, on `key`, in the one form its
@@ -16767,7 +16823,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn lease_terms(&self) -> LeaseTerms {
         // The keep-alives and the lease of the node this link answers, where its statement states
         // them, divide as the session's do.
-        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+        #[cfg(wz_answers_node)]
         {
             let pace = crate::runtime_cell::WordCell::load(
                 &self.answered_pace,
@@ -16781,7 +16837,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
             }
         }
-        #[cfg(not(all(feature = "link-settings", feature = "session-unicast-accept")))]
+        #[cfg(not(wz_answers_node))]
         LeaseTerms {
             own_ms: self.params.lease_ms,
             keep_alive: self.params.keep_alive,
@@ -16790,7 +16846,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Tell the word of the node's pace the node this link answers now, `None` for none: by
     /// every writer of the facts' node, in the same hold.
-    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    #[cfg(wz_answers_node)]
     fn tell_answered_pace(&self, node: Option<&crate::link_settings::LinkSettings>) {
         crate::runtime_cell::WordCell::store(
             &self.answered_pace,
@@ -19273,6 +19329,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
                 {
                     f.handshake.answered_node = None;
+                    #[cfg(wz_answers_node)]
                     self.tell_answered_pace(None);
                 }
                 // R2774 — the peer's region is the PEER's, as `peer_whatami` is:

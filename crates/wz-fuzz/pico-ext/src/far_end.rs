@@ -8,9 +8,9 @@
 //! only the target moves (`zext_time_base_*`), so one input takes one path every run.
 //!
 //! The far end answers each dial's handshake from inside the program's `send`, as a stack that
-//! delivers at once does (the InitAck and the OpenAck of `wz_fuzz_ingress_common`, the OpenAck
-//! announcing a lease of [`LEASE_MS`] so the link outlives the time the target moves short of it),
-//! and every byte a target writes reaches the session through `zext_transport_received`, the door a
+//! delivers at once does (the InitAck and the OpenAck of `wz_session_wire_fixtures::opening`, the
+//! OpenAck announcing a lease of [`LEASE_MS`] so the link outlives the time the target moves short
+//! of it), and every byte a target writes reaches the session through `zext_transport_received`, the door a
 //! program hands its link's bytes to: a network message inside a Frame the far end numbers in turn
 //! ([`FarEnd::message`]), or a transport message as it is ([`FarEnd::raw`]).
 //!
@@ -48,7 +48,8 @@ use wz_capi_pico::{
     z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
     zp_config_insert, Z_CONFIG_CONNECT_KEY,
 };
-use wz_fuzz_ingress_common::{handshake_replies, BATCH, FAR_ZID};
+use wz_session_wire_fixtures::opening::{handshake_replies, BATCH};
+use wz_session_wire_fixtures::FIXTURE_LISTENER_ZID;
 
 use crate::stated;
 
@@ -73,7 +74,7 @@ const FRAME_BEST_EFFORT: u8 = 0x05;
 /// The far end's node, as `z_id_t` holds it: the fixture's four bytes, the rest zero.
 pub fn far_zid() -> z_id_t {
     let mut id = [0u8; 16];
-    id[..FAR_ZID.len()].copy_from_slice(&FAR_ZID);
+    id[..FIXTURE_LISTENER_ZID.len()].copy_from_slice(&FIXTURE_LISTENER_ZID);
     z_id_t { id }
 }
 

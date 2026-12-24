@@ -1,10 +1,41 @@
-# The functions of the inventory (reference.json) wz exports and no row of cells.toml names yet, not
-# yet compared with zenoh-pico cell by cell (docs/capi-pico-differential.md, section 5). A function
-# its cells' rows cover leaves it in the same commit; a line is added only for a function the
-# commit's drawing of zenoh-pico gained (owner 2026-12-18). scripts/lib/capi_pico_differential.py
-# --check holds it equal to the functions with no cell row, and its --added BASE..HEAD, asked by the
-# landing's preflight, refuses a line for a function the base's drawing already held.
+# The functions of the inventory (reference.json) wz exports, and the values of the options' enums,
+# that no row of cells.toml names yet: not yet compared with zenoh-pico (docs/capi-pico-differential.md,
+# section 5). A function its cells' rows cover, and a value whose scene has a row, leaves it in the
+# same commit; a line is added only for one the commit's drawing of zenoh-pico gained (owner
+# 2026-12-18). scripts/lib/capi_pico_differential.py --check holds it equal to the functions and
+# values with no cell row, and its --added BASE..HEAD, asked by the landing's preflight, refuses a
+# line for one the base's drawing already held.
 
+"ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE" = "not compared"
+"ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC" = "not compared"
+"ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC" = "not compared"
+"Z_CONGESTION_CONTROL_BLOCK" = "not compared"
+"Z_CONGESTION_CONTROL_DROP" = "not compared"
+"Z_CONSOLIDATION_MODE_AUTO" = "not compared"
+"Z_LOCALITY_ANY" = "not compared"
+"Z_LOCALITY_REMOTE" = "not compared"
+"Z_LOCALITY_SESSION_LOCAL" = "not compared"
+"Z_PRIORITY_BACKGROUND" = "not compared"
+"Z_PRIORITY_DATA" = "not compared"
+"Z_PRIORITY_DATA_HIGH" = "not compared"
+"Z_PRIORITY_DATA_LOW" = "not compared"
+"Z_PRIORITY_INTERACTIVE_HIGH" = "not compared"
+"Z_PRIORITY_INTERACTIVE_LOW" = "not compared"
+"Z_PRIORITY_REAL_TIME" = "not compared"
+"Z_QUERY_TARGET_ALL" = "not compared"
+"Z_QUERY_TARGET_ALL_COMPLETE" = "not compared"
+"Z_QUERY_TARGET_BEST_MATCHING" = "not compared"
+"Z_RELIABILITY_BEST_EFFORT" = "not compared"
+"Z_RELIABILITY_RELIABLE" = "not compared"
+"Z_REPLY_KEYEXPR_ANY" = "not compared"
+"Z_REPLY_KEYEXPR_MATCHING_QUERY" = "not compared"
+"Z_WHAT_CLIENT" = "not compared"
+"Z_WHAT_PEER" = "not compared"
+"Z_WHAT_PEER_CLIENT" = "not compared"
+"Z_WHAT_ROUTER" = "not compared"
+"Z_WHAT_ROUTER_CLIENT" = "not compared"
+"Z_WHAT_ROUTER_PEER" = "not compared"
+"Z_WHAT_ROUTER_PEER_CLIENT" = "not compared"
 "_z_cancellation_token_clear" = "not compared"
 "_z_cancellation_token_remove_on_cancel_handler" = "not compared"
 "_z_fifo_mt_clear" = "not compared"
