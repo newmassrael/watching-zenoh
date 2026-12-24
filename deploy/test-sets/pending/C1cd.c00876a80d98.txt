@@ -1,0 +1,10 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"C1cd attachment through zenohd :: wz-integration-tests|tests/it/main.rs|files::zenoh_c_capi_c_pico_interop::upstream_z_sub_on_wz_capi_c_renders_a_pico_attachment_through_zenohd" = ""
+"C1cd publishers_under_a_listed_aggregate_ask_as_it_identically_on_wz_and_libzenohc :: wz-integration-tests|tests/it/main.rs|files::zenoh_c_declaration_aggregation_twice_and_diff::publishers_under_a_listed_aggregate_ask_as_it_identically_on_wz_and_libzenohc" = ""
+"C1cd qos/publication :: wz-integration-tests|tests/it/main.rs|files::zenoh_c_publication_qos_twice_and_diff::a_publication_rule_overwrites_the_qos_of_its_keys_identically_on_wz_and_libzenohc" = ""
+"C1cd subscribers_under_a_listed_aggregate_are_declared_as_it_identically_on_wz_and_libzenohc :: wz-integration-tests|tests/it/main.rs|files::zenoh_c_declaration_aggregation_twice_and_diff::subscribers_under_a_listed_aggregate_are_declared_as_it_identically_on_wz_and_libzenohc" = ""
