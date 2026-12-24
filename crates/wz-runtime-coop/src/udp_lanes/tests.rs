@@ -78,11 +78,19 @@ impl DatagramSocket for Queue {
         false
     }
 
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn recv_waiting_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         Ok(None)
     }
 
-    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         Ok(None)
     }
 
@@ -150,7 +158,7 @@ fn a_lane_is_lent_only_its_peers_datagrams_and_leaves_anothers_at_the_head() {
 #[test]
 fn a_lanes_copying_read_takes_its_own_datagram_only() {
     let port = port::<2>();
-    let (_a_hold, a) = port.reserve(A).expect("a lane for a");
+    let (_a_hold, mut a) = port.reserve(A).expect("a lane for a");
     let queue = port.socket().expect("the port's socket");
     queue.arrive(b"for b", B);
     let mut buf = [0u8; 3];
@@ -298,11 +306,19 @@ impl DatagramSocket for Sealing {
         false
     }
 
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn recv_waiting_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         Ok(None)
     }
 
-    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         Ok(None)
     }
 
@@ -334,7 +350,7 @@ fn a_lane_beside_another_socket_type_reads_the_port_and_an_own_socket_answers_fo
     );
     let port = port::<1>();
     let (_hold, lane) = port.reserve_lane(A).expect("a lane for a");
-    let lane = lane.beside::<Sealing>();
+    let mut lane = lane.beside::<Sealing>();
     assert_eq!(lane.sealed(), Ok(true));
     assert_eq!(lane.step_due_ms(), None);
     let queue = port.socket().expect("the port's socket");

@@ -214,11 +214,19 @@ impl<D: RawEthDevice + Send + Sync + 'static> DatagramSocket for RawEthSocket<D>
         false
     }
 
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, GroupSend> {
+    fn recv_waiting_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, GroupSend> {
         Ok(None)
     }
 
-    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, GroupSend> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, GroupSend> {
         Ok(None)
     }
 }

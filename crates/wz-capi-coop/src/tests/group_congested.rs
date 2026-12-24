@@ -6,131 +6,103 @@
 //! makes of it is the session's `multicast-send-hold` policy, which only a build with the hold
 //! can turn on: on, the link keeps the frame and the next put offers it first and waits for the
 //! socket within its own wait; off, upstream's, the put waits on the socket until it
-//! takes the frame. Nothing reads the session until a
-//! test says so. Each test but one runs in both forms of the engine's calls: where a read task
-//! steps the session (`threads`), and where the program's own reads step each group's session
-//! itself.
+//! takes the frame. The member and its socket are the simulated world's (`tests::world_group`),
+//! so a wait spends the world's clock alone and its length is read to the microsecond, and what
+//! another thread or the network card does while a sender waits runs inside that wait
+//! (`Sim::beside_withheld_room`). Each test runs under every seed, in both forms of the engine's
+//! calls: one a read task steps (`threads`) and one whose own reads do; either way nothing reads
+//! the session until a test does. The replies a program's transport has no room for run over that
+//! transport, whose link asks the room of each message (`DatagramSocket::ROOM_IS_ASKED`).
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+#[cfg(all(feature = "threads", feature = "multicast-send-hold"))]
+use std::cell::Cell;
+#[cfg(all(feature = "threads", feature = "multicast-send-hold"))]
+use std::rc::Rc;
 
 use wz_capi_port::{SessionDrive, WireKey};
-use wz_runtime_posix::host;
-use wz_session_core::app_link_table::{
-    AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
-};
-use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
+use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
+#[cfg(feature = "multicast-send-hold")]
+use wz_session_core::policy::MulticastSendHold;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 
 use super::client_config;
-use super::group_stack::{counted, member_config, Engine, GROUP};
-use crate::tests::app_links;
-use crate::{CoopConfig, EngineHold};
+use super::sim::{each_seed, Sim, SESSION_HOST};
+use super::world_group::{open_member_under, MemberEngine, GROUP_AT};
+use crate::EngineHold;
 
-#[cfg(feature = "multicast-send-hold")]
+#[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
 mod owed;
 
-/// What a droppable put waits for room, at most.
-const DROP_WAIT: Duration = Duration::from_millis(20);
-/// What a blocking put waits for room, at most.
-const CLOSE_WAIT: Duration = Duration::from_millis(300);
+/// What a droppable put waits for room, at most, in microseconds.
+const DROP_WAIT: u64 = 20_000;
+/// What a blocking put waits for room, at most, in microseconds.
+const CLOSE_WAIT: u64 = 300_000;
+/// How long the socket stays full under a put that waits for it, in microseconds: past a droppable
+/// put's own wait.
+const FULL_FOR: u64 = 5 * DROP_WAIT;
 /// A payload that fills most of a frame of its own: two do not share a datagram.
 const PAYLOAD: [u8; 1_000] = [0x5a; 1_000];
 
-/// A stack whose group socket takes every datagram until it is told it is full, and then
-/// none, answering would-block, until it is told it is writable again.
-#[derive(Default)]
-struct Filling {
-    full: AtomicBool,
-    sent: AtomicUsize,
-    closes: AtomicUsize,
-    link: Mutex<Option<LinkHandle>>,
+/// What `Session::group_congestion_drops` answers once `drops` messages were dropped: nothing in a
+/// build whose links count none.
+pub(super) fn counted(drops: usize) -> Option<usize> {
+    cfg!(feature = "transport-stats").then_some(drops)
 }
 
-struct FillingPort(Arc<Filling>);
-
-impl AppPort for FillingPort {
-    fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-        if kind != AppLinkKind::Group || locator != GROUP {
-            return ProgramOpen::Refused;
-        }
-        *self.0.link.lock().unwrap() = Some(link);
-        ProgramOpen::Up
-    }
-
-    fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-        if self.0.full.load(Ordering::SeqCst) {
-            return ProgramSend::WouldBlock;
-        }
-        self.0.sent.fetch_add(1, Ordering::SeqCst);
-        ProgramSend::Wrote(bytes.len())
-    }
-
-    fn close(&self, _link: LinkHandle) {
-        self.0.closes.fetch_add(1, Ordering::SeqCst);
-    }
+/// A member of the world of `seed` with the two waits above, whose beacons are a minute apart, so
+/// none leaves in a test but the first, its policies changed by `select`.
+fn open_filling(
+    seed: u64,
+    select: impl FnOnce(&mut SessionPolicy),
+) -> (Sim, EngineHold<MemberEngine>) {
+    open_filling_with(seed, |_| {}, select)
 }
 
-/// A member over a filling stack, with the two waits above, whose group holds what its full
-/// socket refuses as `holds` says (`multicast-send-hold`). `None` where the build has no hold,
-/// whose policy admits off alone; a build with the hold that refuses on fails here.
-fn open_filling(holds: bool) -> Option<(EngineHold<Engine>, Arc<Filling>, TransportHold)> {
-    open_filling_with(holds, |_| {})
-}
-
-/// [`open_filling`], its config changed by `change` before the open.
+/// [`open_filling`], its config changed by `tune` before the open.
 fn open_filling_with(
-    holds: bool,
-    change: impl FnOnce(&mut crate::tests::Stated),
-) -> Option<(EngineHold<Engine>, Arc<Filling>, TransportHold)> {
-    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
-    let selected =
-        policy.select_multicast_send_hold(wz_session_core::policy::MulticastSendHold::from(holds));
-    if !cfg!(feature = "multicast-send-hold") && selected.is_err() {
-        return None;
-    }
-    selected.expect("a build carrying multicast-send-hold admits it on");
-    // On for every member: only a put that states a retry reads it.
-    #[cfg(all(feature = "admission-retry", feature = "listen"))]
-    policy
-        .select_publisher_admission_retry(wz_session_core::policy::PublisherAdmissionRetry::On)
-        .expect("a build carrying admission-retry admits it on");
-    let stack = Arc::new(Filling::default());
-    let transport =
-        AppTransport::over_port(AppLinkTable::new(), FillingPort(Arc::clone(&stack)), None);
-    let mut config = member_config(1, GROUP).with(|config| CoopConfig {
-        tx_queue: TxQueueConf {
-            wait_before_drop_us: DROP_WAIT.as_micros() as u64,
-            wait_before_close_us: CLOSE_WAIT.as_micros() as u64,
-            no_progress_us: None,
-            ..client_config().tx_queue
+    seed: u64,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+    select: impl FnOnce(&mut SessionPolicy),
+) -> (Sim, EngineHold<MemberEngine>) {
+    let sim = Sim::new(seed);
+    let member = open_member_under(
+        &sim,
+        SESSION_HOST,
+        1,
+        |config| {
+            config.tx_queue = TxQueueConf {
+                wait_before_drop_us: DROP_WAIT,
+                wait_before_close_us: CLOSE_WAIT,
+                no_progress_us: None,
+                ..client_config().tx_queue
+            };
+            config.groups[0].profile.lease_ms = 180_000;
+            config.groups[0].profile.join_interval_ms = 60_000;
+            tune(config);
         },
-        ..config
-    });
-    change(&mut config);
-    let engine = Engine::open_stated_under(
-        app_links(SessionTransport::new(transport.clone(), &config.limits)),
-        host::Clock,
-        host::Entropy,
-        config,
-        policy,
-    )
-    .expect("the member joins");
-    Some((engine, stack, transport))
+        select,
+    );
+    (sim, member)
 }
 
-/// [`open_filling`] under the policy off, upstream's, which every build's domain holds.
-fn open_waiting() -> (EngineHold<Engine>, Arc<Filling>, TransportHold) {
-    open_filling(false).expect("off is in every build's domain")
+/// [`open_filling`] under the policy on, whose group holds what its full socket refuses.
+#[cfg(feature = "multicast-send-hold")]
+fn open_holding(seed: u64) -> (Sim, EngineHold<MemberEngine>) {
+    open_filling(seed, |policy| {
+        policy
+            .select_multicast_send_hold(MulticastSendHold::On)
+            .expect("a build carrying multicast-send-hold admits it on");
+    })
 }
 
-/// Put [`PAYLOAD`] on the group with `congestion`, and how long the put took.
-fn put_with(engine: &Engine, congestion: CongestionControl) -> Duration {
-    let started = Instant::now();
+/// Put [`PAYLOAD`] on the group with `congestion`, and how long the put took on the world's clock,
+/// in microseconds.
+fn put_with(sim: &Sim, engine: &MemberEngine, congestion: CongestionControl) -> u64 {
+    let started = sim.clock().now_us();
     let sent = engine.publish_on_wire_all(
         "demo/group/full",
         &WireKey::literal(),
@@ -140,129 +112,188 @@ fn put_with(engine: &Engine, congestion: CongestionControl) -> Duration {
             .with_congestion_control(congestion),
     );
     assert_eq!(sent, Ok(0), "a dropped put succeeds, as zenoh's does");
-    started.elapsed()
+    sim.clock().now_us() - started
 }
 
-/// Read `member` until `done`, for at most five seconds, as its form reads it: by its read task
-/// where its reads run beside the program's calls (`threads`), and by the test's own reads, on
-/// the thread that opened and calls it, where they do not.
+/// Read `member` until `done`, the clock moved 5 ms between two reads, for at most a second of it.
 #[cfg(feature = "multicast-send-hold")]
-fn read_until(member: &Engine, what: &str, mut done: impl FnMut() -> bool) {
-    #[cfg(feature = "threads")]
-    SessionDrive::start_read_task(member).expect("the read task starts");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        #[cfg(feature = "threads")]
-        std::thread::sleep(Duration::from_millis(5));
-        #[cfg(not(feature = "threads"))]
-        let _ = SessionDrive::read(member, false);
+fn read_until(sim: &Sim, member: &MemberEngine, what: &str, done: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        SessionDrive::read(member, false).expect("the session reads");
+        sim.advance_ms(5);
     }
-}
-
-/// The stack takes datagrams again and says so.
-fn writable(stack: &Filling, transport: &AppTransport) {
-    stack.full.store(false, Ordering::SeqCst);
-    let link = stack.link.lock().unwrap().expect("the group was joined");
-    let _ = transport.event(link, ProgramEvent::Writable);
+    assert!(done(), "{what} did not come within a second");
 }
 
 /// On a full socket the first put's frame is held in the driver's slot and the put returns, no
-/// drop; each droppable put after it offers the held frame first, waits its `wait_before_drop`
-/// for the socket and is dropped and counted. Once the socket takes datagrams again, the group's
-/// step, moved by the session's read, offers the held frame and it leaves. Turned red, in either
-/// form, by a held frame counted as a drop, a droppable put dropped uncounted or before its wait,
-/// or a held frame the group's step never offers again, and by a session that holds nothing under
-/// the policy on.
+/// drop and no wait; each droppable put after it offers the held frame first, waits its
+/// `wait_before_drop` for the socket, all of it and no more, and is dropped and counted. Once the
+/// socket takes datagrams again, the group's step, moved by the session's read, offers the held
+/// frame and it leaves. Turned red, in either form, by a held frame counted as a drop, a droppable
+/// put dropped uncounted or before its wait, or a held frame the group's step never offers again,
+/// and by a session that holds nothing under the policy on.
 #[cfg(feature = "multicast-send-hold")]
 #[test]
 fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() {
-    let (member, stack, transport) =
-        open_filling(true).expect("a build carrying multicast-send-hold admits it on");
-    stack.full.store(true, Ordering::SeqCst);
+    each_seed(|seed| {
+        let (sim, member) = open_holding(seed);
+        sim.fill_group(GROUP_AT);
 
-    let took = put_with(&member, CongestionControl::Drop);
-    assert!(
-        took < Duration::from_secs(1),
-        "the put whose frame is held took {took:?}"
-    );
-    assert_eq!(
-        member.group_congestion_drops(),
-        counted(0),
-        "a frame the driver holds is no drop"
-    );
-
-    for dropped in 1..=2 {
-        let took = put_with(&member, CongestionControl::Drop);
+        let took = put_with(&sim, &member, CongestionControl::Drop);
+        assert_eq!(took, 0, "the put whose frame is held waits for nothing");
         assert_eq!(
             member.group_congestion_drops(),
-            counted(dropped),
-            "a droppable put behind the held frame is dropped and counted"
+            counted(0),
+            "a frame the driver holds is no drop"
         );
-        assert!(took >= DROP_WAIT, "dropped after {took:?}, before its wait");
-        assert!(
-            took < Duration::from_secs(1),
-            "a droppable put waited {took:?}"
-        );
-    }
-    #[cfg(feature = "transport-stats")]
-    assert_eq!(
-        member.transport_stats().tx.n_dropped,
-        2,
-        "the group's drops are the transport's, as the tokio group counts them"
-    );
 
-    let before = stack.sent.load(Ordering::SeqCst);
-    writable(&stack, &transport);
-    read_until(&member, "the held frame to leave", || {
-        stack.sent.load(Ordering::SeqCst) > before
+        for dropped in 1..=2 {
+            let took = put_with(&sim, &member, CongestionControl::Drop);
+            assert_eq!(
+                member.group_congestion_drops(),
+                counted(dropped),
+                "a droppable put behind the held frame is dropped and counted"
+            );
+            assert_eq!(took, DROP_WAIT, "dropped at the end of its wait");
+        }
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(
+            member.transport_stats().tx.n_dropped,
+            2,
+            "the group's drops are the transport's, as the tokio group counts them"
+        );
+
+        let before = sim.sent_to_group(GROUP_AT);
+        sim.drain_group(GROUP_AT);
+        read_until(&sim, &member, "the held frame", || {
+            sim.sent_to_group(GROUP_AT) > before
+        });
+        assert_eq!(
+            sim.sent_to_group(GROUP_AT),
+            before + 1,
+            "the held frame alone"
+        );
+        assert_eq!(
+            member.group_congestion_drops(),
+            counted(2),
+            "the held frame leaves as it was sent, not as a drop"
+        );
+        SessionDrive::close(&*member);
     });
-    assert_eq!(
-        member.group_congestion_drops(),
-        counted(2),
-        "the held frame leaves as it was sent, not as a drop"
-    );
-    SessionDrive::close(&*member);
 }
 
 /// Under the policy off, in every build, a put on a full socket waits inside its send until the
 /// socket takes its frame, droppable or not, as zenoh-pico's group send blocks on its socket:
-/// nothing is held and nothing is dropped. The socket is freed by another thread, as a program's
-/// stack says it is writable from its own. Turned red by a send that returns before the socket
-/// took the frame, or one that drops it, as a build with the hold that held regardless would.
+/// nothing is held and nothing is dropped. The socket has room again five times a droppable put's
+/// own wait after it fills. Turned red by a send that returns before the socket took the frame, or
+/// one that drops it, as a build with the hold that held regardless would.
 #[test]
 fn without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it() {
-    /// How long the socket stays full under the put.
-    const FULL_FOR: Duration = Duration::from_millis(100);
-    let (member, stack, transport) = open_waiting();
-    stack.full.store(true, Ordering::SeqCst);
-    let before = stack.sent.load(Ordering::SeqCst);
-    let freeing = {
-        let stack = Arc::clone(&stack);
-        let transport = transport.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(FULL_FOR);
-            writable(&stack, &transport);
-        })
-    };
+    for congestion in [CongestionControl::Drop, CongestionControl::Block] {
+        each_seed(|seed| {
+            let (sim, member) = open_filling(seed, |_| {});
+            sim.fill_group_for(GROUP_AT, FULL_FOR);
+            let before = sim.sent_to_group(GROUP_AT);
 
-    let took = put_with(&member, CongestionControl::Drop);
-    freeing.join().expect("the socket is freed");
-    assert!(
-        took >= FULL_FOR,
-        "the put returned after {took:?}, before the socket took its frame"
-    );
-    assert_eq!(
-        stack.sent.load(Ordering::SeqCst),
-        before + 1,
-        "the frame left once the socket took datagrams"
-    );
-    assert_eq!(
-        member.group_congestion_drops(),
-        counted(0),
-        "a put that waited for the socket is no drop"
-    );
-    SessionDrive::close(&*member);
+            let took = put_with(&sim, &member, congestion);
+            assert_eq!(
+                took, FULL_FOR,
+                "the put returned as the socket had room: {congestion:?}"
+            );
+            assert_eq!(
+                sim.sent_to_group(GROUP_AT),
+                before + 1,
+                "the frame left once the socket took datagrams"
+            );
+            assert_eq!(
+                member.group_congestion_drops(),
+                counted(0),
+                "a put that waited for the socket is no drop"
+            );
+            SessionDrive::close(&*member);
+        });
+    }
+}
+
+/// Under the policy off, a droppable put of a chain on a full socket waits for the socket rather
+/// than cutting the chain, though the socket stays full past the put's own wait for room: once it
+/// has room the whole chain leaves inside the put, one sequence number after another, with no drop
+/// marker, and nothing is counted dropped, whether the queue credits a chain its fragments or not.
+/// Turned red by a socket that refuses its sender under the policy off, the chain then cut as under
+/// the policy on, or by a chain given up at the put's own wait.
+#[test]
+fn without_the_hold_a_chain_on_a_full_socket_waits_for_it_and_leaves_whole() {
+    use super::sim::SimUdpSocket;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_runtime_coop::udp_link::DatagramSocket;
+    use wz_session_core::inbound::{parse_inbound, InboundFrame};
+
+    /// A payload of several more fragments than one batch of the group.
+    const LARGE: [u8; 12_000] = [0x6c; 12_000];
+
+    for credits in [false, true] {
+        each_seed(|seed| {
+            let (sim, member) = open_filling_with(
+                seed,
+                |config| config.tx_queue.fragment_credit = credits,
+                |_| {},
+            );
+            let reader = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200));
+            let mut reader = SimUdpSocket::bind(SocketAddr::new(reader, GROUP_AT.port()))
+                .expect("a host of its own");
+            reader.receive_group(GROUP_AT);
+            sim.fill_group_for(GROUP_AT, FULL_FOR);
+
+            let started = sim.clock().now_us();
+            let sent = member.publish_on_wire_all(
+                "demo/group/large",
+                &WireKey::literal(),
+                &LARGE,
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Drop),
+            );
+            assert_eq!(sent, Ok(0), "the put is taken");
+            assert_eq!(
+                sim.clock().now_us() - started,
+                FULL_FOR,
+                "the put returned as the socket had room"
+            );
+            assert_eq!(
+                member.group_congestion_drops(),
+                counted(0),
+                "a chain that waited for the socket is no drop"
+            );
+
+            let mut buf = vec![0; usize::from(u16::MAX)];
+            let mut fragments = Vec::new();
+            while let Ok(Some(got)) = reader.try_recv(&mut buf) {
+                if let Ok(InboundFrame::Fragment {
+                    sn, more, markers, ..
+                }) = parse_inbound(&buf[..got.len])
+                {
+                    fragments.push((sn, more, markers.dropped));
+                }
+            }
+            let (last, run) = fragments.split_last().expect("the chain was sent");
+            assert!(
+                !last.1 && !last.2 && run.iter().all(|(_, more, dropped)| *more && !*dropped),
+                "the chain ends with its last fragment, and none is the drop marker: {fragments:?}"
+            );
+            assert!(
+                fragments.len() > LARGE.len() / 2_048,
+                "the chain was sent whole: {fragments:?}"
+            );
+            assert!(
+                fragments.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1),
+                "one sequence number after another: {fragments:?}"
+            );
+            SessionDrive::close(&*member);
+        });
+    }
 }
 
 /// A put that states an admission retry, on a session that holds no link beside its group, is the
@@ -273,57 +304,86 @@ fn without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it() {
 #[cfg(all(feature = "admission-retry", feature = "listen"))]
 #[test]
 fn a_put_that_states_a_retry_is_sent_to_its_group_once_and_pauses_for_nothing() {
+    use std::sync::atomic::Ordering;
     use wz_session_core::admission_retry::AdmissionRetry;
+    use wz_session_core::policy::PublisherAdmissionRetry;
 
-    // No beacon is due but the first JOIN, which leaves by the first put.
-    let (member, stack, _transport) = open_filling_with(false, |config| {
-        config.groups[0].profile.join_interval_ms = 600_000;
-    })
-    .expect("off is in every build's domain");
-    put_with(&member, CongestionControl::Drop);
-    let sent = || stack.sent.load(Ordering::SeqCst);
-    let pauses = || member.takes.retry_pauses.load(Ordering::Relaxed);
-    assert!(sent() > 0, "CONTROL: a put that states no retry is sent");
+    each_seed(|seed| {
+        let (sim, member) = open_filling(seed, |policy| {
+            policy
+                .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                .expect("a build carrying admission-retry admits it on");
+        });
+        put_with(&sim, &member, CongestionControl::Drop);
+        let sent = || sim.sent_to_group(GROUP_AT);
+        let pauses = || member.takes.retry_pauses.load(Ordering::Relaxed);
+        assert!(sent() > 0, "CONTROL: a put that states no retry is sent");
 
-    let (before, paused) = (sent(), pauses());
-    let answer = member.publish_on_wire_all(
-        "demo/group/retried",
-        &WireKey::literal(),
-        b"once",
-        &PublishOptions::put()
-            .with_locality(Locality::Remote)
-            .with_congestion_control(CongestionControl::Block)
-            .with_admission_retry(AdmissionRetry::new(3, 1_000).expect("a further pass")),
-    );
-    assert_eq!(answer, Ok(0), "the group took the retried put");
-    assert_eq!(sent(), before + 1, "in one datagram");
-    assert_eq!(pauses(), paused, "and no pass followed the first");
-    SessionDrive::close(&*member);
+        let (before, paused) = (sent(), pauses());
+        let answer = member.publish_on_wire_all(
+            "demo/group/retried",
+            &WireKey::literal(),
+            b"once",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block)
+                .with_admission_retry(AdmissionRetry::new(3, 1_000).expect("a further pass")),
+        );
+        assert_eq!(answer, Ok(0), "the group took the retried put");
+        assert_eq!(sent(), before + 1, "in one datagram");
+        assert_eq!(pauses(), paused, "and no pass followed the first");
+        SessionDrive::close(&*member);
+    });
 }
 
 /// The replies written to a group under its row's send place are offered at once, with no wait
 /// for the socket, which a sender of the group may wait on with that place held: on a full socket
 /// each is dropped and charged to the transport's drops, as the tokio engine's group charges every
 /// message it drops, but the first, whose frame the driver holds where the build has the hold and
-/// the policy turns it on. No read runs, so the held frame does not leave. Turned red by a reply
-/// that waits for the socket, one dropped uncounted or counted twice, or a hold the policy did not
-/// ask.
-#[cfg(feature = "transport-stats")]
+/// the policy turns it on. No read runs, so the held frame does not leave. Nothing gives the
+/// program's socket room again, so a reply that waited for it would never return. Turned red by a
+/// reply dropped uncounted or counted twice, or a hold the policy did not ask.
+#[cfg(all(feature = "app-transport", feature = "transport-stats"))]
 #[test]
 fn replies_the_full_socket_has_no_room_for_are_the_transports_drops() {
-    for holds in [false, true] {
-        if let Some((member, stack, _transport)) = open_filling(holds) {
-            replies_on_a_full_socket(holds, member, &stack);
-        }
-    }
-}
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
-/// [`replies_the_full_socket_has_no_room_for_are_the_transports_drops`] on `member`, opened
-/// with the hold as `holds` says.
-#[cfg(feature = "transport-stats")]
-fn replies_on_a_full_socket(holds: bool, member: EngineHold<Engine>, stack: &Filling) {
+    use super::group_stack::{member_config, GROUP};
+    use super::sim::{SeededEntropy, SetClock};
+    use crate::tests::{app_links, AppLinks};
+    use wz_session_core::app_link_table::{
+        AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
+    };
+    use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
     use wz_session_core::owned_send::OwnedSend;
+
     const REPLIES: usize = 3;
+
+    /// A program's stack whose group socket takes every datagram until it is full, and then none,
+    /// answering would-block.
+    struct Filling(Arc<AtomicBool>);
+
+    impl AppPort for Filling {
+        fn open(&self, _link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
+            if kind == AppLinkKind::Group && locator == GROUP {
+                ProgramOpen::Up
+            } else {
+                ProgramOpen::Refused
+            }
+        }
+
+        fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+            if self.0.load(Ordering::SeqCst) {
+                ProgramSend::WouldBlock
+            } else {
+                ProgramSend::Wrote(bytes.len())
+            }
+        }
+
+        fn close(&self, _link: LinkHandle) {}
+    }
+
     let reply = || {
         let push = wz_session_core::push_build::build_push_literal_with_meta(
             "demo/group/reply",
@@ -333,27 +393,52 @@ fn replies_on_a_full_socket(holds: bool, member: EngineHold<Engine>, stack: &Fil
         .expect("a push of a short key");
         OwnedSend::publication(push, true, wz_session_core::qos::Priority::DEFAULT)
     };
-    member.stage_group_replies(1, reply);
-    assert_eq!(
-        member.transport_stats().tx.n_dropped,
-        0,
-        "CONTROL: a socket with room takes a reply"
-    );
-    stack.full.store(true, Ordering::SeqCst);
-    let started = Instant::now();
-    member.stage_group_replies(REPLIES, reply);
-    assert!(
-        started.elapsed() < DROP_WAIT,
-        "the replies waited {:?}",
-        started.elapsed()
-    );
-    let held = usize::from(holds && cfg!(feature = "multicast-send-hold"));
-    assert_eq!(
-        member.transport_stats().tx.n_dropped,
-        REPLIES - held,
-        "each reply the socket had no room for is the transport's drop (holding: {holds})"
-    );
-    SessionDrive::close(&*member);
+    let on_a_full_socket = |seed, holds: bool| {
+        let sim = Sim::new(seed);
+        let full = Arc::new(AtomicBool::new(false));
+        let transport =
+            AppTransport::over_port(AppLinkTable::new(), Filling(Arc::clone(&full)), None);
+        let config = member_config(1, GROUP);
+        let policy = crate::engine::resolve_policy(&config);
+        #[cfg(feature = "multicast-send-hold")]
+        let policy = {
+            let mut policy = policy;
+            policy
+                .select_multicast_send_hold(MulticastSendHold::from(holds))
+                .expect("a build carrying multicast-send-hold admits it on");
+            policy
+        };
+        let links: AppLinks<SeededEntropy> =
+            app_links(SessionTransport::new(transport, &config.limits));
+        let member = crate::Session::<_, SetClock>::open_stated_under(
+            links,
+            sim.clock(),
+            sim.entropy(),
+            config,
+            policy,
+        )
+        .expect("the member joins");
+        member.stage_group_replies(1, reply);
+        assert_eq!(
+            member.transport_stats().tx.n_dropped,
+            0,
+            "CONTROL: a socket with room takes a reply"
+        );
+        full.store(true, Ordering::SeqCst);
+        member.stage_group_replies(REPLIES, reply);
+        assert_eq!(
+            member.transport_stats().tx.n_dropped,
+            REPLIES - usize::from(holds),
+            "each reply the socket had no room for is the transport's drop (holding: {holds})"
+        );
+        SessionDrive::close(&*member);
+    };
+    each_seed(|seed| {
+        on_a_full_socket(seed, false);
+        if cfg!(feature = "multicast-send-hold") {
+            on_a_full_socket(seed, true);
+        }
+    });
 }
 
 /// A droppable put that finds the session held asks the group's socket for room as it asks a
@@ -363,70 +448,66 @@ fn replies_on_a_full_socket(holds: bool, member: EngineHold<Engine>, stack: &Fil
 #[test]
 fn a_held_session_asks_the_group_socket_for_room() {
     use crate::engine::Room;
-    let (member, stack, transport) =
-        open_filling(true).expect("a build carrying multicast-send-hold admits it on");
-    assert_eq!(
-        member.rooms().within(1_000),
-        Room::Free,
-        "CONTROL: a socket with room"
-    );
-    stack.full.store(true, Ordering::SeqCst);
-    // The put offers the socket its frame, which it refuses and the driver holds.
-    put_with(&member, CongestionControl::Drop);
-    assert!(
-        matches!(member.rooms().within(1_000), Room::Congested(faces) if faces.len() == 1),
-        "the group's socket is the congestion, and the session's only face"
-    );
-    writable(&stack, &transport);
-    assert_eq!(member.rooms().within(1_000), Room::Free);
-    SessionDrive::close(&*member);
+    each_seed(|seed| {
+        let (sim, member) = open_holding(seed);
+        assert_eq!(
+            member.rooms().within(1_000),
+            Room::Free,
+            "CONTROL: a socket with room"
+        );
+        sim.fill_group(GROUP_AT);
+        // The put offers the socket its frame, which it refuses and the driver holds.
+        put_with(&sim, &member, CongestionControl::Drop);
+        assert!(
+            matches!(member.rooms().within(1_000), Room::Congested(faces) if faces.len() == 1),
+            "the group's socket is the congestion, and the session's only face"
+        );
+        sim.drain_group(GROUP_AT);
+        assert_eq!(member.rooms().within(1_000), Room::Free);
+        SessionDrive::close(&*member);
+    });
 }
 
 /// Under the pico profile a droppable put that finds the session held, here by a blocking put
 /// waiting for room on the full group, is dropped at once and its caller is told, as pico's
 /// put fails when its held transmit lock drops the message: the group's leg reports the held
-/// session as a link's does.
+/// session as a link's does. The droppable put is made inside the blocking put's wait, which then
+/// waits its whole `wait_before_close`.
 // The session is held by a put of another thread, which only a session of several threads has,
 // waiting behind a held frame, which only the hold makes.
 #[cfg(all(feature = "threads", feature = "multicast-send-hold"))]
 #[test]
 fn under_the_pico_profile_a_put_behind_a_held_group_session_is_told() {
-    let (member, stack, _transport) =
-        open_filling(true).expect("a build carrying multicast-send-hold admits it on");
-    stack.full.store(true, Ordering::SeqCst);
-    // The driver holds this put's frame, which the blocking put below waits behind.
-    put_with(&member, CongestionControl::Drop);
-    let blocking = {
-        let member = member.clone();
-        std::thread::spawn(move || put_with(&member, CongestionControl::Block))
-    };
-    // Long enough for the blocking put to take the session, well inside its wait.
-    std::thread::sleep(CLOSE_WAIT / 3);
-    let started = Instant::now();
-    let dropped = member.publish_on_wire_all(
-        "demo/group/full",
-        &WireKey::literal(),
-        b"behind",
-        &PublishOptions::put()
-            .with_locality(Locality::Remote)
-            .with_congestion_control(CongestionControl::Drop),
-    );
-    assert_eq!(dropped, Err(wz_capi_port::FanoutError::HeldConduit));
-    assert!(
-        started.elapsed() < CLOSE_WAIT / 3,
-        "the droppable put waited {:?}",
-        started.elapsed()
-    );
-    assert!(
-        !blocking.is_finished(),
-        "the blocking put still holds the session"
-    );
-    let waited = blocking.join().expect("the blocking put");
-    assert!(
-        waited >= CLOSE_WAIT,
-        "the blocking put returned after {waited:?}"
-    );
-    SessionDrive::close(&*member);
+    each_seed(|seed| {
+        let (sim, member) = open_holding(seed);
+        sim.fill_group(GROUP_AT);
+        // The driver holds this put's frame, which the blocking put below waits behind.
+        put_with(&sim, &member, CongestionControl::Drop);
+        let told = Rc::new(Cell::new(None));
+        sim.beside_withheld_room({
+            let (member, clock, told) = (member.clone(), sim.clock(), Rc::clone(&told));
+            move || {
+                let started = clock.now_us();
+                let dropped = member.publish_on_wire_all(
+                    "demo/group/full",
+                    &WireKey::literal(),
+                    b"behind",
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Drop),
+                );
+                told.set(Some((dropped, clock.now_us() - started)));
+            }
+        });
+        let waited = put_with(&sim, &member, CongestionControl::Block);
+        assert_eq!(
+            told.take(),
+            Some((Err(wz_capi_port::FanoutError::HeldConduit), 0)),
+            "told at once, while the blocking put holds the session"
+        );
+        assert_eq!(waited, CLOSE_WAIT, "the blocking put's own wait");
+        SessionDrive::close(&*member);
+    });
 }
 
 /// A blocking put behind a held frame waits its whole `wait_before_close` for the socket, and
@@ -438,39 +519,36 @@ fn under_the_pico_profile_a_put_behind_a_held_group_session_is_told() {
 #[cfg(feature = "multicast-send-hold")]
 #[test]
 fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
-    let (member, stack, transport) =
-        open_filling(true).expect("a build carrying multicast-send-hold admits it on");
-    stack.full.store(true, Ordering::SeqCst);
-    put_with(&member, CongestionControl::Drop);
-    assert_eq!(
-        member.group_congestion_drops(),
-        counted(0),
-        "CONTROL: the first frame is held, not dropped"
-    );
+    each_seed(|seed| {
+        let (sim, member) = open_holding(seed);
+        sim.fill_group(GROUP_AT);
+        put_with(&sim, &member, CongestionControl::Drop);
+        assert_eq!(
+            member.group_congestion_drops(),
+            counted(0),
+            "CONTROL: the first frame is held, not dropped"
+        );
 
-    let took = put_with(&member, CongestionControl::Block);
-    assert!(took >= CLOSE_WAIT, "a blocking put returned after {took:?}");
-    assert!(
-        took < Duration::from_secs(5),
-        "a blocking put waited {took:?}"
-    );
-    assert_eq!(member.group_congestion_drops(), counted(1));
-    assert!(!SessionDrive::is_closed(&*member), "the session is open");
-    assert_eq!(
-        stack.closes.load(Ordering::SeqCst),
-        0,
-        "the group was not left"
-    );
+        let took = put_with(&sim, &member, CongestionControl::Block);
+        assert_eq!(took, CLOSE_WAIT, "a blocking put waits its whole wait");
+        assert_eq!(member.group_congestion_drops(), counted(1));
+        assert!(!SessionDrive::is_closed(&*member), "the session is open");
+        assert_eq!(
+            sim.receivers_of_group(GROUP_AT),
+            1,
+            "the group was not left"
+        );
 
-    let before = stack.sent.load(Ordering::SeqCst);
-    writable(&stack, &transport);
-    put_with(&member, CongestionControl::Block);
-    assert_eq!(
-        stack.sent.load(Ordering::SeqCst),
-        before + 2,
-        "the held frame, then the put's own"
-    );
-    SessionDrive::close(&*member);
+        let before = sim.sent_to_group(GROUP_AT);
+        sim.drain_group(GROUP_AT);
+        put_with(&sim, &member, CongestionControl::Block);
+        assert_eq!(
+            sim.sent_to_group(GROUP_AT),
+            before + 2,
+            "the held frame, then the put's own"
+        );
+        SessionDrive::close(&*member);
+    });
 }
 
 /// Under the policy on, a declaration the group is told, whose frame the full socket refused,
@@ -481,36 +559,34 @@ fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
 #[cfg(feature = "multicast-send-hold")]
 #[test]
 fn a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once() {
-    let (member, stack, _transport) = open_filling_with(true, |config| {
-        config.groups[0].profile.lease_ms = 180_000;
-        config.groups[0].profile.join_interval_ms = 60_000;
-    })
-    .expect("the build carries the hold");
-    let row_due = || member.group_row_due_us().expect("the group's row");
-    let at_the_beacon = row_due();
-    stack.full.store(true, Ordering::SeqCst);
-    let sent = stack.sent.load(Ordering::SeqCst);
-    let declared = member.declare_entity_on_wire(
-        "demo/group/told",
-        WireKey::literal(),
-        None,
-        wz_capi_port::ListenerAsk::subscriber(
-            Locality::Any,
-            wz_capi_port::SubscriberSink::shared(|_: &wz_session_core::sink::SampleRef<'_>| {}),
-        ),
-    );
-    assert!(declared.is_ok(), "the subscriber is declared: {declared:?}");
-    assert_eq!(
-        stack.sent.load(Ordering::SeqCst),
-        sent,
-        "CONTROL: the socket takes nothing while it is full"
-    );
-    let marked = row_due();
-    assert!(
-        marked.saturating_add(30_000_000) < at_the_beacon,
-        "the row is due at once, not at the beacon: {marked} against {at_the_beacon}"
-    );
-    SessionDrive::close(&*member);
+    each_seed(|seed| {
+        let (sim, member) = open_holding(seed);
+        let row_due = || member.group_row_due_us().expect("the group's row");
+        let at_the_beacon = row_due();
+        sim.fill_group(GROUP_AT);
+        let sent = sim.sent_to_group(GROUP_AT);
+        let declared = member.declare_entity_on_wire(
+            "demo/group/told",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                wz_capi_port::SubscriberSink::shared(|_: &wz_session_core::sink::SampleRef<'_>| {}),
+            ),
+        );
+        assert!(declared.is_ok(), "the subscriber is declared: {declared:?}");
+        assert_eq!(
+            sim.sent_to_group(GROUP_AT),
+            sent,
+            "CONTROL: the socket takes nothing while it is full"
+        );
+        let marked = row_due();
+        assert!(
+            marked.saturating_add(30_000_000) < at_the_beacon,
+            "the row is due at once, not at the beacon: {marked} against {at_the_beacon}"
+        );
+        SessionDrive::close(&*member);
+    });
 }
 
 /// Under the policy on, a step of the group's session that offers its held frame to a socket still
@@ -522,27 +598,25 @@ fn a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once() {
 #[cfg(feature = "multicast-send-hold")]
 #[test]
 fn a_step_that_leaves_its_frame_held_keeps_the_groups_row_due_on_its_tick() {
-    let (member, stack, _transport) = open_filling_with(true, |config| {
-        config.groups[0].profile.lease_ms = 180_000;
-        config.groups[0].profile.join_interval_ms = 60_000;
-    })
-    .expect("the build carries the hold");
-    let row_due = || member.group_row_due_us().expect("the group's row");
-    let at_the_beacon = row_due();
-    stack.full.store(true, Ordering::SeqCst);
-    let sent = stack.sent.load(Ordering::SeqCst);
-    put_with(&member, CongestionControl::Drop);
-    SessionDrive::read(&*member, false).expect("the session reads");
-    assert_eq!(
-        stack.sent.load(Ordering::SeqCst),
-        sent,
-        "CONTROL: the socket takes nothing while it is full"
-    );
-    let after = row_due();
-    assert!(
-        after.saturating_add(30_000_000) < at_the_beacon,
-        "the row is due on the group's tick after the step, not at the beacon: {after} against \
-         {at_the_beacon}"
-    );
-    SessionDrive::close(&*member);
+    each_seed(|seed| {
+        let (sim, member) = open_holding(seed);
+        let row_due = || member.group_row_due_us().expect("the group's row");
+        let at_the_beacon = row_due();
+        sim.fill_group(GROUP_AT);
+        let sent = sim.sent_to_group(GROUP_AT);
+        put_with(&sim, &member, CongestionControl::Drop);
+        SessionDrive::read(&*member, false).expect("the session reads");
+        assert_eq!(
+            sim.sent_to_group(GROUP_AT),
+            sent,
+            "CONTROL: the socket takes nothing while it is full"
+        );
+        let after = row_due();
+        assert!(
+            after.saturating_add(30_000_000) < at_the_beacon,
+            "the row is due on the group's tick after the step, not at the beacon: {after} against \
+             {at_the_beacon}"
+        );
+        SessionDrive::close(&*member);
+    });
 }

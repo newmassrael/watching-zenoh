@@ -5450,7 +5450,7 @@ impl<
         self.ports.edit().rows().clear();
     }
 
-    /// Begin the end of the session's links: every port it listens on is let go of first, as
+    /// Begin the end of the session's links, waiting for none of them: every port it listens on is let go of first, as
     /// zenoh's close deletes each listener before it closes its transports
     /// (`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = pl.del_listener(ep).await;`), so
     /// a closed session is reached at none whatever still holds it; then every face's link,
@@ -5467,18 +5467,14 @@ impl<
     /// before any link is waited for, as zenoh's close pushes its Close on every link before it
     /// deletes the transport (`io/zenoh-transport/src/unicast/universal/transport.rs` @
     /// `p.push_transport_message(msg, Priority::Background);`), and the links are drained side by
-    /// side (`Self::drain_closes`), so the end waits for its slowest link and not for the sum of
+    /// side ([`drain_closes`], a turn of each at a time, [`Self::close_turn`]), so the end waits for its slowest link and not for the sum of
     /// them. A table of one face has no link beside its own to drain: its link's own end tells
     /// its peer and drains the close on the link's stream ([`FaceSession::end`]), the one path a
     /// close takes there. Every link is ended here, so whatever its face's close does after waits
     /// for nothing and writes nothing. Each face's life is closed after, by its owner, which lets
     /// go of what the close asks ([`Self::put_link`]); the dial role's face stays, with no
     /// link and no redial, and the others go ([`FacePlaces::let_go_place`]).
-    pub fn tell_end<P: FacePlaces<K, N>, W: LinkWaits>(
-        &mut self,
-        faces: &mut P,
-        drain: CloseDrain<'_, W>,
-    ) {
+    pub fn tell_end<P: FacePlaces<K, N>>(&mut self, faces: &mut P) {
         wz_session_core::diag_debug!(
             target: wz_session_core::diag::LINK_TARGET,
             "the session's end tells each of its links its end"
@@ -5499,10 +5495,13 @@ impl<
                 }
             }
         }
-        if P::closes_side_by_side() {
-            Self::drain_closes(faces, drain);
-        }
-        // A link the drain ended is told nothing again.
+    }
+
+    /// End every link of `faces` told its end ([`Self::tell_end`]): what the last turn of the drain
+    /// of their closes does ([`Self::close_turn`]), or, in a table of the dial role's face alone,
+    /// whose link's own end drains its close, all there is to do. A link the drain ended is told
+    /// nothing again.
+    pub fn finish_end<P: FacePlaces<K, N>>(&self, faces: &P) {
         for face in faces.faces() {
             if let Some(wire) = face.link.wire() {
                 wire.close();
@@ -5511,73 +5510,117 @@ impl<
         }
     }
 
-    /// Drain the closes of the links of `faces` told they end (`FaceWire::tell_close`), side by
-    /// side: each turn writes what every link owes as far as its stack takes it now
-    /// (`FaceWire::close_turn`), and the wait between turns ends on room on any of them, at the
-    /// first link's due or at a tick, whichever comes first, so each link is held to its own
-    /// close's wait and the whole drain to its slowest link's. The turns are read on the close's
-    /// own clock (`CloseClock`), which a link's own close reads too, so a session's clock that
-    /// stands still for the close holds no due back. A link that still writes is waited on for room
-    /// alone: what its peer sends meanwhile is read by nothing, and would end every wait at once.
-    /// One that wrote all and reads its peer to the peer's end (`CloseTurn::Reads`) is waited on
-    /// for its input, which its next turn reads. A link whose stack names no wait for its room,
-    /// and one whose place another thread holds, is looked at again at the next tick while any
-    /// other link owes, a sleep where no link names a wait; a drain left with held links alone
-    /// ends, since a holder may be waiting for the session this end holds, and each such link is
-    /// closed whole by its holder as it lets go (`FaceSite::close_or_next`). A link whose stack
-    /// runs timers of its own (QUIC's) bounds the wait by the next of them, which its next turn
-    /// runs. Out of line, one body for every caller of a link supervisor.
+    /// One turn of the drain of the closes of the links of `faces` told they end
+    /// (`FaceWire::tell_close`), at `now` on the drain's clock, waiting for nothing: every link
+    /// writes what it owes as far as its stack takes it now (`FaceWire::close_turn`), and one that
+    /// owes still leaves in `on` the wait for its room, where its stack names one. It is waited on
+    /// for room alone: what its peer sends meanwhile is read by nothing, and would end every wait at
+    /// once. One that wrote all and has its peer to read to the peer's end (`CloseTurn::Reads`) is
+    /// waited for no more: whoever holds the link's read side reads it out
+    /// (`SessionDatagramLink::read_out_turn`), or the link's drop. A drain left with links whose
+    /// place another thread holds alone is over, since a holder may be waiting for the session this
+    /// end holds, and each such link is closed whole by its holder as it lets go
+    /// (`FaceSite::close_or_next`). A link whose stack runs timers of its own (QUIC's) bounds the
+    /// wait by the next of them, which its next turn runs. The turn that finds no link owing ends
+    /// every link ([`Self::finish_end`]).
     #[inline(never)]
-    fn drain_closes<P: FacePlaces<K, N>, W: LinkWaits>(faces: &P, drain: CloseDrain<'_, W>) {
-        let CloseDrain {
-            waits,
-            mut sleep_us,
-        } = drain;
-        let mut clock = CloseClock::default();
-        loop {
-            let now = clock.now_us();
-            let mut on = OwingWaits::new_static();
-            let mut first_due = None::<u64>;
-            #[cfg(wz_link_steps)]
-            let mut step_us = None::<u64>;
-            for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
-                let turn = wire.close_turn(now);
-                match turn {
-                    CloseTurn::Owes { due_us } | CloseTurn::Reads { due_us } => {
-                        first_due = Some(first_due.map_or(due_us, |first: u64| first.min(due_us)));
-                        // One that reads its peer is waited on for the input it reads next.
-                        let wait = if let CloseTurn::Reads { .. } = turn {
-                            wire.input_wait().map(LinkWait::input)
-                        } else {
-                            wire.room_wait().map(LinkWait::room)
-                        };
-                        // A link no wait is made on is looked at again at the next tick.
-                        if let Some(wait) = wait {
-                            let _ = on.push(wait);
-                        }
-                        #[cfg(wz_link_steps)]
-                        if let Some(ms) = wire.step_due_ms() {
-                            let us = ms.saturating_mul(1_000);
-                            step_us = Some(step_us.map_or(us, |first: u64| first.min(us)));
-                        }
-                    }
-                    CloseTurn::Held | CloseTurn::Ended => {}
-                }
-            }
-            let Some(due) = first_due else {
-                return;
-            };
-            let left_us = due.saturating_sub(now);
-            #[cfg(wz_link_steps)]
-            let left_us = step_us.map_or(left_us, |us| left_us.min(us));
-            let bound = left_us.min(CloseClock::TICK_US);
-            if on.is_empty() {
-                sleep_us.call(bound);
-            } else {
-                waits.wait(&on, bound);
-            }
-            clock.waited(bound);
+    pub fn close_turn<P: FacePlaces<K, N>>(
+        &self,
+        faces: &P,
+        now: u64,
+        on: &mut OwingWaits,
+    ) -> DrainTurn {
+        // Its one link's own end drains the close.
+        if !P::closes_side_by_side() {
+            self.finish_end(faces);
+            return DrainTurn::Drained { read_us: 0 };
         }
+        // Past every due while no link owes: a close's due lies below the clock's end.
+        let mut first_due = u64::MAX;
+        let mut read_by = 0;
+        #[cfg(wz_link_steps)]
+        let mut step_us = None::<u64>;
+        for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
+            match wire.close_turn(now) {
+                CloseTurn::Owes { due_us } => {
+                    first_due = first_due.min(due_us);
+                    // A link no wait is made on is looked at again at the next tick.
+                    if let Some(wait) = wire.room_wait().map(LinkWait::room) {
+                        let _ = on.push(wait);
+                    }
+                    #[cfg(wz_link_steps)]
+                    if let Some(ms) = wire.step_due_ms() {
+                        let us = ms.saturating_mul(1_000);
+                        step_us = Some(step_us.map_or(us, |first: u64| first.min(us)));
+                    }
+                }
+                CloseTurn::Reads { due_us } => read_by = read_by.max(due_us),
+                CloseTurn::Held | CloseTurn::Ended => {}
+            }
+        }
+        if first_due == u64::MAX {
+            self.finish_end(faces);
+            return DrainTurn::Drained {
+                read_us: read_by.saturating_sub(now),
+            };
+        }
+        let left_us = first_due.saturating_sub(now);
+        #[cfg(wz_link_steps)]
+        let left_us = step_us.map_or(left_us, |us| left_us.min(us));
+        DrainTurn::Owes { left_us }
+    }
+}
+
+/// What one turn of the drain of a session's closes came to ([`LinkSupervisor::close_turn`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrainTurn {
+    /// A link owes its stack a write still, and the next turn is due in `left_us` microseconds.
+    Owes {
+        /// Until the first due of the links that owe.
+        left_us: u64,
+    },
+    /// Every link wrote what it owed, and is ended.
+    Drained {
+        /// How long, in microseconds, the links whose peers are still to be read to their ends are
+        /// given for it, by whoever holds their read sides; naught where no link is left to read.
+        read_us: u64,
+    },
+}
+
+/// Drain the closes of a session's links, each `turn` one turn of all of them at the time it is
+/// handed ([`LinkSupervisor::close_turn`]), side by side: the wait between turns ends on room on
+/// any of them, at the first link's due or at a tick, whichever comes first, so each link is held
+/// to its own close's wait and the whole drain to its slowest link's. The turns are read on the
+/// close's own clock (`CloseClock`), which a link's own close reads too, so a session's clock that
+/// stands still for the close holds no due back. Links none of which names a wait are looked at
+/// again after a sleep.
+///
+/// The wait is made here and never in a turn, so a caller whose turn takes the session's lock waits
+/// with nothing held: the peer a wait is for may be read by a thread that needs that lock. Answers
+/// what the last turn did ([`DrainTurn::Drained`]).
+#[inline(never)]
+pub fn drain_closes<W: LinkWaits>(
+    drain: CloseDrain<'_, W>,
+    mut turn: impl FnMut(u64, &mut OwingWaits) -> DrainTurn,
+) -> u64 {
+    let CloseDrain {
+        waits,
+        mut sleep_us,
+    } = drain;
+    let mut clock = CloseClock::default();
+    loop {
+        let mut on = OwingWaits::new_static();
+        let left_us = match turn(clock.now_us(), &mut on) {
+            DrainTurn::Drained { read_us } => return read_us,
+            DrainTurn::Owes { left_us } => left_us,
+        };
+        let bound = left_us.min(CloseClock::TICK_US);
+        if on.is_empty() {
+            sleep_us.call(bound);
+        } else {
+            waits.wait(&on, bound);
+        }
+        clock.waited(bound);
     }
 }
 
@@ -5586,7 +5629,7 @@ wz_session_core::thin_fn_mut! {
     pub struct SleepUs: FnMut(us: u64);
 }
 
-/// What the end of a session drains its links' closes with (`LinkSupervisor::end_faces`): the
+/// What the end of a session drains its links' closes with ([`drain_closes`]): the
 /// waits of its stack, and a sleep in microseconds for a wait on links none of which names a
 /// handle. The drain reads no clock of the session's: its turns are read on the close's own
 /// (`CloseClock`).
@@ -6228,16 +6271,18 @@ mod tests {
         }
 
         /// [`Self::end_faces`], draining the links' closes with `drain`.
-        fn end_faces_draining<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>) {
-            self.end(drain);
+        fn end_faces_draining<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>) -> u64 {
+            self.end(drain)
         }
 
         /// The end as an engine makes it: every peer told and the closes drained, then each
         /// face's life closed, its link let go of and its place with it but the dial role's.
         /// These tests place links without driving the faces' lives through them, so each face
         /// is let go of whatever its life answers the close.
-        fn end<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>) {
-            self.links.tell_end(&mut self.table, drain);
+        fn end<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>) -> u64 {
+            self.links.tell_end(&mut self.table);
+            let read_by =
+                drain_closes(drain, |now, on| self.links.close_turn(&self.table, now, on));
             for at in 0..FacePlaces::<F>::places(&self.table) {
                 if let Some(face) = FacePlaces::<F>::face_mut(&mut self.table, at) {
                     let _ = face.test_life().input(LinkInput::Close, 0);
@@ -6245,6 +6290,7 @@ mod tests {
                 self.links.put_link(&mut self.table, at, Link::Idle);
                 FacePlaces::<F>::let_go_place(&mut self.table, at);
             }
+            read_by
         }
 
         #[cfg(feature = "resource-snapshot")]
@@ -8579,6 +8625,8 @@ mod tests {
         room: Option<WaitOn>,
         /// Until when, on the end's clock, another thread holds the link's place.
         held_until_us: u64,
+        /// The stack takes nothing at any turn, so the close's due does not move.
+        takes_nothing: bool,
         seen: Rc<DrainSeen>,
     }
 
@@ -8590,7 +8638,16 @@ mod tests {
                 peer_ends_at_us: 0,
                 room,
                 held_until_us: 0,
+                takes_nothing: false,
                 seen: Rc::default(),
+            }
+        }
+
+        /// A link whose stack takes nothing, waited on for room by `room`.
+        fn taking_nothing(room: Option<WaitOn>) -> Self {
+            Self {
+                takes_nothing: true,
+                ..Self::new(DRAIN_WINDOW_US, room)
             }
         }
 
@@ -8707,7 +8764,11 @@ mod tests {
                 return CloseTurn::Ended;
             }
             CloseTurn::Owes {
-                due_us: now_us + DRAIN_WINDOW_US,
+                due_us: if self.takes_nothing {
+                    DRAIN_WINDOW_US
+                } else {
+                    now_us + DRAIN_WINDOW_US
+                },
             }
         }
     }
@@ -8799,12 +8860,12 @@ mod tests {
         }
     }
 
-    /// A link that wrote all and reads its peer to the peer's end is waited on for its input, and
-    /// is ended at the first turn after its peer's end, within its close's wait. Turned red by a
-    /// drain that takes a link reading its peer as ended (it ends when its stack took all, at
-    /// 10 ms), or that waits on its room alone.
+    /// A link that wrote all and has its peer to read to the peer's end is waited on for its room
+    /// until then and for nothing after: its reader reads the peer out, in what is left of the time
+    /// the drain answers. Turned red by a drain that waits for the peer's end or for the link's
+    /// input, or one that answers no link left.
     #[test]
-    fn an_end_waits_on_the_input_of_a_link_reading_its_peer_to_its_end() {
+    fn an_end_leaves_a_link_that_wrote_all_to_its_reader() {
         let wire = DrainWire::new(10_000, Some(WaitOn::Socket(3))).peer_ends_at(25_000);
         let seen = wire.seen();
         let dial = DrainFace {
@@ -8815,18 +8876,24 @@ mod tests {
         let mut faces: Supervised<Net, DrainFace> =
             Supervised::new(Net, dial, 2, 2).expect("the heap holds two waits");
         let ticks = RoomTicks::default();
-        faces.end_faces_draining(CloseDrain {
+        let read_by = faces.end_faces_draining(CloseDrain {
             waits: &ticks,
             sleep_us: SleepUs::new(&mut |_| panic!("the link names its waits")),
         });
+        assert_eq!(read_by, DRAIN_WINDOW_US, "the time its reader has");
         assert_eq!(
             seen.ended_at_us.get(),
-            Some(25_000),
-            "ended at its peer's end"
+            None,
+            "its peer's end is left to its reader"
+        );
+        assert_eq!(
+            u64::from(ticks.waits.load(Ordering::SeqCst)),
+            10_000 / CloseClock::TICK_US,
+            "waited on until its stack took all"
         );
         assert!(
-            ticks.input_asked.load(Ordering::SeqCst),
-            "waited on for its input while it read its peer"
+            !ticks.input_asked.load(Ordering::SeqCst),
+            "waited on for its room alone"
         );
         assert_eq!(seen.told.get(), 1, "told once");
         assert_eq!(seen.ended.get(), 1, "ended once");
@@ -8931,7 +8998,7 @@ mod tests {
     /// another link still owes, and drained beside it once the place comes free: the link held
     /// until 20 ms and done at 30 ms ends at 30 ms, inside the 50 ms the slower link takes. Turned
     /// red by a drain that passes a held link over for good (it would end only at its holder's
-    /// close) or waits for it in turn (`LinkSupervisor::drain_closes`).
+    /// close) or waits for it in turn (`drain_closes`).
     #[test]
     fn a_link_whose_place_comes_free_joins_the_drain_while_another_owes() {
         let slow = DrainWire::new(50_000, Some(WaitOn::Socket(3)));
@@ -9042,14 +9109,14 @@ mod tests {
         }
     }
 
-    /// A link that wrote all and whose peer never ends its stream, drained on waits that move no
+    /// A link whose stack takes nothing more, drained on waits that move no
     /// clock (as a program's time base stands still while the program waits in its close), is given
     /// up on at its close's wait counted on the waits the drain took: a thousand waits of a look
     /// each, none longer. Turned red by a drain whose dues are read off a clock its waits do not
     /// move (it waits for good, and the stack's `MOST` fails it), or one that waits past a look.
     #[test]
-    fn a_drain_gives_up_on_a_silent_peer_at_its_close_wait_counted_on_its_waits() {
-        let link = DrainWire::new(0, Some(WaitOn::Socket(3))).peer_ends_at(u64::MAX);
+    fn a_drain_gives_up_on_a_full_stack_at_its_close_wait_counted_on_its_waits() {
+        let link = DrainWire::taking_nothing(Some(WaitOn::Socket(3)));
         let seen = link.seen();
         let mut faces: Supervised<Net, DrainFace> = Supervised::new(
             Net,
@@ -9065,7 +9132,7 @@ mod tests {
         let still = StillWaits::default();
         faces.end_faces_draining(CloseDrain {
             waits: &still,
-            sleep_us: SleepUs::new(&mut |_| panic!("the link names its input")),
+            sleep_us: SleepUs::new(&mut |_| panic!("the link names its room")),
         });
         assert_eq!(
             seen.ended_at_us.get(),
@@ -12126,12 +12193,7 @@ mod tests {
         let mut faces = keeping_at_once(&gone);
         assert_eq!(faces.dial(0), LinkInput::DialMade);
         assert_eq!(gone.get(), 1, "held until the end");
-        let mut sleep = |_: u64| {};
-        let drain = CloseDrain {
-            waits: &crate::session_drive::NoWaits,
-            sleep_us: SleepUs::new(&mut sleep),
-        };
-        faces.links.tell_end(&mut faces.table, drain);
+        faces.links.tell_end(&mut faces.table);
         assert_eq!(gone.get(), 2, "let go of at the end");
         assert!(faces
             .face(0)

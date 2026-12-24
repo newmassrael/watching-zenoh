@@ -5426,12 +5426,20 @@ impl DatagramSocket for WatchedUdp {
         <host::UdpSocket as DatagramSocket>::set_receive_timeout(&self.0, ms)
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, host::NetError> {
-        <host::UdpSocket as DatagramSocket>::recv_waiting(&self.0, buf)
+    fn recv_waiting_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, host::NetError> {
+        <host::UdpSocket as DatagramSocket>::recv_waiting_by(&self.0, right, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, host::NetError> {
-        <host::UdpSocket as DatagramSocket>::try_recv(&self.0, buf)
+    fn try_recv_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, host::NetError> {
+        <host::UdpSocket as DatagramSocket>::try_recv_by(&self.0, right, buf)
     }
 
     fn lost_datagram(
@@ -7902,7 +7910,7 @@ mod sample_verdict;
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;
 // A full group's stage, in both forms of the engine's calls.
-#[cfg(all(feature = "group", feature = "app-transport"))]
+#[cfg(feature = "group")]
 mod group_congested;
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod group_stack;
@@ -8086,17 +8094,8 @@ mod owned_faces;
     feature = "push"
 ))]
 mod quiet_read;
-// A multicast group of the simulated world, joined over its datagram sockets by a session that
-// listens beside it.
-#[cfg(all(
-    feature = "group",
-    feature = "multicast-beside-unicast",
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "threads",
-    feature = "push"
-))]
+// A multicast group of the simulated world, joined over its datagram sockets.
+#[cfg(feature = "group")]
 mod world_group;
 // The listener entries of a session's listen list, each counting its handshakes against its own
 // budget or the session's.

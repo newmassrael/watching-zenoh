@@ -905,6 +905,58 @@ mod searches {
         });
     }
 
+    /// A read out of the seat that finds the session closed beside its close lets the links go, or
+    /// the close does, whatever their order: the read may hold the row's slot as the close, which
+    /// released the session since, tries it. The read starts as the close marked the session
+    /// (`Takes::close_marked`). CONTROL: the session held its link before. Turned red by a read that
+    /// looks at a row it left to the close no second time (`Session::let_go_links_released`).
+    #[test]
+    fn a_read_that_left_a_row_to_the_close_beside_it_looks_again() {
+        every_schedule(|sim| {
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(sim.config());
+            assert_eq!(engine.links_held(), 1, "CONTROL: the session's link");
+            let marked = std::sync::Arc::new(Parker::new());
+            let marks = marked.clone();
+            engine
+                .takes
+                .close_marked
+                .set(Box::new(move |_| marks.unpark()));
+            scope(|threads| {
+                let closing = threads.spawn(|| wz_capi_port::SessionDrive::close(&*engine));
+                marked.park();
+                engine.let_go_links_released();
+                closing.join();
+            });
+            assert_eq!(engine.links_held(), 0, "the links went with one of the two");
+        });
+    }
+
+    /// Each of two closes of one session, made on two threads, returns with the session released, its
+    /// links' closes written, whichever began first: the other waits for the one under way
+    /// (`Session::close_again`). The links are let go of once both returned, by the one that found
+    /// the seat free. CONTROL: the session held its link before. Turned red by a second close that
+    /// returns while the first is under way.
+    #[test]
+    fn a_close_beside_a_close_returns_with_the_session_released() {
+        every_schedule(|sim| {
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(sim.config());
+            assert_eq!(engine.links_held(), 1, "CONTROL: the session's link");
+            let closes = || {
+                wz_capi_port::SessionDrive::close(&*engine);
+                engine.is_released()
+            };
+            let released = scope(|threads| {
+                let beside = threads.spawn(closes);
+                let here = closes();
+                (here, beside.join())
+            });
+            assert_eq!(released, (true, true), "the session as each close returned");
+            assert_eq!(engine.links_held(), 0, "the links went with one of the two");
+        });
+    }
+
     /// A reader that stands up while the close, on another thread, is between its mark and its drain
     /// of the links leaves no link behind, whatever the schedule from there: the close holds in that
     /// window until the reader is let go on, so one switch of threads reaches a close that tries the

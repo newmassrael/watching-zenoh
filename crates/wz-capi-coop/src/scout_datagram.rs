@@ -34,7 +34,7 @@ use crate::scout_port::{AskSockets, LookupSockets, Taker};
 /// `true`, one longer than the buffer as the head of it the buffer took, told cut. A read that
 /// fails marks the socket `lost`.
 fn drain_socket<U: DatagramSocket>(
-    socket: &U,
+    socket: &mut U,
     lost: &mut bool,
     buffer: &mut [u8],
     mut on_datagram: impl FnMut(ReadDatagram<'_>) -> bool,
@@ -87,7 +87,7 @@ impl<U: DatagramSocket<Net = ()> + Send + 'static> LookupSockets for LookSocket<
     }
 
     fn drain(&mut self, buffer: &mut [u8], taker: &mut Taker<'_>) {
-        drain_socket(&self.socket, &mut self.lost, buffer, |read| {
+        drain_socket(&mut self.socket, &mut self.lost, buffer, |read| {
             taker.take(read)
         });
     }
@@ -189,11 +189,19 @@ mod tests {
             false
         }
 
-        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
-            self.try_recv(buf)
+        fn recv_waiting_by(
+            &self,
+            right: wz_runtime_coop::read_right::ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<Received>, ()> {
+            self.try_recv_by(right, buf)
         }
 
-        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        fn try_recv_by(
+            &self,
+            _right: wz_runtime_coop::read_right::ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<Received>, ()> {
             let Some(bytes) = self.0.borrow_mut().pop_front() else {
                 return Ok(None);
             };
@@ -209,13 +217,13 @@ mod tests {
     /// stops at it.
     #[test]
     fn a_cut_datagram_is_handed_on_told_cut() {
-        let socket = Queued::default();
+        let mut socket = Queued::default();
         socket.0.borrow_mut().push_back(b"longer".to_vec());
         socket.0.borrow_mut().push_back(b"ok".to_vec());
         let mut lost = false;
         let mut buffer = [0u8; 4];
         let mut seen = Vec::new();
-        drain_socket(&socket, &mut lost, &mut buffer, |read| {
+        drain_socket(&mut socket, &mut lost, &mut buffer, |read| {
             seen.push(match read {
                 ReadDatagram::Whole(bytes) => (false, bytes.to_vec()),
                 ReadDatagram::Cut(head) => (true, head.to_vec()),
@@ -231,12 +239,17 @@ mod tests {
     /// reader's `false`.
     #[test]
     fn a_drain_ends_at_the_datagram_its_reader_takes() {
-        let socket = Queued::default();
+        let mut socket = Queued::default();
         socket.0.borrow_mut().push_back(b"one".to_vec());
         socket.0.borrow_mut().push_back(b"two".to_vec());
         let mut lost = false;
         let mut buffer = [0u8; 4];
-        drain_socket(&socket, &mut lost, &mut buffer, |_: ReadDatagram<'_>| false);
+        drain_socket(
+            &mut socket,
+            &mut lost,
+            &mut buffer,
+            |_: ReadDatagram<'_>| false,
+        );
         assert_eq!(&buffer[..3], b"one");
         assert_eq!(socket.0.borrow().len(), 1, "the one behind it stays");
     }

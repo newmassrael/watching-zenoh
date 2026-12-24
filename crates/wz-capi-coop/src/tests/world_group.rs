@@ -9,7 +9,7 @@
 //! so one session holds a face of a port it listens on beside its group, and its reads wait on both
 //! as they do on a host.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 use wz_runtime_coop::group_transport::{
@@ -21,6 +21,7 @@ use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::stream_link::NoDial;
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_session_core::group_locator::GroupLocator;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
 
@@ -30,6 +31,10 @@ use crate::{CoopConfig, EngineHold, Session};
 
 /// The group every member of the world joins.
 const GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
+
+/// Where the datagrams of [`GROUP`] are sent.
+pub(super) const GROUP_AT: SocketAddr =
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 7, 7, 7)), 7447);
 
 /// The half that sends to the group.
 pub(super) struct Sender {
@@ -54,6 +59,12 @@ impl GroupTransport for Sender {
         let _ = self.socket.send_to(self.group, datagram);
     }
 
+    // What a put that finds the session held waits on for the group's room: the socket, asked before
+    // the group's link takes it and says what it does with a datagram it has no room for.
+    fn room_wait(&self) -> Option<WaitOn> {
+        self.socket.input_wait()
+    }
+
     fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         false
     }
@@ -66,9 +77,10 @@ impl GroupTransport for Sender {
 impl GroupSocket<SimUdpSocket> for Sender {
     fn open_link<O: OverGroup<SimUdpSocket>>(
         self,
-        _holds: bool,
+        holds: bool,
         over: O,
     ) -> Result<(), LinkOpenError> {
+        self.socket.send_to_group_of(self.group, holds);
         over.stack(self.socket, self.group)
     }
 }
@@ -86,7 +98,7 @@ pub(super) struct Receiver {
 impl GroupReceive for Receiver {
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         let Self { socket, buf } = self;
-        let Some(Ok(Some(got))) = socket.as_ref().map(|socket| socket.try_recv(buf)) else {
+        let Some(Ok(Some(got))) = socket.as_mut().map(|socket| socket.try_recv(buf)) else {
             return false;
         };
         f(&buf[..got.len], got.from);
@@ -155,11 +167,30 @@ pub(super) type MemberEngine = Session<MemberLinks, SetClock>;
 
 /// A peer of id `id` on `host` of `sim` that dials nothing and joins [`GROUP`], beaconing a
 /// second apart, its config tuned by `tune` before the open.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push"
+))]
 pub(super) fn open_member(
     sim: &Sim,
     host: IpAddr,
     id: u8,
     tune: impl FnOnce(&mut crate::tests::Stated),
+) -> EngineHold<MemberEngine> {
+    open_member_under(sim, host, id, tune, |_| {})
+}
+
+/// [`open_member`], the policies its config states changed by `select`.
+pub(super) fn open_member_under(
+    sim: &Sim,
+    host: IpAddr,
+    id: u8,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+    select: impl FnOnce(&mut SessionPolicy),
 ) -> EngineHold<MemberEngine> {
     let mut config = client_config()
         .with(|config| CoopConfig {
@@ -185,7 +216,8 @@ pub(super) fn open_member(
             loopback: None,
         }]);
     tune(&mut config);
-    let policy = crate::engine::resolve_policy(&config);
+    let mut policy = crate::engine::resolve_policy(&config);
+    select(&mut policy);
     let links: MemberLinks = IpLinks::new(host, SimTcpDial::on(host))
         .counted_by::<crate::LinkCount>()
         .waited_by_owner()
