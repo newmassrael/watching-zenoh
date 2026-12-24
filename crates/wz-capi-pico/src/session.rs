@@ -2310,18 +2310,27 @@ fn open_persistence(
     policy: &SessionPolicy,
 ) -> Result<OpenPersistence, ZResult> {
     #[cfg(feature = "unstable-api")]
-    let [connect_timeout, connect_exit, listen_timeout, listen_exit] = {
+    let [listen_timeout, listen_exit, connect_timeout, connect_exit] = {
         use crate::config::{
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
             Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY,
         };
-        // The four keys follow one another, so one walk of the config's rows reads them all.
-        const _: () = assert!(
-            Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY == Z_CONFIG_CONNECT_TIMEOUT_KEY + 1
-                && Z_CONFIG_LISTEN_TIMEOUT_KEY == Z_CONFIG_CONNECT_TIMEOUT_KEY + 2
-                && Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY == Z_CONFIG_CONNECT_TIMEOUT_KEY + 3
-        );
-        cfg.entries.get_run(Z_CONFIG_CONNECT_TIMEOUT_KEY)
+        const RUN: core::ops::RangeInclusive<u8> =
+            Z_CONFIG_CONNECT_TIMEOUT_KEY..=Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY;
+        let keys = [
+            Z_CONFIG_LISTEN_TIMEOUT_KEY,
+            Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY,
+            Z_CONFIG_CONNECT_TIMEOUT_KEY,
+            Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY,
+        ];
+        debug_assert!(keys.iter().all(|key| RUN.contains(key)));
+        // Most configs state none of the four, which follow one another: one walk of the rows
+        // tells it.
+        if cfg.entries.holds_any(RUN) {
+            keys.map(|key| cfg.get(key))
+        } else {
+            [None; 4]
+        }
     };
     #[cfg(not(feature = "unstable-api"))]
     let [listen_timeout, listen_exit, connect_timeout, connect_exit] = {

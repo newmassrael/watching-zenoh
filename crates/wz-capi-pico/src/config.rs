@@ -387,7 +387,8 @@ mod entries {
         #[cfg(any(
             feature = "transport-link-tls",
             feature = "transport-link-quic",
-            feature = "tls-mbedtls"
+            feature = "tls-mbedtls",
+            feature = "unstable-api"
         ))]
         pub(crate) fn holds_any(&self, keys: core::ops::RangeInclusive<u8>) -> bool {
             self.held_rows().iter().any(|row| keys.contains(&row.key))
@@ -418,22 +419,6 @@ mod entries {
         #[inline(never)]
         pub(crate) fn get(&self, key: u8) -> Option<&str> {
             self.row_value(self.held_rows().get(self.last_held(key)?)?)
-        }
-
-        /// The values of the `N` keys from `first` on, each as [`Self::get`] reads it, found in one
-        /// walk of the rows.
-        // Out of line, as `Self::get` is.
-        #[cfg(feature = "unstable-api")]
-        #[inline(never)]
-        pub(crate) fn get_run<const N: usize>(&self, first: u8) -> [Option<&str>; N] {
-            let mut values = [None; N];
-            for row in self.held_rows() {
-                if let Some(value) = values.get_mut(usize::from(row.key.wrapping_sub(first))) {
-                    // A row of a key held twice replaces the one before it: the last is the key's.
-                    *value = self.row_value(row);
-                }
-            }
-            values
         }
 
         /// The values zenoh-pico's open reads under `key`, in its order: the value held last
@@ -1064,28 +1049,19 @@ mod entries {
             );
         }
 
-        /// The keys that follow one another are read in one walk as each is read alone: a key not
-        /// held as none, one held twice as its last value, and a key before or past the run in no
-        /// place of it. Turned red by a walk that keeps a pushed key's first value or places a key
-        /// outside the run.
+        /// A run of keys is held where a value of any of its keys is, the first and the last among
+        /// them, and by no key beside it. Turned red by a range that leaves out one of its ends or
+        /// takes the key before or past it.
         #[cfg(feature = "unstable-api")]
         #[test]
-        fn a_run_of_keys_is_read_as_each_key_alone_is() {
-            let mut entries = ConfigEntries::default();
-            assert_eq!(entries.get_run::<3>(5), [None; 3]);
-            for (key, value) in [
-                (4, "before"),
-                (7, "first"),
-                (8, "past"),
-                (0, "far"),
-                (5, "five"),
-            ] {
-                assert_eq!(entries.push(key, value), Z_OK);
+        fn a_run_of_keys_is_held_where_any_of_it_is() {
+            for (key, held) in [(4, false), (5, true), (6, true), (7, true), (8, false)] {
+                let mut entries = ConfigEntries::default();
+                assert!(!entries.holds_any(5..=7));
+                assert_eq!(entries.insert(0, "far"), Z_OK);
+                assert_eq!(entries.insert(key, "value"), Z_OK);
+                assert_eq!(entries.holds_any(5..=7), held, "{key}");
             }
-            assert_eq!(entries.push(7, "last"), Z_OK);
-            let run = entries.get_run::<3>(5);
-            assert_eq!(run, [Some("five"), None, Some("last")]);
-            assert_eq!(run, [5, 6, 7].map(|key| entries.get(key)));
         }
 
         /// A replaced key's row is taken out of where it stood and held last, the rows after it

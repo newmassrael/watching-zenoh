@@ -1076,7 +1076,8 @@ what is left is the reading itself (instructions of session 2 at `d2cae01c119`, 
 
 Each keeps its body and its refusals: the length is asked first, the letters are looked through
 where they lie, a gap is stepped over where one begins, eight digits are read together and written
-back to be compared, and one walk fills the four keys.
+back to be compared, and one walk tells whether any of the four keys is stated, as most configs
+state none. A walk that filled all four at once was 283 B of code and is not taken.
 
 Not a step here: a program that states its policies and limits by typed doors, and hands no text.
 The policy's door is there (`zext_config_set_policy`), a limit's is not. **That makes no part of the

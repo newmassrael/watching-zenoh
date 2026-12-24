@@ -11,5 +11,5 @@ owner = "relocation"
 # persistence. Estimated for the open call of session 2: 5,978 to about 2,600. Measured: not yet.
 deletes = [
     "the id cut out of the names for each row a search passes",
-    "a walk of the config's rows for each of the four persistence keys",
+    "a walk of the config's rows for each of the four persistence keys, where none is stated",
 ]
