@@ -221,7 +221,7 @@ fn assert_reads_by_its_front(what: &str, d: &Dissection) -> usize {
                 let what = format!("{what}: list {n}, row {position} by {keep} and {head}");
                 assert_eq!(
                     format!("{:?}", *front),
-                    cut_as(&front, &whole, keep, &what),
+                    cut_as((list, position), &front, &whole, keep, &what),
                     "{what}"
                 );
                 unread += usize::from(front.payload_unread > 0);
@@ -233,7 +233,15 @@ fn assert_reads_by_its_front(what: &str, d: &Dissection) -> usize {
 
 /// How `whole` prints once what `front`, the same row, left unread of its
 /// payload is taken out of it.
-fn cut_as(front: &PassiveFrame, whole: &PassiveFrame, keep: usize, what: &str) -> String {
+/// The rest of that payload is read where it stands in `list`, whose row at
+/// `position` this is.
+fn cut_as(
+    (list, position): (Messages<'_>, usize),
+    front: &PassiveFrame,
+    whole: &PassiveFrame,
+    keep: usize,
+    what: &str,
+) -> String {
     use wz_session_core::inbound::InboundFrame;
     use wz_session_core::passive::Carried;
     /// The bytes the row's records were read from, and the piece it carries.
@@ -268,6 +276,10 @@ fn cut_as(front: &PassiveFrame, whole: &PassiveFrame, keep: usize, what: &str) -
     if front.payload_unread > 0 && !run.is_empty() {
         let payload = &run[run.len() - keep - front.payload_unread..];
         take_out(payload, &payload[..keep]);
+        let stands = list
+            .last_payload(position, payload.len())
+            .and_then(|payload| payload.whole());
+        assert_eq!(stands.as_deref(), Some(payload), "{what}: where it stands");
         // The message states the bytes it holds.
         let at = text
             .rfind("payload_len: ")

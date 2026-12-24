@@ -97,6 +97,11 @@ use crate::unit_front::{Reach, Short, Stands};
 use crate::unit_skeleton::bodies_of_batch;
 use crate::unit_skeleton::{bodies_of_message, remainder, Skeleton};
 
+#[cfg(feature = "dissect")]
+mod last_payload;
+#[cfg(feature = "dissect")]
+pub use last_payload::LastPayload;
+
 /// Decoded transport messages, in the order the observer produced them.
 ///
 /// See the module doc: this is a wrapper type so that the population of "things
@@ -6607,9 +6612,34 @@ mod tests {
                     assert_eq!(read.len() + unread, sent.len(), "{what}, record {at}");
                     assert_eq!(read, &sent[..read.len()], "{what}, record {at}");
                     cut += usize::from(unread > 0);
+                    if at == last {
+                        assert_last_payload(&rows, k, &whole, sent);
+                    }
                 }
             }
             cut
+        }
+
+        /// The payload `sent` the row at `k` ends in is read where it stands, from
+        /// any byte on, unless it was let go of or came in an lz4 batch.
+        fn assert_last_payload(rows: &Messages<'_>, k: usize, whole: &PassiveFrame, sent: &[u8]) {
+            let found = rows.last_payload(k, sent.len());
+            let joined = matches!(whole.carried, Carried::Reassembled { .. });
+            if whole.payload_let_go(sent.len()) || (whole.decompressed.is_some() && !joined) {
+                assert!(found.and_then(|found| found.whole()).is_none(), "row {k}");
+                return;
+            }
+            let found = found.expect("the payload stands");
+            assert_eq!(found.len(), sent.len(), "row {k}");
+            assert_eq!(found.whole().expect("reads"), sent, "row {k}");
+            for at in (0..sent.len()).step_by(97).chain([sent.len() - 1]) {
+                let some = found.from(at).expect("reads");
+                assert!(!some.is_empty(), "row {k} from {at}");
+                assert_eq!(*some, sent[at..at + some.len()], "row {k} from {at}");
+            }
+            assert_eq!(found.from(sent.len()).as_deref(), Some(&[][..]));
+            assert!(found.from(sent.len() + 1).is_none());
+            assert!(rows.last_payload(k, usize::MAX).is_none());
         }
 
         fn payload_of(message: &crate::network_message::NetworkMessage) -> &[u8] {
