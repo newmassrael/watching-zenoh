@@ -23,6 +23,9 @@ use wz_runtime_posix::host;
 use wz_session_core::policy::UdpInterfaceBind;
 use wz_session_core::transport_refusal::LinkOpenError;
 
+#[cfg(windows)]
+use wz_host_test_support::stall::until;
+
 use super::{codes, option, raw, sys};
 
 /// The IPv4 loopback, on a port the kernel picks.
@@ -137,11 +140,12 @@ fn a_device_dial_binds_its_socket_to_the_device_by_name() {
         String::from_utf8_lossy(&name[..end]).into_owned()
     };
     let node = IpAddr::from([0, 0, 0, 0]);
-    let peer = SocketAddr::from(([127, 0, 0, 1], 7447));
+    let held = host::UdpSocket::bind(LOOPBACK).expect("the peer");
+    let peer = held.local();
+    let named = |name: &str| format!("udp/{peer}#iface={name}");
     let device = UdpInterfaceBind::Device;
     let on_lo =
-        dial_socket::<host::UdpSocket>(&(), node, peer, "udp/127.0.0.1:7447#iface=lo", device)
-            .expect("bound to lo");
+        dial_socket::<host::UdpSocket>(&(), node, peer, &named("lo"), device).expect("bound to lo");
     assert_eq!(device_of(&on_lo), "lo");
     // Connected, the socket names the address it sends from; a connect to no family undoes
     // that and leaves the one it was bound to.
@@ -162,18 +166,11 @@ fn a_device_dial_binds_its_socket_to_the_device_by_name() {
         node,
         "on the address a dial naming none binds"
     );
-    let plain = dial_socket::<host::UdpSocket>(&(), node, peer, "udp/127.0.0.1:7447", device)
+    let plain = dial_socket::<host::UdpSocket>(&(), node, peer, &format!("udp/{peer}"), device)
         .expect("CONTROL");
     assert_eq!(device_of(&plain), "", "CONTROL");
     assert_eq!(
-        dial_socket::<host::UdpSocket>(
-            &(),
-            node,
-            peer,
-            "udp/127.0.0.1:7447#iface=wz-no-such-if0",
-            device,
-        )
-        .err(),
+        dial_socket::<host::UdpSocket>(&(), node, peer, &named("wz-no-such-if0"), device).err(),
         Some(LinkOpenError::Exhausted)
     );
     assert_eq!(
@@ -200,7 +197,7 @@ fn a_dialled_socket_hears_its_peer_alone_and_reads_a_refusal_as_a_lost_datagram(
         &(),
         node,
         to,
-        "udp/127.0.0.1:7447",
+        &format!("udp/{to}"),
         UdpInterfaceBind::Address,
     )
     .expect("dialled");
@@ -246,7 +243,10 @@ fn a_dialled_socket_hears_its_peer_alone_and_reads_a_refusal_as_a_lost_datagram(
 #[cfg(unix)]
 #[test]
 fn the_host_resolver_answers_a_name_with_its_addresses() {
-    let Ok(DialTarget::Named(name)) = read_dial_target("tcp/localhost:7447", true) else {
+    let held = host::UdpSocket::bind(LOOPBACK).expect("a port");
+    let port = held.local().port();
+    let dialled = format!("tcp/localhost:{port}");
+    let Ok(DialTarget::Named(name)) = read_dial_target(&dialled, true) else {
         panic!("localhost names a host");
     };
     let unset = SocketAddr::from(([0, 0, 0, 0], 0));
@@ -256,11 +256,11 @@ fn the_host_resolver_answers_a_name_with_its_addresses() {
     let answered = found.get(..count).expect("the count is within the room");
     for at in answered {
         assert!(at.ip().is_loopback(), "{at}");
-        assert_eq!(at.port(), 7447, "{at}");
+        assert_eq!(at.port(), port, "{at}");
     }
     let mut one = [unset; 1];
     assert_eq!(host::UdpSocket::resolve(&name, &mut one), 1);
-    assert_eq!(one.first().map(SocketAddr::port), Some(7447));
+    assert_eq!(one.first().map(SocketAddr::port), Some(port));
     assert_eq!(host::UdpSocket::resolve(&name, &mut []), 0);
 }
 
@@ -514,4 +514,36 @@ fn binding_a_port_that_is_taken_is_a_bind_error() {
         Err(other) => panic!("a different error: {other:?}"),
         Ok(_) => panic!("a second bind on a taken port must fail"),
     }
+}
+
+/// A send to a port nobody holds brings back an unreachable report; with the report turned off, the
+/// next receive of the sender takes the datagram queued behind it. CONTROL: a socket the report was
+/// left on for, which sends to the port after this one, is told of it, so this one's came before.
+#[cfg(windows)]
+#[test]
+fn an_unreachable_port_does_not_fail_the_senders_next_receive() {
+    let (a, b) = pair();
+    let told = std::net::UdpSocket::bind(LOOPBACK).expect("a socket the report is on for");
+    told.set_nonblocking(true).expect("non-blocking");
+    let mut buf = [0u8; 16];
+    // Each round has a port of its own, so one that another process took costs a round.
+    until("the closed port's report", || {
+        let closed = host::UdpSocket::bind(LOOPBACK).expect("a socket to close");
+        let gone = closed.local();
+        drop(closed);
+        a.send_to(gone, b"to nobody")
+            .expect("a send to a closed port");
+        told.send_to(b"to nobody", gone)
+            .expect("CONTROL: a send to it");
+        told.recv_from(&mut buf)
+            .is_err_and(|error| error.raw_os_error() == Some(sys::WSAECONNRESET))
+    });
+    // It ends: the datagram is sent before the receive is asked.
+    b.send_to(a.local(), b"after").expect("a send");
+    assert_eq!(
+        received(&a, &mut buf),
+        Received::whole(5, b.local()),
+        "the report of the closed port is not a failed read"
+    );
+    assert_eq!(buf.get(..5), Some(&b"after"[..]));
 }

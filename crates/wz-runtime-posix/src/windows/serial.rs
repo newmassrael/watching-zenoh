@@ -436,7 +436,6 @@ wz_runtime_coop::with_heap_link_seams! {
 mod tests {
     use super::*;
     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND};
-    use wz_host_test_support::stall::until;
     use wz_runtime_coop::locator_text::parse_locator;
 
     /// A bound for a wait whose test says what ends it: an hour.
@@ -526,14 +525,13 @@ mod tests {
         a.wait_readable(50);
         assert_eq!(b.write(b"\x00zenoh\x00"), Ok(7));
         // Each wait below ends at bytes the other end wrote before it.
-        a.wait_readable(HOUR_MS);
         let mut got = std::vec::Vec::new();
-        until("the bytes written", || {
+        while got.len() < 7 {
+            a.wait_readable(HOUR_MS);
             if let Some(n) = a.try_read(&mut buf).expect("a sound line") {
                 got.extend_from_slice(&buf[..n]);
             }
-            got.len() >= 7
-        });
+        }
         assert_eq!(got, b"\x00zenoh\x00");
         assert_eq!(a.write(b"back"), Ok(4));
         b.wait_readable(HOUR_MS);

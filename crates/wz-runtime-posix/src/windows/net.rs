@@ -789,38 +789,6 @@ mod tests {
         );
     }
 
-    /// A send to a port nobody holds brings back an unreachable report; with the report turned off,
-    /// the next receive of the sender takes the datagram queued behind it. CONTROL: a socket the
-    /// report was left on for, which sends to the port after this one, is told of it, so this one's
-    /// came before.
-    #[test]
-    fn an_unreachable_port_does_not_fail_the_senders_next_receive() {
-        let (a, b) = pair();
-        let gone = {
-            let closed = WindowsUdpSocket::bind(LOOPBACK).expect("a socket to close");
-            closed.local()
-        };
-        let told = std::net::UdpSocket::bind(LOOPBACK).expect("a socket the report is on for");
-        told.set_nonblocking(true).expect("non-blocking");
-        let mut buf = [0u8; 16];
-        until("the closed port's report", || {
-            a.send_to(gone, b"to nobody")
-                .expect("a send to a closed port");
-            told.send_to(b"to nobody", gone)
-                .expect("CONTROL: a send to it");
-            told.recv_from(&mut buf)
-                .is_err_and(|error| error.raw_os_error() == Some(ws::WSAECONNRESET))
-        });
-        b.send_to(a.local(), b"after").expect("a send");
-        a.wait_readable(-1);
-        assert_eq!(
-            a.try_recv(&mut buf),
-            Ok(Some(Received::whole(5, b.local()))),
-            "the report of the closed port is not a failed read"
-        );
-        assert_eq!(buf.get(..5), Some(&b"after"[..]));
-    }
-
     #[test]
     fn a_shared_port_is_bound_twice() {
         let first = WindowsUdpSocket::bind_shared(LOOPBACK).expect("a shared socket");

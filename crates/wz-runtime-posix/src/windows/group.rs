@@ -152,7 +152,6 @@ impl crate::scouting::ReadableAmong for WindowsUdpSocket {
 mod tests {
     use super::*;
     use core::net::{Ipv4Addr, Ipv6Addr};
-    use wz_host_test_support::stall::until;
     use wz_runtime_coop::group_transport::GroupTransport;
     use wz_runtime_coop::udp_link::DatagramSocket;
 
@@ -307,12 +306,15 @@ mod tests {
         let mut b = WindowsGroupTransport::<256>::join(group, loopback, None).expect("member b");
         let a_port = a.sender_port().expect("a sender");
         a.send_to_group(b"hello group");
-        let (bytes, src) = until("the datagram at the other member", || {
+        // It ends: the datagram was sent before the first receive, and each receive waits for one.
+        let (bytes, src) = loop {
             let mut seen = None;
             b.service();
             b.recv_with(&mut |bytes, src| seen = Some((bytes.to_vec(), src)));
-            seen
-        });
+            if let Some(seen) = seen {
+                break seen;
+            }
+        };
         assert_eq!(bytes, b"hello group");
         assert_eq!(
             src.port(),
