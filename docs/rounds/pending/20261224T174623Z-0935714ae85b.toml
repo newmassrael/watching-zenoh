@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A merge in which both sides changed a Cargo.lock took 9 to 33 s, at each submission's trial merges and at each
+merge the integrator makes. The driver already merged the lock as a set of packages; the time was in what it gave
+cargo to resolve by: four trees written out whole, and every crate of three locks unpacked. cargo resolves by
+manifests alone, so the driver now writes out only those of a tree, with the names of its Rust sources, and keeps
+of a crate its manifest and its targets' names, by the checksum its lock holds. cargo is still asked for every
+such merge, so its answer is the lock as before.
+'''
+changes = '''
+- scripts/lib/derived_merge.py writes out of a tree what cargo reads of it, for a lock's merge
+- A crate of crates.io is kept as its manifest and its targets' names under its checksum, and is read once
+- A crate the download cache lacks is had by cargo fetch; a lock with a git source is still vendored
+- A side whose lock its own manifests move merges by what the locks pin, the same on any machine
+- .gitattributes and bx.toml name the seven files two derive actions write, which had no merge of their own
+- bx.toml names scripts/lib/pico_windows_recorded.py an input of the generator that imports it
+'''
+verification = '''
+- Each of the 22 lock merges of main since 2026-12-23 gives the bytes it gave before, which are those main holds
+- Those 20 merges whole, by the drivers of before and of this tip: 412.6 s and 44.5 s, the same 20 trees
+- Each of the 26 locks of the repository resolves to itself by the kept crates
+- derived_merge.py --selftest passes 160 cases, and is red for each of five lines of the new path taken out
+- derived_merge.py --check passes, which main 1c4cd2d0555 fails with 15 findings
+'''
+carry = '''
+- The merge the driver asks for runs every other driver again, so a merge with row tables pays for them twice
+- The locks of oracles hold a git source and are vendored: 6 s, with the trees written as manifests alone
+'''
