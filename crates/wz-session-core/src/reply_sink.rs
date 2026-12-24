@@ -469,15 +469,10 @@ impl ReplySink for NoReplies {
 ///   (`api/session.rs` `ConsolidationMode::None`; `query.c:179` fires whenever
 ///   the mode is not LATEST).
 /// - **Monotonic** — forward a reply only when it is at least as recent as the
-///   last one forwarded for its keyexpr; drop stale/out-of-order arrivals.
-///   **This is zenoh's semantic and it DIVERGES from pico**, which computes the
-///   same staleness check but then fires the callback regardless (`query.c:179`
-///   gates on `!= LATEST`, so `drop` suppresses only pico's cache, never its
-///   callback — pico's Monotonic is observably identical to None). wz honours
-///   the mode: a Monotonic that cannot suppress anything is a mode in name only.
-///   `wz-capi-pico` keeps the pico-faithful behaviour on the C ABI so a relinked
-///   pico app does not change behaviour; that mapping names the gap at its own
-///   seam.
+///   last one forwarded for its keyexpr; drop stale/out-of-order arrivals, as zenoh
+///   does (`zenoh/src/api/session.rs` @ `ConsolidationMode::Monotonic => {`), under
+///   every API wz has. zenoh-pico hands them on: the cell
+///   `Z_CONSOLIDATION_MODE_MONOTONIC 0 scene`.
 /// - **Latest** — forward NOTHING during the query; keep the most recent reply
 ///   per keyexpr and flush the whole cache on the terminal final. zenoh and pico
 ///   agree on the shape (`api/session.rs:3025-3029` flushes at `nb_final == 0`;
@@ -1155,10 +1150,9 @@ mod consolidating_sink_tests {
         );
     }
 
-    /// Monotonic = zenoh's semantic (R311y321 owner decision): forward as they
-    /// arrive, but SUPPRESS a stale one. NAMED DIVERGENCE from pico, whose
-    /// Monotonic fires every reply (`query.c:179`) and is thus identical to
-    /// None; `wz-capi-pico` keeps pico's behaviour on the C ABI.
+    /// Monotonic forwards a reply as it arrives and drops one older than the last of its key
+    /// (cell `Z_CONSOLIDATION_MODE_MONOTONIC 0 scene`). Turned red by a sink that forwards the
+    /// `ts=5` arrival, as it does under None.
     #[test]
     fn monotonic_forwards_immediately_and_suppresses_only_the_stale() {
         let mut rec = Recorder::default();

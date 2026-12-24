@@ -17,10 +17,12 @@ where that run held more than its budget or failed. A selftest is the tool's rep
 input and takes seconds, so the check is a gate a push can run. `--range A..B` runs no selftest and
 says only what the table and the `__main__` blocks say of the tools that range changes: what a
 landing is asked (`land_preflight.py`), since a tool added with no row or no hold is refused
-otherwise by a lane after it.
+otherwise by a lane after it. `--staged REV` says the same of the tools the index changes from REV,
+their text and the table read of the index: what the commit hook asks, before a tip is built on it.
 
     python3 scripts/lib/tool_memory_gate.py --check [--all] [--base REV]
     python3 scripts/lib/tool_memory_gate.py --range A..B
+    python3 scripts/lib/tool_memory_gate.py --staged REV
     python3 scripts/lib/tool_memory_gate.py --measure [--cap-mb N] [--timeout S] -- SCRIPT [ARGS...]
     python3 scripts/lib/tool_memory_gate.py --census [--cap-mb N] [--timeout S] [--out FILE] [--also 'SCRIPT ARGS']...
     python3 scripts/lib/tool_memory_gate.py --selftest
@@ -254,10 +256,12 @@ def tools(root: pathlib.Path, only: set[str] | None = None) -> dict[str, tuple[s
     return out
 
 
-def table_findings(root: pathlib.Path, budgets: dict[str, Budget], only: set[str] | None = None) -> list[str]:
-    """What the table and the tools say against each other; of the tools `only` names, where it is given."""
+def table_findings(root: pathlib.Path, budgets: dict[str, Budget], only: set[str] | None = None,
+                   texts: dict[str, tuple[str, bool]] | None = None) -> list[str]:
+    """What the table and the tools say against each other; of the tools `only` names, where it is given.
+    The tools are those of the tree, or `texts`."""
     found = []
-    texts = tools(root, only)
+    texts = tools(root, only) if texts is None else texts
     for name, (text, held) in texts.items():
         if name not in budgets:
             found.append(f'{name}: a tool with no [tool."{name}"] in {TABLE}')
@@ -294,6 +298,35 @@ def range_findings(root: pathlib.Path, range_: str) -> list[str]:
         return table_findings(root, read_table(root / TABLE), touched)
     except (OSError, Malformed) as e:
         return [f"{TABLE}: {e}"]
+
+
+def staged_findings(root: pathlib.Path, rev: str) -> list[str]:
+    """`range_findings` of what the index changes from `rev`, read of the index. A row of the table that
+    comes or goes asks of its tool, whether or not the tool changes."""
+    def git(*words: str) -> str | None:
+        done = subprocess.run(["git", "-C", str(root), *words], capture_output=True, text=True, errors="replace")
+        return done.stdout if done.returncode == 0 else None
+
+    # A renamed file is its old name gone and its new one come: the old one's rows are its own.
+    names = git("diff", "--cached", "--name-only", "--no-renames", rev, "--", LIB)
+    if names is None:
+        return [f"git says nothing of what the index changes from {rev}"]
+    touched = {pathlib.PurePosixPath(p).name for p in names.split()
+               if str(pathlib.PurePosixPath(p).parent) == LIB}
+    try:
+        budgets = {b.name: b for b in parse(git("show", f":{TABLE}") or "")[1]}
+        if pathlib.Path(TABLE).name in touched:
+            before = {b.name for b in parse(git("show", f"{rev}:{TABLE}") or "")[1]}
+            touched |= {name.split(" ")[0] for name in before ^ budgets.keys()}
+    except Malformed as e:
+        return [f"{TABLE}: {e}"]
+    texts = {}
+    for name in sorted(n for n in touched if n.endswith(".py")):
+        text = git("show", f":{LIB}/{name}")
+        block = main_block(text) if text is not None else None
+        if block is not None:
+            texts[name] = (text, holds_first(block))
+    return table_findings(root, budgets, touched, texts)
 
 
 def check(root: pathlib.Path = ROOT, every: bool = True, base: str = "origin/main",
@@ -907,6 +940,70 @@ def selftest() -> int:
                == [f"missing.py: names no tool of {LIB}"], table_findings(root, budgets_now, {"missing.py"}))
         expect("a range of no tool has no finding", table_findings(root, budgets_now, set()) == [])
         expect("a range git cannot read is a finding", len(range_findings(root.parent / "no-such-tree", "a..b")) == 1)
+        # The commit hook's question, of a repository whose tools are never run.
+        repo = root / "staged"
+        (repo / LIB).mkdir(parents=True)
+        held = tool("print('--selftest')")
+        rows = {"a.py": 128, "a.py --selftest": 128, "b.py": 128}
+
+        def git(*words: str) -> None:
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                            "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *words],
+                           check=True, capture_output=True)
+
+        def staged(what: dict[str, str | None], names: dict[str, int]) -> list[str]:
+            """The findings of the commit's tree with these files staged over it (None: gone)."""
+            git("reset", "-q", "--hard")
+            for name, text in {**what, "tool_budgets.toml": table(*((n, m, "local") for n, m in sorted(names.items())))
+                               }.items():
+                if text is None:
+                    (repo / LIB / name).unlink()
+                else:
+                    (repo / LIB / name).write_text(text)
+            git("add", "-A")
+            return staged_findings(repo, "HEAD")
+
+        git("init", "-q")
+        (repo / LIB / "a.py").write_text(held)
+        (repo / LIB / "b.py").write_text(tool("pass"))
+        # main's own debt: a tool this commit does not touch, which refuses none of the cases below.
+        (repo / LIB / "owed.py").write_text(held)
+        (repo / LIB / "tool_budgets.toml").write_text(table(*((n, m, "local") for n, m in sorted(rows.items()))))
+        git("add", "-A")
+        git("commit", "-q", "-m", "base")
+        for what, files, names, want_staged in (
+                ("a tool with its rows passes", {"c.py": held}, {**rows, "c.py": 128, "c.py --selftest": 128}, []),
+                ("a tool whose --selftest has no row is refused", {"c.py": held}, {**rows, "c.py": 128},
+                 ["c.py: has a --selftest and no"]),
+                ("a tool with no row is refused", {"c.py": tool("pass")}, rows, ["c.py: a tool with no"]),
+                ("a --selftest an old tool gains is refused with no row", {"b.py": held}, rows,
+                 ["b.py: has a --selftest and no"]),
+                ("a tool that does not hold itself is refused", {"b.py": tool("pass", holds=False)}, rows,
+                 ["b.py: a tool whose __main__ does not call"]),
+                ("a row taken from a tool that stays is refused", {}, {"a.py": 128, "b.py": 128},
+                 ["a.py: has a --selftest and no"]),
+                ("a tool that goes leaves its row as a finding", {"b.py": None}, rows, ["b.py: names no tool"]),
+                ("a renamed tool leaves its row and has none", {"b.py": None, "d.py": tool("pass")}, rows,
+                 ["d.py: a tool with no", "b.py: names no tool"]),
+                ("a library with no __main__ needs no row", {"c.py": "X = 1\n"}, rows, [])):
+            got_staged = staged(files, names)
+            expect(f"staged: {what}", len(got_staged) == len(want_staged)
+                   and all(f.startswith(w) for f, w in zip(got_staged, want_staged)), got_staged)
+        # Red if the file on disk were read for the staged one, either way.
+        staged({"c.py": held}, {**rows, "c.py": 128})
+        (repo / LIB / "c.py").write_text("X = 1\n")
+        off_disk = staged_findings(repo, "HEAD")
+        expect("staged: a tool is read of the index, not the disk", len(off_disk) == 1
+               and off_disk[0].startswith("c.py: has a --selftest and no"), off_disk)
+        staged({"c.py": held}, {**rows, "c.py": 128, "c.py --selftest": 128})
+        (repo / LIB / "tool_budgets.toml").write_text(table(("a.py", 128, "local")))
+        expect("staged: the table is read of the index, not the disk", staged_findings(repo, "HEAD") == [])
+        git("rm", "-q", "-f", "--cached", f"{LIB}/tool_budgets.toml")
+        expect("staged: a table that is no table is one finding", len(staged_findings(repo, "HEAD")) == 1)
+        expect("staged: a commit git cannot read is a finding", len(staged_findings(repo, "no-such-rev")) == 1)
+        hook = ROOT / ".githooks/pre-commit"
+        if hook.is_file():
+            expect("the commit hook asks it", "scripts/lib/tool_memory_gate.py --staged " in hook.read_text(encoding="utf-8"))
         expect("a check of a table that is no table is one finding",
                len(check(root.parent / "no-such-tree")) == 1)
         listed = [c for c in census_commands(root) if c[0].endswith("nohold.py")]
@@ -929,6 +1026,7 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--range", dest="range_", metavar="A..B", help="the table's findings of the tools A..B changes")
+    mode.add_argument("--staged", metavar="REV", help="the table's findings of the tools the index changes from REV")
     mode.add_argument("--measure", action="store_true")
     mode.add_argument("--census", action="store_true")
     parser.add_argument("--all", action="store_true", help="with --check: measure every selftest")
@@ -957,13 +1055,16 @@ def main(argv: list[str]) -> int:
         return 0 if got.rc == 0 else 1
     if args.command:
         parser.error("--check takes no command")
-    found = range_findings(ROOT, args.range_) if args.range_ else check(every=args.all, base=args.base)
+    if args.staged:
+        found = staged_findings(ROOT, args.staged)
+    else:
+        found = range_findings(ROOT, args.range_) if args.range_ else check(every=args.all, base=args.base)
     for line in found:
         print(f"tool_memory_gate: FAIL {line}")
     if found:
         return 1
-    if args.range_:
-        print(f"tool_memory_gate: PASS -- each tool {args.range_} changes has its budget and holds itself to it")
+    if args.range_ or args.staged:
+        print(f"tool_memory_gate: PASS -- each tool {args.range_ or 'this commit'} changes has its budget and holds itself to it")
         return 0
     print(f"tool_memory_gate: PASS -- every tool of {LIB} has its budget in {TABLE} and holds itself to it")
     return 0

@@ -2132,7 +2132,7 @@ impl Budgets {
             rootless_total: 431,
             pico_line: 273,
             pico_bare: 116,
-            basename_line: 963,
+            basename_line: 959,
         }
     }
 

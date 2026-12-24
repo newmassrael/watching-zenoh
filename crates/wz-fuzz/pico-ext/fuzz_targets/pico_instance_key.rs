@@ -47,8 +47,8 @@ use wz_capi_pico::instance_key::*;
 use wz_capi_pico::result::{
     Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK, Z_RES_CHANNEL_NODATA,
 };
-use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
+use wz_host_test_support::fed_input::units;
 
 /// The room each instance's last value has, chosen by bits 1 to 3 of the choices.
 const ROOMS: [usize; 8] = [1, 2, 4, 8, 16, 32, 64, 128];

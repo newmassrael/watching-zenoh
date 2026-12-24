@@ -18,7 +18,7 @@ use wz_capi_pico::result::{
     Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED, Z_OK, Z_RES_CHANNEL_CLOSED,
     Z_RES_CHANNEL_NODATA,
 };
-use wz_fuzz_ingress_common::BATCH;
+use wz_session_wire_fixtures::opening::BATCH;
 
 /// The session a door answers for, and the call, as far as an answer turns on them.
 #[derive(Clone, Copy, Debug, Default)]

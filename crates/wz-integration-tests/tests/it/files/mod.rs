@@ -55,6 +55,7 @@ mod pico_link_qos_on_wz_capi;
 mod pico_listen_and_connect_twice_and_diff;
 mod pico_listener_redial_on_wz_capi;
 mod pico_local_delivery_upstream_tests_on_wz;
+mod pico_node_lists_twice_and_diff;
 mod pico_nofrag_patch_answer;
 mod pico_open_failure_on_wz_capi;
 mod pico_option_defaults_twice_and_diff;
