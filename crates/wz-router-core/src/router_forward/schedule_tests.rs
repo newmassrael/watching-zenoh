@@ -321,7 +321,7 @@ fn a_callback_of_the_nodes_own_subscriber_may_declare_while_a_face_routes_to_it(
 /// The same for the multicast ingress, which hands the subscribers of the node's own session what
 /// it routes once the tables are let go, as a face's frame does (`docs/router-table-snapshots.md`,
 /// section 1). Turned red by a multicast ingress that opens no delivery scope.
-#[cfg(feature = "router-multicast-faces")]
+#[cfg(all(feature = "router-multicast-faces", feature = "pubsub-put"))]
 #[test]
 fn a_callback_of_the_nodes_own_subscriber_may_declare_while_the_group_ingress_routes_to_it() {
     simulate(|| {

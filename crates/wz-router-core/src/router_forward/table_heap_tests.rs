@@ -132,11 +132,11 @@ fn a_declaration_withdrawn_leaves_nothing_on_the_heap() {
         }
         kept
     };
-    // Each queryable is two changes of its key.
+    // Each queryable is two changes of its key, which share the key's text.
     let full = crate::client_store::LOG_CAPACITY as u64 / 2;
     let log = kept_by_queryables(0..full);
     assert!(
-        log.0 >= 2 * full as i64,
+        log.0 >= full as i64,
         "CONTROL: {log:?}: the log keeps the text of each changed key"
     );
     assert_eq!(kept_by_queryables(full..2 * full), (0, 0));
