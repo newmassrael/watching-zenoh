@@ -8,7 +8,8 @@ families = ["payload"]
 cases = ["*"]
 owner = "relocation"
 # An encoding of a text whose schema the words hold takes no slot of the pool and no lock, neither
-# made nor dropped. Its counts after the step: not yet.
+# made nor dropped. Counted as EN-1's: 622 instructions before the step and 248 after it. The two steps
+# together, against main d6bae3f19e2: nostd +224, pdef -32, api +352 bytes of flash, no memory.
 deletes = [
     "the two forms of a moved encoding, a constant's word and a slot",
     "the second making of an owned encoding in the schema's setter",

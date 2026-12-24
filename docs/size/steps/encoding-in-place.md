@@ -21,6 +21,9 @@ differs. The last column says which step ends it.
 | the drop | 287 | 122 | EN-2 |
 | in all | 1,763 | 658 | |
 
+The same work on the nostd image, which has no thread but the caller's: 1,554 before, 622 after EN-1,
+248 after EN-2.
+
 The last name of the table took 8,940 in all of its making, against 2,147. Reading an encoding as its
 parts took 290, 92 of it the proof of one name and 22 a copy of the struct written; a constant, 222.
 

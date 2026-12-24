@@ -2,13 +2,13 @@ title = "an encoding's name found at its place, read as bytes"
 design = "docs/size/steps/encoding-in-place.md"
 section = "2"
 status = "branch"
-branch = "encoding-names-1224"
+branch = "encoding-words-1224"
 change = "I04a6a152e7fbaa538ded688171f983da3584d2cf"
 families = ["payload"]
 cases = ["*"]
 owner = "relocation"
-# Counted at a7f89afbc80 before the step: 1,763 instructions to make an encoding of a text and let it
-# go, 1,059 of them the names proved text and compared in turn. After it: not yet.
+# Counted on the nostd image, an encoding made of application/json;utf-8 and let go: 1,554 instructions
+# before the step and 622 after it, against zenoh-pico's 658. The images: nostd, pdef and api -48 each.
 deletes = [
     "the walk over every name as text in lookup_id",
     "the second reading of an encoding's text in hint_from_str_in",
