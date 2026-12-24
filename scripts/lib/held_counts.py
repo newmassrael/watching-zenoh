@@ -9,7 +9,7 @@ second place for what the tree says: two items that each repay one meet in its l
 refused until its author lowers it, and main is red wherever the two were not moved together.
 
 So no gate states its number. It COUNTS a tree, by what holds each (`counted` of a module here,
-`Gate::counts` of tools/wz-verify), and this is the one place that compares: the commit a landing puts
+`tree_counts.py`; `Gate::counts` of tools/wz-verify), and this is the one place that compares: the commit a landing puts
 on main with main's tip, both counted by the rules of the landing's own checkout. A total that rose is
 refused, with what holds the new ones and what to do in place of them. One that fell is said by
 nothing: the next landing is held to it, because main's tip is then the tree that has it.
@@ -44,7 +44,6 @@ tests that run them over this repository.
 from __future__ import annotations
 
 import argparse
-import collections
 import concurrent.futures
 import importlib
 import json
@@ -52,22 +51,20 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tree_counts import NO_BASE, Counts, Kept, anew, merged, tallied  # noqa: E402
 
-#: What a gate says of its counts where it was asked of one tree.
-NO_BASE = "one tree has no base to compare a count with: a landing is held to main's (scripts/lib/held_counts.py)"
-
-#: By a count's name, what holds it with how many each holds, and what a change does in place of raising it.
-Counts = dict[str, tuple[dict[str, int], str]]
-
-#: The modules here that count: each has `counted(tree) -> Counts` over a tree of `git_tree.py`, and
-#: raises where it cannot. The gates of tools/wz-verify that count are asked together (`rust_counts`).
+#: The modules here that count: each has `counted(tree, keep) -> Counts` (`tree_counts.py`), and raises
+#: where it cannot. The gates of tools/wz-verify that count are asked together (`rust_counts`).
 MODULES = ("binary_freshness_lint", "miri_inventory", "reason_citation_gate")
+#: The records of what the modules here counted, in the planner's store.
+STORE = "tree-counts"
 
 TABLE = "deploy/counts/raised.toml"
 PENDING = "deploy/counts/pending"
@@ -97,11 +94,6 @@ class Raise:
     count: str
     by: int
     why: str
-
-
-def tallied(names: Iterable[str]) -> dict[str, int]:
-    """How many times each name stands in `names`."""
-    return dict(collections.Counter(names))
 
 
 # -- the rows that allow a rise -----------------------------------------------------------------------------
@@ -224,17 +216,25 @@ def judge(base: Counts, head: Counts, rows: list[Raise]) -> tuple[list[str], lis
     return said, findings
 
 
-def module_counts(commit: str, landing: bool, modules: Iterable[str] = MODULES) -> Counts:
-    """What the modules here count in a commit."""
+def module_counts(commits: Iterable[tuple[str, bool]], modules: Iterable[str] = MODULES) -> list[Counts]:
+    """What the modules here count in each commit, named with whether it is the landing's. It says how
+    many parts of each count were made anew, and how long that took."""
     import git_tree
+    import plan_store
 
-    out: Counts = {}
+    asked = [(git_tree.GitTree(ROOT, commit), landing) for commit, landing in commits]
+    out: list[Counts] = [{} for _ in asked]
     for name in modules:
-        try:
-            counts = importlib.import_module(name).counted(git_tree.GitTree(ROOT, commit))
-        except (ValueError, RuntimeError, OSError) as err:
-            raise Unreadable(f"{name} cannot count {commit}: {err}", landing) from err
-        out.update((f"{name}/{count}", of) for count, of in counts.items())
+        began = time.monotonic()
+        keep = Kept(plan_store.store(STORE), name)
+        for (tree, landing), into in zip(asked, out):
+            try:
+                counts = importlib.import_module(name).counted(tree, keep)
+            except (ValueError, RuntimeError, OSError) as err:
+                raise Unreadable(f"{name} cannot count {tree.commit}: {err}", landing) from err
+            into.update((f"{name}/{count}", of) for count, of in counts.items())
+        print(f"held-counts: {name}: {keep.made} of {keep.parts} part(s) counted anew, "
+              f"{time.monotonic() - began:.1f} s")
     return out
 
 
@@ -256,6 +256,9 @@ def rust_counts(base: str, head: str, run: Callable[..., subprocess.CompletedPro
         raise Unreadable(f"wz-verify counts printed no counts of the two commits ({err!r})", False) from err
     if not found[1]:
         raise Unreadable("no gate of tools/wz-verify counted", True)
+    for line in done.stderr.splitlines():
+        if line.startswith("counts: "):
+            print(f"held-counts: {line}")
     return found[0], found[1]
 
 
@@ -285,7 +288,7 @@ def every_count(base: str, head: str) -> tuple[Counts, Counts]:
     # The one thread waits on the gates' program while this one counts.
     with concurrent.futures.ThreadPoolExecutor(1) as beside:
         asked = beside.submit(rust_counts, base, head)
-        here = module_counts(base, False), module_counts(head, True)
+        here = module_counts(((base, False), (head, True)))
         rust = asked.result()
     return {**here[0], **rust[0]}, {**here[1], **rust[1]}
 
@@ -308,7 +311,7 @@ def cmd_range(span: str) -> int:
 
 def cmd_check() -> int:
     try:
-        counts = module_counts("HEAD", True)
+        counts = module_counts((("HEAD", True),))[0]
     except Unreadable as err:
         print(f"held-counts: FAIL -- {err}", file=sys.stderr)
         return 1
@@ -446,6 +449,60 @@ def selftest() -> int:
     # Every module named counts. Red when one is renamed or loses its function.
     for name in MODULES:
         expect(f"{name} counts", callable(getattr(importlib.import_module(name), "counted", None)), True)
+
+    # A count made in parts and kept. The store is this selftest's own.
+    expect("the counts of the parts are the whole's", merged([counts(a={"x": 1}), counts(a={"x": 1, "y": 1}, b={})]),
+           counts(a={"x": 2, "y": 1}, b={}))
+    with tempfile.TemporaryDirectory(prefix="held-counts-") as scratch:
+        def lines(files: dict[str, str], keep: Callable, reads: tuple[str, ...] = ("d", "one"),
+                  asks: tuple[str, ...] = ("d/a", "one")) -> Counts:
+            tree = git_tree.MemoryTree(files)
+            return keep(tree, "p", reads, lambda: counts(a={p: len((tree.text(p) or "").split()) for p in asks}))
+
+        def again(files: dict[str, str], module: str = "tree_counts", **more: tuple[str, ...]) -> tuple[Counts, int]:
+            keep = Kept(Path(scratch), module)
+            return lines(files, keep, **more), keep.made
+
+        had = {"d/a": "1 2", "one": "1", "d.b": "1"}
+        want = counts(a={"d/a": 2, "one": 1})
+        expect("a part is counted", again(had), (want, 1))
+        expect("and told again", again(had), (want, 0))
+        # Red when a part is named by the whole tree, and so counted again for a file it does not read.
+        expect("whatever else moved", again({**had, "d.b": "2", "e": "1"}), (want, 0))
+        # Red when a part is told of files that are not those it was counted of.
+        expect("one of its files moved", again({**had, "d/a": "1"}), (counts(a={"d/a": 1, "one": 1}), 1))
+        expect("one was added", again({**had, "d/b": "1"})[1], 1)
+        expect("one is gone", again({"d/a": "1 2"}), (counts(a={"d/a": 2, "one": 0}), 1))
+        expect("another module's is its own", again(had, "git_tree"), (want, 1))
+        # Red when a count that read a file the part does not name is told after that file moved.
+        beyond = {"reads": ("one",)}
+        expect("a part that reads more than it names is kept", (again(had, **beyond), again(had, **beyond)),
+               ((want, 1), (want, 0)))
+        moved = {**had, "d/a": "1"}
+        expect("by that file too", (again(moved, **beyond), again(moved, **beyond), again(had, **beyond)),
+               ((counts(a={"d/a": 1, "one": 1}), 1), (counts(a={"d/a": 1, "one": 1}), 0), (want, 0)))
+        # Red when what a pattern matched is taken for the content of files.
+        listing = Kept(Path(scratch), "tree_counts")
+        for files, n in ((had, 1), ({**had, "d/b": "1"}, 2)):
+            tree = git_tree.MemoryTree(files)
+            expect("a part that lists what it does not name is counted each time",
+                   listing(tree, "q", ("one",), lambda: counts(a={"d": len(tree.glob("d/*"))})), counts(a={"d": n}))
+        for bad in ("[1]", '{"counts": 1}', '{"reads": []}', "{"):
+            for kept in Path(scratch).glob("*.json"):
+                kept.write_text(bad, encoding="utf-8")
+            expect(f"the record {bad} is counted over", (again(had), again(had)), ((want, 1), (want, 0)))
+        expect("nothing is kept unasked", lines(had, anew), want)
+    # Red when a module's source, or one it imports, can move and its kept counts stay.
+    from changed_gate_selftests import LIB_PREFIX, import_closure
+
+    lib = ROOT / LIB_PREFIX
+    beside = {LIB_PREFIX + path.name for path in lib.glob("*.py")}
+    for name in MODULES:
+        closure = import_closure(f"{LIB_PREFIX}{name}.py", lambda rel: (ROOT / rel).read_text(encoding="utf-8"), beside)
+        expect(f"{name} is kept by its own source and by what counts in parts",
+               {f"{LIB_PREFIX}{name}.py", f"{LIB_PREFIX}tree_counts.py"} <= closure, True)
+        # Red when what compares counts, or what it imports, makes every kept count anew.
+        expect(f"{name} is not kept by what compares", f"{LIB_PREFIX}held_counts.py" in closure, False)
 
     # --file-pending, and the landing's derive as bx.toml declares it, in a copy that holds only its declared inputs.
     with tempfile.TemporaryDirectory(prefix="held-counts-") as scratch:

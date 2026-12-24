@@ -205,6 +205,12 @@ pub trait Gate: Sync {
         None
     }
 
+    /// What [`Gate::counts`] reads of the tree. A count is kept by its content (`counts.rs`), so a
+    /// count that reads less than the gate's run says so here, and is not made again for the rest.
+    fn count_reads(&self) -> Option<Reads> {
+        self.reads()
+    }
+
     /// Print what the gate finds, of `which` or of everything when it is empty. Only a gate
     /// that [`Gate::lists`] is asked.
     fn list(&self, _cx: &Context, _which: &str) -> Report {
@@ -785,7 +791,7 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
             ));
         }
     }
-    let counts = crate::counts::command(&this_repository(), &[gate], &["HEAD".to_string()]);
+    let counts = crate::counts::command(&this_repository(), &[gate], &["HEAD".to_string()], None);
     if counts.code != 0 {
         found.push(format!(
             "it cannot count the commit this tree stands on, so a landing on it is refused:\n{}",

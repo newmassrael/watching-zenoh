@@ -148,6 +148,14 @@ pub const SELFTEST_READS: Reads = Reads {
     outside: &[],
 };
 
+/// What the count of the holders in repay reads (`Gate::count_reads`): the register alone.
+const COUNT_READS: Reads = Reads {
+    graph: false,
+    paths: &[REGISTER],
+    env: &[],
+    outside: &[],
+};
+
 /// The register, relative to the root.
 pub const REGISTER: &str = "deploy/fact_owners.json";
 
@@ -2167,6 +2175,10 @@ impl Gate for FactOwnerGate {
         } else {
             found_in(tree, Scope::Crates(&crates))
         })
+    }
+
+    fn count_reads(&self) -> Option<Reads> {
+        Some(COUNT_READS)
     }
 
     fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {

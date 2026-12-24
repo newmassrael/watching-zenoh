@@ -82,6 +82,7 @@ the unsafe code moved into a kernel crate whose tests the lane runs, or deleted.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import posixpath
 import re
@@ -91,8 +92,8 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from held_counts import NO_BASE, Counts, tallied  # noqa: E402
 from lane_graph import TomlError, read_toml  # noqa: E402
+from tree_counts import NO_BASE, Counts, Keep, anew, merged as counts_of_parts, tallied  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -809,7 +810,11 @@ class Inventory:
 
 def inventory(read: Reader) -> Inventory:
     """Every module of every member's library, with what it holds and the form of each test."""
-    found = members(read)
+    return inventory_of(members(read), read)
+
+
+def inventory_of(found: list[Member], read: Reader) -> Inventory:
+    """The inventory of the members `found` alone, each read from its own library's files."""
     modules: list[Module] = []
     unread: list[str] = []
     refusals: dict[str, tuple[Pred, ...]] = {}
@@ -1009,10 +1014,17 @@ def module_name(module: Module) -> str:
     return "::".join((module.crate, *module.path))
 
 
-def counted(tree) -> Counts:
+def counted(tree, keep: Keep = anew) -> Counts:
     """What a landing of `tree` (`git_tree.py`) is held to: each unread module, and each source of a
-    member that was not read, whose modules are in no count."""
-    inv = inventory(tree.text)
+    member that was not read, whose modules are in no count. A member is a part of its own
+    (`tree_counts.py`): what its library holds is in its directory."""
+    return counts_of_parts([_counts_of([], tree.text)] + [
+        keep(tree, member.name, (member.directory,), functools.partial(_counts_of, [member], tree.text))
+        for member in members(tree.text)])
+
+
+def _counts_of(found: list[Member], read: Reader) -> Counts:
+    inv = inventory_of(found, read)
     # No written unit is asked for: a module is unread for want of a test with a form, whoever runs it.
     unread = assess(inv, [])[1]
     return {

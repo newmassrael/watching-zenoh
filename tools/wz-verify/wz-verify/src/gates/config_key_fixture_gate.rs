@@ -54,6 +54,14 @@ pub const READS: Reads = Reads {
     outside: &[],
 };
 
+/// What the count of the unproven keys reads (`Gate::count_reads`).
+const COUNT_READS: Reads = Reads {
+    graph: false,
+    paths: &[EFFECT_TABLE],
+    env: &[],
+    outside: &[],
+};
+
 /// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
 /// repository traces it.
 pub const SELFTEST_READS: Reads = Reads {
@@ -1277,6 +1285,10 @@ impl Gate for ConfigKeyFixtureGate {
 
     fn check(&self, cx: &Context) -> Report {
         self.tree(cx, false)
+    }
+
+    fn count_reads(&self) -> Option<Reads> {
+        Some(COUNT_READS)
     }
 
     fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
