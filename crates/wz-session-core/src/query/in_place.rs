@@ -738,11 +738,11 @@ impl QueryPeer {
             return;
         };
         // The projection is dispatched with the QoS the host's ingress gave the record.
-        if read_envelope_extensions(&read.view).1 != ask.qos {
-            if crate::declare_ext_qos::set_request_qos(&mut owned, ask.qos).is_err() {
-                pending_final_rids.close(rid);
-                return;
-            }
+        if read_envelope_extensions(&read.view).1 != ask.qos
+            && crate::declare_ext_qos::set_request_qos(&mut owned, ask.qos).is_err()
+        {
+            pending_final_rids.close(rid);
+            return;
         }
         self.dispatch_messages_with(
             queryables,
