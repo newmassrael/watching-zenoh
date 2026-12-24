@@ -2506,7 +2506,7 @@ fn lent_keyexpr<'k>(
     spaces: MappingSpaces<'k, wz_session_core::bounded::Heap>,
     composed: &'k mut KeyexprBuf,
 ) -> Option<Cow<'k, str>> {
-    match resolve_plain_parts(key.senders, key.id, key.suffix, spaces, composed) {
+    match resolve_plain_parts(key.senders, key.id, key.suffix, spaces, composed.into()) {
         Ok(text) => text.map(Cow::Borrowed),
         Err(KeyexprPastBound) => {
             resolve_parts_in(key.senders, key.id, key.suffix, spaces).map(Cow::Owned)
@@ -3696,14 +3696,6 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// handed ([`Self::with_limits`]); the build's until it is stated. The replies a hosted
     /// queryable writes are staged under its reply bounds.
     limits: wz_session_core::limits::SessionLimits,
-    /// The longest message this node originates, in bytes as a receiver stages it: the bound
-    /// each face the node opens is handed for its own sends (`SessionLinkActions::set_max_reassembly_bytes`,
-    /// wired in the tokio engine's `session_glue::new_session_actions` from
-    /// the tokio engine's `reassembly::REASSEMBLY_CHAIN_CAP`), which the node's own publication is held to
-    /// before any face is sent it ([`Self::set_max_reassembly_bytes`]). `usize::MAX` declares
-    /// none, and that is the AP build's.
-    #[cfg(feature = "transport-fragmentation")]
-    max_reassembly_bytes: std::sync::atomic::AtomicUsize,
     /// R311y450 — THIS router's §5.18 wall-clock HLC, the source of the
     /// forward-path timestamp [`route_push`](Self::route_push) applies. A distinct
     /// axis from `clock` above (that one is the opaque MONOTONIC clock for query
@@ -5502,37 +5494,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     pub fn publish_delete(&self, keyexpr: &str) -> Result<(), PublishError> {
         self.publishing(|on| on.publish_delete(keyexpr))
     }
-
-    /// Declare the longest message this node originates, in bytes as a receiver stages it: the
-    /// node twin of `SessionLinkActions::set_max_reassembly_bytes`, which every face the node
-    /// opens is handed the build's bound through. A publication of the node's own session past it
-    /// is refused before any face is sent it ([`PublishError::ExceedsCapacity`]), which a face
-    /// cannot do for the node: each face refuses on its own, a fragment chain on a thread of its
-    /// own, after the node has answered its caller.
-    ///
-    /// The build's bound is set at construction (the engine's `RouterEngine::REASSEMBLY_CHAIN_CAP`, none
-    /// on the tokio engine), so this is for a host whose faces are built with a smaller one.
-    #[cfg(feature = "transport-fragmentation")]
-    pub fn set_max_reassembly_bytes(&self, bytes: usize) {
-        self.max_reassembly_bytes
-            .store(bytes, std::sync::atomic::Ordering::Release);
-    }
-
-    /// Refuse `push` when it is longer than [`Self::set_max_reassembly_bytes`] declared: the
-    /// one refusal a face would make for the message itself, whatever the face, so it is made
-    /// once here, before the node routes the message anywhere. Measured as a receiver stages it,
-    /// the Push's encoded body, which is what each face's own refusal measures
-    /// (`SessionLinkActions`' `emit_fragment_chain`).
-    #[cfg(feature = "transport-fragmentation")]
-    fn refuse_past_reassembly_bound(&self, push: &PushOwned) -> Result<(), PublishError> {
-        let bound = self
-            .max_reassembly_bytes
-            .load(std::sync::atomic::Ordering::Acquire);
-        if bound != usize::MAX && wz_codecs::push::PushWire::measure(push).len() > bound {
-            return Err(PublishError::ExceedsCapacity);
-        }
-        Ok(())
-    }
 }
 
 impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
@@ -6249,8 +6210,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             epoch_us,
             policy: *policy,
             limits: wz_session_core::limits::SessionLimits::BUILD,
-            #[cfg(feature = "transport-fragmentation")]
-            max_reassembly_bytes: std::sync::atomic::AtomicUsize::new(L::REASSEMBLY_CHAIN_CAP),
         }
     }
 }
@@ -13831,11 +13790,13 @@ impl<
     /// if it has one ([`FaceRouter::with_local_namespace`]).
     ///
     /// Refused, with nothing sent and no subscriber handed it, when the codec cannot build the
-    /// Push or the Push is longer than the node may send
-    /// ([`FaceRouter::set_max_reassembly_bytes`]); either is the same on every face, and
-    /// the faces' own answers come too late to be this one (a face sends a fragment chain on a
-    /// thread of its own). What a face does with a message it was handed is not reported here, as
-    /// upstream's routed put reports none.
+    /// Push, which is the same on every face; the faces' own answers come too late to be this one
+    /// (a send that finds no room is made once the tables are let go). No bound of a receiver refuses it:
+    /// a face sends a message past its batch as a fragment chain, as upstream's pipeline cuts
+    /// what does not fit a batch (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `// too large for the current batch size: we need to fragment.`), and a receiver that
+    /// cannot stage the chain drops it. What a face does with a message it was handed is not
+    /// reported here, as upstream's routed put reports none.
     pub fn publish_with(
         &self,
         keyexpr: &str,
@@ -13892,8 +13853,6 @@ impl<
         }
         // The session's send answers a codec refusal so; the node's is the same refusal.
         .map_err(|e| PublishError::from(SendWireError::Codec(e)))?;
-        #[cfg(feature = "transport-fragmentation")]
-        self.refuse_past_reassembly_bound(&push)?;
         let egress = Egress {
             reliable: options.reliable_bool(),
             priority: options.priority_band(),
@@ -17780,12 +17739,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
     // Nor does the router read a Request the engine leaves where it lies.
     fn leaves_request(&mut self) -> bool {
         self.host.leaves_request()
-    }
-
-    // A Request the engine hands apart is lent to this hand once the walk has returned, and
-    // routed then as the walk would have routed it.
-    fn hands_requests_apart(&self) -> bool {
-        self.host.hands_requests_apart()
     }
 
     fn reads_on(&self) -> bool {
@@ -26185,16 +26138,38 @@ mod tests {
         assert_eq!(told.lock().unwrap().len(), 3, "an ended watch is not told");
     }
 
-    /// A publication of the node's own session longer than the node may send is refused, and the
-    /// refusal is the publish's answer: no face is sent it and no subscriber of the session is
-    /// handed it. The faces cannot answer for the node, because a face refuses on its own and a
-    /// fragment chain on a thread of its own, after the publish has returned; before this the node
-    /// answered `Ok` whatever its faces refused (the fan-in lane, Round 4617).
+    /// A publication of the node's own session longer than a receiver stages leaves as a fragment
+    /// chain over a face whose batch it overruns, and the publish answers `Ok`: no bound of a
+    /// receiver refuses a send, as upstream's pipeline cuts what does not fit a batch
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `// too large for the current batch size: we need to fragment.`). The receiver alone drops
+    /// it: rejoined under a bound one byte shorter than the message the chain is dropped at its
+    /// last fragment, and under one as long as the message it is handed whole. Turned red by a
+    /// node that refuses its own publication for what a receiver stages.
     #[cfg(feature = "transport-fragmentation")]
     #[test]
-    fn a_publication_past_the_nodes_bound_is_refused_before_any_face_is_sent_it() {
+    fn a_publication_past_a_receivers_bound_leaves_as_a_chain_and_only_the_receiver_drops_it() {
+        use wz_session_core::chain_staging::{BuildsOwnStorage, HeapStaging};
+        use wz_session_core::driver_loop::ReassemblyDropReason;
+        use wz_session_core::face_rejoin::{FaceFragment, FaceRejoin, Rejoin, Rejoined};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
+        use wz_session_core::reassembly_dispatch::FirstAfterGap;
+
+        /// The longest message the test's receiver stages at all.
+        const STAGED: usize = 1_024;
         let fwd = RouterForwarder::new(zid(0x01));
-        let (client, sink) = face(zid(0xAA), WIRE_CLIENT);
+        let sink = Arc::new(RecordingLinkDriver::default());
+        let mut params = super::test_session::fixture_session_init_params();
+        params.batch_size = 64;
+        let client = super::test_session::established_actions(sink.clone(), params);
+        client.fact_remote_peer_zid(|s| {
+            *s = Some(
+                wz_session_core::session_zid::SessionZid::new(zid(0xAA).as_slice())
+                    .expect("a 1 to 16 byte zid, not all zero"),
+            )
+        });
+        client.fact_peer_whatami(|s| *s = Some(WIRE_CLIENT));
         fwd.register(FaceId(0), &client);
         fwd.tick();
         forward_one(&fwd, FaceId(0), declare_sub("demo/pub"));
@@ -26206,36 +26181,90 @@ mod tests {
             wz_session_core::locality::Locality::Any,
             Box::new(move |_: &SampleRef<'_>| *counted.lock().unwrap() += 1),
         );
-
-        // The build's bound is none: a message of any length is routed.
         sink.reset();
+
         fwd.publish_with("demo/pub", &[0x5A; 200], &PublishOptions::put())
-            .expect("no bound, no refusal");
-        assert_eq!(sink.frame_count(), 1);
-        assert_eq!(*heard.lock().unwrap(), 1);
-
-        // A bound the Push of a 200-byte payload is past, and one a 20-byte payload's is within.
-        fwd.set_max_reassembly_bytes(100);
-        sink.reset();
-        assert_eq!(
-            fwd.publish_with("demo/pub", &[0x5A; 200], &PublishOptions::put()),
-            Err(PublishError::ExceedsCapacity),
-            "a publication past the bound is the publish's own refusal"
-        );
-        assert_eq!(
-            sink.frame_count(),
-            0,
-            "no face is sent a refused publication"
-        );
+            .expect("a publication no face can send whole is the publish's Ok");
         assert_eq!(
             *heard.lock().unwrap(),
             1,
-            "no subscriber of the session is handed a refused publication"
+            "the session's own subscriber is handed it"
         );
-        fwd.publish("demo/pub", &[0x5A; 20])
-            .expect("a publication within the bound is routed");
-        assert_eq!(sink.frame_count(), 1);
-        assert_eq!(*heard.lock().unwrap(), 2);
+
+        // The publisher sends the chain itself, before its publish returns.
+        let chain: Vec<(bool, bool, Priority, Vec<u8>)> = (0..sink.frame_count())
+            .filter_map(|i| match parse_inbound(&sink.frame_bytes(i)) {
+                Ok(InboundFrame::Fragment {
+                    reliable,
+                    more,
+                    priority,
+                    payload,
+                    ..
+                }) => Some((reliable, more, priority, payload)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            chain.last().is_some_and(|(_, more, _, _)| !more),
+            "the face was sent no last fragment ({} frames)",
+            sink.frame_count()
+        );
+        assert!(
+            chain.len() > 1,
+            "a message past the face's batch is cut into fragments"
+        );
+        let message: usize = chain.iter().map(|(_, _, _, payload)| payload.len()).sum();
+        assert!(message > 100 && message < STAGED, "{message} bytes");
+
+        // What a receiver that rejoins at most `bound` bytes answers the chain's last fragment, and
+        // the message it is handed.
+        let rejoin = |bound: usize| {
+            let mut face = FaceRejoin::<2, STAGED, HeapStaging<2, STAGED>>::new(HeapStaging::new());
+            let mut handed = None;
+            let mut last = None;
+            for (reliable, more, priority, payload) in &chain {
+                let fragment = FaceFragment {
+                    reliable: *reliable,
+                    follows: true,
+                    more: *more,
+                    priority: *priority,
+                    markers: None,
+                    first_after_gap: FirstAfterGap::Drop,
+                    payload,
+                };
+                last = Some(face.fragment(fragment, bound, |bytes| {
+                    handed = Some(bytes.as_slice().to_vec());
+                }));
+            }
+            (last, handed)
+        };
+        assert_eq!(
+            rejoin(message - 1),
+            (
+                Some(Rejoined {
+                    rejoin: Rejoin::Dropped,
+                    dropped: Some(ReassemblyDropReason::CapacityOverflow),
+                }),
+                None
+            ),
+            "a receiver whose bound is under the message drops the chain"
+        );
+        let (last, handed) = rejoin(message);
+        assert_eq!(
+            last,
+            Some(Rejoined {
+                rejoin: Rejoin::Handed,
+                dropped: None,
+            })
+        );
+        let handed = handed.expect("a receiver whose bound holds the message is handed it");
+        assert!(
+            matches!(
+                parse_frame_payload(&handed).as_deref(),
+                Ok([NetworkMessage::Push(_)])
+            ),
+            "the chain rejoins the Push the node published"
+        );
     }
 
     /// A publication of the node's own session goes where its destination admits: the session's

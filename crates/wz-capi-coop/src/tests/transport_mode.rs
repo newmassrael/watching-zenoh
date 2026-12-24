@@ -413,6 +413,104 @@ fn a_link_runs_the_qos_transport_only_when_both_ends_offer_it() {
     two_sessions_exchange_puts(|| offering(Some(TransportMode::Qos)), client_config, false);
 }
 
+/// The priority the Frame that carries `payload` in `stream` names in its QoS extension, `None`
+/// where it carries no extension: `stream` read as batches behind lengths of two bytes, the Frame
+/// as its header, its number and its chain.
+#[cfg(all(
+    feature = "transport-qos",
+    feature = "push",
+    feature = "listen",
+    feature = "connectivity"
+))]
+fn priority_of_the_frame_with(stream: &[u8], payload: &[u8]) -> Option<u8> {
+    use wz_session_core::wire_const::{FLAG_T_Z, T_MID_FRAME};
+    /// The QoS extension's header: id 1, a number, one a receiver may not pass over
+    /// (`commons/zenoh-protocol/src/transport/frame.rs` @
+    /// `pub type QoS = zextz64!(0x1, true);`), with none after it.
+    const QOS_EXT: u8 = 0x31;
+    let mut rest = stream;
+    while let Some((head, tail)) = rest.split_at_checked(2) {
+        let len = usize::from(u16::from_le_bytes([head[0], head[1]]));
+        let (batch, tail) = tail.split_at_checked(len).expect("a batch is whole");
+        rest = tail;
+        if !batch.windows(payload.len()).any(|run| run == payload) {
+            continue;
+        }
+        assert_eq!(batch[0] & 0x1f, T_MID_FRAME, "the put rides a Frame");
+        if batch[0] & FLAG_T_Z == 0 {
+            return None;
+        }
+        let number = batch[1..]
+            .iter()
+            .position(|byte| byte & 0x80 == 0)
+            .expect("the number ends")
+            + 1;
+        let ext = &batch[1 + number..];
+        assert_eq!(ext[0], QOS_EXT, "the chain is the QoS extension alone");
+        return Some(ext[1] & 0x07);
+    }
+    panic!("no batch carries the payload");
+}
+
+/// A put of a priority of its own rides a Frame that names the priority where the link runs the
+/// QoS transport, and one that names none where it does not, though the client asked for it: the
+/// peer numbers a frame it is told nothing of on its one conduit. The CONTROLs are the link
+/// neither end offered the QoS transport on and the one its client alone did. Turned red by a
+/// frame written with no QoS extension on a QoS link, whose peer reads it on the conduit of the
+/// default priority, or with one on a link that did not settle it.
+#[cfg(all(
+    feature = "transport-qos",
+    feature = "push",
+    feature = "listen",
+    feature = "connectivity"
+))]
+#[test]
+fn a_puts_frame_names_its_priority_only_on_a_qos_link() {
+    let qos = || offering(Some(TransportMode::Qos));
+    let named = |seed, at_listener, at_client| {
+        let sim = Sim::new(seed);
+        sim.record_writes_from(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)));
+        let (listener, endpoint) = listener(&sim, at_listener);
+        let at_lab = hear(&listener, "lab/**");
+        let client = dialler(&sim, &listener, &endpoint, at_client);
+        client
+            .publish_on_wire_all(
+                "lab/rig",
+                &WireKey::literal(),
+                b"urgent",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_priority(Priority::RealTime),
+            )
+            .expect("a put the link carries");
+        sim.turns_until("the listener to hear the put", || {
+            !at_lab.lock().unwrap().is_empty()
+        });
+        let written = sim.recorded_writes();
+        let [stream] = written.as_slice() else {
+            panic!("the client dials one stream, recorded {}", written.len());
+        };
+        priority_of_the_frame_with(stream, b"urgent")
+    };
+    each_seed(|seed| {
+        assert_eq!(
+            named(seed, qos(), qos()),
+            Some(Priority::RealTime as u8),
+            "both ends offered the QoS transport"
+        );
+        assert_eq!(
+            named(seed, client_config(), client_config()),
+            None,
+            "CONTROL: neither end did"
+        );
+        assert_eq!(
+            named(seed, client_config(), qos()),
+            None,
+            "CONTROL: the client alone did"
+        );
+    });
+}
+
 /// The units of one direction of a stream a lean link's handshake leaves it: the first two behind a
 /// length of two bytes, the Init and the Open of that direction, every one after behind a length
 /// of four, little-endian, read to the stream's end. `None` when the bytes do not read so.

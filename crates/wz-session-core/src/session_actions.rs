@@ -764,6 +764,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// a build that writes neither answer.
     #[cfg(wz_held_answer)]
     held_answer: [R::Mutex<HeldAnswer>; HELD_ANSWER_SLOTS],
+    /// The Init the held answer answers, as the bytes that came: an answer is made for one peer,
+    /// batch and patch level (and an OpenSyn echoes one cookie), so it goes out again for a repeat
+    /// of these very bytes alone. Kept, sized and let go of as the answer is.
+    #[cfg(all(wz_held_answer, wz_frame_admission))]
+    answered_init: [R::Mutex<HeldAnswer>; HELD_ANSWER_SLOTS],
     /// R294 — monotonic clock shared with the surrounding
     /// drive_session loop. `TokioTime` is `Copy + Clone` (R263), so
     /// every field that needs a `now_monotonic_ms()` read holds a
@@ -3402,7 +3407,7 @@ impl<R: SessionRuntime, T: TimeSource> OwnMappingSpace for SessionLinkActions<R,
     fn append_own_mapping(
         &self,
         id: crate::wire_id::ExprId,
-        out: &mut dyn crate::wireexpr_resolve::KeyexprOut,
+        out: &mut crate::wireexpr_resolve::KeyexprOut<'_>,
     ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
         self.with_facts(|facts| {
             let keys = &mut facts.own_keyexprs;
@@ -3417,7 +3422,7 @@ impl<R: SessionRuntime, T: TimeSource> OwnMappingSpace for SessionLinkActions<R,
     fn append_own_mapping(
         &self,
         _id: crate::wire_id::ExprId,
-        _out: &mut dyn crate::wireexpr_resolve::KeyexprOut,
+        _out: &mut crate::wireexpr_resolve::KeyexprOut<'_>,
     ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
         None
     }
@@ -4397,6 +4402,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 drops_for_room: <R::Flag as crate::runtime_cell::FlagCell>::new(true),
                 #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
+                #[cfg(all(wz_held_answer, wz_frame_admission))]
+                answered_init: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
                 // R3b — empty dispatch (no auth ext, admits all = zenoh
                 // `Auth::default()`); the AP layer installs the configured one.
@@ -5542,8 +5549,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// face down, or under `tx-expiry-keeps-session` the run of such drops that ends in one),
     /// and a session whose link is gone or whose close is ordered refuses it
     /// ([`SendWireError::TransportUnavailable`]), as it refuses every send until a link is up
-    /// again. What is left is the message's own (past the reassembly cap, past the fragment
-    /// budget), and the caller it would have reached, a thread that sends under its owner's
+    /// again. What is left is the message's own (past the fragment budget), and the caller it
+    /// would have reached, a thread that sends under its owner's
     /// lock, belongs to an owner whose sends there are best effort per sender: a node's registry
     /// discards a face's refused declaration and keeps the entity for every later face
     /// (`wz-capi-core`'s `SharedSession::declare_subscriber`). The one error known without
@@ -5613,7 +5620,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 self.params.policy.keep_alive_pace(),
                 crate::policy::KeepAlivePace::AfterLastSend
             )
-            .then_some(&self.clock as &dyn crate::transport_tx::SendClock),
+            .then(|| {
+                crate::transport_tx::SendClock::over(&self.clock, |clock| clock.now_monotonic_ms())
+            }),
             #[cfg(all(
                 feature = "transport-multilink",
                 feature = "session-unicast",
@@ -6616,30 +6625,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.params
             .effective_batch_size()
             .min(u16::try_from(link).unwrap_or(u16::MAX))
-    }
-
-    /// Declare the largest message this profile can reassemble, in bytes —
-    /// the link's to refuse a longer chain by ([`crate::transport_tx::TxLimits`]), which
-    /// every send that leaves by it reads. The host passes the bound its
-    /// own reassembly Router is built with (the AP tokio host:
-    /// `wz_runtime_tokio::reassembly`'s chain bound, which is none, so it passes
-    /// `usize::MAX` and refuses nothing, as upstream's sender does not); nothing
-    /// negotiates it, because it describes THIS side's staging budget, not the
-    /// peer's.
-    ///
-    /// Configured once, before data flows. Sends above the cap are refused
-    /// with [`SendWireError::ExceedsReassemblyCap`] rather than emitted into
-    /// a chain the receiver drops mid-stage.
-    #[cfg(feature = "transport-fragmentation")]
-    pub fn set_max_reassembly_bytes(&self, bytes: usize) {
-        self.link.tx.limits.set_reassembly(bytes);
-    }
-
-    /// The configured reassembly cap, or `usize::MAX` when the host declared
-    /// none: the link's, which each send that leaves by it reads.
-    #[cfg(feature = "transport-fragmentation")]
-    pub fn max_reassembly_bytes(&self) -> usize {
-        self.link.tx.limits.reassembly()
     }
 
     /// Name how each send of the caller's own on this session asks its link for room from now on,
@@ -9950,13 +9935,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// other profile the hold takes the answer whole.
     #[cfg(wz_held_answer)]
     fn hold_handshake_answer(&self, bytes: &[u8]) {
+        self.keep_for_replay(&self.held_answer, bytes);
+    }
+
+    /// Note `init`, an Init the link's step takes and may answer, as the one the answer held next
+    /// answers ([`Self::repeats_answered_init`]). An Init refused for what it carries is noted
+    /// alike, and the next one the step takes is noted over it.
+    #[cfg(all(wz_held_answer, wz_frame_admission))]
+    pub(crate) fn note_answered_init(&self, init: &[u8]) {
+        self.keep_for_replay(&self.answered_init, init);
+    }
+
+    /// Whether `init` is, byte for byte, the Init the held answer answers: `None` where none is
+    /// noted (the build holds none, or it was too long for the hold of a `session-slot` build).
+    #[cfg(all(wz_held_answer, wz_frame_admission))]
+    pub(crate) fn repeats_answered_init(&self, init: &[u8]) -> Option<bool> {
+        let slot = self.answered_init.first()?;
+        R::with_mutex_mut(slot, |noted| {
+            (!noted.is_empty()).then(|| noted[..] == *init)
+        })
+    }
+
+    /// Keep `bytes` in `slots` under `ignore-and-replay`, over what they held.
+    #[cfg(wz_held_answer)]
+    fn keep_for_replay(&self, slots: &[R::Mutex<HeldAnswer>; HELD_ANSWER_SLOTS], bytes: &[u8]) {
         if !matches!(
             self.params.policy.handshake_stray_message(),
             crate::policy::HandshakeStrayMessage::IgnoreAndReplay
         ) {
             return;
         }
-        for slot in &self.held_answer {
+        for slot in slots {
             R::with_mutex_mut(slot, |held| {
                 held.clear();
                 // Refused whole only by the fixed hold of `session-slot`; a growing hold takes
@@ -9968,11 +9977,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// Let go of the held answer: the establishment it belongs to is over.
+    /// Let go of the held answer and of the Init it answers: the establishment they belong to is
+    /// over.
     #[cfg(wz_held_answer)]
     fn release_handshake_answer(&self) {
         for slot in &self.held_answer {
             R::with_mutex_mut(slot, |held| held.clear());
+        }
+        #[cfg(wz_frame_admission)]
+        for slot in &self.answered_init {
+            R::with_mutex_mut(slot, |noted| noted.clear());
         }
     }
 
@@ -10423,6 +10437,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
             }
         }
+        // A message the sender asked not to drop is lost here with no failure of the stream: told
+        // on the link target, as the link's end is, so a reader of the link's records sees it. After
+        // the settling, since the expiry that completes a run closes a session kept until then.
+        crate::diag_warn!(
+            target: crate::diag::LINK_TARGET,
+            "a message that may not be dropped found no room on its link within its wait: \
+             dropped, {}",
+            if self.congestion_close_ordered() {
+                "the session closes"
+            } else {
+                "the session is kept"
+            }
+        );
         outcome
     }
 
@@ -10497,7 +10524,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
     pub fn install_placed_link_admission(
         &self,
-        authority: crate::placed::PlacedRef<dyn crate::link_admission::LinkAdmission>,
+        authority: crate::link_admission::PlacedAdmission,
         dialled: bool,
         dial_role: bool,
     ) {
@@ -11925,7 +11952,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 self.answer_loss(told)?;
                 Ok(Dispatched::Sent)
             }
-            // A typed refusal past the room check (the reassembly cap, or the message's body)
+            // A typed refusal past the room check (the message's body)
             // keeps the count it had before R2923: only a congestion drop leaves it.
             Pushed::Written(Ok(PushOutcome::Refused(refused))) => {
                 count_pushed();
@@ -16200,7 +16227,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let told = self.with_facts(|facts| {
                 let keys = &facts.own_keyexprs;
                 keys.told_space(mapping_id)?
-                    .append_own_mapping(mapping_id, &mut literal)
+                    .append_own_mapping(mapping_id, &mut (&mut literal).into())
             });
             match told {
                 Some(Ok(())) => crate::named_key::NamedKey::under(
@@ -16993,7 +17020,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if mapping_id == 0 {
             return Some(rest);
         }
-        let declared = self.append_own_mapping(mapping_id, &mut *whole);
+        let declared = self.append_own_mapping(mapping_id, &mut (&mut *whole).into());
         if !matches!(declared, Some(Ok(()))) || whole.push_str(rest).is_err() {
             return None;
         }

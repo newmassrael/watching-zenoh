@@ -26,23 +26,25 @@
 //!
 //! ## The rule
 //!
-//! The entry points of a local publish open a [`Scope`]. Inside it a push that may not be dropped
-//! is sent with a probe, which asks once and does not wait. What finds room leaves. What does not
-//! is owed: the scope keeps it, whole, and the entry point sends it with the waiting send once the
+//! The entry points of a local publish open a [`Scope`]. Inside it a push is sent with a probe,
+//! which asks once and does not wait. What finds room leaves. What does not, and a push past the
+//! destination's batch, which leaves as a chain of fragments that waits for room between them, is
+//! owed: the scope keeps it, whole, and the entry point sends it with the waiting send once the
 //! tables are released, in the order the route produced it. The publisher still waits for the
-//! room, for the time it waited before and with the same close on a deadline; it waits without
-//! the lock.
+//! room, for the time its congestion control allows (`wait_before_close` for one that may not be
+//! dropped, `wait_before_drop` for one that may) and with the same end; it waits without the
+//! lock. A droppable push is owed as well: a chain of one waits between its fragments as a
+//! blocking one does, and no send of the node waits inside the tables.
 //!
-//! A droppable push keeps the send it had: it waits `wait_before_drop` (1 ms) once and is then
-//! dropped, which is not what stalled the node. A push whose payload is in shared memory keeps
-//! it too, as the relay's mapping of the payload for the destination cannot be undone and retried.
+//! A push whose payload is in shared memory keeps the send it had, as the relay's mapping of the
+//! payload for the destination cannot be undone and retried.
 
 use std::any::Any;
 use std::cell::RefCell;
 use std::sync::Arc;
 
 use wz_session_core::network_message::NetworkMessage;
-use wz_session_core::qos::{CongestionControl, Priority};
+use wz_session_core::qos::Priority;
 use wz_session_core::session_actions::Unsent;
 
 use super::Tables;
@@ -276,25 +278,22 @@ impl Drop for Scope {
 }
 
 /// Whether the span open on this thread defers the send of `msg`: one is open, and `msg` is a
-/// push that may not be dropped whose payload is not in shared memory (the module's rule). Any
-/// other send is none that is deferred, and the caller makes it as it always did.
+/// push whose payload is not in shared memory (the module's rule). Any other send is none that is
+/// deferred, and the caller makes it as it always did.
 pub(super) fn defers(msg: &NetworkMessage) -> bool {
     if OWED.with(|owed| owed.borrow().is_none()) {
         return false;
     }
-    let NetworkMessage::Push(push) = msg else {
-        return false;
-    };
-    // Whether the push is a Put whose payload is held in shared memory, false in a build without
-    // shm, so the function has one shape in every feature combination.
-    #[cfg(feature = "transport-shm")]
-    let in_shm = matches!(&push.body,
-        wz_session_core::wire::PushOwnedVariant::CodecZenohMsgPut(put)
-            if !wz_session_core::put_payload::shm_descriptors(put).is_empty());
-    #[cfg(not(feature = "transport-shm"))]
-    let in_shm = false;
-    wz_session_core::declare_ext_qos::read_push_qos(push).congestion() != CongestionControl::Drop
-        && !in_shm
+    match msg {
+        // A Put whose payload is held in shared memory keeps its send (the module's rule).
+        #[cfg(feature = "transport-shm")]
+        NetworkMessage::Push(push) => !matches!(&push.body,
+            wz_session_core::wire::PushOwnedVariant::CodecZenohMsgPut(put)
+                if !wz_session_core::put_payload::shm_descriptors(put).is_empty()),
+        #[cfg(not(feature = "transport-shm"))]
+        NetworkMessage::Push(_) => true,
+        _ => false,
+    }
 }
 
 /// Send `msg`, a send the span defers ([`defers`]), to `actions` without waiting, owing it when
@@ -350,6 +349,7 @@ pub(super) fn send_or_owe<F: FaceIo>(
 #[cfg(test)]
 mod tests {
     use wz_session_core::metadata::PushMetadata;
+    use wz_session_core::qos::CongestionControl;
     use wz_session_core::sample::QosLevel;
 
     use super::*;
@@ -366,19 +366,21 @@ mod tests {
         ))
     }
 
-    /// A span defers the put that would wait for room and nothing else: a put that may be
-    /// dropped and a message that is no put keep the send they had, as every send does where no
-    /// span is open.
+    /// A span defers every put, whatever its congestion control, and nothing else: a message that
+    /// is no put keeps the send it had, as every send does where no span is open. Turned red by a
+    /// span that leaves a droppable put to wait inside the tables, which a chain of one does.
     #[test]
-    fn a_span_defers_a_put_that_may_not_be_dropped_and_no_other_send() {
+    fn a_span_defers_every_put_and_no_other_send() {
         let blocking = put_with(CongestionControl::Block);
+        let droppable = put_with(CongestionControl::Drop);
         assert!(!defers(&blocking), "no span is open on the thread");
+        assert!(!defers(&droppable), "no span is open on the thread");
 
         let span = Scope::enter();
         assert!(defers(&blocking));
         assert!(
-            !defers(&put_with(CongestionControl::Drop)),
-            "a put that may be dropped waits a bounded time and is not owed"
+            defers(&droppable),
+            "a put that may be dropped is owed too: its chain waits between its fragments"
         );
         let declare = NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::FinalReply { interest_id: 1 }

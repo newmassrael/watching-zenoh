@@ -9,7 +9,8 @@
 
 use wz_runtime_coop::sync::{FacePlace, Lend};
 
-use super::{open, CatchAll, Router};
+use super::sim::{each_seed, Sim};
+use super::CatchAll;
 use crate::form::SessionLock;
 
 /// A face's place holding `value`, under the lock kind the engine's sessions are built with.
@@ -24,16 +25,19 @@ fn face_holding(value: u32) -> FacePlace<SessionLock, u32> {
 /// that refuses to run inside a face's lend.
 #[test]
 fn the_sessions_lock_is_taken_inside_a_faces_lend() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let place = face_holding(4);
-    let looks = engine.peer_looks();
-    assert_eq!(place.lend(|_| engine.peer_looks()), Some(looks));
-    assert_eq!(
-        place.try_lend(|_| engine.session_is_free()),
-        Lend::Lent(true)
-    );
-    assert!(engine.session_is_free(), "the lends left the lock free");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let place = face_holding(4);
+        let looks = engine.peer_looks();
+        assert_eq!(place.lend(|_| engine.peer_looks()), Some(looks));
+        assert_eq!(
+            place.try_lend(|_| engine.session_is_free()),
+            Lend::Lent(true)
+        );
+        assert!(engine.session_is_free(), "the lends left the lock free");
+    });
 }
 
 /// A face is tried under the session's lock, the way a step sends, and a wait on it there fails,
@@ -44,89 +48,99 @@ fn the_sessions_lock_is_taken_inside_a_faces_lend() {
 #[cfg(feature = "threads")]
 #[test]
 fn a_face_is_tried_and_not_waited_on_under_the_sessions_lock() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let place = face_holding(5);
-    let mut tried = Lend::Empty;
-    let mut waited = None;
-    engine.holding_as_a_step(|| {
-        tried = place.try_lend(|value| *value);
-        waited = Some(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| place.lend(|value| *value)))
-                .is_err(),
-        );
-    });
-    assert_eq!(tried, Lend::Lent(5));
-    assert_eq!(
-        waited,
-        Some(FacePlace::<SessionLock, u32>::WAITS),
-        "a wait on a face under the session's lock fails where a face's lend waits and is marked"
-    );
-    assert!(engine.session_is_free(), "the step let the lock go");
-    assert_eq!(
-        place.lend(|value| *value),
-        Some(5),
-        "a wait with no lock held"
-    );
-}
-
-/// The session lock's column across two threads: a read holds a face's slot and waits for the
-/// session's lock, which a step of the engine holds; the step tries the slot and finds it held, and
-/// its wait on the slot fails at once rather than closing the cycle, after which the read takes the
-/// session and lets the slot go. Turned red by a take of the session's lock that marks no rank
-/// (`Session::lock`), which lets the step's wait through to wait on the read for ever, or by a try
-/// under it that fails.
-#[cfg(feature = "threads")]
-#[test]
-fn a_step_holding_the_session_fails_its_wait_on_a_slot_a_read_holds() {
-    use crate::form::{lock_ranked, try_lock_ranked, PlacedLock, StateLock};
-    use std::panic::{catch_unwind, AssertUnwindSafe};
-    use std::sync::mpsc;
-    use wz_runtime_coop::sync::HoldRank;
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let slot = PlacedLock::new(0_u32);
-    let slot_lock: &StateLock<u32> = &slot;
-    let session = &*engine;
-    let (step_holds, read_goes) = mpsc::channel();
-    let (slot_held, step_tries) = mpsc::channel();
-    let mut tried = None;
-    let mut waited = None;
-    std::thread::scope(|scope| {
-        let read = scope.spawn(move || {
-            read_goes.recv().expect("the step holds the session");
-            let held = lock_ranked(slot_lock, HoldRank::ReadSlot);
-            slot_held.send(()).expect("the step waits for the read");
-            let looks = session.peer_looks();
-            drop(held);
-            looks
-        });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let place = face_holding(5);
+        let mut tried = Lend::Empty;
+        let mut waited = None;
         engine.holding_as_a_step(|| {
-            step_holds.send(()).expect("the read waits for the step");
-            step_tries.recv().expect("the read holds its slot");
-            tried = Some(try_lock_ranked(slot_lock, HoldRank::ReadSlot).is_none());
+            tried = place.try_lend(|value| *value);
             waited = Some(
-                catch_unwind(AssertUnwindSafe(|| {
-                    drop(lock_ranked(slot_lock, HoldRank::ReadSlot));
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    place.lend(|value| *value)
                 }))
                 .is_err(),
             );
         });
-        read.join()
-            .expect("the read takes the session once the step lets it go");
-    });
-    assert_eq!(tried, Some(true), "the read holds the slot");
-    assert_eq!(
+        assert_eq!(tried, Lend::Lent(5));
+        assert_eq!(
         waited,
-        Some(true),
-        "a wait on the slot under the session's lock fails before it waits"
+        Some(FacePlace::<SessionLock, u32>::WAITS),
+        "a wait on a face under the session's lock fails where a face's lend waits and is marked"
     );
+        assert!(engine.session_is_free(), "the step let the lock go");
+        assert_eq!(
+            place.lend(|value| *value),
+            Some(5),
+            "a wait with no lock held"
+        );
+    });
+}
+
+/// The session lock's column across two threads: a read holds a face's slot and waits for the
+/// session's lock, which a step of the engine holds; the step's wait on the slot fails at once
+/// rather than closing the cycle, whether the read holds the slot by then or not, after which the
+/// read takes the session and lets the slot go. Every order of the two is searched. CONTROL: a
+/// schedule in which the step's try found the slot held. Turned red, as a deadlock the search
+/// finds, by a take of the session's lock that marks no rank (`Session::lock`), which lets the
+/// step's wait through to wait on the read for ever, or by a try under it that waits.
+#[cfg(all(feature = "threads", feature = "model"))]
+#[test]
+fn a_step_holding_the_session_fails_its_wait_on_a_slot_a_read_holds() {
+    use super::sim::every_schedule;
+    use crate::form::{lock_ranked, try_lock_ranked, PlacedLock, StateLock};
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use wz_host_sync::model::scope;
+    use wz_runtime_coop::sync::HoldRank;
+
+    let found_held = Arc::new(AtomicUsize::new(0));
+    let seen_held = Arc::clone(&found_held);
+    every_schedule(move |sim| {
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let slot = PlacedLock::new(0_u32);
+        let slot_lock: &StateLock<u32> = &slot;
+        let session = &*engine;
+        let mut waited = None;
+        scope(|threads| {
+            let read = threads.spawn(|| {
+                let held = lock_ranked(slot_lock, HoldRank::ReadSlot);
+                let _ = session.peer_looks();
+                drop(held);
+            });
+            engine.holding_as_a_step(|| {
+                if try_lock_ranked(slot_lock, HoldRank::ReadSlot).is_none() {
+                    seen_held.fetch_add(1, Ordering::SeqCst);
+                }
+                waited = Some(
+                    catch_unwind(AssertUnwindSafe(|| {
+                        drop(lock_ranked(slot_lock, HoldRank::ReadSlot));
+                    }))
+                    .is_err(),
+                );
+            });
+            read.join();
+        });
+        assert_eq!(
+            waited,
+            Some(true),
+            "a wait on the slot under the session's lock fails before it waits"
+        );
+        assert!(
+            engine.session_is_free(),
+            "the step and the read let the lock go"
+        );
+        assert!(
+            try_lock_ranked(slot_lock, HoldRank::ReadSlot).is_some(),
+            "the read let its slot go"
+        );
+    });
     assert!(
-        engine.session_is_free(),
-        "the step and the read let the lock go"
-    );
-    assert!(
-        try_lock_ranked(slot_lock, HoldRank::ReadSlot).is_some(),
-        "the read let its slot go"
+        found_held.load(Ordering::SeqCst) > 0,
+        "CONTROL: a schedule in which the step found the slot held by the read"
     );
 }

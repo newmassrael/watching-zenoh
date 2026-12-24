@@ -130,7 +130,7 @@ pub fn claim_answering_token<'a, PS: Storage, OS: Storage>(
     declare: &DeclareOwned,
     pending: impl FnOnce(u64) -> bool,
     peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
+    room: crate::wireexpr_resolve::KeyexprOut<'_>,
     oversize: &mut u32,
 ) -> Option<u64> {
     let interest_id = declare
@@ -152,7 +152,7 @@ pub fn claim_answering_token_view<'a, 'f, PS: Storage, OS: Storage>(
     declare: &wz_codecs::declare::DeclareView<'f>,
     pending: impl FnOnce(u64) -> bool,
     peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
+    room: crate::wireexpr_resolve::KeyexprOut<'_>,
     oversize: &mut u32,
 ) -> Option<u64> {
     use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
@@ -168,7 +168,7 @@ pub fn claim_answering_token_view<'a, 'f, PS: Storage, OS: Storage>(
     let resolved = match crate::wireexpr_resolve::resolve_wireexpr_viewed(
         &decl.keyexpr.body,
         peer_keyexpr_table.into(),
-        &mut composed,
+        (&mut composed).into(),
     ) {
         Ok(resolved) => resolved?,
         Err(_) => {
@@ -190,7 +190,7 @@ pub fn claim_answering_token_view<'a, 'f, PS: Storage, OS: Storage>(
 fn claim_into(
     interest_id: u64,
     keyexpr: &str,
-    room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
+    mut room: crate::wireexpr_resolve::KeyexprOut<'_>,
     oversize: &mut u32,
 ) -> Option<u64> {
     room.clear();
@@ -763,7 +763,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         &mut self,
         declare: &DeclareOwned,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
+        room: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) -> Option<u64> {
         let pending = declare
             .interest_id
@@ -786,7 +786,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         &mut self,
         declare: &wz_codecs::declare::DeclareView<'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
+        room: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) -> Option<u64> {
         let pending = declare
             .interest_id
@@ -828,7 +828,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
                 let resolved = match crate::wireexpr_resolve::resolve_wireexpr_viewed(
                     &decl.keyexpr.body,
                     peer_keyexpr_table,
-                    &mut composed,
+                    (&mut composed).into(),
                 ) {
                     Ok(Some(s)) => s,
                     Ok(None) => return,
@@ -1169,24 +1169,24 @@ mod tests {
         let fin = declare_envelope_decl_final_with_interest(42);
         let mut room = crate::wireexpr_resolve::KeyexprBuf::new();
         assert_eq!(
-            reg.claim_token(&stranger, &HashMap::new(), &mut room),
+            reg.claim_token(&stranger, &HashMap::new(), (&mut room).into()),
             None,
             "a token answering no pending get was claimed"
         );
         assert_eq!(
-            reg.claim_token(&fin, &HashMap::new(), &mut room),
+            reg.claim_token(&fin, &HashMap::new(), (&mut room).into()),
             None,
             "a Final was claimed as a token"
         );
         assert_eq!(
-            reg.claim_token(&token, &HashMap::new(), &mut room),
+            reg.claim_token(&token, &HashMap::new(), (&mut room).into()),
             Some(42)
         );
         assert!(
             r.lock().unwrap().is_empty(),
             "the claim handed the get the token itself"
         );
-        let key = crate::wireexpr_resolve::KeyexprOut::as_str(&room);
+        let key = room.as_str();
         assert_eq!(key, "liveliness/dev11");
         assert_eq!(reg.dispatch_reply_borrowed(42, key), 1);
 
