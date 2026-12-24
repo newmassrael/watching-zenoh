@@ -19,33 +19,43 @@
 //! reason would otherwise still tear the session down and pass every test that
 //! only looks at the state.
 
-#![cfg(all(
-    feature = "session-extshm",
-    feature = "transport-unicast",
-    feature = "codec-init-body",
-    feature = "codec-open-body"
-))]
-
 use std::sync::Arc;
 
+use super::world::{
+    close_the_peer_reads, fixture_params_of_each_establishment_failure,
+    fixture_session_init_params, new_session_actions, new_session_engine, poll_and_dispatch_one,
+    LifecycleRecordingDriver, QueueDriver, SetClock,
+};
 use wz_codecs::wire_const::T_MID_CLOSE;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_fsm_unicast::{
+use wz_session_core::close_reason::CloseReason;
+use wz_session_core::driver_loop::DriverLoopOutcome;
+use wz_session_core::extshm::ShmAuthenticator;
+use wz_session_core::link::{BoxedLinkDriver, LinkEvent, RxFrame};
+use wz_session_core::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
 };
-use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver, CloseReason,
-    DriverLoopOutcome, SessionInitParams,
-};
-use wz_runtime_tokio::{LinkEvent, RxFrame};
-use wz_runtime_tokio_test_support::{
-    close_the_peer_reads, fixture_params_of_each_establishment_failure,
-    fixture_session_init_params, LifecycleRecordingDriver, QueueDriver,
-};
+use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_wire_fixtures::{
     craft_initack_wire, craft_initack_wire_with_shm, craft_openack_wire_with_shm,
 };
-use wz_shm_host::shm_auth_segment::PosixShmAuthenticator;
+
+/// A node whose own segment stands and that maps no peer's: what the session asks of a host's
+/// segments, which the `wz-shm-host` crate holds and tests.
+struct MapsNone;
+
+impl ShmAuthenticator for MapsNone {
+    fn local_segment_id(&self) -> u32 {
+        7
+    }
+
+    fn local_challenge(&self) -> u64 {
+        9
+    }
+
+    fn open_peer_challenge(&self, _segment_id: u32) -> Option<u64> {
+        None
+    }
+}
 
 /// The cookie the crafted InitAck carries; the initiator echoes it unread.
 const COOKIE: [u8; 2] = [0xC0, 0x01];
@@ -71,7 +81,7 @@ struct Answer {
 
 /// Drive an initiator of `params` with an authenticator installed through
 /// `init_ack` and then `open_ack`.
-async fn shm_initiator_answers(
+fn shm_initiator_answers(
     params: SessionInitParams,
     init_ack: Vec<u8>,
     open_ack: Vec<u8>,
@@ -79,11 +89,9 @@ async fn shm_initiator_answers(
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
     let actions =
-        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
     actions.set_shm_offer(true);
-    actions.install_shm_auth(Box::new(
-        PosixShmAuthenticator::new().expect("publish an auth segment"),
-    ));
+    actions.install_shm_auth(Box::new(MapsNone));
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     engine.process_event(E::OutboundStart);
@@ -91,7 +99,7 @@ async fn shm_initiator_answers(
     assert_eq!(engine.get_current_state(), S::SentInitSyn);
 
     let mut queue = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(init_ack))]);
-    poll_and_dispatch_one(&mut queue, &actions, &mut engine).await;
+    poll_and_dispatch_one(&mut queue, &actions, &mut engine);
     assert_eq!(
         engine.get_current_state(),
         S::GotInitAck,
@@ -100,7 +108,7 @@ async fn shm_initiator_answers(
     );
 
     let mut queue = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(open_ack))]);
-    let outcome = poll_and_dispatch_one(&mut queue, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut queue, &actions, &mut engine);
 
     let mut close_byte = None;
     for (bytes, ..) in &driver.snapshot().sends {
@@ -122,15 +130,14 @@ async fn shm_initiator_answers(
 /// committed to it: the dispatch names the shared-memory reject, the session
 /// does not establish, it records GENERIC, and the Close it sends, under an
 /// `establishment-failure` that sends one, says so.
-#[tokio::test]
-async fn a_commitment_the_initiator_cannot_honour_closes_generic_on_the_wire() {
+#[test]
+fn a_commitment_the_initiator_cannot_honour_closes_generic_on_the_wire() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let answer = shm_initiator_answers(
             params,
             craft_initack_wire_with_shm(&COOKIE, &UNUSABLE_OFFER),
             craft_openack_wire_with_shm(0, &COMMITMENT),
-        )
-        .await;
+        );
         assert!(
             matches!(answer.outcome, DriverLoopOutcome::ShmChallengeRejected),
             "{failure:?}: an OpenAck commitment the initiator cannot honour must surface \
@@ -157,14 +164,13 @@ async fn a_commitment_the_initiator_cannot_honour_closes_generic_on_the_wire() {
 /// Without it the refusal above would also pass an initiator that refused
 /// every OpenAck carrying the extension, which an acceptor that does not
 /// check its own offer sends on every link.
-#[tokio::test]
-async fn the_same_commitment_without_an_offer_is_ignored() {
+#[test]
+fn the_same_commitment_without_an_offer_is_ignored() {
     let answer = shm_initiator_answers(
         fixture_session_init_params(),
         craft_initack_wire(&COOKIE),
         craft_openack_wire_with_shm(0, &COMMITMENT),
-    )
-    .await;
+    );
     assert!(
         !matches!(answer.outcome, DriverLoopOutcome::ShmChallengeRejected),
         "an OpenAck extension with no offer behind it must not be refused; \

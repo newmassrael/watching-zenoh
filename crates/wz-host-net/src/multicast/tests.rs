@@ -2,21 +2,10 @@ use super::*;
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-/// Run the calling test's body in a network that has a multicast route: a join on no interface
-/// takes the host's route to the group, which the network a lane runs its tests in has none of.
-/// Outside that network the body runs in a child inside it, and the calling test returns.
-macro_rules! in_a_network_with_a_multicast_route {
-    ($test:ident) => {
-        if wz_codegen_build::enter_network(
-            "multicast-loopback",
-            &wz_codegen_build::libtest_name!($test),
-            &[],
-        ) == wz_codegen_build::NetworkRun::RanInChild
-        {
-            return;
-        }
-    };
-}
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
+
+// A test that joins on no interface enters a network of its own: such a join takes the host's
+// route to the group, which the network a lane runs its tests in has none of.
 
 /// A group and port nothing else on this host is expected to use, so two cases in one test
 /// binary do not collide on the membership.
@@ -89,7 +78,14 @@ fn a_pinned_or_ipv6_plan_keeps_what_it_resolved() {
 /// kernel, in both arms.
 #[test]
 fn a_joined_socket_leaves_the_local_subnet_only_when_asked() {
-    in_a_network_with_a_multicast_route!(a_joined_socket_leaves_the_local_subnet_only_when_asked);
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_joined_socket_leaves_the_local_subnet_only_when_asked),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let default = bind_joined(
         IpAddr::V4(GROUP),
         0,
@@ -148,7 +144,14 @@ fn the_send_only_half_carries_the_hop_limit_too() {
 #[test]
 #[cfg(unix)]
 fn a_scouting_socket_binds_the_group_and_a_link_the_wildcard() {
-    in_a_network_with_a_multicast_route!(a_scouting_socket_binds_the_group_and_a_link_the_wildcard);
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_scouting_socket_binds_the_group_and_a_link_the_wildcard),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let scouting = bind_joined(
         IpAddr::V4(GROUP),
         0,
@@ -232,7 +235,14 @@ fn a_scouting_socket_binds_its_group_or_its_familys_wildcard() {
     windows
 ))]
 fn a_wildcard_bound_socket_keeps_its_group_by_destination() {
-    in_a_network_with_a_multicast_route!(a_wildcard_bound_socket_keeps_its_group_by_destination);
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_wildcard_bound_socket_keeps_its_group_by_destination),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     use wz_dgram_dest::Arrival;
     let to = |address: Ipv4Addr| Arrival {
         len: 1,
@@ -279,9 +289,14 @@ fn a_wildcard_bound_socket_keeps_its_group_by_destination() {
 #[test]
 #[cfg(target_os = "linux")]
 fn an_unpinned_link_leaves_by_the_chosen_interface_and_a_scout_does_not() {
-    in_a_network_with_a_multicast_route!(
-        an_unpinned_link_leaves_by_the_chosen_interface_and_a_scout_does_not
-    );
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(an_unpinned_link_leaves_by_the_chosen_interface_and_a_scout_does_not),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let expected = crate::link_interfaces::unicast_addresses_of_multicast_interfaces()
         .and_then(|ips| {
             ips.into_iter().find_map(|ip| match ip {
@@ -340,9 +355,14 @@ fn an_unpinned_link_leaves_by_the_chosen_interface_and_a_scout_does_not() {
 #[test]
 #[cfg(target_os = "linux")]
 fn a_scouting_socket_goes_on_past_a_membership_the_kernel_refuses() {
-    in_a_network_with_a_multicast_route!(
-        a_scouting_socket_goes_on_past_a_membership_the_kernel_refuses
-    );
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_scouting_socket_goes_on_past_a_membership_the_kernel_refuses),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let limit: usize = std::fs::read_to_string("/proc/sys/net/ipv4/igmp_max_memberships")
         .expect("the host's IPv4 membership limit")
         .trim()
@@ -430,9 +450,16 @@ fn the_rule_refuses_an_unchosen_interface_only_when_the_policy_is_on() {
 /// is the missing choice and not the policy refusing every link.
 #[test]
 fn a_link_with_no_interface_is_refused_when_the_policy_asks_and_scouting_is_not() {
-    in_a_network_with_a_multicast_route!(
-        a_link_with_no_interface_is_refused_when_the_policy_asks_and_scouting_is_not
-    );
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            a_link_with_no_interface_is_refused_when_the_policy_asks_and_scouting_is_not
+        ),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let on = SocketConfig {
         link_requires_iface: true,
         ..Default::default()
@@ -460,7 +487,14 @@ fn a_link_with_no_interface_is_refused_when_the_policy_asks_and_scouting_is_not(
 #[test]
 #[cfg(all(target_os = "linux", feature = "locator-iface"))]
 fn a_link_that_chose_an_interface_opens_with_the_policy_on() {
-    in_a_network_with_a_multicast_route!(a_link_that_chose_an_interface_opens_with_the_policy_on);
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_link_that_chose_an_interface_opens_with_the_policy_on),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let own = crate::link_interfaces::unicast_addresses_of_multicast_interfaces()
         .and_then(|ips| {
             ips.into_iter().find_map(|ip| match ip {

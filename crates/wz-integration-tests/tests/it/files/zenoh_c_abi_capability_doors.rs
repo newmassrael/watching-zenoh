@@ -630,9 +630,8 @@ fn registered_doors() -> BTreeSet<String> {
     doors
 }
 
-/// The doors the pending records of the family add (`docs/abi/pending`): each
-/// entry of a record's `adds` list that names a door, in a record of
-/// `family = "capi-c"`. A tree with no pending record adds none and holds no
+/// The doors the pending records of the family add (`docs/abi/pending`,
+/// [`doors_a_record_adds`]). A tree with no pending record adds none and holds no
 /// `pending` directory, so the declaration names the register's root.
 fn pending_additions() -> BTreeSet<String> {
     let dir = wz_codegen_build::data_dir("docs/abi").join("pending");
@@ -649,28 +648,52 @@ fn pending_additions() -> BTreeSet<String> {
         }
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        if !text
-            .lines()
-            .any(|line| line.trim() == "family = \"capi-c\"")
-        {
-            continue;
-        }
-        let mut in_adds = false;
-        for line in text.lines() {
-            let line = line.trim();
-            if line.starts_with("adds = [") {
-                in_adds = true;
-            } else if in_adds && line.starts_with(']') {
-                in_adds = false;
-            } else if in_adds {
-                let name = line.trim_end_matches(',').trim_matches('"');
-                if name.starts_with(WZ_DOOR) {
-                    doors.insert(name.to_owned());
-                }
-            }
-        }
+        doors.extend(doors_a_record_adds(&text));
     }
     doors
+}
+
+/// The doors a pending record adds: each entry of its `adds` list, on one line
+/// or over several, that names a door, in a record of `family = "capi-c"`.
+fn doors_a_record_adds(record: &str) -> BTreeSet<String> {
+    let of_the_family = record
+        .lines()
+        .any(|line| line.trim() == "family = \"capi-c\"");
+    let Some((_, list)) = record.split_once("\nadds = [") else {
+        return BTreeSet::new();
+    };
+    if !of_the_family {
+        return BTreeSet::new();
+    }
+    let entries = list.split_once(']').map_or(list, |(entries, _)| entries);
+    entries
+        .split(',')
+        .map(|entry| entry.trim().trim_matches('"'))
+        .filter(|name| name.starts_with(WZ_DOOR))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A record's doors are read whether its list stands on one line or over several, and a record
+/// of another family, or with no list, adds none.
+#[test]
+fn a_pending_record_s_doors_are_read_from_a_list_of_either_shape() {
+    let doors = |record: &str| doors_a_record_adds(record).into_iter().collect::<Vec<_>>();
+    let family = "change = \"addition\"\nfamily = \"capi-c\"\n";
+    assert_eq!(
+        doors(&format!(
+            "{family}adds = [\"wz_capi_c_a\", \"wz_capi_c_b\"]\nrelease = true\n"
+        )),
+        ["wz_capi_c_a", "wz_capi_c_b"]
+    );
+    assert_eq!(
+        doors(&format!(
+            "{family}adds = [\n    \"wz_capi_c_a\",\n    \"wz_capi_c_b\",\n]\n"
+        )),
+        ["wz_capi_c_a", "wz_capi_c_b"]
+    );
+    assert!(doors(family).is_empty());
+    assert!(doors("change = \"addition\"\nadds = [\"wz_capi_c_a\"]\n").is_empty());
 }
 
 /// The reader's own control: what it makes of the shapes a `cfg` takes in the
