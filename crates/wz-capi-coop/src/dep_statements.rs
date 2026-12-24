@@ -72,7 +72,7 @@ const ROUTES: Asker = Asker::Feature(&["CARGO_FEATURE_ROUTER"]);
 /// built for; of the runtime, which items of a face's session and of the transport's state the
 /// engine implements and writes; of the session core, the Interests it answers and keeps; of the
 /// open plan, which capabilities' keys the reader of a document reads.
-pub(crate) const STATEMENTS: [Statement; 53] = [
+pub(crate) const STATEMENTS: [Statement; 52] = [
     // A face's session reads what its link counted, and its parts keep that count, where the
     // runtime asks it of them: another crate of the graph can ask the runtime for it while this
     // crate's `resource-snapshot` is off (`src/engine/direct.rs`, `KernelCount`).
@@ -172,13 +172,6 @@ pub(crate) const STATEMENTS: [Statement; 53] = [
         var: "DEP_WZ_ROUTER_CORE_ADMINSPACE_ROUTER_LINKSTATE",
         cfg: None,
         asked_by: Asker::Feature(&["CARGO_FEATURE_ADMIN_SPACE"]),
-    },
-    // A node's router holds each group the session joins as a face (`src/engine/router_role.rs`,
-    // `CoopHost::GroupTx`).
-    Statement {
-        var: "DEP_WZ_ROUTER_CORE_ROUTER_MULTICAST_FACES",
-        cfg: Some("wz_router_multicast_faces"),
-        asked_by: ROUTES,
     },
     Statement {
         var: "DEP_WZ_ROUTER_CORE_SHARED_KEY_IDS",

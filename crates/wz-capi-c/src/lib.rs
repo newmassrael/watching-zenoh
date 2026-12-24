@@ -155,6 +155,7 @@ pub mod cancellation;
 // The configuration doors read a document with no engine in them (`wz-open-plan`), so every build
 // has them, whichever engine its sessions run on.
 pub mod config;
+mod config_defaults;
 // R2300 (open-debt item 631) — EMITTING a stock-zenoh config and JUDGING one.
 // A wz-own surface rather than a drop-in one, so it carries no
 // `zenoh-c-no-unstable-api` gate: upstream has no validator at all, and gating

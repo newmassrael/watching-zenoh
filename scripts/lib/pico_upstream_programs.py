@@ -7383,8 +7383,9 @@ def parts_selftest(expect, refused) -> None:
     saved, read = entry.findall(flows["ci.yml"]), entry.findall(night)
     expect("the night's lane restores the router the interop job saved, by its paths and its key",
            len(saved) == 1 and read == saved, (saved, read))
-    expect("where no entry is restored the night's lane builds the router alone, with the channel its release names",
-           'ZENOHD_FORCE_CRATES_IO: "1"' in night and "ZENOHD_TOOLCHAIN=$channel" in night)
+    expect("where no entry is restored the night's lane has the channel the router's release names to build it with",
+           "upstream_release_distance.py --toolchain eclipse-zenoh/zenoh" in night
+           and 'rustup toolchain install "$channel"' in night)
     expect("each part is handed the router the lane made",
            lane.count('env WZ_ZENOHD_BIN="$router"') == len(played), lane)
 

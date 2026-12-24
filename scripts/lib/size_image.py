@@ -16,8 +16,9 @@ action asks for no quiet machine.
 ## What the action is given
 
 Its copy is the driver, the commit the verdict is run from: this file, `ship_image.py`, and
-deploy/size-pair.commit, which names the commits a call that gives none builds. bx lays beside it,
-read-only, the sources the call names (`--source <name>=<commit>`):
+deploy/size-pair.commit, which names the commits a call that gives none builds. bx lays beside it
+the sources the call names (`--source <name>=<commit>`), `toolchain` read-only and `measured` as a
+repository the build may write in (bx docs/rfc/0107, 27):
 
 - `measured` at products/size-work/<image>/tree: the tree whose image is built, projected on the paths an image
   is built from (bx docs/rfc/0107, 15), so its key is what those paths hold and not the commit;

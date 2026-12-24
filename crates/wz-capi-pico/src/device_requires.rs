@@ -232,8 +232,8 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
 /// (`read_open`): a unicast endpoint as that reading left it, read by the engine's own grammar
 /// (`locator_text`), which
 /// dials an address or a host name (by the reader `dial_reader` picks for the open's dial, over
-/// the same network and under the same `dial-address-reader` policy), listens on an address,
-/// and refuses a config or metadata part and a port it cannot use (a scheme the build has no link
+/// the same network and under the same `dial-address-reader` policy), listens on either
+/// (`read_listen_target`), and refuses a config or metadata part and a port it cannot use (a scheme the build has no link
 /// for that reading refused already); `z_open` answers that refusal as a link it could not open
 /// ([`refused_reading`]). A host name asks for the resolver where the build's network has one;
 /// whether the name names a host is the resolver's to answer, after the door. An address the
@@ -241,27 +241,25 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
 /// `getaddrinfo`) asks for no name resolution, whichever reading handed it on
 /// (`NamedHost::is_name`). A group is read by the grammar its host joiner reads it with.
 fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
-    use wz_capi_coop::locator_text::{dial_reader, parse_listen_locator, DialTarget};
+    use wz_capi_coop::locator_text::{dial_reader, read_listen_target, DialTarget};
     use wz_capi_coop::{LinkProto, LocatorKind};
     use wz_session_core::facilities::Endpoint;
     use wz_session_core::locator::Proto;
     // A name is read where the engine reads it, and the link it opens at any address of the host
     // is its kind; the address a resolver answers is no part of what the open asks for.
-    let parsed = match role {
-        Role::Dial { reads_addresses } => {
-            let resolves = resolves::<HostLinks>();
-            dial_reader(resolves, reads_addresses)(endpoint).map(|target| match target {
-                DialTarget::At(at) => (at, false),
-                DialTarget::Named(name) => (
-                    name.locator(core::net::SocketAddr::from(([0, 0, 0, 0], name.port()))),
-                    name.is_name(),
-                ),
-            })
-        }
-        Role::Listen => parse_listen_locator(endpoint).map(|at| (at, false)),
+    let resolves = resolves::<HostLinks>();
+    let target = match role {
+        Role::Dial { reads_addresses } => dial_reader(resolves, reads_addresses)(endpoint),
+        Role::Listen => read_listen_target(endpoint, resolves),
         Role::Group => return read_group(endpoint),
     };
-    let (locator, named) = parsed.map_err(refused_reading)?;
+    let (locator, named) = match target.map_err(refused_reading)? {
+        DialTarget::At(at) => (at, false),
+        DialTarget::Named(name) => (
+            name.locator(core::net::SocketAddr::from(([0, 0, 0, 0], name.port()))),
+            name.is_name(),
+        ),
+    };
     // The kind the engine's reading names is what the facilities answer from, so no second
     // grammar reads the text again; a serial line is a request no facility of the vocabulary
     // names, and the vocabulary's reason says so in its words.
@@ -297,10 +295,6 @@ fn resolves<L: wz_capi_coop::CoopLinks>() -> bool {
 fn refused_reading(why: wz_session_core::transport_refusal::DialRefused) -> Refused {
     use wz_session_core::transport_refusal::DialRefused;
     let reason = match why {
-        DialRefused::PeerNamedByAddress => {
-            "a ws/ link names its peer by the address it dials, so no \
-             host name is dialled over it"
-        }
         DialRefused::NoResolver => {
             "this platform has no resolver to turn a host name into an \
              address, so it dials addresses alone"
@@ -485,8 +479,9 @@ mod tests {
                       connect: &'static str,
                       policy: &wz_session_core::policy::SessionPolicy| {
             let cfg = config(&[(Z_CONFIG_CONNECT_KEY, connect)]);
-            crate::session::opened_group(listen, cfg.values(Z_CONFIG_CONNECT_KEY), policy)
-                .map(String::from)
+            let listened = listen.is_some_and(crate::session::is_group_endpoint);
+            let connect = cfg.values(Z_CONFIG_CONNECT_KEY);
+            crate::session::group_opened(listen, listened, connect, policy).map(String::from)
         };
         let udp = "udp/224.0.0.224:7447#iface=lo";
         let tcp = "tcp/127.0.0.1:7447";
@@ -671,7 +666,6 @@ mod tests {
         );
         for (why, words) in [
             (DialRefused::NoResolver, "no resolver"),
-            (DialRefused::PeerNamedByAddress, "by the address"),
             (DialRefused::BadAddress, "no address"),
         ] {
             let (code, reason) = refused_reading(why);
@@ -713,6 +707,20 @@ mod tests {
         assert!(
             got.starts_with("{\"requires\": [\"entropy\", \"sockets-tcp\", \"threads\"]"),
             "{got}"
+        );
+        // A listener's host is resolved before its socket is bound, as a dial's is; a short address
+        // the resolver reads is no name.
+        let named =
+            requirement_of(&config(&[(Z_CONFIG_LISTEN_KEY, "tcp/router.example:7447")])).unwrap();
+        assert!(
+            named.starts_with(
+                "{\"requires\": [\"entropy\", \"name-resolution\", \"sockets-tcp\", \"threads\"]"
+            ),
+            "{named}"
+        );
+        assert_eq!(
+            requirement_of(&config(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.1:7447")])),
+            Ok(got)
         );
     }
 }
@@ -920,7 +928,9 @@ mod against_the_open {
         assert_eq!(door(&[(Z_CONFIG_CONNECT_KEY, "tcp/127.1:7447")]), Z_OK);
     }
 
-    /// A listener the open opens is answered, and one it refuses is refused with its code.
+    /// A listener the open opens is answered, on a host's name as on its address, and one it refuses
+    /// is refused with its code. Turned red by an open that listens on addresses alone
+    /// (`peer` without `listen-host-names`), or a door that refuses the host the open takes.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg_attr(
@@ -935,6 +945,16 @@ mod against_the_open {
             Z_OK
         );
         assert_eq!(door(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7447")]), Z_OK);
+        // A host the text names, and an address the resolver reads alone, as zenoh-pico's listen
+        // hands every host to `getaddrinfo`.
+        for host in ["localhost", "127.1"] {
+            let opened = crate::session::on_a_free_port(|at| {
+                open(&[(Z_CONFIG_LISTEN_KEY, &at.replace("127.0.0.1", host))])
+            });
+            assert_eq!(opened, Z_OK, "{host}");
+            let at = alloc::format!("tcp/{host}:7447");
+            assert_eq!(door(&[(Z_CONFIG_LISTEN_KEY, &at)]), Z_OK, "{host}");
+        }
         let refused = [(Z_CONFIG_LISTEN_KEY, "vsock/2:0")];
         let opened = open(&refused);
         assert_ne!(opened, Z_OK);

@@ -54,7 +54,7 @@ static void on_peer(const z_id_t *id, void *arg) {
     peers->last = *id;
 }
 
-/* The nodes `session` lists now, its peers and its routers (a client's links are its routers);
+/* The nodes `session` lists now, its peers and its routers;
  * z_info_peers_zid and z_info_routers_zid call back before they return. */
 static peers_t peers_of(const z_loaned_session_t *session) {
     peers_t peers;

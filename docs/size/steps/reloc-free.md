@@ -419,7 +419,7 @@ the caller once per implementor:
 | trait | implementors here | B | form | step |
 |---|---|---:|---|---|
 | `InterestAnswer` | `LinkAnswer`, `MemberAnswer` | 144 | thin callee; the reach an enum | RL-8b |
-| `KeyexprOut` | `ComposeHold`, `BoundedString` | 120 | enum | RL-8b |
+| `KeyexprOut` | a row, `BoundedString` | 120 | enum | RL-8b |
 | `LinkReport` | `ReportOut` | 64 | thin callee (`ReportRef`) | RL-8b |
 | `ClockSources` | `ClockRegistry` | 48 | thin callee; the standing by its own address | RL-8b |
 | `StepClock` | `GroupClock` | 40 | thin callee | RL-8b |
@@ -1154,6 +1154,96 @@ Not a step here: a program that states its policies and limits by typed doors, a
 The policy's door is there (`zext_config_set_policy`), a limit's is not. **That makes no part of the
 library faster; it changes the call that is measured**, and it adds a public door, so it is the
 owner's decision and no number of this table counts on it.
+
+#### 7.3.3 Where a name becomes a number, and what the open reads (RL-22)
+
+A name becomes a number in the calls that write a config, and in no other. There are two forms of
+them: `zext_config_set_policy` and `zext_config_set_profile` take one name each, and
+`zext_config_apply_document` (`zext_config_apply_file`) takes a whole document. A limit has only
+the second. After the call no name is kept.
+
+`z_open` reads no name. What it reads of the settings is numbers (the package library at
+`673a74dc849`: 81 policies, 74 limits of a session):
+
+| what | bytes | held as |
+|---|---:|---|
+| the policies stated, two sets | 162 | the place of the value, a byte a policy, one set of the document and one of the doors |
+| which limits are stated, and which without bound | 32 | a bit a limit, in words |
+| the value of each limit stated | 8 each | a word, read where its bit is set |
+| the profiles named, by the document and by the door | 16 | the place of a row of the build |
+
+The values of zenoh-pico's own keys (the identifier, the locators, the mode) are text, as its
+config holds them, and are read under their number.
+
+So the instructions of a document are its door's. They stand in the cell of the open call because
+the cell runs from the handing over of the settings to the session, on both sides. Of the 9,511 of
+session 2 at `673a74dc849`, single-threaded, by what they are for:
+
+| share | now | step |
+|---|---:|---|
+| a name to its number: the members, the limit, the policy, the value | about 3,400 | RL-21 the first three; RL-22 the value (344) |
+| the letters: names, gaps, strings, numbers | about 3,200 | RL-21 the names and the gaps |
+| the walk of the objects | about 700 | RL-21 in part |
+| the check, composed as the open composes it (`judge_document`) | 717 | none: kept once for both it would lie in the config, and RAM would grow |
+| the write of the keys (`write_document`) | 472 | RL-22: a document that states no key ends before it |
+| the copies of the rows | about 490 | the document read in its place (RL-10) |
+
+About 3,500 is left by this count, which is an estimate; the count of each step is written in its
+round. Under it only a limit stated by a typed door goes, which 7.3.2 leaves to the owner.
+
+The value of a policy is searched in one body, `ValueNames::place_of`: it compares each id as it
+reads it, where the body it replaces looked for the end of the id first and then compared it.
+
+Read after RL-21 (`d52f9fdf917`): the document is 8,189, less by 1,322. Two of its rows grew, and
+RL-22 takes both back. `Lexer::member_name` went from 1,373 to 1,499: 21 instructions a letter, a
+test for each range of letters made into moves; a letter is one look-up in a set of 32 bytes.
+`compose_snapshots` went from 842 to 964: the policies short of a word were gathered into one, a
+loop whose counts every word before it kept; they are walked by bytes after the words.
+
+#### 7.3.4 One search of each table by an id (RL-23)
+
+The largest body left in the document's reading is `Walk::read_node`, 2,006 at `d52f9fdf917`. About
+1,000 of it finds the one limit the document states: 67 rows passed over, 15 instructions each.
+About 400 finds its policy. The search was written out at each of eight readers, and it is one body
+for the policies' table and one for a limits' table.
+
+| form of the limits' search | rows read, mean and most of 77 | table, bytes |
+|---|---:|---:|
+| the rows in their order, the length asked first | 39 and 77 | 0 |
+| an order of the ids made when the build is compiled, halved | 5.4 and 7 | 77 |
+| a place reckoned from an id's length and three of its letters | 1.8 and 28 | 128 |
+
+The rows are of the build with every capability. The second is taken for the limits of a session:
+the third reads fewer rows on the mean but many for some ids, and its table is larger. The order is
+the shorter id first, so an id's bytes are read only where its length is the one asked for, 2.2 times
+on the mean. Each place of it is that of the least id past the one before, reckoned by the compiler:
+no order is made at run time, and a build whose table bears one id twice does not compile.
+
+The runtime's limits keep the first form, being 16. Counted, a document takes 6,528 instructions
+before this step, 6,056 with the first form and 5,726 with the second.
+
+#### 7.3.5 A document's text walked once (RL-24)
+
+At `b5880a8eb4e` the reading of a document of six members takes 5,726. Its walk of the text, a
+member's name and the `:` after it, the strings, the numbers and the blanks, is 2,300 of them, and
+the search of the one policy it states 445.
+
+| body | instructions there | what it does more than once |
+|---|---:|---|
+| `Lexer::member_name` | 768 | cuts the text twice at the place it is at, checks four ends |
+| `json5_rows::next_member` | 565 | a frame and a copy of the name beside `member_name`'s own |
+| `Lexer::walk_string_body` | 352 | a walk made for escapes, for two strings with none |
+| `Lexer::skip_trivia` | 248 | a look at the place and the end for each blank |
+| `Lexer::number` | 153 | the place moved for each digit |
+| `PolicyEntry::place_in` | 445 | the rows of 81 policies in their order |
+
+The lexer holds the text it has still to read, not the whole and a place in it: the next byte is the
+first of what it holds, and its place is reckoned where a refusal names one. A member is read by one
+body, `Lexer::next_member`, that the tree's builder, the skip of a value and every reader of rows
+ask for; each spelled the steps out. A string with no escape is one scan to its quote. A policy is
+found as a limit of a session is, by an order of the ids made at build: 6.0 rows on the mean and 7
+at most of 122, where 61.5 and 122 were read. One body makes the order of both tables and one walk
+halves it.
 
 ### 7.4 The rest of the cell, by owner
 

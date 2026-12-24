@@ -204,22 +204,6 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
         K::with_own(lock, f)
     }
 
-    fn try_with_own_lock<T: OwnLocked, U>(
-        lock: &Self::OwnLock<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        K::try_with_own(lock, f)
-    }
-
-    #[inline]
-    fn take_own_lock<T: OwnLocked, U>(
-        lock: &Self::OwnLock<T>,
-        wait: bool,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        K::take_own(lock, wait, f)
-    }
-
     // A reference that counts nothing to the actions where their holder keeps them (`CoopActions`),
     // so this runtime has no handle to make of a bundle by value (`WrapsActions` is not its).
     #[cfg(not(feature = "session-slot"))]

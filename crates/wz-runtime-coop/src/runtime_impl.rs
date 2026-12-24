@@ -939,15 +939,19 @@ impl<C: ClockSource, D: ?Sized + 'static, K: LockKind> Runtime for CoopRuntime<C
         K::with(mutex, f)
     }
 
-    // The non-waiting twin. On a host (a POSIX or Windows target) a held value answers `None`, as the tokio
-    // runtime's lock does, so a sender that may not wait behind another (a droppable message
+    // On a host (a POSIX or Windows target) a held value answers `None` to a take that does not
+    // wait, as the tokio runtime's lock does, so a sender that may not wait behind another (a droppable message
     // behind a blocking one waiting for its link's room) is told so; under a critical section or
     // an owner's lock (`Confined`) there is never another holder, and `f` runs.
-    fn try_with_mutex_mut<T, U>(mutex: &Self::Mutex<T>, f: impl FnOnce(&mut T) -> U) -> Option<U>
+    fn take_mutex_mut<T, U>(
+        mutex: &Self::Mutex<T>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U>
     where
         T: Send + 'static,
     {
-        K::try_with(mutex, f)
+        K::take(mutex, wait, f)
     }
 
     // Both constructors are infallible: `K` wraps the value with no allocator or syscall

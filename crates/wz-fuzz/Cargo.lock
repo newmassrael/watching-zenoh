@@ -31,9 +31,9 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "bindgen"
-version = "0.71.1"
+version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f58bf3d7db68cfbac37cfc485a8d711e87e064c3d0fe0435b92f7a407f9d6b3"
+checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
 dependencies = [
  "bitflags",
  "cexpr",
@@ -729,6 +729,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
 
 [[package]]
+name = "socket2"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1374,7 +1384,7 @@ dependencies = [
  "wz-capi-replay",
  "wz-capture",
  "wz-codecs",
- "wz-fuzz-ingress-common",
+ "wz-host-test-support",
  "wz-session-core",
 ]
 
@@ -1385,15 +1395,9 @@ dependencies = [
  "libfuzzer-sys",
  "wz-capi-coop",
  "wz-capi-port",
- "wz-fuzz-ingress-common",
+ "wz-host-test-support",
  "wz-runtime-coop",
  "wz-session-core",
-]
-
-[[package]]
-name = "wz-fuzz-ingress-common"
-version = "0.1.0"
-dependencies = [
  "wz-session-wire-fixtures",
 ]
 
@@ -1403,7 +1407,8 @@ version = "0.1.0"
 dependencies = [
  "libfuzzer-sys",
  "wz-capi-pico",
- "wz-fuzz-ingress-common",
+ "wz-host-test-support",
+ "wz-session-wire-fixtures",
 ]
 
 [[package]]
@@ -1412,9 +1417,10 @@ version = "0.1.0"
 dependencies = [
  "critical-section",
  "libfuzzer-sys",
- "wz-fuzz-ingress-common",
+ "wz-host-test-support",
  "wz-runtime-coop",
  "wz-session-core",
+ "wz-session-wire-fixtures",
 ]
 
 [[package]]
@@ -1423,10 +1429,11 @@ version = "0.1.0"
 dependencies = [
  "critical-section",
  "libfuzzer-sys",
- "wz-fuzz-ingress-common",
+ "wz-host-test-support",
  "wz-runtime-coop",
  "wz-session-core",
  "wz-session-mcu",
+ "wz-session-wire-fixtures",
 ]
 
 [[package]]
@@ -1442,6 +1449,14 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wz-host-test-support"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "socket2",
 ]
 
 [[package]]

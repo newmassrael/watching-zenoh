@@ -286,6 +286,8 @@ os-host = [
 peer = [
     "wz-capi-coop?/listen",
     "wz-capi-coop?/udp-listen",
+    # A listener's endpoint names its host by name or by address, as zenoh's links resolve both.
+    "wz-capi-coop?/listen-host-names",
     # Where the session says it listens (`SessionApi::listen_locators`), scouting or not.
     "wz-capi-coop?/host-locators",
 ]

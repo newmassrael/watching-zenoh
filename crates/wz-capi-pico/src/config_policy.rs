@@ -65,14 +65,14 @@ use wz_session_core::json5_lex::Lexer;
 #[cfg(all(feature = "config-document", feature = "gossip"))]
 use wz_session_core::json5_rows::{after_element, first, next_element, open_list};
 #[cfg(feature = "config-document")]
-use wz_session_core::json5_rows::{after_member, next_member, open_object, Refused};
+use wz_session_core::json5_rows::{after_member, open_object, Refused};
 #[cfg(all(
     feature = "config-document",
     any(feature = "entity-link-table", feature = "session-groups")
 ))]
 use wz_session_core::json5_rows::{read_rows, RowMember, RowValue};
 #[cfg(feature = "config-document")]
-use wz_session_core::limit_binding::{LimitValue, UNBOUNDED};
+use wz_session_core::limit_binding::{LimitEntry, LimitValue, UNBOUNDED};
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "config-document")]
 use wz_session_core::limits::{RuntimeLimits, RUNTIME_LIMITS, RUNTIME_LIMIT_COUNT};
@@ -670,7 +670,7 @@ fn read_mode_rows<'t, T: Copy>(
             Some(row(lex)?)
         };
         after_member(lex)?;
-        next = next_member(lex)?;
+        next = lex.next_member()?;
     }
     Ok(table)
 }
@@ -694,7 +694,7 @@ fn read_roles_by_mode(
         return Err(Refused);
     }
     open_object(lex)?;
-    let first = next_member(lex)?.ok_or(Refused)?;
+    let first = lex.next_member()?.ok_or(Refused)?;
     read_mode_rows(lex, first, |lex| read_roles(lex, depth.saturating_sub(1)))
 }
 
@@ -738,7 +738,7 @@ fn read_targets<'t>(
             return Err(Refused);
         }
         after_member(lex)?;
-        next = next_member(lex)?;
+        next = lex.next_member()?;
     }
     Ok(wz_router_core::gossip::AutoConnectStrategies::PerTarget {
         to_router,
@@ -761,7 +761,7 @@ fn read_strategies(
         return Err(Refused);
     }
     open_object(lex)?;
-    let first = next_member(lex)?;
+    let first = lex.next_member()?;
     read_targets(lex, first)
 }
 
@@ -784,7 +784,7 @@ fn read_strategies_by_mode(
         return Err(Refused);
     }
     open_object(lex)?;
-    match next_member(lex)? {
+    match lex.next_member()? {
         Some(first) if mode_named(&first).is_some() => read_mode_rows(lex, first, |lex| {
             read_strategies(lex, depth.saturating_sub(1))
         }),
@@ -807,7 +807,7 @@ impl DocumentRows {
         open_object(lex)?;
         let (mut enabled, mut multihop, mut target, mut autoconnect, mut strategy) =
             (false, false, false, false, false);
-        while let Some(name) = next_member(lex)? {
+        while let Some(name) = lex.next_member()? {
             let mut room = KnownRoom::new();
             match name.text_in(&mut room).ok_or(Refused)? {
                 "enabled" => {
@@ -1121,16 +1121,16 @@ impl DocumentRows {
     fn read_e2e(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
         open_object(lex)?;
         let (mut node, mut catalog) = (None, None);
-        while let Some(field) = next_member(lex)? {
+        while let Some(field) = lex.next_member()? {
             if field.eq_str("node") && node.is_none() {
                 node = Some(wz_session_core::json5_rows::read_text(lex)?);
             } else if field.eq_str("catalog") && catalog.is_none() {
                 if lex.peek() != Some(b'{') {
                     return Err(Refused);
                 }
-                let start = lex.pos();
+                let start = lex.clone();
                 lex.skip_value(Self::E2E_CATALOG_DEPTH)?;
-                catalog = Some(lex.since(start));
+                catalog = Some(lex.since(&start));
             } else {
                 return Err(Refused);
             }
@@ -1197,7 +1197,7 @@ impl DocumentRows {
     /// the build once.
     fn read_policies(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
         open_object(lex)?;
-        while let Some(policy) = next_member(lex)? {
+        while let Some(policy) = lex.next_member()? {
             if !lex.at_string() {
                 return Err(Refused);
             }
@@ -1221,7 +1221,7 @@ impl DocumentRows {
         mut runtime: Option<&mut RuntimeRows>,
     ) -> Result<(), Refused> {
         open_object(lex)?;
-        while let Some(limit) = next_member(lex)? {
+        while let Some(limit) = lex.next_member()? {
             let mut room = KnownRoom::new();
             let limit = limit.text_in(&mut room).ok_or(Refused)?;
             let value = if lex.at_number() {
@@ -1239,9 +1239,8 @@ impl DocumentRows {
                 // No limit of a session: a runtime's, where the document is one's.
                 Err(Reason::UnknownLimit { .. }) => {
                     let rows = runtime.as_deref_mut().ok_or(Refused)?;
-                    let entry = RUNTIME_LIMITS
-                        .iter()
-                        .find(|entry| entry.is_named(limit))
+                    let entry = LimitEntry::place_in(&RUNTIME_LIMITS, limit)
+                        .and_then(|place| RUNTIME_LIMITS.get(place))
                         .ok_or(Refused)?;
                     rows.state(entry.id(), value)?;
                 }
@@ -1462,8 +1461,9 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
 
 /// The document `text` read into `state`, which holds none: its `zext` member into the document's
 /// rows, checked with the config's other statements as the open composes them, its other members
-/// into rows of keys, resolved for the session's mode, and the keys written, all of them or none.
-/// Refused, the document's rows are left as far as they were read, for the caller to replace. The
+/// into rows of keys, resolved for the session's mode, and the keys written, all of them or none; a
+/// document that states no key, only policies and limits, leaves them as they are. Refused, the
+/// document's rows are left as far as they were read, for the caller to replace. The
 /// check and the write are each a frame of its own, so what one of them holds while it works is
 /// not beside the other's.
 #[cfg(feature = "config-document")]
@@ -1474,6 +1474,9 @@ fn take_document(state: &mut ConfigState, text: &str) -> ZResult {
     }
     if let Err(code) = judge_document(&state.policies) {
         return code;
+    }
+    if keys.states_nothing() {
+        return Z_OK;
     }
     write_document(state, &keys)
 }
@@ -3357,6 +3360,16 @@ mod tests {
                 .is_empty(),
             "a document with no listen list states no group beside the key"
         );
+        assert_eq!(config.document(by_mode), Z_OK);
+        assert_eq!(config.document("{}"), Z_OK);
+        assert!(
+            config
+                .state()
+                .policies
+                .document_listened_groups()
+                .is_empty(),
+            "nor does one that states no key at all"
+        );
         assert_eq!(
             runtime_limits_of(
                 r#"{ zext: { groups: [ { endpoint: "udp/239.10.0.3:7452#iface=lo" } ] } }"#
@@ -4699,6 +4712,34 @@ mod tests {
         assert_eq!(config.document(EVERY_MEMBER), Z_OK);
         assert_eq!(config.lent(0x41), lent);
         assert_eq!(config.keys(), every_member_written());
+    }
+
+    /// A document that states no key leaves each key the config holds, where a borrow of it reads
+    /// too, and is taken all the same: its policy and its limit stand in place of the document
+    /// before it. Turned red by a door that ends without the document, or that writes a key.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_document_of_no_key_is_taken_and_leaves_the_keys() {
+        let (entry, value) = one_allowed();
+        let mut config = Config::new();
+        assert_eq!(config.document(EVERY_MEMBER), Z_OK);
+        let lent = config.lent(0x41);
+        let text = format!(
+            "{{ zext: {{ policies: {{ \"{}\": \"{value}\" }}, limits: {{ MAX_SUBSCRIPTIONS: 1 }} }} }}",
+            entry.id()
+        );
+        assert_eq!(config.document(&text), Z_OK);
+        assert_eq!(config.keys(), every_member_written());
+        assert_eq!(config.lent(0x41), lent);
+        let document = &config.state().policies.document;
+        assert_eq!(document.statements.value_of(entry.id()), Some(value));
+        assert_eq!(
+            document.limits.value_of("MAX_SUBSCRIPTIONS"),
+            Some(LimitValue::Integer(1))
+        );
+        assert_eq!(config.document("{}"), Z_OK);
+        assert_eq!(config.keys(), every_member_written());
+        assert!(config.state().policies.document.states_nothing());
     }
 
     /// One leading byte order mark, which an editor on Windows writes, is stepped over.

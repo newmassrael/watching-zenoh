@@ -100,6 +100,16 @@ fn heard_of_a_course(seed: u64, keeps: bool) -> (Vec<(u8, String, Vec<u8>)>, usi
     }
     send(Command::PushStamped("demo/x", b"stamped"), 1);
     send(Command::Push("demo/x", b"plain"), 1);
+    // Pushes that say an attachment, and deletions, among them.
+    for attached in [&b"att"[..], b""] {
+        send(
+            Command::PushAttached("demo/x", Some(b"with"), Some(attached)),
+            1,
+        );
+        send(Command::PushAttached("demo/x", None, None), 1);
+        send(Command::PushAttached("demo/x", None, Some(attached)), 1);
+        send(Command::Push("demo/x", b"plain"), 1);
+    }
     // The peer's id names one key, none, and then another.
     send(
         Command::DeclarePushKeepAlivePush(7, "demo/l", b"1", b"2"),
@@ -128,7 +138,7 @@ fn heard_of_a_course(seed: u64, keeps: bool) -> (Vec<(u8, String, Vec<u8>)>, usi
 /// other keys and with times of their own come between. The CONTROL is that the read that keeps
 /// Pushes handed repeats and the other none. Turned red by a Push kept past a row written or
 /// withdrawn (`Session::rows_moves`), past a record that is no Push (`PushRepeats::forget`), or known
-/// by fewer bytes than those before its payload's length.
+/// by fewer bytes than those up to its Put's header.
 #[test]
 fn the_pushes_of_a_run_are_heard_as_each_read_apart() {
     each_seed(|seed| {
@@ -146,6 +156,133 @@ fn the_pushes_of_a_run_are_heard_as_each_read_apart() {
             2,
             "CONTROL: the last subscriber hears its own two"
         );
+    });
+}
+
+/// A Push stamped by its sender is known by the bytes before its time as one that says none is:
+/// each after the first is handed as a repeat with its own time and payload, as a read of it hands
+/// them, and one that says no time between them is another Push's repeat, handed with none. Turned
+/// red by a read that keeps no Push with a time, or that hands the time of the one it kept.
+#[test]
+fn each_stamped_push_after_the_first_is_handed_as_a_repeat_with_its_time() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        type Times = Vec<(Option<u64>, Vec<u8>)>;
+        let heard = Arc::new(Mutex::new(Times::new()));
+        let into = heard.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let time = sample.timestamp.map(|(time, _)| time);
+                        into.lock().unwrap().push((time, sample.payload.to_vec()));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        let time = Some(super::router_stamp(0).time);
+        // A build of one thread keeps one Push, so each of the other form puts the last out.
+        let kept = usize::from(cfg!(feature = "threads"));
+        let course: [(Command, Option<u64>, &[u8], usize); 7] = [
+            (Command::PushStamped("demo/x", b"one"), time, b"one", 0),
+            (Command::PushStamped("demo/x", b"two"), time, b"two", 1),
+            (Command::Push("demo/x", b"bare"), None, b"bare", 1),
+            (Command::Push("demo/x", b"more"), None, b"more", 2),
+            (
+                Command::PushStamped("demo/x", b"three"),
+                time,
+                b"three",
+                2 + kept,
+            ),
+            (
+                Command::Push("demo/x", b"again"),
+                None,
+                b"again",
+                2 + 2 * kept,
+            ),
+            (
+                Command::PushStamped("demo/x", b"four"),
+                time,
+                b"four",
+                2 + 3 * kept,
+            ),
+        ];
+        let mut told = Times::new();
+        for (command, time, payload, handed) in course {
+            router.send(command);
+            told.push((time, payload.to_vec()));
+            sim.reads_until(&engine, "the sample", || {
+                heard.lock().unwrap().len() >= told.len()
+            });
+            assert_eq!(*heard.lock().unwrap(), told);
+            assert_eq!(repeats(&engine), handed, "{payload:?}");
+        }
+    });
+}
+
+/// A Push with an attachment and a deletion, with an attachment or none, are handed as repeats once
+/// one like them was kept, each with its own attachment and as what it is: a put or a deletion. Red
+/// on either read whole each time, on an attachment or a payload of the Push kept handed again, and
+/// on a deletion handed as a put.
+#[test]
+fn each_attached_push_and_deletion_after_the_first_is_handed_as_a_repeat() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        type Said = Vec<(Option<Vec<u8>>, Option<Vec<u8>>)>;
+        let heard = Arc::new(Mutex::new(Said::new()));
+        let into = heard.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        assert_eq!(sample.keyexpr, "demo/x");
+                        let deleted = sample.kind == wz_session_core::sample_kind::SampleKind::Del;
+                        assert!(!deleted || sample.payload.is_empty());
+                        into.lock().unwrap().push((
+                            (!deleted).then(|| sample.payload.to_vec()),
+                            sample.attachment.map(<[u8]>::to_vec),
+                        ));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        // A build of one thread keeps one Push, so each of another form puts the last out.
+        let kept = usize::from(cfg!(feature = "threads"));
+        type Case = (Option<&'static [u8]>, Option<&'static [u8]>, usize);
+        let course: [Case; 10] = [
+            (Some(b"one"), Some(b"a"), 0),
+            (Some(b"two"), Some(b"another"), 1),
+            (Some(b""), Some(b""), 2),
+            (None, None, 2),
+            (None, None, 3),
+            (None, Some(b"a"), 3),
+            (None, Some(b"another"), 4),
+            (Some(b"three"), Some(b"b"), 4 + kept),
+            (None, None, 4 + 2 * kept),
+            (None, Some(b""), 4 + 3 * kept),
+        ];
+        let mut told = Said::new();
+        for (value, attachment, handed) in course {
+            router.send(Command::PushAttached("demo/x", value, attachment));
+            told.push((value.map(<[u8]>::to_vec), attachment.map(<[u8]>::to_vec)));
+            sim.reads_until(&engine, "the sample", || {
+                heard.lock().unwrap().len() >= told.len()
+            });
+            assert_eq!(*heard.lock().unwrap(), told);
+            assert_eq!(repeats(&engine), handed, "{value:?} {attachment:?}");
+        }
     });
 }
 
@@ -171,6 +308,35 @@ fn each_push_after_the_first_on_a_key_is_handed_as_a_repeat() {
         router.send(Command::Push("demo/x", b"v"));
         sim.reads_until(&engine, "the last", || count() == 18);
         assert_eq!(repeats(&engine), 17, "and one of a frame of its own");
+    });
+}
+
+/// The Push repeated last is compared first, so the Pushes of one publisher are each known by one
+/// compare, however many others the link keeps and whichever place theirs was kept in. The CONTROL
+/// is that each was handed as a repeat. Red on a search that begins at the first place at each
+/// record, where several are kept.
+#[cfg(feature = "std")]
+#[test]
+fn the_pushes_of_one_publisher_are_each_known_by_one_compare() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let heard = Heard::default();
+        hear(&engine, &heard, b'a', "demo/**");
+        let count = || heard.lock().unwrap().len();
+        for (at, key) in ["demo/x", "demo/y", "demo/y"].into_iter().enumerate() {
+            router.send(Command::Push(key, b"v"));
+            sim.reads_until(&engine, "a publisher's", || count() == at + 1);
+        }
+        assert_eq!(repeats(&engine), 1, "CONTROL: the second of demo/y's");
+        for n in 1..=4 {
+            let compared = crate::engine::compared_here();
+            router.send(Command::Push("demo/y", b"v"));
+            sim.reads_until(&engine, "a repeat", || count() == 3 + n);
+            assert_eq!(repeats(&engine), 1 + n, "CONTROL: a repeat");
+            assert_eq!(crate::engine::compared_here() - compared, 1);
+        }
     });
 }
 
@@ -230,8 +396,9 @@ fn a_frame_of_pushes_takes_the_sessions_lock_for_its_first_alone() {
     });
 }
 
-/// A key two subscribers hear is kept for neither: each Push on it is read. Turned red by a Push
-/// kept with the first of its calls.
+/// A key two subscribers hear is kept for neither: each Push on it is read, and a read that keeps
+/// none asks for no stretch of repeats. Turned red by a Push kept with the first of its calls, and
+/// by a look for a repeat of nothing.
 #[test]
 fn a_push_two_subscribers_hear_is_read_each_time() {
     each_seed(|seed| {
@@ -244,6 +411,7 @@ fn a_push_two_subscribers_hear_is_read_each_time() {
         router.send(Command::PushBatch("demo/x", 8));
         sim.reads_until(&engine, "the samples", || heard.lock().unwrap().len() == 16);
         assert_eq!(repeats(&engine), 0);
+        assert_eq!(engine.takes.stretches.load(Ordering::SeqCst), 0);
     });
 }
 
@@ -496,7 +664,7 @@ fn the_repeats_of_a_frame_are_handed_in_one_delivery() {
 }
 
 /// A frame's repeats are asked for in one stretch, and none is asked for past the frame's last
-/// record: one stretch for the first Push, read and kept, and one for each frame after it, of many
+/// record: none for the first Push, read and kept, and one for each frame after it, of many
 /// repeats or of one. CONTROL: each Push after the first is a repeat. Turned red by a read that asks
 /// for another stretch where the frame's records ended (`Session::hand_repeats`).
 #[test]
@@ -511,15 +679,15 @@ fn a_frame_of_repeats_is_asked_for_in_one_stretch() {
         let stretches = || engine.takes.stretches.load(Ordering::SeqCst);
         router.send(Command::Push("demo/x", b"v"));
         sim.reads_until(&engine, "the first", || count() == 1);
-        assert_eq!(stretches(), 1, "the first is asked of, and read");
+        assert_eq!(stretches(), 0, "nothing is kept to ask of");
         router.send(Command::PushBatch("demo/x", 16));
         sim.reads_until(&engine, "a frame of them", || count() == 17);
         assert_eq!(repeats(&engine), 16, "CONTROL: each is a repeat");
-        assert_eq!(stretches(), 2, "one stretch for the frame");
+        assert_eq!(stretches(), 1, "one stretch for the frame");
         router.send(Command::Push("demo/x", b"v"));
         sim.reads_until(&engine, "a frame of one", || count() == 18);
         assert_eq!(repeats(&engine), 17, "CONTROL: the last is a repeat");
-        assert_eq!(stretches(), 3, "one stretch for a frame of one");
+        assert_eq!(stretches(), 2, "one stretch for a frame of one");
     });
 }
 
@@ -680,8 +848,13 @@ fn each_repeat_names_the_receive_buffer_its_payload_lies_in() {
             "CONTROL: all but the first are repeats"
         );
         let heads = heads.lock().unwrap();
-        assert!(heads[0].is_some(), "CONTROL: a Push read names its buffer");
-        assert!(heads[1].is_some());
+        // A pool with no other buffer free lends none on: the one link of one thread's.
+        assert_eq!(
+            heads[0].is_some(),
+            cfg!(feature = "threads"),
+            "CONTROL: a Push read names its buffer where another is free"
+        );
+        assert_eq!(heads[1].is_some(), heads[0].is_some());
         assert!(
             heads[1..9].iter().all(|head| *head == heads[1]),
             "one frame's"
