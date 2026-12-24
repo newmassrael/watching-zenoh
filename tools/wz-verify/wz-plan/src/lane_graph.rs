@@ -1398,6 +1398,9 @@ pub fn feature_closure(
     Ok(feature_sets(tree, ws, asks)?.into_keys().collect())
 }
 
+/// What a package's manifest says of its features, or none where no manifest of this tree says it.
+type Model = Option<Rc<FeatureModel>>;
+
 /// The model of a local package's manifest, read once a build; none for a package of a registry or
 /// of a submodule, or a manifest that does not read.
 fn model_at(
@@ -1406,8 +1409,8 @@ fn model_at(
     key: &str,
     root_manifest: &str,
     workspace_text: &str,
-    models: &mut HashMap<String, Option<Rc<FeatureModel>>>,
-) -> Result<Option<Rc<FeatureModel>>, Error> {
+    models: &mut HashMap<String, Model>,
+) -> Result<Model, Error> {
     if let Some(model) = models.get(key) {
         return Ok(model.clone());
     }
@@ -1434,7 +1437,7 @@ fn model_at(
 fn by_member(
     ws: &Workspace,
     asks: &BTreeMap<String, Ask>,
-    model: &mut dyn FnMut(&str) -> Result<Option<Rc<FeatureModel>>, Error>,
+    mut model: impl FnMut(&str) -> Result<Model, Error>,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
     let mut named: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
     for key in asks.keys() {
@@ -1484,7 +1487,7 @@ pub fn feature_sets(
     let mut models: HashMap<String, Option<Rc<FeatureModel>>> = HashMap::new();
     let mut s = Asked::default();
     let none = BTreeSet::new();
-    let of_member = by_member(ws, asks, &mut |key| {
+    let of_member = by_member(ws, asks, |key| {
         model_at(tree, ws, key, &root_manifest, workspace_text, &mut models)
     })?;
     for (key, a) in asks {
