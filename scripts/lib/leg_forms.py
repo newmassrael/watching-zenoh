@@ -137,6 +137,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_graph  # noqa: E402 -- after the path insert
 import platform_surface_matrix as surface  # noqa: E402 -- the reader of cfg attributes and modules
 import row_table  # noqa: E402 -- the table of legs
+import shape_runner  # noqa: E402 -- the runner of a form's unit, and how it says a first error
 from git_tree import Entry, Fixture, GitError, GitTree, MemoryTree, git  # noqa: E402 -- the trees of commits
 
 DEFINES = re.compile(r"\b(fn|struct|enum|union|trait|type|const|static|mod|macro_rules!)\s+"
@@ -1379,7 +1380,6 @@ def reads(form: Form, tree: GitTree) -> Reads:
     of it leaves the run unmeasured. Unread where that listing is the whole tree or cannot be made."""
     import lane_digest  # noqa: PLC0415 -- the reader of a build's inputs, for units alone
     import preflight_shapes  # noqa: PLC0415
-    import shape_runner  # noqa: PLC0415
     import tool_memory  # noqa: PLC0415
 
     call = lane_digest.Call("clippy", (form.package,), posixpath.join(form.root, "Cargo.toml"), False, None, "",
@@ -1484,7 +1484,6 @@ def unit(form: Form, tree: GitTree) -> dict:
     the machine's memory and cores to say. One whose inputs cannot be said is keyed by the whole tree, as
     bx keys a unit that declares none."""
     import preflight_shapes  # noqa: PLC0415 -- the planner is read only where units are printed
-    import shape_runner  # noqa: PLC0415
 
     argv = [*preflight_shapes.RUN, "--slot", form.package, "--cwd", "."]
     for word in form.env:
@@ -1712,8 +1711,9 @@ class Ran(NamedTuple):
     logs: dict[str, str]
 
 
-#: The compiler's first error: rustc's `error` or `error[E....]` line, and the line that places it.
-FIRST_ERROR = re.compile(r"^(error(?:\[E\d{4}\])?: .*)$", re.M)
+#: The compiler's first error: rustc's `error` or `error[E....]` line, and the line that places it; or the line the
+#: shape's runner ends a failure with, which holds both.
+FIRST_ERROR = re.compile(rf"^(?:{re.escape(shape_runner.FIRST_SAID)})?(error(?:\[E\d{{4}}\])?: .*)$", re.M)
 
 
 def plan_units(words: list[str]) -> list[dict]:
@@ -1748,6 +1748,13 @@ def log_of(name: str, logs: dict[str, str]) -> str:
         if any(file_name.endswith(f"{s}.log") for s in spellings):
             return text
     return ""
+
+
+def error_of(name: str, ran: Ran) -> str:
+    """The compiler's first error of the unit `name`: out of its whole output, which bx keeps in a file when its report
+    cut it, else out of its last lines, which its results line carries (`tail`); "" when neither holds one."""
+    tail = ran.results.get(name, {}).get("tail")
+    return first_error(log_of(name, ran.logs)) or first_error("\n".join(map(str, tail if isinstance(tail, list) else [])))
 
 
 def bx_run(root: Path, tip: str, units: list[dict]) -> Ran:
@@ -1791,7 +1798,7 @@ def failed(chosen: list[tuple[int, Form, int]], ran: Ran) -> list[tuple[int, For
         if not isinstance(status, int) or isinstance(status, bool) \
                 or status in (0, *preflight_shapes.UNMEASURED_STATUSES):
             continue
-        out.append((rank, form, first_error(log_of(form.unit_id(), ran.logs))))
+        out.append((rank, form, error_of(form.unit_id(), ran)))
     return out
 
 
@@ -2311,7 +2318,6 @@ def selftest() -> None:
     assert not any("# CUT " in x for x in short.lines(first=3) + short.lines()), short.lines(first=3)
     assert cut.part(after=3) == [] and cut.lines(after=3)[0].endswith(", none past the cut"), cut.lines(after=3)
     assert cut.lines(first=2)[0].endswith(", ranks 1 to 2 shown") and cut.lines()[0].endswith("3 of 9 form(s)")
-    import shape_runner  # noqa: PLC0415 -- read only where units are printed
 
     # A form's unit: its id is a row's unit of deploy/red-lanes.json, its argv the runner's around the
     # form's cargo words, and a form's environment words reach the runner.
@@ -2339,6 +2345,12 @@ def selftest() -> None:
             assert SLOT_GB_ENV in str(err)
     assert locked.unit_id() != Form("w", "", "engine", ("team",)).unit_id()
     assert first_error("warning: x\nerror: could not compile `engine`\n") == "error: could not compile `engine`"
+    said_last = f"{shape_runner.FIRST_SAID}error[E0425]: no `x` --> a:1:2"
+    short = Ran(1, {"u": {"exit": 1, "tail": ["error: could not compile `w`", said_last]}, "v": {"exit": 1}}, {})
+    # Red if a unit whose output bx did not cut, and so wrote no file of, says no error: its red would be no verdict.
+    assert error_of("u", short) == "error: could not compile `w`" and error_of("v", short) == ""
+    assert first_error(said_last) == "error[E0425]: no `x` --> a:1:2"
+    assert error_of("u", short._replace(logs={"h-u.log": "error: a\n"})) == "error: a"
     assert first_error("PASS\n") == "" and plan_units([json.dumps(locked_unit)]) == [locked_unit]
     # The patterns: the highest directory given whole, a file beside one that is not, the names alone
     # of a directory, a submodule. Red if a directory with a path left out is given whole, if one
