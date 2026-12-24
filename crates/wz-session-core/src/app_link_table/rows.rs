@@ -93,7 +93,7 @@ impl ReadyWord {
 
     /// The bit of the link of `handle`: the low five bits of the count above its place, which the
     /// shift alone reads.
-    pub(super) fn bit_of(handle: LinkHandle) -> u32 {
+    pub(crate) fn bit_of(handle: LinkHandle) -> u32 {
         1u32.wrapping_shl((handle >> PLACE_BITS) as u32)
     }
 
@@ -111,7 +111,12 @@ impl ReadyWord {
     /// Whether the row of `handle` may have something to read, its word this one. One found
     /// marked shows what was written before the mark.
     pub(crate) fn marked(&self, handle: LinkHandle) -> bool {
-        self.0.load(Ordering::Acquire) & Self::bit_of(handle) != 0
+        self.marks() & Self::bit_of(handle) != 0
+    }
+
+    /// The word itself, every link's mark in one look.
+    pub(crate) fn marks(&self) -> u32 {
+        self.0.load(Ordering::Acquire)
     }
 }
 

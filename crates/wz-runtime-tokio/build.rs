@@ -11,12 +11,17 @@
 //! items are declared; the session core's build script says it (`links = "wz_session_core"`),
 //! and Cargo hands what it says to this direct dependent as `DEP_WZ_SESSION_CORE_<KEY>`.
 //!
+//! It reads the router core's statement of the items its engine implements the same way
+//! (`links = "wz_router_core"`, `src/router_forward/router_engine.rs`): the cooperative engine in
+//! the same graph turns the router core's `transport-shm` on while this crate's stays off.
+//!
 //! It also hands rustc the long version the compiled plugin registry states
 //! (`compiled_plugins`), in a build that has the registry alone, so that no other build is made
 //! again when the tree's history moves.
 
-/// The session core's metadata variable for each fact, and the cfg this crate reads it as.
-const FACTS: [(&str, &str); 2] = [
+/// The metadata variable of the session core or the router core for each fact, and the cfg this
+/// crate reads it as.
+const FACTS: [(&str, &str); 3] = [
     // `SessionRuntime::EntropyDraw` and `SessionRuntime::ActionsHandle`.
     (
         "DEP_WZ_SESSION_CORE_UNICAST_RUNTIME_ITEMS",
@@ -24,6 +29,11 @@ const FACTS: [(&str, &str); 2] = [
     ),
     // `WrapsActions`.
     ("DEP_WZ_SESSION_CORE_WRAP_ACTIONS", "wz_wrap_actions"),
+    // `RouterEngine::shm_resolver` and `RouterEngine::relay_holds`.
+    (
+        "DEP_WZ_ROUTER_CORE_TRANSPORT_SHM",
+        "wz_router_transport_shm",
+    ),
 ];
 
 fn main() {

@@ -204,37 +204,40 @@ type WaitSet = [core::mem::MaybeUninit<libc::pollfd>; crate::WAIT_SET_SOCKETS];
 /// A set of `poll` entries none of which is written yet.
 const NO_FDS: WaitSet = [core::mem::MaybeUninit::uninit(); crate::WAIT_SET_SOCKETS];
 
-/// One `poll` over what `on` names, in `fds`, for at most `timeout_us`: the entries of `fds` it
-/// wrote, in the order of `on`, and whether the poll answered. A wake the poll found ready is made
-/// quiet; one it did not look at, or found quiet, is not read.
-fn poll_on<'s>(
-    on: &[LinkWait],
-    timeout_us: u64,
-    fds: &'s mut WaitSet,
-) -> (&'s [libc::pollfd], bool) {
+/// What one `poll` came to (`poll_on`).
+struct Polled<'s> {
+    /// The entries it was made over, each at the place of the wait it names.
+    entries: &'s [libc::pollfd],
+    /// How many of them it found with an event; `None` where it failed.
+    found: Option<usize>,
+    /// Whether a wait has no entry the kernel looked at, and the poll was the bounded look.
+    look: bool,
+}
+
+/// The descriptor of an entry that names nothing: `poll` passes over it and finds no event.
+const NO_FD: c_int = -1;
+
+/// One `poll` over what `on` names, in `fds`, for at most `timeout_us`. A wake the poll found
+/// ready is made quiet; one it did not look at, or found quiet, is not read.
+fn poll_on<'s>(on: &[LinkWait], timeout_us: u64, fds: &'s mut WaitSet) -> Polled<'s> {
     let mut count = 0;
-    let mut look = false;
+    // A handle this cannot name to the kernel, or one past the set: the bounded look, so it is
+    // not starved behind a wait on the others.
+    let mut look = on.len() > fds.len();
     // The entries of `fds` that are wakes, a bit each by their place, so a poll that found one
     // ready reads it without walking `on` again.
     let mut wakes = 0u64;
-    for wait in on {
-        match (descriptor(wait.on), fds.get_mut(count)) {
-            (Some(fd), Some(entry)) => {
-                entry.write(libc::pollfd {
-                    fd,
-                    events: wait_events(wait.input, wait.room),
-                    revents: 0,
-                });
-                // Below the set's length, at most the bits of the word (asserted above).
-                if matches!(wait.on, WaitOn::Wake(_)) {
-                    wakes |= 1u64 << count;
-                }
-                count += 1;
-            }
-            // A handle this cannot name to the kernel, or one past the set: the bounded look,
-            // so it is not starved behind a wait on the others.
-            _ => look = true,
-        }
+    for (wait, entry) in on.iter().zip(fds.iter_mut()) {
+        let fd = descriptor(wait.on).unwrap_or(NO_FD);
+        look |= fd == NO_FD;
+        entry.write(libc::pollfd {
+            fd,
+            events: wait_events(wait.input, wait.room),
+            revents: 0,
+        });
+        // Below the set's length, at most the bits of the word (asserted above).
+        wakes |= u64::from(matches!(wait.on, WaitOn::Wake(_))) << count;
+        count += 1;
     }
     let timeout_us = if look {
         timeout_us.min(LOOK_US)
@@ -250,10 +253,10 @@ fn poll_on<'s>(
     // SAFETY: the entries are written and live for the call, and the timeout bounds the wait. A
     // failed or interrupted wait is a quiet link: the step that follows reads and reports the
     // error.
-    let answered =
-        unsafe { libc::poll(polled.as_mut_ptr(), count as libc::nfds_t, timeout) } >= 0;
+    let found = unsafe { libc::poll(polled.as_mut_ptr(), count as libc::nfds_t, timeout) };
+    let found = usize::try_from(found).ok();
     // A wake found ready is made quiet, so the next wait waits for the next word.
-    if answered {
+    if found.is_some_and(|found| found > 0) {
         let mut left = wakes;
         while left != 0 {
             let at = left.trailing_zeros() as usize;
@@ -264,7 +267,11 @@ fn poll_on<'s>(
             }
         }
     }
-    (polled, answered)
+    Polled {
+        entries: polled,
+        found,
+        look,
+    }
 }
 
 impl LinkWaits for PosixWaits {
@@ -284,20 +291,20 @@ impl LinkWaits for PosixWaits {
             return 0;
         }
         let mut fds = NO_FDS;
-        let (polled, answered) = poll_on(on, timeout_us, &mut fds);
-        if !answered {
-            return on.len();
-        }
-        // The entries are walked in the order `poll_on` wrote `polled` in, so the next entry it
-        // named is the next of `polled`.
-        let mut named = 0;
-        crate::front_the_ready(on, |wait| match descriptor(wait.on) {
-            Some(_) if named < polled.len() => {
-                let ready = polled.get(named).is_some_and(|entry| entry.revents != 0);
-                named += 1;
-                ready
-            }
-            _ => true,
+        let Polled {
+            entries,
+            found,
+            look,
+        } = poll_on(on, timeout_us, &mut fds);
+        let most = match found {
+            Some(found) if !look => found,
+            Some(_) => on.len(),
+            None => return on.len(),
+        };
+        crate::front_the_ready(on, most, |at, _| {
+            entries
+                .get(at)
+                .is_none_or(|entry| entry.revents != 0 || entry.fd == NO_FD)
         })
     }
 

@@ -3432,8 +3432,8 @@ impl<R: SessionRuntime, T: TimeSource> OwnMappingSpace for SessionLinkActions<R,
 
 impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T> {
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-    fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
-        let _ = self.send_reply_or_err(&parts);
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
+        let _ = self.send_reply_or_err(parts);
     }
     #[cfg(feature = "codec-response-final")]
     fn send_response_final(
@@ -3526,31 +3526,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         parts: &crate::reply_stage::ReplyParts<'_>,
     ) -> Result<SentReply, ReplyError> {
-        match self.dispatch_reply_parts(parts) {
+        match self.dispatch_reply_parts(parts, SentReply::Own) {
             Ok(true) => Ok(SentReply::Own),
             Ok(false) => Err(ReplyError::NoRoom),
             Err(NotWritten) => {
                 self.note_unwritable_reply(parts.rid);
-                self.send_err_in_place(parts)
+                // A build that never answers so links no send of the Err.
+                if !crate::policy::ErrForm::of(&self.params.policy).answers_unwritable() {
+                    return Err(ReplyError::Unwritable);
+                }
+                // The Err is read off the same parts, so nothing of it lies under its send.
+                match self.dispatch_reply_parts(parts, SentReply::ErrInPlace) {
+                    Ok(true) => Ok(SentReply::ErrInPlace),
+                    Ok(false) => Err(ReplyError::NoRoom),
+                    Err(NotWritten) => Err(ReplyError::Unwritable),
+                }
             }
         }
     }
 
-    /// Send the Err in the place of the reply of `parts`, or refuse the reply where none stands
-    /// there or its own bytes cannot be written either. Out of line where the build writes one, so
-    /// the Err's parts take no room in the frame every reply is sent from.
-    #[cfg_attr(feature = "query-reply-err", inline(never))]
-    fn send_err_in_place(
+    /// The reply of `parts` as the wire carries it (`SentReply::Own`), or the Err in its place: an
+    /// Err in the form the session's policy states, and `NotWritten` where nothing stands in
+    /// the reply's place.
+    fn reply_on_wire<'p>(
         &self,
-        parts: &crate::reply_stage::ReplyParts<'_>,
-    ) -> Result<SentReply, ReplyError> {
-        let err = parts
-            .err_in_place(self.params.policy.unwritable_reply())
-            .ok_or(ReplyError::Unwritable)?;
-        match self.dispatch_reply_parts(&err) {
-            Ok(true) => Ok(SentReply::ErrInPlace),
-            Ok(false) => Err(ReplyError::NoRoom),
-            Err(NotWritten) => Err(ReplyError::Unwritable),
+        parts: &'p crate::reply_stage::ReplyParts<'_>,
+        sent: SentReply,
+    ) -> Result<crate::reply_stage::WireReply<'p>, NotWritten> {
+        let form = crate::policy::ErrForm::of(&self.params.policy);
+        match sent {
+            SentReply::Own => Ok(parts.on_wire(form)),
+            SentReply::ErrInPlace => parts.err_on_wire(form).ok_or(NotWritten),
         }
     }
 
@@ -3574,33 +3580,36 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // way every owned reply goes, through [`Self::send_response`]. The transport's statistics
     // classify the reply off its parts, as they classify the owned record of the same parts.
     // Out of line: each reply a queryable writes where it is made sends through
-    // this one body rather than a copy of the writer and the dispatch apiece. `Err` for a reply
-    // whose own bytes cannot be written, which [`ResponseSink::send_reply_parts`] answers, and
-    // otherwise whether it went ([`Self::reply_went`]).
+    // this one body rather than a copy of the writer and the dispatch apiece, and so does the Err
+    // that stands in a reply's place (`sent`). `Err` for a reply whose own bytes cannot be
+    // written, which [`ResponseSink::send_reply_parts`] answers, and otherwise whether it went
+    // ([`Self::reply_went`]).
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
     #[inline(never)]
     fn dispatch_reply_parts(
         &self,
         parts: &crate::reply_stage::ReplyParts<'_>,
+        sent: SentReply,
     ) -> Result<bool, NotWritten> {
+        let reply = self.reply_on_wire(parts, sent)?;
         // A buffer of shared memory goes as its descriptor where the face can read it; the lent
         // writer below writes a reply's bytes.
         #[cfg(all(feature = "transport-shm", feature = "codec-response"))]
-        if let Some(sent) = self.send_reply_as_descriptor(parts) {
-            return Self::reply_went(sent);
+        if sent == SentReply::Own {
+            if let Some(sent) = self.send_reply_as_descriptor(parts) {
+                return Self::reply_went(sent);
+            }
         }
-        // The parts as the wire carries them: an Err in the form the session's policy states.
-        let wire = parts.with_err_form(crate::policy::ErrForm::of(&self.params.policy));
         // The band, the express bit and the frame are of the one QoS the wire names.
-        let qos = wire.qos;
+        let qos = reply.qos;
         #[cfg(feature = "alloc")]
         if !self.reply_can_be_written_from_parts() {
-            let response = crate::query::QueryReply::from_parts(&wire)
+            let response = crate::query::QueryReply::from_parts(&reply.whole())
                 .into_response()
                 .map_err(|_| NotWritten)?;
             return Self::reply_went(self.try_send_response(response));
         }
-        let Ok(writer) = crate::lent_response::ResponseWriter::new(wire) else {
+        let Ok(writer) = crate::lent_response::ResponseWriter::on_wire(reply) else {
             return Err(NotWritten);
         };
         #[cfg(feature = "shared-key-ids")]
@@ -3610,7 +3619,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }));
         #[cfg(feature = "transport-stats")]
         let class = self.stats_keys_of(
-            crate::network_message::reply_parts_stats_class(parts),
+            crate::network_message::reply_parts_stats_class(parts.keyexpr, reply.kind),
             || Some(parts.keyexpr),
         );
         #[cfg(not(feature = "transport-stats"))]
@@ -8149,7 +8158,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // session too (`io/zenoh-transport/src/unicast/universal/transport.rs` @
         // `async fn close(&self, reason: u8) -> ZResult<()> {`): its peer deletes the link, and
         // with the last one the transport, telling the link's going.
-        if cfg!(feature = "close-scope-link") {
+        if crate::close_reason::CLOSES_NAME_THE_LINK {
             return false;
         }
         // R2389 — PHASE first. A Close is sent on `Closing`'s entry, after the machine has left
@@ -15768,6 +15777,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The retraction of the entity `id` of `kind`, naming `names` beside its id as the
     /// session's `retraction-naming` settled it ([`Self::retraction_names`]), written from its
     /// parts and sent: the one write of a live retraction and of one the session owes.
+    // Out of line: the key it names lies in this frame whole, which the sends of the declarations,
+    // told by the same body as the retractions, would stand on.
     #[cfg(all(
         feature = "declare-undeclare",
         any(
@@ -15776,6 +15787,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "declare-token"
         )
     ))]
+    #[inline(never)]
     fn write_retraction(
         &self,
         kind: DeclaredKind,
@@ -16624,18 +16636,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(never)]
     pub fn note_requests(&self, event: &crate::driver_loop::IterationEvent<'_, '_>) {
         if let crate::driver_loop::IterationEvent::InPlace(record) = event {
-            if let Some(request) = record.request() {
-                let (id, suffix, sender_mapping) =
-                    crate::wireexpr_resolve::id_suffix_and_space_viewed(&request.keyexpr.body);
+            if let Some((rid, key)) = record.request_key() {
                 self.with_facts(|facts| {
                     let from_router = facts.handshake.peer_whatami == Some(0);
-                    facts.link_keys.note_request(
-                        request.rid,
-                        id,
-                        suffix,
-                        sender_mapping,
-                        from_router,
-                    )
+                    facts
+                        .link_keys
+                        .note_request(rid, key.id, key.suffix, key.senders, from_router)
                 });
             }
         }
@@ -18022,32 +18028,33 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         // A reply whose Err went to the link is written as any other: its own bytes are refused
         // here as they were there, and its Err stands in its place again.
-        let written = match self.write_reply_into(parts, out) {
+        let written = match self.write_reply_into(parts, SentReply::Own, out) {
             Ok(written) => written,
             Err(NotWritten) => {
                 if sent == SentReply::Own {
                     self.note_unwritable_reply(parts.rid);
                 }
-                parts
-                    .err_in_place(self.params.policy.unwritable_reply())
-                    .and_then(|err| self.write_reply_into(&err, out).ok())
-                    .ok_or(ReplyError::Unwritable)?
+                self.write_reply_into(parts, SentReply::ErrInPlace, out)
+                    .map_err(|NotWritten| ReplyError::Unwritable)?
             }
         };
         written.ok_or(ReplyError::NoRoom)
     }
 
-    /// The reply of `parts` written into `out` as [`Self::write_reply_parts`] writes it: `None`
-    /// where it does not fit `out`, and `Err` where its own bytes cannot be written, whatever the room.
+    /// The reply of `parts`, or the Err in its place (`sent`), written into `out` as
+    /// [`Self::write_reply_parts`] writes it: `None` where it does not fit `out`, and `Err` where its
+    /// own bytes cannot be written, whatever the room.
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
     fn write_reply_into(
         &self,
         parts: &crate::reply_stage::ReplyParts<'_>,
+        sent: SentReply,
         out: &mut [u8],
     ) -> Result<Option<WrittenReply>, NotWritten> {
-        let wire = parts.with_err_form(crate::policy::ErrForm::of(&self.params.policy));
-        let qos = wire.qos;
-        let writer = crate::lent_response::ResponseWriter::new(wire).map_err(|_| NotWritten)?;
+        let reply = self.reply_on_wire(parts, sent)?;
+        let qos = reply.qos;
+        let writer =
+            crate::lent_response::ResponseWriter::on_wire(reply).map_err(|_| NotWritten)?;
         #[cfg(feature = "shared-key-ids")]
         let writer = writer.naming(self.with_facts(|facts| {
             let keys = &mut facts.link_keys;
@@ -18057,7 +18064,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         writer.encoded_len().map_err(|_| NotWritten)?;
         #[cfg(feature = "transport-stats")]
         let class = self.stats_keys_of(
-            crate::network_message::reply_parts_stats_class(parts),
+            crate::network_message::reply_parts_stats_class(parts.keyexpr, reply.kind),
             || Some(parts.keyexpr),
         );
         #[cfg(not(feature = "transport-stats"))]
@@ -20808,8 +20815,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
 
     #[inline]
     fn start_keepalive_worker(&mut self) {
-        // R311cb — transport-keepalive gates the keepalive worker. Wire-level
-        // KeepAlive parse is a separate axis (codec-keep-alive). cfg-off the
+        // R311cb — transport-keepalive gates the keepalive worker. cfg-off the
         // body is empty and the binding declares that it simulates
         // (`SESSION_HOST_REALIZATION`).
         #[cfg(feature = "transport-keepalive")]

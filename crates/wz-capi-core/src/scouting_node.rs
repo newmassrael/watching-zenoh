@@ -32,6 +32,7 @@
 //! dialling.
 
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::io;
 use std::net::IpAddr;
 
@@ -483,20 +484,26 @@ pub fn scout_for(
         .worker_threads(1)
         .enable_all()
         .build()?;
-    runtime.block_on(async {
-        let scout = async {
-            if let Some(link) = ScoutLink::bind_for_scout(plan, policy).await {
-                link.scout_each(what, None, clock, |delivery| {
-                    each(delivery.hello);
-                    true
-                })
-                .await;
-            }
-            std::future::pending::<()>().await
-        };
-        let _ = wz_runtime_tokio::runtime_impl::timeout_on(&clock, budget_ms, scout).await;
-    });
+    runtime.block_on(whole_budget(&clock, budget_ms, async {
+        if let Some(link) = ScoutLink::bind_for_scout(plan, policy).await {
+            link.scout_each(what, None, clock, |delivery| {
+                each(delivery.hello);
+                true
+            })
+            .await;
+        }
+    }));
     Ok(())
+}
+
+/// Run `scout` until `budget_ms` of `clock` have passed, and wait out what is left of them where
+/// it ends before.
+async fn whole_budget(clock: &TokioTime, budget_ms: u64, scout: impl Future<Output = ()>) {
+    let scout = async {
+        scout.await;
+        std::future::pending::<()>().await
+    };
+    let _ = wz_runtime_tokio::runtime_impl::timeout_on(clock, budget_ms, scout).await;
 }
 
 impl Drop for ScoutStream {
@@ -523,31 +530,33 @@ mod tests {
             .expect("scouting is on")
     }
 
-    /// A scout a program waits on returns once its budget has passed, and not before, though
-    /// nothing answers on its group: upstream's caller sleeps the whole timeout whatever its scout
-    /// finds. Turned red by a scout that returned when its sockets found nobody to ask or its link
-    /// was lost.
-    #[test]
-    fn a_scout_for_a_budget_returns_once_the_budget_has_passed() {
-        let mut node = ZenohNodeConfig::default();
-        node.scout_multicast_address = Some(String::from("224.0.0.231:7529"));
-        let plan = ScoutingPlan::for_scout(&node, 1).expect("a socket address");
-        let budget = std::time::Duration::from_millis(150);
-        let started = std::time::Instant::now();
-        scout_for(
-            &plan,
-            &SessionPolicy::defaults(),
-            1,
-            TokioTime::new(),
+    /// A scout a program waits on returns once its budget has passed, and not before: one that
+    /// asks on, and one that ended at once, as where no socket carries its plan or its link is
+    /// lost. Upstream's caller sleeps the whole timeout whatever its scout finds. Turned red by a
+    /// scout that returns when it ends, or by one its budget does not end.
+    #[tokio::test(start_paused = true)]
+    async fn a_scout_for_a_budget_returns_once_the_budget_has_passed() {
+        let clock = TokioTime::new();
+        let mut link = NoRoute {
+            clock,
+            asked_at: Vec::new(),
+            allowed: 1,
+        };
+        let begun = clock.now_monotonic_ms();
+        whole_budget(
+            &clock,
             150,
-            |_| {},
+            scout_windows(&mut link, 1, None, &clock, |_| true),
         )
-        .expect("a runtime");
-        let took = started.elapsed();
-        assert!(took >= budget, "returned after {took:?}");
-        assert!(
-            took < std::time::Duration::from_secs(5),
-            "returned after {took:?}"
+        .await;
+        let asked_on = clock.now_monotonic_ms();
+        whole_budget(&clock, 150, async {}).await;
+        let ended_at_once = clock.now_monotonic_ms();
+        assert_eq!(link.asked_at.len(), 1, "CONTROL: the first scout asked");
+        assert_eq!(
+            (asked_on - begun, ended_at_once - asked_on),
+            (150, 150),
+            "each takes its budget whole"
         );
     }
 

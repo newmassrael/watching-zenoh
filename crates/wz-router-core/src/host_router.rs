@@ -35,14 +35,12 @@ pub trait HostSide: 'static {
 
     /// What the router sends a multicast group's publications through
     /// ([`RouterEngine::GroupTx`]).
-    #[cfg(feature = "router-multicast-faces")]
     type GroupTx: Send + 'static;
 
     /// Run `send` off the routing thread, or on it ([`RouterEngine::offload`]).
     fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), Self::OffloadRefused>;
 
     /// Put `send` on the group `tx` is the producer of ([`RouterEngine::group_push`]).
-    #[cfg(feature = "router-multicast-faces")]
     fn group_push(tx: &Self::GroupTx, send: wz_session_core::owned_send::OwnedSend) -> bool;
 
     /// The engine's reader of the process's shared-memory segments
@@ -242,7 +240,6 @@ impl<S: HostSide> RouterEngine for HostRouter<S> {
     type DialQueue = HostDialQueue;
     type DialDrain = mpsc::Receiver<HostDial>;
     type OffloadRefused = S::OffloadRefused;
-    #[cfg(feature = "router-multicast-faces")]
     type GroupTx = S::GroupTx;
     type Runtime = S::Runtime;
 
@@ -251,7 +248,6 @@ impl<S: HostSide> RouterEngine for HostRouter<S> {
         S::shm_resolver()
     }
 
-    #[cfg(feature = "router-multicast-faces")]
     fn group_push(tx: &S::GroupTx, send: wz_session_core::owned_send::OwnedSend) -> bool {
         S::group_push(tx, send)
     }

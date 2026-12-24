@@ -47,14 +47,18 @@
 //!
 //! A world listens on as many locators as its sessions state, each a stream listener of the
 //! session that opened it; a dial of a locator no session listens on is refused at once.
+//!
+//! The tests of this crate have the world, and those of a crate above it do through the feature
+//! `test-support` (`crate::test_support`), which leaves every session opened outside a world as it
+//! was.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use wz_host_test_support::seeds::{splitmix, SEEDS};
 use wz_session_core::entropy::{EntropyHolding, EntropySource, EntropyUnavailable, SharedDraw};
+use wz_workload::mutation::splitmix64;
 use zenoh_core::Wait;
 use zenoh_result::ZResult;
 
@@ -92,7 +96,22 @@ thread_local! {
     static OPENING: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
-/// What a session of a test build with the world draws from: a session a world opens, a stream of
+/// Run `open` with `stream` as what a session it opens draws from. The stream is that open's
+/// alone, however it ends: any other open of the process, on this thread later or on another now,
+/// draws from the host's source.
+fn drawing_from<T>(stream: u64, open: impl FnOnce() -> T) -> T {
+    struct Closed;
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            OPENING.set(None);
+        }
+    }
+    let _closed = Closed;
+    OPENING.set(Some(stream));
+    open()
+}
+
+/// What a session of a build with the world draws from: a session a world opens, a stream of
 /// the world's seed, and any other the host's source. Either way it is drawn from through a shared
 /// reference, as the host's source alone is, so a session of the world holds its source as a
 /// program's session does.
@@ -119,7 +138,7 @@ impl Entropy {
         for chunk in buf.chunks_mut(8) {
             // Each draw takes the state its step finds, so no two draws are of one state.
             let mut found = state.fetch_add(STREAM_STEP, Ordering::Relaxed);
-            let word = splitmix(&mut found).to_le_bytes();
+            let word = splitmix64(&mut found).to_le_bytes();
             chunk.copy_from_slice(&word[..chunk.len()]);
         }
         Ok(())
@@ -151,6 +170,16 @@ impl ProgramTime for WorldTime {
 struct End {
     transport: usize,
     link: LinkHandle,
+}
+
+/// The transport index of the ends a test holds by hand, which no transport of the world has.
+const BY_HAND: usize = usize::MAX;
+
+/// What an end held by hand received and was not asked for, and whether its stream ended.
+#[derive(Default)]
+struct Held {
+    unread: Vec<u8>,
+    over: bool,
 }
 
 /// A session the world turns: its driver, the run the driver's turns name, and whether its last
@@ -195,6 +224,15 @@ struct State {
     /// A digest of everything the world carried, in order: to whom, at which instant of its time
     /// and which bytes.
     carried: u64,
+    /// The ends a test holds by hand, each by its link less one: listeners among them, which
+    /// receive nothing.
+    held: Vec<Held>,
+    /// The streams a listener held by hand accepted and was not asked for: the listener, and its
+    /// end of the stream.
+    held_accepted: Vec<(End, End)>,
+    /// What each session wrote, by its transport, since the world was asked to keep it
+    /// ([`World::keep_what_is_sent`]).
+    written: Option<BTreeMap<usize, Vec<u8>>>,
     /// Whether the world drops what any session sends, as a network that falls silent does.
     silent: bool,
     /// The keys of the sessions whose run a turn found over, which the world turns no more.
@@ -204,6 +242,21 @@ struct State {
 }
 
 impl State {
+    /// A new end a test holds by hand.
+    fn hold(&mut self) -> End {
+        self.held.push(Held::default());
+        End {
+            transport: BY_HAND,
+            link: LinkHandle::try_from(self.held.len()).expect("a count of ends"),
+        }
+    }
+
+    /// What `end` holds, for an end held by hand.
+    fn held(&mut self, end: End) -> Option<&mut Held> {
+        let at = usize::try_from(end.link).ok()?.checked_sub(1)?;
+        self.held.get_mut(at).filter(|_| end.transport == BY_HAND)
+    }
+
     /// The other end of the stream `end` is an end of.
     fn peer_of(&self, end: End) -> Option<End> {
         self.streams.iter().find_map(|[one, other]| {
@@ -219,7 +272,7 @@ impl State {
 }
 
 /// A network of streams between sessions of this crate, and the turns that turn them.
-pub(crate) struct World {
+pub struct World {
     /// What every draw of the world and of its sessions comes from.
     seed: u64,
     state: Mutex<State>,
@@ -238,9 +291,11 @@ struct Side {
 
 /// A session of the world. Dropped, the world lets go of its driver first, which ends its run, so
 /// the close the session makes as it goes waits for nothing.
-pub(crate) struct Node {
+pub struct Node {
     world: Arc<World>,
     key: usize,
+    /// The index of the transport its links are of.
+    transport: usize,
     session: Option<Session>,
 }
 
@@ -257,13 +312,117 @@ impl core::ops::Deref for Node {
 impl Node {
     /// State that this session's run may end, as a client's does whose one dial is refused; the run
     /// of any other session found over fails the test.
-    pub(crate) fn may_end(&self) {
+    pub fn may_end(&self) {
         self.world.state().may_end.insert(self.key);
     }
 
     /// Whether a turn of this session found its run over.
-    pub(crate) fn is_over(&self) -> bool {
+    pub fn is_over(&self) -> bool {
         self.world.state().over.contains(&self.key)
+    }
+}
+
+/// The batches `stream` holds, each without the two bytes a stream link writes its length in, and
+/// how many bytes they take; one not wholly there yet is left out.
+fn batches_of(stream: &[u8]) -> (Vec<Vec<u8>>, usize) {
+    let mut batches = Vec::new();
+    let mut at = 0;
+    while let Some((length, rest)) = stream[at..].split_first_chunk::<2>() {
+        let length = usize::from(u16::from_le_bytes(*length));
+        let Some(batch) = rest.get(..length) else {
+            break;
+        };
+        batches.push(batch.to_vec());
+        at += 2 + length;
+    }
+    (batches, at)
+}
+
+/// An end of a stream a test holds by hand, whose other end is a session's: what the test writes to
+/// it the session reads as a peer's, and what the session answers the test reads. Dropped, its
+/// stream ends.
+pub struct Wire {
+    world: Arc<World>,
+    end: End,
+}
+
+impl Wire {
+    /// Send `batch`, its length before it as a stream link writes one. The session reads it at its
+    /// next turn.
+    pub fn send(&self, batch: &[u8]) {
+        let length = u16::try_from(batch.len()).expect("a batch's length fits its two bytes");
+        let mut framed = length.to_le_bytes().to_vec();
+        framed.extend_from_slice(batch);
+        let sent = self.world.carry(self.end, &framed);
+        assert_eq!(
+            sent,
+            ProgramSend::Wrote(framed.len()),
+            "the session's end takes the batch"
+        );
+    }
+
+    /// The next batch the session sends, its length taken off, the world turned until it is there.
+    pub fn next_batch(&self) -> Vec<u8> {
+        self.world.turns_until("the session sends a batch", || {
+            self.world
+                .state()
+                .held(self.end)
+                .is_some_and(|held| !batches_of(&held.unread).0.is_empty())
+        });
+        let mut state = self.world.state();
+        let held = state.held(self.end).expect("an end held by hand");
+        let batch = batches_of(&held.unread).0.swap_remove(0);
+        held.unread.drain(..2 + batch.len());
+        batch
+    }
+
+    /// Whether the session ended the stream.
+    pub fn is_over(&self) -> bool {
+        self.world
+            .state()
+            .held(self.end)
+            .is_some_and(|held| held.over)
+    }
+}
+
+impl Drop for Wire {
+    fn drop(&mut self) {
+        self.world.close_end(self.end);
+    }
+}
+
+/// A listener a test holds by hand, which the world's sessions dial as they dial one another's.
+/// Dropped, a dial of its locator is refused.
+pub struct WireListener {
+    world: Arc<World>,
+    end: End,
+}
+
+impl WireListener {
+    /// The next stream a session dialled to this listener, the world turned until there is one.
+    pub fn next_dial(&self) -> Wire {
+        let position = |state: &State| {
+            state
+                .held_accepted
+                .iter()
+                .position(|(listener, _)| *listener == self.end)
+        };
+        self.world.turns_until("a session dials the listener", || {
+            position(&self.world.state()).is_some()
+        });
+        let mut state = self.world.state();
+        let at = position(&state).expect("a stream a session dialled");
+        let (_, end) = state.held_accepted.remove(at);
+        Wire {
+            world: Arc::clone(&self.world),
+            end,
+        }
+    }
+}
+
+impl Drop for WireListener {
+    fn drop(&mut self) {
+        self.world.close_end(self.end);
     }
 }
 
@@ -284,12 +443,13 @@ impl Drop for Node {
 
 impl World {
     /// A world of the first of the fixed seeds, for a test that runs under no other.
+    #[cfg(test)]
     pub(crate) fn new() -> Arc<Self> {
-        Self::seeded(SEEDS[0])
+        Self::seeded(wz_host_test_support::seeds::SEEDS[0])
     }
 
     /// A world of streams under `seed`, with no listener yet.
-    pub(crate) fn seeded(seed: u64) -> Arc<Self> {
+    pub fn seeded(seed: u64) -> Arc<Self> {
         let now_ns = Arc::new(AtomicU64::new(EPOCH_NS));
         Arc::new(Self {
             seed,
@@ -311,7 +471,7 @@ impl World {
 
     /// The `n`th locator of the world: a stream listener's, as a session states it to listen on
     /// or to dial.
-    pub(crate) fn locator(n: u16) -> String {
+    pub fn locator(n: u16) -> String {
         format!("tcp/192.0.2.1:{}", 7447 + n)
     }
 
@@ -326,32 +486,21 @@ impl World {
     /// its links come up in the turns that follow. The configuration scouts nothing, which the
     /// program's transport refuses. One that states no `id` is given one the world's seed draws, and
     /// what the session draws is drawn from a stream of that seed's of its own.
-    pub(crate) fn open(self: &Arc<Self>, mut config: Config) -> ZResult<Node> {
+    pub fn open(self: &Arc<Self>, mut config: Config) -> ZResult<Node> {
         config
             .insert_json5("scouting/multicast/enabled", "false")
             .expect("the configuration takes the key");
         let mut stream = self.stream_of_the_next();
         if config.get_json("id")? == "null" {
             // An id's text has no leading zero and no id is zero.
-            let id = (u128::from(splitmix(&mut stream) | 1 << 63) << 64)
-                | u128::from(splitmix(&mut stream));
+            let id = (u128::from(splitmix64(&mut stream) | 1 << 63) << 64)
+                | u128::from(splitmix64(&mut stream));
             config.insert_json5("id", &format!(r#""{id:x}""#))?;
         }
-        config.set_transport(self.transport());
+        let (transport, program) = self.transport();
+        config.set_transport(program);
         config.set_time_base(self.time_base.clone());
-        let opened = {
-            // The stream is this open's alone, however the open ends.
-            struct Closed;
-            impl Drop for Closed {
-                fn drop(&mut self) {
-                    OPENING.set(None);
-                }
-            }
-            let _closed = Closed;
-            OPENING.set(Some(stream));
-            crate::open(config).for_driver().wait()
-        };
-        let (session, driver) = opened?;
+        let (session, driver) = drawing_from(stream, || crate::open(config).for_driver().wait())?;
         let run = driver.run();
         let mut state = self.state();
         let key = state.next_key;
@@ -367,13 +516,14 @@ impl World {
         Ok(Node {
             world: Arc::clone(self),
             key,
+            transport,
             session: Some(session),
         })
     }
 
     /// [`Self::open`] of a configuration whose JSON5 is `json5`, which must open: `what` names
     /// the session in the message of a failure.
-    pub(crate) fn opened(self: &Arc<Self>, json5: &str, what: &str) -> Node {
+    pub fn opened(self: &Arc<Self>, json5: &str, what: &str) -> Node {
         let config = Config::from_json5(json5).expect("a configuration zenoh reads");
         match self.open(config) {
             Ok(node) => node,
@@ -386,13 +536,13 @@ impl World {
     fn stream_of_the_next(&self) -> u64 {
         let nth = u64::try_from(self.state().transports.len()).expect("a count of transports");
         let mut state = self.seed ^ (nth + 1).wrapping_mul(STREAM_STEP);
-        splitmix(&mut state)
+        splitmix64(&mut state)
     }
 
     /// Two peers of the world with the link between them up and the world at rest: one that
     /// listens on the world's first locator, and one that dialled it there. Each states its own of
     /// `stated` beside its endpoint, JSON5 members of a configuration, or `""` for none.
-    pub(crate) fn two_peers(self: &Arc<Self>, stated: [&str; 2]) -> [Node; 2] {
+    pub fn two_peers(self: &Arc<Self>, stated: [&str; 2]) -> [Node; 2] {
         let at = Self::locator(0);
         let [at_listening, at_dialling] = stated;
         let listening = self.opened(
@@ -408,8 +558,60 @@ impl World {
         [listening, dialling]
     }
 
-    /// A transport whose program is the world.
-    fn transport(self: &Arc<Self>) -> ProgramTransport {
+    /// An end of a stream dialled to `locator`, on which a session of the world listens, for the
+    /// test to hold by hand.
+    pub fn dialled_by_hand(self: &Arc<Self>, locator: &str) -> Wire {
+        let end = self.state().hold();
+        let dialled = self.dial(end, locator);
+        assert_eq!(
+            dialled,
+            ProgramOpen::Up,
+            "a session listens on {locator} ({})",
+            self.reading()
+        );
+        Wire {
+            world: Arc::clone(self),
+            end,
+        }
+    }
+
+    /// A listener on `locator` for the test to hold by hand, on which no session listens.
+    pub fn listener_by_hand(self: &Arc<Self>, locator: &str) -> WireListener {
+        let mut state = self.state();
+        assert!(
+            state.listeners.iter().all(|(at, _)| at != locator),
+            "{locator} is listened on once"
+        );
+        let end = state.hold();
+        state.listeners.push((locator.to_owned(), end));
+        WireListener {
+            world: Arc::clone(self),
+            end,
+        }
+    }
+
+    /// From here on the world keeps what each of its sessions sends ([`Self::batches_sent`]).
+    pub fn keep_what_is_sent(&self) {
+        self.state().written.get_or_insert_default();
+    }
+
+    /// Each batch `node` sent since the world was asked to keep them, in the order it sent them. A
+    /// session of several links has the batches of all of them here, so this is for one of a
+    /// single link.
+    pub fn batches_sent(&self, node: &Node) -> Vec<Vec<u8>> {
+        let state = self.state();
+        let written = state
+            .written
+            .as_ref()
+            .expect("the world keeps what is sent");
+        written
+            .get(&node.transport)
+            .map(|stream| batches_of(stream).0)
+            .unwrap_or_default()
+    }
+
+    /// A transport whose program is the world, and its index.
+    fn transport(self: &Arc<Self>) -> (usize, ProgramTransport) {
         let mut state = self.state();
         let index = state.transports.len();
         let transport = ProgramTransport::new(Side {
@@ -417,7 +619,7 @@ impl World {
             transport: index,
         });
         state.transports.push(transport.clone());
-        transport
+        (index, transport)
     }
 
     /// Transport `index`, while the world holds it.
@@ -440,6 +642,12 @@ impl World {
             };
             state.accepted += 1;
             state.moves += 1;
+            if listener.transport == BY_HAND {
+                let accepted = state.hold();
+                state.streams.push([dial, accepted]);
+                state.held_accepted.push((listener, accepted));
+                return ProgramOpen::Up;
+            }
             (listener, state.accepted)
         };
         let remote = format!("tcp/192.0.2.{}:7447", 10 + u16::from(accepted));
@@ -482,16 +690,36 @@ impl World {
                     (digest ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
                 });
             state.carried = digest;
+            if let Some(held) = state.held(to) {
+                held.unread.extend_from_slice(bytes);
+            }
             to
         };
+        if to.transport == BY_HAND {
+            self.keep(from, bytes);
+            return ProgramSend::Wrote(bytes.len());
+        }
         let Some(transport) = self.transport_at(to.transport) else {
             return ProgramSend::Closed;
         };
         match transport.received(to.link, bytes) {
-            Ok(()) => ProgramSend::Wrote(bytes.len()),
+            Ok(()) => {
+                self.keep(from, bytes);
+                ProgramSend::Wrote(bytes.len())
+            }
             // Nothing was taken: the sender waits until the other end is read down (`drained`).
             Err(InboundRefusal::Full) => ProgramSend::WouldBlock,
             Err(_) => ProgramSend::Closed,
+        }
+    }
+
+    /// Keep `bytes`, which the other end of `from`'s stream took, if the world keeps what is sent.
+    fn keep(&self, from: End, bytes: &[u8]) {
+        if let Some(written) = self.state().written.as_mut() {
+            written
+                .entry(from.transport)
+                .or_default()
+                .extend_from_slice(bytes);
         }
     }
 
@@ -504,6 +732,9 @@ impl World {
             let peer = state.peer_of(end).filter(|_| !state.silent);
             state.streams.retain(|stream| !stream.contains(&end));
             state.moves += 1;
+            if let Some(held) = peer.and_then(|peer| state.held(peer)) {
+                held.over = true;
+            }
             peer
         };
         if let Some(peer) = peer {
@@ -538,7 +769,7 @@ impl World {
                 .collect();
             for left in (2..=drivers.len()).rev() {
                 let below = u64::try_from(left).expect("a count of sessions");
-                let drawn = splitmix(&mut state.schedule) % below;
+                let drawn = splitmix64(&mut state.schedule) % below;
                 drivers.swap(left - 1, usize::try_from(drawn).expect("below a count"));
             }
             drivers
@@ -572,7 +803,7 @@ impl World {
 
     /// Whether the world rests: no transport owes anything, and no session the world turns asked
     /// to be turned again at once.
-    pub(crate) fn rests(&self) -> bool {
+    pub fn rests(&self) -> bool {
         let state = self.state();
         state
             .transports
@@ -583,6 +814,7 @@ impl World {
 
     /// Turn the world until `done` holds, at most [`TURNS`] passes, its time standing still;
     /// whether it holds.
+    #[cfg(test)]
     fn turn_until(&self, done: impl Fn() -> bool) -> bool {
         for _ in 0..TURNS {
             if done() {
@@ -643,7 +875,7 @@ impl World {
 
     /// Whether the world is settled: at rest ([`Self::rests`]), and so with nothing carried for
     /// [`QUIET_MS`] of its time.
-    pub(crate) fn settled(&self) -> bool {
+    pub fn settled(&self) -> bool {
         let quiet_from = self.state().quiet_from_ns;
         self.rests() && self.now_ns().saturating_sub(quiet_from) >= QUIET_MS * 1_000_000
     }
@@ -651,7 +883,7 @@ impl World {
     /// Turn the world until it is settled ([`Self::settled`]), its quiet counted from now, so
     /// what a session was asked for since the last turn is carried first; past [`TURNS`] passes
     /// the run stalled, and a run of the world found over fails the test here too.
-    pub(crate) fn turns_to_rest(&self) {
+    pub fn turns_to_rest(&self) {
         let now = self.now_ns();
         self.state().quiet_from_ns = now;
         self.turns_until("the world settles", || self.settled());
@@ -662,7 +894,7 @@ impl World {
     /// too, unless its session may end ([`Node::may_end`]). `done` is read before each pass: one
     /// that asks a session something gives it work for its next turn, so the world rests only once
     /// it holds, and its time moves on only then.
-    pub(crate) fn turns_until(&self, what: &str, done: impl Fn() -> bool) {
+    pub fn turns_until(&self, what: &str, done: impl Fn() -> bool) {
         let reached = self.run_until(done);
         let ended = {
             let state = self.state();
@@ -679,24 +911,25 @@ impl World {
     /// From here on the world drops what any session sends, as a network that falls silent does:
     /// each send is taken whole and reaches no one, and a link closed at one end is not told to the
     /// other.
-    pub(crate) fn fall_silent(&self) {
+    pub fn fall_silent(&self) {
         self.state().silent = true;
     }
 
     /// How many streams the world's listeners accepted, and how many of them are still up.
-    pub(crate) fn streams(&self) -> (u8, usize) {
+    pub fn streams(&self) -> (u8, usize) {
         let state = self.state();
         (state.accepted, state.streams.len())
     }
 
     /// The digest of everything the world carried so far, in order, and how many times it moved.
+    #[cfg(test)]
     fn trace(&self) -> (u64, u64) {
         let state = self.state();
         (state.carried, state.moves)
     }
 
     /// What the world holds, for the message of a failure.
-    pub(crate) fn reading(&self) -> String {
+    pub fn reading(&self) -> String {
         let state = self.state();
         let owing = state
             .transports
@@ -792,9 +1025,45 @@ impl AppPort for Side {
 
 #[cfg(test)]
 mod tests {
-    use wz_host_test_support::seeds::each_seed;
+    use wz_host_test_support::seeds::{each_seed, SEEDS};
 
     use super::*;
+
+    /// Only the open of a world's session draws from the world's seed: whatever else opens in a
+    /// build that has the world draws from the host's source, before a world stands, beside one, and
+    /// once a session of it opened, was refused or panicked. A seeded source in any of them would
+    /// make a real session's cookies and nonces a function of a constant. The stream is a value of
+    /// the thread that opens, so an open on another thread has none. CONTROL: within the open the source is the stream. Turned red by a source chosen
+    /// by the build alone, and by a stream left behind by an open that ended.
+    #[test]
+    fn an_open_outside_a_world_draws_from_the_hosts_source() {
+        let is_hosts = || matches!(Entropy::of_the_open(), Entropy::Host);
+        assert!(is_hosts(), "before a world stands");
+        let world = World::new();
+        assert!(is_hosts(), "beside a world");
+        let listening = format!(
+            r#"{{ mode: "peer", listen: {{ endpoints: ["{}"] }} }}"#,
+            World::locator(0)
+        );
+        let _node = world.opened(&listening, "a peer of the world opens");
+        assert!(is_hosts(), "after a session of the world opened");
+        let datagram = Config::from_json5(
+            r#"{ mode: "peer", listen: { endpoints: ["udp/192.0.2.1:7447"] } }"#,
+        )
+        .expect("a configuration zenoh reads");
+        assert!(world.open(datagram).is_err(), "a datagram is refused");
+        assert!(is_hosts(), "after an open of the world was refused");
+        drawing_from(7, || {
+            assert!(
+                matches!(Entropy::of_the_open(), Entropy::Seeded(ref stream) if stream.load(Ordering::Relaxed) == 7),
+                "CONTROL: within an open of the world"
+            );
+        });
+        let unwound =
+            std::panic::catch_unwind(|| drawing_from::<()>(7, || panic!("an open that panics")));
+        assert!(unwound.is_err(), "CONTROL: the open panicked");
+        assert!(is_hosts(), "after an open that panicked");
+    }
 
     /// A run is a function of its script and its seed: everything the world carried, the cookies,
     /// the initial sequence numbers and the zids among it, is the same in two runs of one seed, and
@@ -876,6 +1145,58 @@ mod tests {
         assert_eq!(world.streams(), (0, 0));
     }
 
+    /// An end a test holds by hand is a peer's to the session at the other end: a session that
+    /// dials a listener held by hand sends it its InitSyn, that InitSyn written to a session that
+    /// listens is answered with an InitAck, and what each session sent is kept in its own order. An
+    /// end dropped is a link its session lost, and a session dropped ends the end it was linked to.
+    /// Turned red by a held end that hands out a batch with its length, twice or out of turn, and
+    /// by a record that mixes two sessions' batches.
+    #[test]
+    fn an_end_held_by_hand_is_a_peers_to_the_session_at_its_other_end() {
+        const INIT: u8 = 0x01;
+        const ACK: u8 = 0x20;
+        let kind = |batch: &[u8]| batch[0] & 0x3f;
+        each_seed(|seed| {
+            let world = World::seeded(seed);
+            world.keep_what_is_sent();
+            let listener = world.listener_by_hand(&World::locator(1));
+            let dialling = world.opened(
+                &format!(
+                    r#"{{ mode: "peer", connect: {{ endpoints: ["{}"] }} }}"#,
+                    World::locator(1)
+                ),
+                "the dialling peer opens",
+            );
+            let listening = world.opened(
+                &format!(
+                    r#"{{ mode: "peer", listen: {{ endpoints: ["{}"] }} }}"#,
+                    World::locator(0)
+                ),
+                "the listening peer opens",
+            );
+
+            let dialled = listener.next_dial();
+            let syn = dialled.next_batch();
+            assert_eq!(kind(&syn), INIT, "a dialler's first message is its InitSyn");
+            let accepted = world.dialled_by_hand(&World::locator(0));
+            accepted.send(&syn);
+            let ack = accepted.next_batch();
+            assert_eq!(kind(&ack), INIT | ACK, "which is answered with an InitAck");
+            dialled.send(&ack);
+            let open = dialled.next_batch();
+            assert_eq!(kind(&open), 0x02, "and that with an OpenSyn");
+            assert_eq!(world.batches_sent(&dialling), [syn, open]);
+            assert_eq!(world.batches_sent(&listening), [ack]);
+
+            assert!(!dialled.is_over());
+            drop(dialling);
+            assert!(dialled.is_over(), "a session dropped ends its stream");
+            assert_eq!(world.streams(), (2, 1));
+            drop(accepted);
+            assert_eq!(world.streams(), (2, 0), "and an end dropped ends its own");
+        });
+    }
+
     /// An open over the program's transport is refused by name for what the transport cannot
     /// carry: a scout, and a locator that names no stream. CONTROL: the same peer with a stream
     /// locator opens. Turned red by an open that makes such a link on the system's sockets, or
@@ -902,7 +1223,7 @@ mod tests {
             "{refused:?}"
         );
         let mut scouting = Config::from_json5(r#"{ mode: "peer" }"#).expect("a configuration");
-        scouting.set_transport(world.transport());
+        scouting.set_transport(world.transport().1);
         scouting
             .insert_json5("scouting/multicast/enabled", "true")
             .expect("the configuration takes the key");

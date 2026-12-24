@@ -44,11 +44,9 @@ zenoh-buffers = { path = "../wz-zenoh-buffers", default-features = false }
 zenoh-collections = { path = "../wz-zenoh-collections", features = ["std"] }
 zenoh-core = { path = "../wz-zenoh-core" }
 
-# Upstream's tests: the waiters run on a runtime of several threads and wait with a bound, and the
-# mvar's test answers a `ZResult`.
+# The tests poll what waits from their one thread, or turn it in the order of a seed.
 [dev-dependencies]
-tokio = { version = "1.47.1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"] }
-zenoh-result = { path = "../wz-zenoh-result" }
+wz-host-test-support = { path = "../wz-host-test-support" }
 
 [lints]
 workspace = true

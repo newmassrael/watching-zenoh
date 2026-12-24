@@ -13,7 +13,7 @@
 //!
 //! An endpoint may be bound to a session (`binding`, the pico ABI's file too), which then carries
 //! its samples and keeps its time; what is this library's own of a binding is the doors of a
-//! session it is made of (`port`): a subscriber, a transport listener and a put to one node.
+//! session it is made of (`port`): a subscriber, a watch of its transports and a put to one node.
 
 use std::ffi::{c_char, c_void};
 
@@ -29,9 +29,6 @@ use crate::zid::z_id_t;
 #[path = "../../wz-capi-pico/src/transfer_endpoint/body.rs"]
 mod body;
 
-// The binding is made of the transport listener's doors, which a build without zenoh-c's unstable
-// API leaves out.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 #[path = "../../wz-capi-pico/src/transfer_endpoint/binding.rs"]
 mod binding;
 
@@ -65,28 +62,19 @@ mod codes {
 }
 
 /// What binds an endpoint to a session: the binding's.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 type Bound = Option<binding::Bound>;
 
-/// What binds an endpoint to a session: nothing, in a build without the doors a binding is made of.
-#[cfg(feature = "zenoh-c-no-unstable-api")]
-type Bound = ();
-
 /// The doors of this ABI a binding is made of, under the names the binding calls them by.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 mod port {
+    use alloc::sync::Arc;
+
     use wz_app_frame::transfer_endpoint::Outcome;
     use wz_capi_port::FanoutError;
     use wz_session_core::session_zid::SessionZid;
 
     pub(super) use crate::abi::{
         z_loaned_sample_t, z_loaned_session_t, z_owned_closure_sample_t, z_owned_subscriber_t,
-        z_view_keyexpr_t, Z_SAMPLE_KIND_DELETE,
-    };
-    pub(super) use crate::events::{
-        z_closure_transport_event, z_loaned_transport_event_t, z_owned_closure_transport_event_t,
-        z_owned_transport_events_listener_t, z_transport_event_kind, z_transport_event_transport,
-        z_transport_zid,
+        z_view_keyexpr_t,
     };
     pub(super) use crate::keyexpr::z_view_keyexpr_from_substr;
     pub(super) use crate::result::WZ_CAPI_C_E_POLICY_OFF as POLICY_OFF;
@@ -97,12 +85,12 @@ mod port {
     use crate::abi::{
         z_moved_bytes_t, z_moved_closure_sample_t, z_moved_subscriber_t, z_owned_bytes_t,
     };
-    use crate::events::{
-        z_declare_transport_events_listener, z_moved_closure_transport_event_t,
-        z_moved_transport_events_listener_t, z_undeclare_transport_events_listener,
-    };
     use crate::keyexpr::z_view_keyexpr_loan;
+    use crate::result::watch_refusal;
+    use crate::session::EngineHold;
     use crate::sub::{z_declare_subscriber, z_undeclare_subscriber};
+    use wz_capi_port::SessionApi;
+    use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
     use wz_session_core::publish_options::PublishOptions;
 
     /// What a binding asks of its session.
@@ -158,31 +146,45 @@ mod port {
         z_undeclare_subscriber(core::ptr::from_mut(subscriber).cast::<z_moved_subscriber_t>());
     }
 
-    /// Declare `listener` of the session's transports, handing it `closure`.
+    /// A watch of the session's transports ([`watch_closed`]), which stops as it is let go of.
+    pub(super) struct ClosedWatch {
+        engine: EngineHold,
+        watcher: u64,
+    }
+
+    impl Drop for ClosedWatch {
+        fn drop(&mut self) {
+            SessionApi::unwatch_faces(&*self.engine, self.watcher);
+        }
+    }
+
+    /// Tell `told` the node of each transport of the session that closes from now on, until the
+    /// watch is let go of; `Err` with the code of the watch refused, `told` let go of. The
+    /// session's engine is watched itself: the listener zenoh-c declares over the same watch is of
+    /// its unstable API, which a build may leave out.
     ///
     /// # Safety
     /// `session` is a loaned session.
-    pub(super) unsafe fn declare_listener(
+    pub(super) unsafe fn watch_closed<F: Fn(z_id_t) + Send + Sync + 'static>(
         session: &z_loaned_session_t,
-        listener: &mut z_owned_transport_events_listener_t,
-        closure: &mut z_owned_closure_transport_event_t,
-    ) -> ZResult {
-        z_declare_transport_events_listener(
-            session,
-            listener,
-            core::ptr::from_mut(closure).cast::<z_moved_closure_transport_event_t>(),
-            core::ptr::null(),
+        told: F,
+    ) -> Result<ClosedWatch, ZResult> {
+        let engine = crate::session::session_handle(session)
+            .ok_or(NULL)?
+            .engine();
+        let watcher = SessionApi::watch_faces(
+            &*engine,
+            FaceEventSink::of_arc(Arc::new(
+                move |kind: FaceEventKind, transport: &FaceSnapshot| {
+                    // A link lost under a transport that stands closes no transport.
+                    if matches!(kind, FaceEventKind::Down) {
+                        told(z_id_t { id: transport.zid });
+                    }
+                },
+            )),
         )
-    }
-
-    /// Undeclare `listener`, leaving the gravestone, which a second undeclaration takes as done.
-    ///
-    /// # Safety
-    /// `listener` is one this ABI declared, or the gravestone.
-    pub(super) unsafe fn undeclare_listener(listener: &mut z_owned_transport_events_listener_t) {
-        z_undeclare_transport_events_listener(
-            core::ptr::from_mut(listener).cast::<z_moved_transport_events_listener_t>(),
-        );
+        .map_err(watch_refusal)?;
+        Ok(ClosedWatch { engine, watcher })
     }
 
     /// The node at the far end of the link `sample` came over; `None` for a sample of the
@@ -768,7 +770,6 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_move(
 }
 
 /// `zext_transfer_binding_options_t` under this library's name.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 pub type wz_capi_c_transfer_binding_options_t = binding::zext_transfer_binding_options_t;
 
 /// Fill in the default binding options, the pico ABI's `zext_transfer_binding_options_default`:
@@ -776,7 +777,6 @@ pub type wz_capi_c_transfer_binding_options_t = binding::zext_transfer_binding_o
 ///
 /// # Safety
 /// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_transfer_binding_options_default(
     this_: *mut wz_capi_c_transfer_binding_options_t,
@@ -792,7 +792,6 @@ pub unsafe extern "C" fn wz_capi_c_transfer_binding_options_default(
 /// `this_` is null or a loaned endpoint; `session` is null or a loaned session that outlives the
 /// endpoint; `keys` is readable for `count` pointers, each null or a NUL-terminated C string;
 /// `options` is null or a struct of its `struct_size`; `refusal` is null or writable.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_bind(
     this_: *const wz_capi_c_loaned_transfer_endpoint_t,
@@ -810,7 +809,6 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_bind(
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint; `next_ms` is null or writable.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_drive(
     this_: *const wz_capi_c_loaned_transfer_endpoint_t,
@@ -849,7 +847,6 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_drop(
 /// # Safety
 /// `handle` is a live handle of the type, let go of once.
 unsafe fn free_endpoint(handle: *mut c_void) {
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     if let Some(state) = behind::<State>(&handle) {
         binding::unbind(state);
     }
@@ -884,7 +881,6 @@ pub unsafe extern "C" fn wz_capi_c_internal_transfer_endpoint_check(
 
 #[cfg(all(
     test,
-    not(feature = "zenoh-c-no-unstable-api"),
     feature = "app-transport",
     feature = "config-drive",
     feature = "session-step"

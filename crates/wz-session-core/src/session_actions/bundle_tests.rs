@@ -250,13 +250,6 @@ impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
         Self::with_mutex_mut(lock, f)
     }
 
-    fn try_with_own_lock<T: crate::link::OwnLocked, U>(
-        lock: &Self::OwnLock<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        Self::try_with_mutex_mut(lock, f)
-    }
-
     type ActionsHandle<T: TimeSource> = Arc<SessionLinkActions<Self, T>>;
 
     // A row the half owns by value, which the bundle's senders on any thread resolve under the
@@ -7602,14 +7595,14 @@ mod staged_replies {
     #[test]
     fn a_staged_reply_the_writer_refuses_is_skipped_and_one_it_takes_is_written() {
         for (unwritable, actions, link) in under_each_value() {
-            actions.send_reply_parts(staged("demo/asked", Some((&[], 1))));
+            actions.send_reply_parts(&staged("demo/asked", Some((&[], 1))));
             assert_eq!(
                 link.written.load(Ordering::SeqCst),
                 0,
                 "nothing of a refused reply reaches the link, nor an Err of the identity it names"
             );
             assert_eq!(actions.unwritable_replies(), 1, "counted once");
-            actions.send_reply_parts(staged("", None));
+            actions.send_reply_parts(&staged("", None));
             // An Err alone goes with no key, so the reply that names none can be answered by one.
             let answered =
                 cfg!(feature = "query-reply-err") && unwritable == UnwritableReply::AnswerErr;
@@ -7620,7 +7613,7 @@ mod staged_replies {
             );
             assert_eq!(actions.unwritable_replies(), 2, "each counted once");
             let before = link.written.load(Ordering::SeqCst);
-            actions.send_reply_parts(staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
+            actions.send_reply_parts(&staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
             assert_ne!(
                 link.written.load(Ordering::SeqCst),
                 before,
@@ -7680,7 +7673,7 @@ mod staged_replies {
         let schema = [b's'; 300];
         let refused = past_its_schema(&schema);
         let (control, control_link) = established_bundle();
-        control.send_reply_parts(err_of(refused));
+        control.send_reply_parts(&err_of(refused));
         assert_eq!(
             control.unwritable_replies(),
             0,
@@ -7693,7 +7686,7 @@ mod staged_replies {
             .clone();
         assert_eq!(err.len(), 1, "CONTROL: the Err is one frame");
         for (unwritable, actions, link) in under_each_value() {
-            actions.send_reply_parts(refused);
+            actions.send_reply_parts(&refused);
             assert_eq!(
                 actions.unwritable_replies(),
                 1,
@@ -7888,7 +7881,7 @@ mod staged_replies {
     fn a_reply_the_codec_refuses_is_counted_where_no_err_is_written() {
         let schema = [b's'; 300];
         let (actions, link) = established_bundle();
-        actions.send_reply_parts(past_its_schema(&schema));
+        actions.send_reply_parts(&past_its_schema(&schema));
         assert_eq!(
             actions.unwritable_replies(),
             1,
@@ -7925,7 +7918,7 @@ mod staged_replies {
                 )
                 .expect("the heap has room");
             actions.enter_established();
-            actions.send_reply_parts(ReplyParts {
+            actions.send_reply_parts(&ReplyParts {
                 kind: PartsKind::Err {
                     encoding: None,
                     payload: b"refused",
@@ -7998,7 +7991,7 @@ mod staged_replies {
             #[cfg(feature = "transport-batching")]
             {
                 assert_eq!(actions.batch_start(), Ok(()));
-                actions.send_reply_parts(err);
+                actions.send_reply_parts(&err);
                 assert_eq!(
                     link.written.load(Ordering::SeqCst),
                     usize::from(named.is_express()),
@@ -8027,7 +8020,7 @@ mod staged_replies {
         ] {
             let parts = staged(keyexpr, Some((&[1, 2, 3, 4], 5)));
             let lent = counted_as(StatMessage::Reply, space, |actions| {
-                actions.send_reply_parts(parts);
+                actions.send_reply_parts(&parts);
             });
             let owned = counted_as(StatMessage::Reply, space, |actions| {
                 let response = crate::query::QueryReply::from_parts(&parts)
@@ -12400,6 +12393,121 @@ mod unicast_transport {
         }
     }
 
+    /// A link this node's admission refuses in its handshake is told so by a Close written under
+    /// the hold of the driver's sends, as a peer's Close is answered: the read writes it as one
+    /// writer of the link, never beside another thread's send. CONTROL: the Close is written, one
+    /// write. Turned red by the refusal written in the judgement of the handshake message, with no
+    /// hold (`decide_admitted` calling `refuse_link` itself), or by no Close written.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-close",
+        feature = "codec-init-body",
+        feature = "rx-in-place",
+        feature = "link-admission",
+        target_has_atomic = "ptr"
+    ))]
+    #[test]
+    fn a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends() {
+        use crate::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent};
+        use crate::policy::LinkRefusal;
+        use core::sync::atomic::Ordering;
+        use wz_codecs::wire_const::{FLAG_T_INIT_A, PROTOCOL_VERSION, T_MID_INIT};
+
+        /// A node's admission that refuses every link.
+        struct RefusesEvery;
+
+        impl crate::link_admission::LinkAdmission for RefusesEvery {
+            fn open(&self, _dialled: bool) -> u64 {
+                1
+            }
+            fn reserve(&self, _token: u64, _remote_zid: &[u8]) -> bool {
+                false
+            }
+            fn confirm(&self, _token: u64) -> bool {
+                false
+            }
+            fn release(&self, _token: u64) {}
+        }
+
+        /// What the link had written round each step held for the driver's sends, and whether the
+        /// link was told it was refused.
+        struct Holds<'a> {
+            link: &'a super::CountingLink,
+            held: alloc::vec::Vec<usize>,
+            refused: bool,
+        }
+
+        impl EventSink for Holds<'_> {
+            fn event(&mut self, event: IterationEvent<'_, '_>) {
+                if let IterationEvent::Poll(DriverLoopOutcome::LinkRefused) = event {
+                    self.refused = true;
+                }
+            }
+
+            fn sends(&mut self, _waits: bool, mut step: crate::thin_call::Step<'_>) -> bool {
+                let before = self.link.written.load(Ordering::SeqCst);
+                step.call();
+                self.held
+                    .push(self.link.written.load(Ordering::SeqCst) - before);
+                true
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let mut params = super::params();
+        if params
+            .policy
+            .select_link_refusal(LinkRefusal::CloseWithReason)
+            .is_err()
+        {
+            // A build whose domain leaves the Close out refuses with a FIN, which writes nothing.
+            return;
+        }
+        let link = Arc::new(super::CountingLink::default());
+        let sink: Arc<dyn super::BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        let mut engine = engine(&actions, DIALLED);
+        actions.install_link_admission(Arc::new(RefusesEvery), true);
+        // An InitAck that names a 2-byte zid and carries a 3-byte cookie.
+        let init_ack = [
+            T_MID_INIT | FLAG_T_INIT_A,
+            PROTOCOL_VERSION,
+            0x12,
+            0xAA,
+            0xBB,
+            0x03,
+            0x01,
+            0x02,
+            0x03,
+        ];
+        let before = link.written.load(Ordering::SeqCst);
+        let mut holds = Holds {
+            link: &link,
+            held: alloc::vec::Vec::new(),
+            refused: false,
+        };
+        let mut reader = crate::drive::DatagramReader::new();
+        let _ = crate::drive::dispatch_datagram(
+            &init_ack,
+            crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
+            &mut engine,
+            &mut reader,
+            0,
+            &mut holds,
+        );
+        assert!(holds.refused, "the node refused the link");
+        let written = link.written.load(Ordering::SeqCst) - before;
+        assert_eq!(written, 1, "CONTROL: the refusal's Close, one write");
+        assert_eq!(
+            holds.held.iter().sum::<usize>(),
+            written,
+            "every write of the refusal made under the hold"
+        );
+    }
+
     /// A peer's Close, whatever its reason byte, ends the link marked as a Close: the cause reads
     /// as the peer's ending the link, the handshake's end as the peer's Close, and a cause told
     /// before the Close keeps its place, a handshake's end then read as its link lost; with none
@@ -15289,7 +15397,7 @@ mod room_ask {
         use crate::response_sink::ResponseSink;
         type Answer = fn(&dyn ResponseSink);
         let reply: Answer = |sink| {
-            sink.send_reply_parts(super::staged_replies::staged("demo/asked", None));
+            sink.send_reply_parts(&super::staged_replies::staged("demo/asked", None));
         };
         let last: Answer = |sink| {
             sink.send_response_final(7, crate::sample::QosLevel::DEFAULT);

@@ -54,6 +54,8 @@ use core::marker::PhantomData;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ptr::{addr_of_mut, NonNull};
 
+#[cfg(feature = "app-link-lend")]
+use wz_session_core::app_link_table::StreamHold;
 use wz_session_core::app_link_table::{
     AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, HeldTable, LinkHandle, LinkInterest,
     OpenProgress, StreamRead, DATAGRAM_MAX,
@@ -84,6 +86,8 @@ use crate::session_drive::{
     LinkWaits, Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LOOK_US,
 };
 use crate::session_runtime::{LinksEntropy, NoEntropy};
+#[cfg(feature = "app-link-lend")]
+use crate::stream_link::HeldInput;
 use crate::stream_link::{DialPeer, Opening, StreamEnds, StreamSocket, Taken, STREAM_RX_CAPACITY};
 use crate::udp_link::{DatagramSocket, Received, UDP_RX_CAPACITY};
 use wz_session_core::entropy::EntropyHolding;
@@ -1453,6 +1457,17 @@ impl LinkWaits for AppWaits {
         }
     }
 
+    fn mark_of(&self, on: WaitOn) -> Option<u32> {
+        match on {
+            WaitOn::AppLink(handle) => Some(self.transport.mark_of(handle)),
+            WaitOn::Wake(_) | WaitOn::Socket(_) | WaitOn::Event(_) => None,
+        }
+    }
+
+    fn marks(&self) -> u32 {
+        self.transport.marks()
+    }
+
     // The transport's one wake, which a wait beside it takes when it finds it woken. An image
     // has no thread to park, and no wake to give.
     fn wake(&self) -> Option<StackWake> {
@@ -1550,6 +1565,45 @@ impl StreamSocket for AppStreamSocket {
             // owes the peer nothing over a link that takes no more bytes.
             (StreamRead::End, Some(cause)) => Err(AppLinkError::Ended(cause)),
         }
+    }
+
+    // The program's stack receives into one place of the link's storage while the link reads the
+    // other, so nothing is copied between them (`HeldTable::hold_stream`).
+    #[cfg(feature = "app-link-lend")]
+    const HOLDS_INPUT: bool = true;
+
+    #[cfg(feature = "app-link-lend")]
+    fn hold_input(&self) -> Result<Option<HeldInput>, AppLinkError> {
+        let handle = self.held.handle;
+        let (hold, end) = self.held.transport.with(|table| {
+            let hold = table.hold_stream(handle, None);
+            let end = match hold {
+                StreamHold::End => table.end_cause(handle),
+                StreamHold::Bytes { .. } | StreamHold::Empty => None,
+            };
+            (hold, end)
+        });
+        let run = match (hold, end) {
+            (StreamHold::Bytes { at, len }, _) => NonNull::slice_from_raw_parts(at, len),
+            (StreamHold::Empty, _) => return Ok(None),
+            // As `Self::try_read` answers the ends.
+            (StreamHold::End, None) => NonNull::slice_from_raw_parts(NonNull::dangling(), 0),
+            (StreamHold::End, Some(cause)) => return Err(AppLinkError::Ended(cause)),
+        };
+        // SAFETY: the run is the session's until it lets go of it (`StreamHold::Bytes`), which is
+        // `Self::let_go_input`, its bytes written by the program; the table keeps the row and its
+        // storage for as long, and the transport this holds keeps the table.
+        Ok(Some(unsafe { HeldInput::over(run) }))
+    }
+
+    #[cfg(feature = "app-link-lend")]
+    fn let_go_input(&self, read: usize) {
+        let handle = self.held.handle;
+        let due = self
+            .held
+            .transport
+            .with(|table| table.let_go_stream(handle, read));
+        self.held.transport.perform(due);
     }
 
     fn shutdown(&self) {
@@ -5059,6 +5113,209 @@ mod tests {
         assert!(stream.holds_unread(), "the bytes marked it");
         assert!(matches!(stream.try_read(&mut buf), Ok(Some(3))));
         assert!(!stream.holds_unread(), "the read that took them lowered it");
+    }
+
+    /// The program's stack on a stream of the links, receiving into the places lent of it.
+    #[cfg(feature = "app-link-lend")]
+    struct Stack {
+        transport: TransportHold,
+        link: LinkHandle,
+        place: Option<wz_session_core::app_link_table::LentPlace>,
+    }
+
+    #[cfg(feature = "app-link-lend")]
+    impl Stack {
+        /// The stack of the stream `script` was asked to open, its first place lent.
+        fn of(script: &Script, transport: &TransportHold) -> Self {
+            let link = port_of(script, AppLinkKind::StreamDial);
+            let place = transport.with(|table| table.lend_place(link)).ok();
+            Self {
+                transport: transport.clone(),
+                link,
+                place,
+            }
+        }
+
+        /// Receive as much of `bytes` as the place lent holds, and take the next: how many.
+        fn receive(&mut self, bytes: &[u8]) -> usize {
+            let Some(place) = self.place.take() else {
+                return 0;
+            };
+            let n = bytes.len().min(place.len);
+            // SAFETY: the place is lent to this stack for `place.len` bytes.
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), place.at.as_ptr(), n) };
+            let (next, due) = self
+                .transport
+                .with(|table| table.commit_place(self.link, place.loan, n));
+            self.transport.perform(due);
+            self.place = next.expect("taken");
+            n
+        }
+
+        /// Ask for a place again, as the program does once it is told `drained`.
+        fn drained(&mut self) {
+            if self.place.is_none() {
+                let lent = self.transport.with(|table| table.lend_place(self.link));
+                self.place = lent.ok();
+            }
+        }
+    }
+
+    /// `batch` behind its length, as a stream carries it.
+    #[cfg(feature = "app-link-lend")]
+    fn framed(batch: &[u8]) -> Vec<u8> {
+        let mut wire = u16::try_from(batch.len()).unwrap().to_le_bytes().to_vec();
+        wire.extend_from_slice(batch);
+        wire
+    }
+
+    /// A batch the program's stack received into a lent place is lent to the session where it was
+    /// written, and its place is the stack's again once the receive returned: no byte is copied and
+    /// one message at a time takes one commit. Turned red by a read into the link's buffer, and by
+    /// a place let go of at the next receive (`StreamFlow::receive`'s end).
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn a_batch_in_a_lent_place_is_read_where_the_stack_wrote_it() {
+        use crate::session_drive::SessionDatagramLink as _;
+        let (script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, 64));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let mut stack = Stack::of(&script, &transport);
+        let first = stack.place.unwrap().at;
+        for n in 0..6u8 {
+            let at = stack.place.expect("a place is free at every commit").at;
+            stack.receive(&framed(&[n; 9]));
+            let mut lent = None;
+            assert!(link
+                .pump()
+                .recv_with(&mut |batch| lent = Some((batch.as_ptr(), batch.to_vec()))));
+            // SAFETY: two bytes into the place, within it.
+            let written = unsafe { at.as_ptr().add(2) }.cast_const();
+            assert_eq!(lent, Some((written, vec![n; 9])));
+            assert!(!link.pump().recv_with(&mut |_| panic!("one was sent")));
+        }
+        assert!(
+            stack.place.unwrap().at == first || stack.place.unwrap().len == 32,
+            "a front of the two"
+        );
+        assert!(!link.pump().lends_until_next_receive());
+    }
+
+    /// Receives that fill each place to its end, as a peer that never pauses makes them, are read
+    /// in order, each batch whole, and the only batches copied are those cut at a place's end: one
+    /// a place at the most. Turned red by a batch lost or read twice at a cut, by a buffer that
+    /// reads on past the batch it was given (`StreamFlow::room_end`), whose batches are then all
+    /// copied, and by a program told full and never told it drained.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn receives_that_fill_each_place_copy_only_the_batch_cut_at_its_end() {
+        use crate::session_drive::SessionDatagramLink as _;
+        const BOUND: usize = 1024;
+        const BATCH: usize = 98;
+        const BATCHES: usize = 500;
+        let (script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, BOUND));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let mut stack = Stack::of(&script, &transport);
+        let block = stack.place.unwrap().at.as_ptr() as usize;
+        let batch_of = |n: usize| -> Vec<u8> { (0..BATCH).map(|i| (n * 7 + i) as u8).collect() };
+        let wire: Vec<u8> = (0..BATCHES).flat_map(|n| framed(&batch_of(n))).collect();
+        let (mut sent, mut read, mut copied, mut turns) = (0usize, 0usize, 0usize, 0usize);
+        while read < BATCHES {
+            turns += 1;
+            assert!(turns < BATCHES * 10, "stands still after {read}");
+            stack.drained();
+            sent += stack.receive(&wire[sent..]);
+            sent += stack.receive(&wire[sent..]);
+            link.pump().recv_with(&mut |batch| {
+                assert_eq!(batch, batch_of(read), "batch {read}");
+                if !(block..block + BOUND).contains(&(batch.as_ptr() as usize)) {
+                    copied += 1;
+                }
+                read += 1;
+                link.pump().read_on();
+            });
+        }
+        assert_eq!(sent, wire.len());
+        assert!(!link.pump().holds_input(), "read to the last byte");
+        let (place, unit) = (BOUND / 2, BATCH + 2);
+        let ends = (1..).map(|n| n * place).take_while(|end| *end < wire.len());
+        let cut = ends.filter(|end| end % unit != 0).count();
+        assert_eq!(cut, 94, "CONTROL: the places' ends that lie in a batch");
+        assert_eq!(copied, cut);
+    }
+
+    /// A batch longer than both places arrives over as many receives as it takes and is read whole
+    /// from the link's buffer. Turned red by a cut part that holds its place while the rest finds
+    /// none, which stands still.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn a_batch_longer_than_every_place_is_collected_in_the_links_buffer() {
+        use crate::session_drive::SessionDatagramLink as _;
+        let (script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, 7));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let mut stack = Stack::of(&script, &transport);
+        let batch: Vec<u8> = (0..100).collect();
+        let mut wire = framed(&batch);
+        wire.extend_from_slice(&framed(b"next"));
+        let (mut sent, mut got) = (0usize, Vec::new());
+        for _ in 0..wire.len() {
+            stack.drained();
+            sent += stack.receive(&wire[sent..]);
+            link.pump().recv_with(&mut |unit| got.push(unit.to_vec()));
+        }
+        assert_eq!(got, [batch, b"next".to_vec()]);
+    }
+
+    /// A batch the session keeps lies where it was written, its place taken, and is lent again
+    /// from there. Turned red by a place let go of under a kept batch, which the stack writes over.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn a_kept_batch_keeps_its_place() {
+        use crate::session_drive::SessionDatagramLink as _;
+        let (script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, 16));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let mut stack = Stack::of(&script, &transport);
+        stack.receive(&framed(b"abcdef"));
+        let mut lent = Vec::new();
+        assert!(link.pump().recv_with(&mut |unit| {
+            lent.push(unit.as_ptr());
+            link.pump().keep();
+        }));
+        assert_eq!(stack.receive(&framed(b"ghijkl")), 8, "the other place");
+        assert!(stack.place.is_none(), "neither place is free");
+        assert!(link.pump().holds_input());
+        assert!(link.pump().recv_with(&mut |unit| {
+            assert_eq!(unit, b"abcdef");
+            lent.push(unit.as_ptr());
+        }));
+        assert_eq!(lent[0], lent[1], "where it lay");
+        stack.drained();
+        assert!(stack.place.is_some(), "free once it was read");
+    }
+
+    /// The program's end is told once what lay in the places was read. Turned red by an end met
+    /// before the bytes, or by a hold that finds nothing for a link that ended.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn what_lies_in_a_place_is_read_before_the_links_end() {
+        use crate::session_drive::SessionDatagramLink as _;
+        let (script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, 64));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let mut stack = Stack::of(&script, &transport);
+        stack.receive(&framed(b"last"));
+        let _ = transport.event(stack.link, ProgramEvent::Closed);
+        let mut got = Vec::new();
+        assert!(link
+            .pump()
+            .recv_with(&mut |unit| got.extend_from_slice(unit)));
+        assert_eq!(got, b"last");
+        assert_eq!(link.pump().lost(), None);
+        assert!(!link.pump().recv_with(&mut |_| panic!("nothing more")));
+        assert!(link.pump().lost().is_some());
     }
 
     /// The stack's waits tell what a link holds by its mark: something while bytes wait on it, and

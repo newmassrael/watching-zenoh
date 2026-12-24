@@ -66,7 +66,7 @@ pub trait ResponseSink {
     /// overflows; a session's link counts it and answers its query with an Err
     /// in its place where the build writes one.
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-    fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>);
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>);
 
     /// Encode + enqueue one outbound `ResponseFinal` frame terminating
     /// the reply chain for `request_id`. Mirrors
@@ -161,7 +161,7 @@ pub trait LivelinessGetPrune {
 
 impl<S: ResponseSink + ?Sized> ResponseSink for &S {
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-    fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
         (**self).send_reply_parts(parts)
     }
     #[cfg(feature = "codec-response-final")]
@@ -207,7 +207,7 @@ pub enum FaceSink<L, G> {
 
 impl<L: ResponseSink, G: ResponseSink> ResponseSink for FaceSink<L, G> {
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-    fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
         match self {
             Self::Link(sink) => sink.send_reply_parts(parts),
             Self::Group(sink) => sink.send_reply_parts(parts),
@@ -347,7 +347,7 @@ impl<L: LivelinessGetPrune, G: LivelinessGetPrune> LivelinessGetPrune for FaceSi
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 impl<S: ResponseSink + ?Sized> ResponseSink for alloc::sync::Arc<S> {
     #[cfg(feature = "codec-response")]
-    fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
         (**self).send_reply_parts(parts)
     }
     #[cfg(feature = "codec-response-final")]
@@ -389,7 +389,7 @@ mod tests {
 
     impl ResponseSink for Plain {
         #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-        fn send_reply_parts(&self, _parts: crate::reply_stage::ReplyParts<'_>) {}
+        fn send_reply_parts(&self, _parts: &crate::reply_stage::ReplyParts<'_>) {}
 
         #[cfg(feature = "codec-response-final")]
         fn send_response_final(
@@ -424,7 +424,7 @@ mod tests {
 
     impl ResponseSink for Holding {
         #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-        fn send_reply_parts(&self, _parts: crate::reply_stage::ReplyParts<'_>) {}
+        fn send_reply_parts(&self, _parts: &crate::reply_stage::ReplyParts<'_>) {}
 
         #[cfg(feature = "codec-response-final")]
         fn send_response_final(

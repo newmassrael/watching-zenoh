@@ -40,7 +40,7 @@
 //! ## Scope — what is NOT claimed
 //!
 //! The corpus is the same bounded alphabet the intersects differential uses (`a`/`b`/`c`
-//! chunks, `*` / `**` / `$*`), and it excludes `@`-verbatim chunks. So this is `partial`,
+//! chunks, `*` / `**` / `$*`) plus a set of `@`-verbatim pairs. So this is `partial`,
 //! not exhaustive: it enumerates the wildcard-vs-wildcard subsumption cases, it does not
 //! claim the relation is closed.
 
@@ -82,6 +82,31 @@ fn assert_includes_agree(a: &str, b: &str) {
         wz_ba, pico_ba,
         "includes mismatch (reverse direction): `{b}` ⊇ `{a}` → wz={wz_ba}, pico={pico_ba}",
     );
+}
+
+/// A verbatim chunk (`@`) is included only by the same verbatim chunk: no `*`, `**` or `$*`
+/// stands for one, while a `**` still covers the ordinary chunks around it. Both directions
+/// of each pair are put to both implementations.
+// wz-proves: keyexpr-includes codec-parity partial
+#[test]
+fn keyexpr_includes_verbatim_chunks() {
+    for (a, b) in [
+        ("a/@b", "a/@b"),
+        ("a/@b", "a/@c"),
+        ("a/*", "a/@b"),
+        ("a/**", "a/@b"),
+        ("a/**", "a/@b/c"),
+        ("a/@b/**", "a/@b/c"),
+        ("a/@b/**", "a/@b"),
+        ("**", "@a"),
+        ("**/@a", "@a"),
+        ("**/@a", "x/y/@a"),
+        ("a/**/c", "a/@b/c"),
+        ("a/$*", "a/@b"),
+        ("@a/*", "@a/b"),
+    ] {
+        assert_includes_agree(a, b);
+    }
 }
 
 /// Literal-vs-literal: inclusion degenerates to equality, in both directions.

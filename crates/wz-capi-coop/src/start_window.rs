@@ -8,14 +8,15 @@
 
 use core::time::Duration;
 
-use wz_capi_port::EngineCallbacks;
+use wz_capi_port::{EngineCallbacks, StepRefused};
 use wz_open_plan::open_plan::OpenPlan;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::WhatAmI;
 
 use crate::{CoopLinks, Session};
 
-/// How often an open in its start window looks whether what it waits for has been reached.
+/// How often an open in its start window looks whether what it waits for has been reached, where
+/// another thread reads the session meanwhile.
 const WINDOW_LOOK: Duration = Duration::from_millis(10);
 
 /// What a session's open waits for once its read runs, read off its plan.
@@ -60,6 +61,12 @@ impl StartWindow {
     }
 
     /// Hold the open of `engine`'s session for its window.
+    ///
+    /// A session its open leaves to a driver of the program's is read by nobody until the open
+    /// returns, so the hold steps it itself, each step waiting on the links for at most what is
+    /// left of the window: the dial behind the open and its handshake go on, as they do under a
+    /// read task's reads beside a hold that only looks. What a step reads it leaves in the
+    /// session, whose driver's first turn reads on from there before it waits.
     pub fn hold<L, C, Abi>(&self, engine: &Session<L, C, Abi>)
     where
         L: CoopLinks + 'static,
@@ -76,10 +83,28 @@ impl StartWindow {
         // past the clock's reach has no end but the start it waits for.
         let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
         let from_ms = engine.now_ms();
-        while !(until_started && self.started(engine))
-            && engine.now_ms().saturating_sub(from_ms) < wait_ms
-        {
-            wz_host_sync::sleep(WINDOW_LOOK);
+        while !(until_started && self.started(engine)) {
+            let left_ms = wait_ms.saturating_sub(engine.now_ms().saturating_sub(from_ms));
+            if left_ms == 0 {
+                return;
+            }
+            match engine.step_once(u32::try_from(left_ms).unwrap_or(u32::MAX)) {
+                Ok(()) => {}
+                Err(StepRefused::Closed) => return,
+                Err(_) => wz_host_sync::sleep(WINDOW_LOOK),
+            }
+        }
+    }
+
+    /// A peer's window of `window` for the first endpoint its session dials behind its open,
+    /// which a test holds an open for without a plan.
+    #[cfg(all(test, feature = "std", feature = "scout-autoconnect"))]
+    pub(crate) fn first_endpoint_within(window: Duration) -> Self {
+        Self {
+            window: Some(window),
+            behind: Vec::from([0]),
+            declares: false,
+            router_hold: None,
         }
     }
 

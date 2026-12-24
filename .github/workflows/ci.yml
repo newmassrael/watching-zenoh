@@ -720,10 +720,9 @@ jobs:
         # against the InitSyn actually sent, on FOUR parameters: the body's
         # three sizes (enforced since R311kc) and the `0x7` PATCH level on
         # the ext chain, which wz silently min()ed down instead. The whole
-        # `session_fsm_driver_loop` target runs in its own lane because no other
-        # lane in run-ci.sh selects it — it otherwise rides only Layer C1's
-        # unfiltered workspace run, where a target that stopped compiling
-        # would just make a summary number smaller.
+        # `session_fsm_driver_loop` file of the session core's handshake tests runs
+        # in its own lane, so a file that stopped compiling is a lane that ran no
+        # test and not a smaller number in a wide run's summary.
         run: bash scripts/run-ci.sh --layer C1cb
 
       - name: Layer C1cg — subsystem runtime partitioning
@@ -907,7 +906,9 @@ jobs:
   # lane builds wz-capture and its dependencies only, all of them already in that
   # entry, and nothing it needs is a system package, so it installs none and saves
   # nothing. No disk prune either: one crate's tests are a fraction of the
-  # workspace build `ci` prunes for.
+  # workspace build `ci` prunes for. Layer C1zen, the shard of `zenoh` and
+  # `zenoh-ext`, runs beside it on the same terms: their dependencies outside the
+  # workspace are in that entry.
   #
   # NO BUDGET GATE YET, on the precedent of `pico-client-only`: a margin gate's floor
   # and alarm are derived from measured runs and this job has none. Expected from
@@ -915,7 +916,7 @@ jobs:
   # 45 s, the binary 330 s to 470 s, its compile on top): well under half of the 30
   # minutes. The first hosted run is the measurement.
   capture-shard:
-    name: workspace tests, the wz-capture shard (Layer C1cap)
+    name: workspace tests, the wz-capture and zenoh shards (Layers C1cap, C1zen)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capture-shard')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
@@ -958,6 +959,10 @@ jobs:
       - name: Layer C1cap — wz-capture's tests at Layer C1's features
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capture-shard/C1cap') }}
         run: bash scripts/run-ci.sh --layer C1cap
+
+      - name: Layer C1zen — zenoh's and zenoh-ext's tests at Layer C1's features
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capture-shard/C1zen') }}
+        run: bash scripts/run-ci.sh --layer C1zen
 
       - name: Keep the run-ci logs of a failed lane
         if: failure()

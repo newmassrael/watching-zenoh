@@ -943,7 +943,10 @@ tools = ["kconfiglib", "cc"]
 # wz-capi-coop's `tls-mbedtls`). vendor/freertos-kernel and vendor/lwip are read by freertos-sys's and lwip-sys's
 # build.rs alone, which no image reaches (`cargo tree -p wz-capi-pico --all-features -i` finds neither), and a source
 # lays a submodule's own submodules only when this repository holds them (bx RFC 0105, 19). A source the call does
-# not give is the commit deploy/size-pair.commit holds. A size is no measurement of time: no quiet machine is asked
+# not give is the commit deploy/size-pair.commit holds. The tree is laid as a repository of one commit (`repository`,
+# bx RFC 0107, 27), which its build writes in and dates itself by, so its files are written once and its objects are
+# read from the checkout's; a bx that does not know the key lays it read-only, and size_image.py (`own`) commits it.
+# A size is no measurement of time: no quiet machine is asked
 # for. The images of the cost gate are built with the C compiler the driver pins (`cc`, given by scripts/lib/pinned_cc.py
 # with the driver's pin), so a base is built with the head's; the DLL is linked by its own toolchain and asks none.
 # The driver's .cargo/config.toml is an input: the image is built in the copy, so cargo reads it as the
@@ -953,7 +956,7 @@ tools = ["kconfiglib", "cc"]
 # over thirteen builds on three machines (2026-12-09), and of the DLL's link, 2.2 to 2.8 GB over Layer C1pd's runs.
 [actions.size-nostd]
 run = "python3 scripts/lib/size_image.py build nostd products/size-nostd"
-sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/nostd/tree", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/nostd/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
           "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
@@ -966,7 +969,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 
 [actions.size-pdef]
 run = "python3 scripts/lib/size_image.py build pdef products/size-pdef"
-sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/pdef/tree", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/pdef/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
           "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
@@ -979,7 +982,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 
 [actions.size-api]
 run = "python3 scripts/lib/size_image.py build api products/size-api"
-sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/api/tree", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/api/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
           "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
@@ -992,7 +995,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 
 [actions.size-ship]
 run = "python3 scripts/lib/size_image.py build ship products/size-ship"
-sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/ship/tree", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "docs/abi", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
+sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/ship/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "docs/abi", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
           "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py", "scripts/toolchain/cc/pin.json", "rust-toolchain.toml",
           "deploy/image_forms.toml"]
@@ -1633,7 +1636,9 @@ network = "pinned"
 # The inputs are listed here file by file because what a filing reads is small and known: the
 # descriptors, the store, the workspace declaration and the scripts. A missed input is
 # not silent: the run is judged by what it writes, and a read outside this list is what
-# `bx --action file-round --trace` names.
+# `bx --action file-round --trace` names. The gates binary that judges the round's citations is the
+# product of `wz-verify`: naming it here has bx make it once, beside the other derives, and lay it in
+# the run's copy (bx RFC 0105, 32), where a filing on a machine without it compiled it.
 #
 # The outputs are what the filing writes and no more; scripts/lib/derive_outputs_gate.py reads them
 # from its code and holds this list equal to it. The integrator settles a conflict on a derive
@@ -1656,6 +1661,7 @@ inputs = [
     "scripts/lib/*.sh",
     "scripts/lib/tool_budgets.toml",
     "deploy/gate-landings.toml",
+    "products/wz-verify",
 ]
 outputs = ["docs/.atomic/workspace.atomic.json", "docs/.atomic/ledger/segment-*.json",
            "docs/rounds/pending/*.toml", "deploy/gate-landings.toml"]
@@ -1765,6 +1771,7 @@ inputs = [
     "deploy/opcount-ratchet/**",
     "scripts/lib/opcount_lowered.py",
     "scripts/lib/hosted_artifacts.py",
+    "scripts/lib/row_table.py",
     "scripts/lib/opcount_ratchet.py",
     "scripts/host-bench/opcount_agree.py",
     "scripts/lib/wz_config.py",
@@ -1773,6 +1780,26 @@ inputs = [
 ]
 outputs = ["deploy/opcount-ratchet/lowered.json", "deploy/opcount-ratchet/pending/*.json"]
 when = ["deploy/opcount-ratchet/pending/*.json"]
+cache = true
+
+# UP TO WHEN MAIN'S HOSTED RUNS WERE READ (scripts/lib/hosted_artifacts.py): GitHub keeps what a run
+# left for the tree for days and then lists it no more, so main says up to when a landing has read it. An
+# item that carries what it read carries a mark of from when up to when, and the filing moves the row of
+# deploy/hosted-read/read.toml by each mark that starts where the row stands and deletes the marks, so
+# the row counts nothing an item that never landed read. Run only where a candidate carries a mark; the
+# last three inputs are the memory it is held to.
+[actions.hosted-read]
+run = "python3 -I scripts/lib/hosted_artifacts.py --file-pending"
+inputs = [
+    "deploy/hosted-read/**",
+    "scripts/lib/hosted_artifacts.py",
+    "scripts/lib/row_table.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/tool_budgets.toml",
+]
+outputs = ["deploy/hosted-read/read.toml", "deploy/hosted-read/pending/*.txt"]
+when = ["deploy/hosted-read/pending/*.txt"]
 cache = true
 
 # THE SIZE REGISTER'S VIEW (scripts/lib/size_register_gate.py, "The view"): docs/size/README.md is
@@ -2163,7 +2190,7 @@ local = "never"
 # sources, whole; it reads nothing another derive writes, and only a candidate that changes what it
 # reads pays for it (bx RFC 0024, 4.5d).
 # `size-view` writes the size register's view whole; it reads nothing another derive writes and
-# nothing reads what it writes, so it has no order with them; `opcount-file` has none either.
+# nothing reads what it writes, so it has no order with them; `opcount-file` and `hosted-read` have none either.
 # `census-shards` reads the timings `test-sets` files, so it runs after it.
 #
 # `feature-models` writes the models the machines import, so `regen-codegen` runs after it, and
@@ -2221,7 +2248,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 remote         = "origin"
 ref            = "main"
 derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "census-shards", "size-file", "size-view",
-                  "opcount-file", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links"]
+                  "opcount-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"

@@ -351,7 +351,7 @@ pub struct Unanswered;
 #[cfg(feature = "storage-profile")]
 impl crate::response_sink::ResponseSink for Unanswered {
     #[cfg(feature = "codec-response")]
-    fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
         let _ = parts;
     }
     #[cfg(feature = "codec-response-final")]
@@ -369,7 +369,7 @@ impl crate::response_sink::ResponseSink for Unanswered {
 #[cfg(all(test, feature = "storage-profile"))]
 impl crate::response_sink::ResponseSink for Recorder {
     #[cfg(feature = "codec-response")]
-    fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
         self.lines
             .borrow_mut()
             .push(alloc::format!("reply {}", parts.rid));

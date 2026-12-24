@@ -1557,6 +1557,15 @@ impl GroupRow {
         // (`Self::hold`).
         unsafe { (*self.facts.get()).as_ref().unwrap_unchecked() }
     }
+
+    /// Whether a Final left in its query's row is still the current join's to send: its query
+    /// came in under the join's generation, and the join's session has not ended
+    /// (`GroupFace::has_ended`). Read by what holds the row's join: its face, or its send part
+    /// under the row's send place.
+    #[cfg(wz_owes_answers)]
+    fn answers_unsent(&self, unsent: &wz_session_core::query_plane::UnsentFinal) -> bool {
+        unsent.is_of(self.facts().generation) && !self.cells().finished().unwrap_or(true)
+    }
 }
 
 /// The group's transport as its session holds it: the actions of the link the group's sends leave by,
@@ -2326,17 +2335,6 @@ impl<
         }
     }
 
-    /// Whether a Final left in its query's row is still this join's to send:
-    /// its query came in under this join's generation, and the join's session has not ended
-    /// (`Self::answers_as`).
-    #[cfg(wz_owes_answers)]
-    pub(super) fn answers_unsent(
-        &self,
-        unsent: &wz_session_core::query_plane::UnsentFinal,
-    ) -> bool {
-        unsent.is_of(self.facts().generation) && !self.has_ended()
-    }
-
     /// Whether a query that came in under `generation` came on this group, whose session has
     /// not ended: where its answer goes (`queryable`).
     #[cfg(feature = "queryable")]
@@ -2702,6 +2700,16 @@ impl<K: ?Sized + DynSink, C: ClockSource> GroupTx<K, C> {
     /// What the row's current join is.
     fn facts(&self) -> &JoinFacts {
         self.row.facts()
+    }
+
+    /// Whether a Final left in its query's row is the row's current join's to send
+    /// (`GroupRow::answers_unsent`), read under the row's send place.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn answers_unsent(
+        &self,
+        unsent: &wz_session_core::query_plane::UnsentFinal,
+    ) -> bool {
+        self.row.answers_unsent(unsent)
     }
 
     /// What the session tells the group of its declarations.
@@ -3160,7 +3168,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.actions.declare_form(),
             wz_session_core::policy::ErrForm::of(&self.actions.params.policy),
         );
-        sink.send_reply_parts(*parts);
+        sink.send_reply_parts(parts);
         sink.queue().1.get()
     }
 
@@ -3277,6 +3285,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> MulticastReplyEnqueue
 /// member's Interest through the row's send place (`GroupNotes::answer_member`), each sent with
 /// the session's lock let go of.
 pub(super) type GroupRecords<K, C, G, Abi> = FaceRecords<SlotRef<K, C, G, Abi>, Abi>;
+
+#[cfg(feature = "queryable")]
+impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
+    GroupRecords<K, C, G, Abi>
+{
+    /// The generation the members' queries the records read are answered under: the current
+    /// join's, as the join wrote it in the group's row, of which the records are made anew.
+    pub(super) fn generation(&self) -> u64 {
+        self.actions.row().facts().generation
+    }
+}
 
 /// Where a join of a group is given its row (`GroupFaces::join_group`), lent by the holder of the
 /// group row's read slot: the place of the group's handles in the row's read column, whether they
@@ -4268,8 +4287,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
             self.slot,
             #[cfg(feature = "queryable")]
             self.plane,
-            #[cfg(feature = "queryable")]
-            facts.generation,
         )
     }
 }

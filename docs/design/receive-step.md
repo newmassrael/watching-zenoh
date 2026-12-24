@@ -45,7 +45,7 @@ transport. Bodies in the order the step runs them, each with what it does there:
 
 | body | what it does in the step | zenoh-pico's pair | verdict |
 |---|---|---|---|
-| `Session::step_reported`, `step_at`, `read_within`, `read_direct`, `read_seated` | a step inside a callback refused, the seat taken | `zp_read`, `_zp_read` | stays: the refusal by name (`one-read.md` 3.10) |
+| `Session::step_reported`, `step_at`, `read_for_program`, `read_direct`, `read_seated` | a step inside a callback refused, the seat taken | `zp_read`, `_zp_read` | stays: the refusal by name (`one-read.md` 3.10) |
 | `Session::pump` (rows form) | the loop of a wait and a turn, the seat let go | `_zp_unicast_read` | stays |
 | `Session::seat_wait`: the clock | one reading of the clock for the pass | none in the read; the lease task reads it | stays: one reading a step |
 | `Session::seat_wait`: `face_entries` | each face's due word read anew where stale, its due, its entry, whether it owes a turn | the peer read's wait iterator | stays (section 3.3) |
@@ -163,7 +163,7 @@ explain reads as 0 B where the case leaves the cfg off:
 | P6 | the take's own bookkeeping: `takes_units` around the lend, `kept_by_link`, `resumes_datagram` and `keep`, `read_on` | `crates/wz-runtime-coop/src/session_drive.rs` @ `on_event.takes_units(true);` | 2 to 4 branches | the read position moved once (`_z_zbuf_set_rpos`) | claimed: the lend is WW-ROW's |
 | P7 | the step's report: `taken`, `Took::of_step` | `crates/wz-capi-coop/src/engine/direct.rs` @ `took.and(Took::of_step(taken, || {` | 1 subtraction, 1 branch | the result code of `_zp_unicast_read` | kept: the step report's |
 | P8 | the facts told after every step: `tell_facts` (`ReadFacts::of_link`, `after_step`, the close word, `handshake_loss`, the chain wait, `read_wrote`, the compare, `SiteFacts::tell`) | `crates/wz-capi-coop/src/engine/direct.rs` @ `let moved = face.tell_facts(` | 6 to 9 loads, 1 store | none: the next wait asks the socket | kept: the wait reads the rows' facts (`one-drive`, landed); a row whose wait asked the socket again would take the seat's design back |
-| P9 | the pump's due worked out again after every step: `chains_due_ms`, `in_word`, `anew` (the row's word read), `pump.due_ms` where the word is to be read anew, the sum to microseconds, `owed_due_us`, `arm_pump` | `crates/wz-capi-coop/src/engine/direct.rs` @ `self.arm_pump(face, due_us);` | 2 to 4 loads, the arithmetic, 1 store | none: no read deadline per peer | **candidate D2** |
+| P9 | the pump's due worked out again after every step: `chains_due_ms`, `in_word`, `anew` (the row's word read), `pump.due_ms` where the word is to be read anew, the sum to microseconds, `mark_owed`, `arm_pump` | `crates/wz-capi-coop/src/engine/direct.rs` @ `self.arm_pump(face, due_us);` | 2 to 4 loads, the arithmetic, 1 store | none: no read deadline per peer | **candidate D2** |
 | P10 | what the step leaves to the others: `buffer_back`, `waits_moved`, `owe_router_room`, `gate_face`, the end's store | `crates/wz-capi-coop/src/engine/direct.rs` @ `let ended = walked == Walked::Ended;` | 1 to 4 branches | none | form (`reassembly-router`, `udp-listen` with `wz_leaders`, `router`); the end's store kept |
 
 **D1: a run of units is what one receive brought, with no clock between** (step
@@ -186,15 +186,9 @@ was held to, each pinned by a test before the code:
   (`face_read::walk::tests::a_unit_that_establishes_its_link_is_served_at_the_walks_reading`): a
   deadline the session stamped a millisecond past it stands in the link's due for the next walk.
 
-**D2: the pump's due written where it moves.** On an established link whose due lies in its row's
-word, the pump's due holds only the chains' deadline and what the link owes, and with
-`reassembly-router` and `wz_owes_answers` off it is the end of time after every step. The step
-then writes the pump's due only where the step moved it: a link not yet in its word, a chain staged
-or swept, a debt owed or paid. It deletes the per-step sum and the store on the path a Push takes.
-Before the step: whether the store's own bytes in `walk` are more than the tests that skip them.
+**D2: not done.** The pump's due is worked out again in `Session::walk`, which `one-read`
+(`docs/design/one-read.md` 6) deletes whole: changing that body would be thrown away, and would
+only make conflicts with the branch that deletes it.
 
-Bytes: none of P1 to P10 is read in bytes here. The completion table needs the explain of the three
-cases (api / client / peer) on the bodies of P5 and P9, with the pattern
-`time_now|run_rx|LinkSession.*due_ms|Session.*::walk\b|arm_pump|tell_facts`. D1 and D2 stand
-as candidates until that reading says each one's deletion outweighs what it adds; neither is a step
-before then.
+Bytes: D1's are read on its tip by the size verdict and written in its register row,
+`deploy/size-steps/register/receive-step-3.toml`.
