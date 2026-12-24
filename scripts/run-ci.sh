@@ -55,6 +55,8 @@
 #              (R235-hotfix; rejects new e2e tests that would panic
 #              Layer C1 on fresh CI checkouts)
 #   Layer C1 — cargo test --workspace
+#   Layer C1zen — zenoh and zenoh-ext, left out of Layer C1 with the tokio
+#              engine their default sets name, in the build C1 gave them
 #   Layer C1b — cargo test -p wz-runtime-core --features alloc
 #              (R269; the workspace lane uses default features so the
 #              alloc-gated panic_payload tests would otherwise never
@@ -160,7 +162,8 @@
 #              batching / lease) gate on transport-keepalive /
 #              transport-batching and so run only in the default lane,
 #              not in the consumer-plane subsets.)
-#   Layer C2 — cargo clippy --workspace --all-targets -- -D warnings
+#   Layer C2 — cargo clippy --workspace --all-targets -- -D warnings, and
+#              zenoh and zenoh-ext in the build Layer C1zen tests
 #   Layer C2m — the mcu-qemu deploy crate under clippy on thumbv7m (the
 #              cross toolchain's job; refuses a missing target or compiler)
 #   Layer C3 — per-package isolated `cargo clippy ... --all-targets`
@@ -3798,11 +3801,18 @@ layer_c0_test_discipline() {
     # The deterministic test layer (docs/deterministic-tests.md section 5). A unit test is a
     # function of its script and its seed: a test module of the covered crates reaches no wall
     # clock, host socket, thread of its own, host entropy or process, directly or through the
-    # helpers it takes from another test module, unless its row of
-    # docs/deterministic-tests/system-layer.tsv declares it with a reason. A row whose module
-    # moved to the simulated world is stale.
+    # helpers it takes from another test module; one whose subject is the host lives in its crate's
+    # tests/system. That no other came to reach one is the landing's to say, against the main it lands
+    # on (pre-push gate 1g): here the tree is read, and how many are left is told.
     _runci_leg deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --selftest
     _runci_leg deterministic_test_layer_gate --after deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --check
+    # What a test may do on the host it reaches (docs/design/flake-zero.md section 5.4): it waits
+    # through one guard, and a module of the system layer's place reads no clock, sleeps, bounds no
+    # wait, reads no log line as readiness and writes or hands back no port outside it. That no
+    # crate gained such a site is the landing's to say, against the main it lands on (pre-push gate
+    # 1n): here the verdict is this tree's alone.
+    _runci_leg host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --selftest
+    _runci_leg host_test_rule_gate --after host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --check
     # The emulator's clock (docs/deterministic-tests.md section 12): QEMU starts only through
     # scripts/qemu-arm.sh, which runs a guest with no host peer on a clock that counts its
     # instructions and keeps a guest with one from running ahead of the host's clock.
@@ -6676,33 +6686,19 @@ layer_c0ld_lane_digests() {
 #
 # docs/design/flake-zero.md, 5.2. A test of the simulated world is a function of its seed
 # (`each_seed`, crates/wz-capi-coop/src/tests/sim.rs), so its verdict may move with nothing else.
-# The lane runs the world's tests, the modules of crates/wz-capi-coop/src/tests that
-# docs/deterministic-tests/system-layer.tsv names in no row (what the deterministic-test-layer
-# gate holds to reach no clock, socket, thread or entropy of the host), three times: under the
-# fixed seeds on one test thread, under them again on the harness's pool, and under sixteen
-# seeds more, named in WZ_SIM_SEEDS. A test red in any run is the finding, and its message names
+# The lane runs the world's tests, the modules of crates/wz-capi-coop/src/tests that reach no
+# clock, socket, thread or entropy of the host (simulated_world_modules, with the
+# deterministic-test-layer gate's reading), three times: under the fixed seeds on one test thread,
+# under them again on the harness's pool, and under sixteen seeds more, named in WZ_SIM_SEEDS. A test red in any run is the finding, and its message names
 # the seed it failed under; the line the lane prints first replays the third run.
 #
-# The further seeds are drawn from the crate's own sources and the table, which the lane's key
-# holds, so the verdict stays a function of that key (class D) and each change of the crate tries
+# The further seeds are drawn from the crate's own sources, which the lane's key holds, so the verdict stays a function of that key (class D) and each change of the crate tries
 # seeds no run tried before; nothing is drawn from the wall clock or the run.
-_runci_c1det_world_filters() {
-    local file name
-    for file in crates/wz-capi-coop/src/tests/*.rs; do
-        if ! awk -F '\t' -v path="$file" '$1 == path { found = 1 } END { exit !found }' \
-            docs/deterministic-tests/system-layer.tsv; then
-            name="${file##*/}"
-            printf 'tests::%s::\n' "${name%.rs}"
-        fi
-    done
-}
-
 _runci_c1det_seeds() {
     local digest round
     digest="$( (cd crates/wz-capi-coop &&
         find . -type f \( -name '*.rs' -o -name Cargo.toml \) -print | LC_ALL=C sort |
-        xargs sha256sum
-        sha256sum ../../docs/deterministic-tests/system-layer.tsv) | sha256sum)" || return 1
+        xargs sha256sum) | sha256sum)" || return 1
     digest="${digest%% *}"
     for round in 0 1 2 3; do
         printf '%s:%s' "$digest" "$round" | sha256sum |
@@ -6711,15 +6707,10 @@ _runci_c1det_seeds() {
 }
 
 layer_c1det_simulated_world_seeds() {
-    local seeds line
+    local seeds modules
     local -a filters=()
-    while IFS= read -r line; do
-        filters+=("$line")
-    done < <(_runci_c1det_world_filters)
-    if (( ${#filters[@]} == 0 )); then
-        echo "  C1det FAIL: no module of crates/wz-capi-coop/src/tests is out of the table's rows"
-        return 1
-    fi
+    modules="$(bash scripts/wz-verify.sh simulated_world_modules)" || return 1
+    mapfile -t filters <<<"$modules"
     if ! seeds="$(_runci_c1det_seeds)" || [[ -z "$seeds" ]]; then
         echo "  C1det FAIL: the seeds could not be drawn from the crate's sources"
         return 1
@@ -8859,14 +8850,19 @@ layer_c1_cargo_test() {
     # array of their own on purpose: `excludes` holds members that CANNOT join
     # the workspace build, which a shard can.
     #
+    # `zenoh` and `zenoh-ext` are the second shard (Layer C1zen, whose header
+    # says why), and the features they turned on in other members are asked by
+    # name in their place (`c1-kept`).
+    #
     # `--no-fail-fast`: cargo otherwise stops at the first test binary that
     # fails, and every binary after it ends with no verdict.
-    local nostd excludes=()
-    local -a sharded_out=(--exclude wz-capture)
+    local nostd kept excludes=()
+    local -a sharded_out=(--exclude wz-capture --exclude zenoh --exclude zenoh-ext)
+    _runci_form_of kept c1-kept workspace || return 1
     nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
     for member in $nostd; do excludes+=(--exclude "$member"); done
     _runci_guarded_test "C1 workspace" cargo test --workspace "${excludes[@]}" "${sharded_out[@]}" \
-        --exclude wz-runtime-tokio-multicast-tests --no-fail-fast --quiet
+        --exclude wz-runtime-tokio-multicast-tests --features "$kept" --no-fail-fast --quiet
 }
 
 # ─── Layer C1cap — the wz-capture shard of Layer C1 ─────────────────
@@ -8899,14 +8895,15 @@ layer_c1_cargo_test() {
 # cannot run one package's tests under another selection's resolution. Their
 # own tests stay in C1, at the union.
 layer_c1cap_capture_shard() {
-    local nostd feats member
+    local nostd feats kept member
     local -a selection=()
     nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
     for member in $nostd; do selection+=(--exclude "$member"); done
-    # Layer C1's own selection: the same derived no_std set and the same named
-    # exclusion. Its shard exclusion is what this lane is about, so it is not
-    # in the selection.
-    selection+=(--exclude wz-runtime-tokio-multicast-tests)
+    # Layer C1's own selection: the same derived no_std set, the same named
+    # exclusions and the features it asks by name. Its exclusion of wz-capture
+    # is what this lane is about, so it is not in the selection.
+    _runci_form_of kept c1-kept workspace || return 1
+    selection+=(--exclude wz-runtime-tokio-multicast-tests --exclude zenoh --exclude zenoh-ext --features "$kept")
 
     # One line per resolved package, `name version (source)|features`, as a
     # sorted set. ` (*)` marks a node cargo printed in full elsewhere; it depends
@@ -8972,6 +8969,33 @@ layer_c1cap_capture_shard() {
     # Each tracked capture's oracles by name (`capture_provenance_gate.sh`): every one must
     # report ok, which a count of passed tests does not say.
     _runci_leg capture_provenance -- bash scripts/lib/capture_provenance_gate.sh
+    _runci_legs_close
+}
+
+# ─── Layer C1zen — the zenoh shard of Layer C1 ──────────────────────
+#
+# cargo resolves a selection's features once. `zenoh` names the tokio engine in
+# its default set and `zenoh-ext` names that set, so with either in a workspace
+# selection every crate above `zenoh` ran its sessions on the tokio engine,
+# whichever engine its own manifest names, and had no `zenoh::test_support`: the
+# simulated world a test opens sessions in is the cooperative engine's, and a
+# build of both engines runs the tokio one. So Layers C1 and C2 leave the two
+# out, each crate above them runs on the engine it names, and this lane runs
+# their tests in the build C1 gave them (`c1-zenoh`): both engines, since what a
+# session refuses in such a build has tests no build of one engine compiles.
+# `workspace_exclude_lane_gate` refuses a workspace selection that turns both on.
+#
+# It ends with the tokio engine (docs/design/tokio-engine-exit.md, T7).
+layer_c1zen_zenoh_shard() {
+    local feats ext_feats
+    _runci_form_of feats c1-zenoh zenoh || return 1
+    _runci_form_of ext_feats c1-zenoh zenoh-ext || return 1
+
+    _runci_legs_open C1zen || return 1
+    _runci_leg zenoh -- _runci_guarded_test "C1zen zenoh" \
+        cargo test -p zenoh --no-fail-fast --features "$feats" --quiet
+    _runci_leg zenoh-ext -- _runci_guarded_test "C1zen zenoh-ext" \
+        cargo test -p zenoh-ext --no-fail-fast --features "$ext_feats" --quiet
     _runci_legs_close
 }
 
@@ -19518,7 +19542,13 @@ layer_c2_cargo_clippy() {
     # R311mo — wz-runtime-tokio-multicast-tests for the transport-unicast
     # feature-unification reason (isolated clippy in C1s). Same rationale as
     # the C1 exclude, and since R2940 the same derived no_std set.
-    local nostd excludes=()
+    # `zenoh` and `zenoh-ext` are left out as C1 leaves them out (Layer C1zen's
+    # header), with the features they turned on elsewhere asked by name, and
+    # each is linted below in the build C1zen tests.
+    local nostd kept zenoh_feats ext_feats excludes=()
+    _runci_form_of kept c1-kept workspace || return 1
+    _runci_form_of zenoh_feats c1-zenoh zenoh || return 1
+    _runci_form_of ext_feats c1-zenoh zenoh-ext || return 1
     _c2_cargo() {
         (cd crates && cargo "$@")
     }
@@ -19562,7 +19592,12 @@ layer_c2_cargo_clippy() {
     _runci_legs_open C2 || return 1
     _runci_leg nostd-members -- _c2_excludes
     _runci_leg clippy-workspace --after nostd-members -- \
-        _c2_cargo clippy --workspace --all-targets "${excludes[@]}" --exclude wz-runtime-tokio-multicast-tests --quiet -- -D warnings
+        _c2_cargo clippy --workspace --all-targets "${excludes[@]}" --exclude wz-runtime-tokio-multicast-tests \
+        --exclude zenoh --exclude zenoh-ext --features "$kept" --quiet -- -D warnings
+    _runci_leg clippy-zenoh -- \
+        _c2_cargo clippy -p zenoh --all-targets --features "$zenoh_feats" --quiet -- -D warnings
+    _runci_leg clippy-zenoh-ext -- \
+        _c2_cargo clippy -p zenoh-ext --all-targets --features "$ext_feats" --quiet -- -D warnings
     # The session core in three forms far narrower than the workspace's default set, which turns the
     # key expression wildcards and the link sets on for every member: the slot profile's group with
     # no heap, a QoS handshake alone, and a group whose one declaration plane is the token's. An item
@@ -23077,35 +23112,35 @@ layer_msr_measurements() {
         --exact --ignored --nocapture --test-threads=1
     _runci_leg unchanged-heads -- _runci_guarded_test "Msr unchanged-heads" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::what_leaving_out_the_unchanged_heads_saves \
+        tests::benches::what_leaving_out_the_unchanged_heads_saves \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg row-facts-bytes -- _runci_guarded_test "Msr row-facts-bytes" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::where_a_row_facts_rows_bytes_go \
+        tests::benches::where_a_row_facts_rows_bytes_go \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg since-step -- _runci_guarded_test "Msr since-step" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::measure_since_step_cost_against_handle_size \
+        tests::benches::measure_since_step_cost_against_handle_size \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg selection-since-step -- _runci_guarded_test "Msr selection-since-step" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::measure_selection_since_step_cost_against_handle_size \
+        tests::benches::measure_selection_since_step_cost_against_handle_size \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg live-door -- _runci_guarded_test "Msr live-door" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::measure_live_door_costs_at_a_large_holding \
+        tests::benches::measure_live_door_costs_at_a_large_holding \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg live-steps -- _runci_guarded_test "Msr live-steps" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::measure_live_steps_over_many_flows \
+        tests::benches::measure_live_steps_over_many_flows \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg frames-four-times -- _runci_guarded_test "Msr frames-four-times" \
         cargo test -p wz-capture --lib -- \
-        agg::tests::m4_the_cost_of_walking_the_same_frames_four_times \
+        agg::tests::benches::m4_the_cost_of_walking_the_same_frames_four_times \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg keyexpr-matchers -- _runci_guarded_test "Msr keyexpr-matchers" \
         cargo test -p wz-keyexpr-match --lib -- \
-        tests::the_matchers_measured_on_the_shapes_a_router_meets \
+        tests::benches::the_matchers_measured_on_the_shapes_a_router_meets \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg status-get-loop -- _runci_guarded_test "Msr status-get-loop" \
         cargo test -p wz-session-mcu --features adminspace-fixed --lib -- \
@@ -31403,6 +31438,7 @@ run_layer C0s layer_c0s_test_lane_discipline || overall=1
 run_layer C0hb layer_c0hb_host_bench_gates || overall=1
 run_layer C1 layer_c1_cargo_test || overall=1
 run_layer C1cap layer_c1cap_capture_shard || overall=1
+run_layer C1zen layer_c1zen_zenoh_shard || overall=1
 run_layer C1b layer_c1b_cargo_test_alloc || overall=1
 run_layer C1c layer_c1c_cargo_test_codec_declare || overall=1
 run_layer C1t layer_c1t_cargo_test_serial || overall=1

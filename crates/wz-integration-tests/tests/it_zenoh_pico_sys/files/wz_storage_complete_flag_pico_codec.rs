@@ -25,10 +25,10 @@
 //!
 //! ## The observable (pico's C decoder agrees on the complete bit)
 //!
-//! The test hosts a wz storage on a cooperative peer, lets a second cooperative
-//! peer join it through a relay that records what each side writes
-//! (`wire_tap::tap_relay`), reads off the recording the DeclareQueryable of the
-//! storage's key that the storage's peer sends, re-serializes that one
+//! The test hosts a wz storage on a cooperative peer of a simulated world
+//! (`zenoh::test_support`), lets a second one join it, reads off what the world kept
+//! of the storage's peer's batches the DeclareQueryable of the storage's key,
+//! re-serializes that one
 //! declaration, and hands the bytes to pico's real C
 //! `_z_declaration_decode`. pico's
 //! `_z_decl_queryable_t._ext_queryable_info._complete` is asserted to equal the
@@ -37,27 +37,21 @@
 //! decodes as `true`, so the assertion fails while the `complete = true` case
 //! still passes; the proof binds to the config->wire threading, not to a flag.
 //!
-//! ## Non-flaky by construction ([[feedback-no-flaky-ever]])
-//!
-//! pico's decode is a pure function of the recorded bytes. The one wait is for the
-//! storage's peer to send the declaration to the joining peer, a positive edge read
-//! off the recording; its bound is a backstop, not a race. Two in-process peers on
-//! loopback and no spawned binary. Links the vendored zenoh-pico C library
-//! (`crates/zenoh-pico-sys`) like the `layer3_*` codec tests, so it runs in Layer C1
-//! on every push (NOT `#[ignore]`d).
+//! pico's decode is a pure function of those bytes, and the bytes one of the world's
+//! seed: no socket, no thread of the test's and no clock of the host is waited on.
+//! Links the vendored zenoh-pico C library (`crates/zenoh-pico-sys`) like the
+//! `layer3_*` codec tests, so it runs in Layer C1 on every push (NOT `#[ignore]`d).
 
 use std::collections::HashMap;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
 
 use wz_codecs::declare::DeclareOwnedVariant;
-use wz_integration_tests::wire_tap::{tap_relay, Recording, Side};
+use wz_host_test_support::seeds::each_seed;
 use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
 use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_storage::storage_config::StorageConfig;
 use wz_storage_host::{session_zid, HostedStorage, SessionHost};
-use zenoh::{Config, Session, Wait};
+use zenoh::test_support::World;
 
 use zenoh_pico_sys::{
     _z_declaration_decode, _z_declaration_t, _z_wbuf_clear, _z_wbuf_make, _z_wbuf_to_zbuf,
@@ -75,10 +69,6 @@ const Z_DECL_QUERYABLE_TAG: u32 = 4;
 /// declared queryable carries a literal suffix (a non-trivial commons for pico's
 /// decoder to parse before it reaches the QueryableInfo ext).
 const STORAGE_KEYEXPR: &str = "complete-flag-probe/**";
-
-/// How long the storage's peer is given to declare the storage's queryable to the
-/// other peer: a guard against a hang, never a verdict.
-const STALL: Duration = Duration::from_secs(15);
 
 /// Feed one wz-emitted DeclareQueryable *declaration* (header + id + keyexpr +
 /// ext chain) to pico's real C `_z_declaration_decode` and return the complete
@@ -120,57 +110,6 @@ fn pico_decoded_complete(declaration_bytes: &[u8]) -> bool {
         _z_wbuf_clear(&mut wbf);
         complete
     }
-}
-
-/// A peer of the zenoh API on the cooperative engine, listening on a loopback port
-/// the stack picks if `listen`, else dialling `connect`; it scouts nobody.
-fn coop_peer(listen: bool, port: u16) -> Session {
-    let endpoints = if listen {
-        r#"listen: { endpoints: ["tcp/127.0.0.1:0"] },"#.to_string()
-    } else {
-        format!(r#"connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},"#)
-    };
-    let config = format!(
-        r#"{{ mode: "peer", {endpoints}
-              scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }} }}"#
-    );
-    zenoh::open(Config::from_json5(&config).expect("a configuration zenoh reads"))
-        .wait()
-        .expect("the cooperative peer opens")
-}
-
-/// The port `session` listens on.
-fn listening_port(session: &Session) -> u16 {
-    session
-        .info()
-        .locators()
-        .wait()
-        .iter()
-        .find_map(|locator| locator.to_string().rsplit(':').next()?.parse().ok())
-        .expect("the peer lists the port it listens on")
-}
-
-/// The batches the listening side wrote so far, each without the two-byte length a
-/// TCP link frames it with; a batch not yet wholly recorded is left out.
-fn listener_batches(recording: &Recording) -> Vec<Vec<u8>> {
-    let stream: Vec<u8> = recording
-        .lock()
-        .expect("the relay's recording")
-        .iter()
-        .filter(|(side, _)| *side == Side::FromListener)
-        .flat_map(|(_, segment)| segment.iter().copied())
-        .collect();
-    let mut batches = Vec::new();
-    let mut at = 0;
-    while let Some(prefix) = stream.get(at..at + 2) {
-        let len = usize::from(u16::from_le_bytes([prefix[0], prefix[1]]));
-        let Some(batch) = stream.get(at + 2..at + 2 + len) else {
-            break;
-        };
-        batches.push(batch.to_vec());
-        at += 2 + len;
-    }
-    batches
 }
 
 /// The DeclareQueryable declarations (header, id, keyexpr, ext chain) of
@@ -229,35 +168,28 @@ fn storage_queryable_declarations(batches: &[Vec<u8>]) -> Vec<Vec<u8>> {
     found
 }
 
-/// Host a wz storage with `config_complete` on a cooperative peer, let a second
-/// peer join it through a relay that records what each side writes, read the
-/// DeclareQueryable the storage's peer sends for the storage, and return the
-/// complete bit pico's C decoder reads off those wire bytes.
-fn wire_complete_seen_by_pico(config_complete: bool) -> bool {
-    let host = coop_peer(true, 0);
+/// Host a wz storage with `config_complete` on a cooperative peer of a world of `seed`,
+/// let a second peer join it, read the DeclareQueryable the storage's peer sends for the
+/// storage, and return the complete bit pico's C decoder reads off those wire bytes.
+fn wire_complete_seen_by_pico(seed: u64, config_complete: bool) -> bool {
+    let world = World::seeded(seed);
+    world.keep_what_is_sent();
+    let at = World::locator(0);
+    let host = world.opened(
+        &format!(r#"{{ mode: "peer", listen: {{ endpoints: ["{at}"] }} }}"#),
+        "the storage's peer opens",
+    );
     let mut config = StorageConfig::new("probe", STORAGE_KEYEXPR, "mem");
     config.complete = config_complete;
     let _storage = HostedStorage::declare(&SessionHost::new(&host), &config, session_zid(&host))
         .expect("the wz storage is hosted on the cooperative peer");
+    let _joiner = world.opened(
+        &format!(r#"{{ mode: "peer", connect: {{ endpoints: ["{at}"] }} }}"#),
+        "the joining peer opens",
+    );
+    world.turns_to_rest();
 
-    let relay = tap_relay(listening_port(&host));
-    let joiner = coop_peer(false, relay.port);
-    let until = Instant::now() + STALL;
-    let declarations = loop {
-        let declarations = storage_queryable_declarations(&listener_batches(&relay.recording));
-        if !declarations.is_empty() {
-            break declarations;
-        }
-        assert!(
-            Instant::now() < until,
-            "the storage's peer never declared the storage's queryable to the joining peer \
-             within {STALL:?}"
-        );
-        sleep(Duration::from_millis(10));
-    };
-    joiner.close().wait().expect("the joining peer closes");
-    host.close().wait().expect("the storage's peer closes");
-
+    let declarations = storage_queryable_declarations(&world.batches_sent(&host));
     assert_eq!(
         declarations.len(),
         1,
@@ -278,13 +210,15 @@ fn wire_complete_seen_by_pico(config_complete: bool) -> bool {
 // wz-proves: none -- the coop storage is not the code the complete-flag atom gates
 #[test]
 fn wz_storage_complete_flag_is_decoded_by_pico_both_ways() {
-    assert!(
-        wire_complete_seen_by_pico(true),
+    each_seed(|seed| {
+        assert!(
+        wire_complete_seen_by_pico(seed, true),
         "config complete=true must reach the wire as a complete QueryableInfo bit pico decodes as true"
     );
-    assert!(
-        !wire_complete_seen_by_pico(false),
+        assert!(
+        !wire_complete_seen_by_pico(seed, false),
         "config complete=false must reach the wire as an incomplete queryable pico decodes as false \
          (RED if the storage stops handing config.complete to its queryable)"
     );
+    });
 }

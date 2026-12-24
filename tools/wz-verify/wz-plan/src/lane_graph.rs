@@ -1398,6 +1398,80 @@ pub fn feature_closure(
     Ok(feature_sets(tree, ws, asks)?.into_keys().collect())
 }
 
+/// What a package's manifest says of its features, or none where no manifest of this tree says it.
+type Model = Option<Rc<FeatureModel>>;
+
+/// The model of a local package's manifest, read once a build; none for a package of a registry or
+/// of a submodule, or a manifest that does not read.
+fn model_at(
+    tree: &Corpus,
+    ws: &Workspace,
+    key: &str,
+    root_manifest: &str,
+    workspace_text: &str,
+    models: &mut HashMap<String, Model>,
+) -> Result<Model, Error> {
+    if let Some(model) = models.get(key) {
+        return Ok(model.clone());
+    }
+    let p = &ws.packages[key];
+    let model = if p.source.is_empty() && p.dirs.len() == 1 && p.gitlinks.is_empty() {
+        let path = if p.dirs[0].is_empty() {
+            "Cargo.toml".to_string()
+        } else {
+            format!("{}/Cargo.toml", p.dirs[0])
+        };
+        model_of(tree, &path, root_manifest, workspace_text)?
+    } else {
+        None
+    };
+    models.insert(key.to_string(), model.clone());
+    Ok(model)
+}
+
+/// `_by_member`: the features each package a build names is asked, with `<member>/<feature>` of a
+/// member the build names read as cargo reads it: the feature of that member alone. A package that
+/// depends on the member keeps the word, which asks no more than the member already is; one that
+/// does not is asked nothing by it, where [`enabled`] would find no such dependency and build it
+/// whole.
+fn by_member(
+    ws: &Workspace,
+    asks: &BTreeMap<String, Ask>,
+    mut model: impl FnMut(&str) -> Result<Model, Error>,
+) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
+    let mut named: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+    for key in asks.keys() {
+        named
+            .entry(ws.packages[key].name.as_str())
+            .or_default()
+            .push(key);
+    }
+    let mut out: BTreeMap<String, BTreeSet<String>> = asks
+        .iter()
+        .map(|(key, a)| (key.clone(), a.features.clone().unwrap_or_default()))
+        .collect();
+    for (key, a) in asks {
+        for f in a.features.iter().flatten() {
+            let Some((member, feature)) = f.split_once('/') else {
+                continue;
+            };
+            let Some(keys) = named.get(member) else {
+                continue;
+            };
+            for k in keys {
+                out.entry((*k).clone())
+                    .or_default()
+                    .insert(feature.to_string());
+            }
+            let depends = model(key)?.is_none_or(|m| m.deps.iter().any(|d| d.name == member));
+            if !depends {
+                out.entry(key.clone()).or_default().remove(f);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// `feature_sets`: the [`FeatureSets`] of the packages [`feature_closure`] names.
 pub fn feature_sets(
     tree: &Corpus,
@@ -1413,13 +1487,11 @@ pub fn feature_sets(
     let mut models: HashMap<String, Option<Rc<FeatureModel>>> = HashMap::new();
     let mut s = Asked::default();
     let none = BTreeSet::new();
+    let of_member = by_member(ws, asks, |key| {
+        model_at(tree, ws, key, &root_manifest, workspace_text, &mut models)
+    })?;
     for (key, a) in asks {
-        s.ask(
-            key,
-            a.features.as_ref().unwrap_or(&none),
-            a.default,
-            a.features.is_none(),
-        );
+        s.ask(key, &of_member[key], a.default, a.features.is_none());
     }
     while let Some(key) = s.work.pop() {
         let root = asks.get(&key).is_some_and(|a| a.dev);
@@ -1431,21 +1503,7 @@ pub fn feature_sets(
                 .cloned()
                 .collect()
         };
-        if !models.contains_key(&key) {
-            let p = &ws.packages[&key];
-            let model = if p.source.is_empty() && p.dirs.len() == 1 && p.gitlinks.is_empty() {
-                let path = if p.dirs[0].is_empty() {
-                    "Cargo.toml".to_string()
-                } else {
-                    format!("{}/Cargo.toml", p.dirs[0])
-                };
-                model_of(tree, &path, &root_manifest, workspace_text)?
-            } else {
-                None
-            };
-            models.insert(key.clone(), model);
-        }
-        let m = models[&key].clone();
+        let m = model_at(tree, ws, &key, &root_manifest, workspace_text, &mut models)?;
         let on = m
             .as_ref()
             .and_then(|m| enabled(m, &s.feats[&key], s.default[&key], s.every.contains(&key)));
@@ -3209,6 +3267,30 @@ mod tests {
         assert!(weak["mid"].as_ref().unwrap().contains("v"), "{weak:?}");
         assert_eq!(turned_on(None)["top"], None);
         assert_eq!(turned_on(Some(&["nope"]))["top"], None);
+        let of_a_workspace = |features: &[&str]| -> BTreeMap<String, Option<BTreeSet<String>>> {
+            let asks = ws
+                .members
+                .iter()
+                .map(|k| (k.clone(), ask_of(Some(features))))
+                .collect();
+            feature_sets(&tree, ws, &asks)
+                .unwrap()
+                .into_iter()
+                .map(|(k, on)| (ws.packages[&k].name.clone(), on))
+                .collect()
+        };
+        // Red if `--workspace --features weak/z` asks every member for a dependency `weak` it does
+        // not have, which builds each whole and leaves it no set, or does not ask the member.
+        let plain = of_a_workspace(&[]);
+        let asked_one = of_a_workspace(&["weak/z"]);
+        let moved: Vec<&str> = plain
+            .keys()
+            .filter(|n| plain[*n] != asked_one[*n])
+            .map(String::as_str)
+            .collect();
+        assert_eq!(moved, ["mid", "weak"], "{asked_one:?}");
+        assert!(asked_one["weak"].as_ref().unwrap().contains("z"));
+        assert!(asked_one.values().all(Option::is_some), "{asked_one:?}");
         let model =
             feature_model(fixture::FEATURE_FILES[2].1, fixture::FEATURE_FILES[0].1).unwrap();
         let deep = model.deps.iter().find(|d| d.name == "deep").unwrap();

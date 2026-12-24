@@ -495,7 +495,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `workflow_cache_budget_gate` |  |  |  | JSON |  | YAML | wired |
 | `workflow_cache_save_gate` |  |  |  |  |  | YAML | wired |
 | `workflow_preamble_gate` |  |  |  |  |  |  | wired |
-| `workspace_exclude_lane_gate` |  | yes | yes |  |  |  | wired |
+| `workspace_exclude_lane_gate` |  | yes | yes | JSON |  | cargo | wired |
 | `wz_config` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | yes | TOML, JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo, ELF tools (via) | not |
 | `wz_package` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via build_normalization, wz_config, ... | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git, cargo, ELF tools (via) | not |
 | `z8_expectation_gate` |  |  |  |  |  |  | wired |

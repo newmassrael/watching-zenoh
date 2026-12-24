@@ -165,8 +165,6 @@ fn = "layer_c1det_simulated_world_seeds"
 class = "D"
 tier = "postsubmit"
 cadence = "change"
-# It picks the world's test modules and draws its seeds from the table, which no command names.
-decl = ["docs/deterministic-tests/system-layer.tsv"]
 packages = [".:wz-capi-coop"]
 
 [[lane]]
@@ -281,6 +279,13 @@ reason = "it runs zephyr, which the machine provides and the key does not hold"
 [[lane]]
 id = "C1cap"
 fn = "layer_c1cap_capture_shard"
+class = "D"
+tier = "postsubmit"
+cadence = "change"
+
+[[lane]]
+id = "C1zen"
+fn = "layer_c1zen_zenoh_shard"
 class = "D"
 tier = "postsubmit"
 cadence = "change"
