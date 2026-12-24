@@ -6272,6 +6272,17 @@ type DirectPlacing<'a, L, C, Abi> = SitePlacing<'a, DirectLock, DirectParts<L, C
 #[cfg(wz_joins_apart)]
 type JoinedHold<'a, L, C, Abi> = (&'a DirectFace<L, C, Abi>, DirectPlacing<'a, L, C, Abi>);
 
+/// The send places a look at a face's life has the use of (`Session::look_life`), the look's own to
+/// let go of once the life is told: what a `DirectIo` lends the life on.
+#[cfg(wz_place_waits)]
+struct LookPlaces<'a, 'p, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
+    /// The face's own, for a placing of a link.
+    placing: &'a mut Option<DirectPlacing<'p, L, C, Abi>>,
+    /// That of the face the row's link joined.
+    #[cfg(wz_joins_apart)]
+    joined_to: &'a mut Option<JoinedHold<'p, L, C, Abi>>,
+}
+
 /// The row a link is placed in (`Session::place_link_session`), as the read that places it
 /// holds it: the face, its read slot, where the link's pump is written, and, where a send of
 /// another thread may hold the face's send place, the hold of that place, where the link's parts
@@ -13674,9 +13685,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             slot,
             core,
             #[cfg(wz_place_waits)]
-            &mut placing,
-            #[cfg(wz_joins_apart)]
-            &mut joined_to,
+            LookPlaces {
+                placing: &mut placing,
+                #[cfg(wz_joins_apart)]
+                joined_to: &mut joined_to,
+            },
             input,
             now_us,
         );
@@ -13782,8 +13795,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_place_waits))] face: &DirectFace<L, C, Abi>,
         slot: &mut RowRead<L, C, Abi>,
         core: &mut EngineState<L, C, Abi>,
-        #[cfg(wz_place_waits)] placing: &mut Option<DirectPlacing<'p, L, C, Abi>>,
-        #[cfg(wz_joins_apart)] joined_to: &mut Option<JoinedHold<'p, L, C, Abi>>,
+        #[cfg(wz_place_waits)] places: LookPlaces<'_, 'p, L, C, Abi>,
         input: LinkInput,
         now_us: u64,
     ) -> LifeLooked {
@@ -13823,9 +13835,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 face,
                 slot: &mut *slot,
                 #[cfg(wz_place_waits)]
-                placing,
+                placing: places.placing,
                 #[cfg(wz_joins_apart)]
-                joined_to,
+                joined_to: places.joined_to,
             },
         );
         // The face's place as the life's look left it, reached once for all the look
