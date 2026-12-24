@@ -3275,9 +3275,8 @@ mod tests {
             for n in [2u8, 3] {
                 table.face_up(u64::from(n), identity(n, WIRE_PEER, None).seen());
                 assert!(!table.tell(u64::from(n), &mut Owed::growing(&mut bytes), |_| true));
-                assert_eq!(
-                    table.owing_faces().collect::<Vec<u64>>().contains(&1),
-                    true,
+                assert!(
+                    table.owing_faces().any(|face| face == 1),
                     "the first face is owed still"
                 );
             }
@@ -3444,10 +3443,12 @@ mod tests {
             policy,
         )
         .expect("a zid");
+        /// The lists by face, as their bytes, and the dials.
+        type Wrote = (Vec<(u64, Vec<u8>)>, Vec<(Vec<u8>, Vec<String>)>);
         fn said<S: GossipStore>(
             table: &mut GossipTable<S>,
             event: impl FnOnce(&mut GossipTable<S>, &mut Owed<'_>),
-        ) -> (Vec<(u64, Vec<u8>)>, Vec<(Vec<u8>, Vec<String>)>) {
+        ) -> Wrote {
             let mut span = vec![0u8; 4096];
             let mut owed = Owed::new(&mut span);
             event(table, &mut owed);
