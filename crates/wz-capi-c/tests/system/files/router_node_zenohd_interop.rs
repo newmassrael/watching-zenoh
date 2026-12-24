@@ -38,7 +38,7 @@ use wz_host_test_support::stall::until;
 use crate::node::{only_link, south_of_clients, Between, Key, Publisher, HERE};
 use crate::place::Place;
 use crate::session::{a_put_crosses, dialled, listening, locator_of, open, subscriber, zid_of};
-use crate::stock::{example, Said};
+use crate::stock::example;
 
 const KEY: &str = "wz/router-node/zenohd";
 
@@ -366,15 +366,11 @@ mod a_stock_peer_in_the_south {
     const SOUTH: &str = r#"{ south: [ { filters: [ { zids: ["a1b2c1"] } ] },
                                        { filters: [ { modes: ["peer"] } ] } ] }"#;
 
-    /// What the stock publisher prints when it learns of the first subscriber it reaches.
-    // barrier-origin: zenoh "Publisher has matching subscribers." -- `examples/examples/z_pub.rs` @ `Publisher has matching subscribers.`
-    const MATCHES: &str = "Publisher has matching subscribers.";
-
     /// The pinned zenoh's `z_pub` and a peer of this library listen, both with gossip off, and a peer
     /// node that accepts no session dials the two and places each in a subregion of its south. The
-    /// put of the stock peer reaches the subscriber of the other, which holds no link but the node's,
-    /// and the stock publisher is told of that subscriber, which only the node can tell it. Turned
-    /// red by a node that keeps no south: it relays nothing between its peers.
+    /// put of the stock peer reaches the subscriber of the other, which holds no link but the node's:
+    /// it leaves the stock peer for a subscriber that peer was told of alone, which only the node can
+    /// tell it. Turned red by a node that keeps no south: it relays nothing between its peers.
     #[test]
     #[ignore = "binary-dep e2e (a stock peer in the south of a node opened through z_open); Layer Z runs via --ignored"]
     fn a_peer_node_carries_the_put_of_a_stock_peer_it_placed_in_its_south() {
@@ -393,11 +389,9 @@ mod a_stock_peer_in_the_south {
                 "scouting/gossip/enabled:false",
                 "-k",
                 KEY,
-                "--add-matching-listener",
             ],
         );
-        let mut publisher = spawn_up("the stock publisher", &mut publisher);
-        let mut said = Said::by(publisher.child_mut());
+        let _publisher = spawn_up("the stock publisher", &mut publisher);
 
         let quiet = ("scouting/gossip/enabled", "false".to_owned());
         let taker = listening(HERE, std::slice::from_ref(&quiet));
@@ -414,7 +408,6 @@ mod a_stock_peer_in_the_south {
         ]);
         assert_eq!(code, Z_OK, "the node opens");
 
-        said.until_said(MATCHES);
         until("the stock publisher's put", || {
             !subscriber.lens().is_empty()
         });

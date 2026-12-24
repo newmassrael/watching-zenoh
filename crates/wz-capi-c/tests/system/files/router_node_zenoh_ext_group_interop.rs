@@ -18,7 +18,9 @@
 //! `scripts/build-zenohd.sh` builds beside zenohd (or `WZ_ZENOH_EXT_EXAMPLES_DIR`). Run via
 //! Layer Z / `--ignored`.
 
-use std::process::Child;
+use std::io::Read as _;
+use std::process::{Child, Stdio};
+use std::sync::mpsc::{channel, Receiver};
 
 use wz_host_test_support::stall::until;
 
@@ -26,7 +28,7 @@ use crate::group::{Beacon, Joined, HOUR_MS};
 use crate::node::{only_link, south_of_clients, Publisher, HERE};
 use crate::opened::Opened;
 use crate::session::{dialled, listening, locator_of, zid_of};
-use crate::stock::{example, Said};
+use crate::stock::example;
 
 const GROUP: &str = "wz/router-node/zenoh-ext/group";
 
@@ -50,7 +52,8 @@ fn node() -> Opened {
 /// A `z_view_size` that joins [`GROUP`] as [`ORACLE`], killed when dropped.
 struct Oracle {
     child: Child,
-    said: Said,
+    /// All it wrote, told once it has ended.
+    wrote: Receiver<String>,
 }
 
 impl Oracle {
@@ -74,17 +77,34 @@ impl Oracle {
                 ORACLE,
             ],
         );
-        let mut child = command.spawn().expect("z_view_size spawns");
-        let said = Said::by(&mut child);
-        Self { child, said }
+        let mut child = command
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("z_view_size spawns");
+        let mut out = child.stdout.take().expect("the output is the test's");
+        let (tell, wrote) = channel();
+        // The thread ends with the output, which ends with the program.
+        std::thread::spawn(move || {
+            let mut all = String::new();
+            let read = out.read_to_string(&mut all);
+            read.expect("what the program wrote is text");
+            // A test that killed the program reads nothing of it.
+            let _ = tell.send(all);
+        });
+        Self { child, wrote }
     }
 
-    /// The ids of the view it printed once it had the size it was asked for.
-    fn view(mut self) -> Vec<String> {
-        self.said.until_said(ESTABLISHED);
-        let members = self.said.rest();
-        let mut ids: Vec<String> = members
-            .iter()
+    /// The ids of the view it printed, which it does before it ends, once it has the size it was
+    /// asked for.
+    fn view(self) -> Vec<String> {
+        let wrote = until("the oracle's end", || self.wrote.try_recv().ok());
+        let Some((_, view)) = wrote.split_once(ESTABLISHED) else {
+            panic!("z_view_size ended without a view:\n{wrote}");
+        };
+        // The rest of the head's line first.
+        let mut ids: Vec<String> = view
+            .lines()
+            .skip(1)
             .map(|line| line.trim().trim_start_matches("- ").to_owned())
             .collect();
         ids.sort();
