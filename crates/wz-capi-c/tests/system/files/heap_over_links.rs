@@ -211,12 +211,10 @@ impl Links {
     /// The puts of one member of a group, heard by another.
     #[cfg(feature = "multicast-transport")]
     unsafe fn group(&mut self) {
-        if self.0.wide() {
-            let at = "udp/224.0.0.224:0#iface=127.0.0.1";
-            let hearing = open("peer", Some(at), None, &[]);
-            let sending = open("peer", Some(&reached(&hearing, at)), None, &[]);
-            self.read(false, "link-group", hearing, sending);
-        }
+        let at = "udp/224.0.0.224:0#iface=127.0.0.1";
+        let hearing = open("peer", Some(at), None, &[]);
+        let sending = open("peer", Some(&reached(&hearing, at)), None, &[]);
+        self.read(true, "link-group", hearing, sending);
     }
 
     /// A thread of the program's, which ends at once.
@@ -259,7 +257,7 @@ fn file_of(text: &str) -> (tempfile::NamedTempFile, String) {
     (file, path)
 }
 
-/// A put over a stream, a datagram or a frame of the host allocates nothing at either end once the
+/// A put over a stream, a datagram, a frame or a group of the host allocates nothing at either end once the
 /// two are open. Turned red by a reader or a writer of one of these links that takes a block for what
 /// it carries.
 #[test]
