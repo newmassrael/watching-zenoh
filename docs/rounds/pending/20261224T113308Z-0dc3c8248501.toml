@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A difference between wz's pico C ABI and zenoh-pico is judged in one place, the row of its cell in deploy/capi-pico-differential/cells.toml. Two comments of the sources had said the opposite of one MONOTONIC get, and the wrong one was read. A pico-defect row now states the promise zenoh-pico breaks, behaviour no class of a parameter shows is a cell of its own, and a comment names the cell instead of deciding (owner, 2026-12-24).
+'''
+changes = '''
+- scripts/lib/capi_pico_differential.py: a pico-defect row names a promise after `against`, a text of zenoh-pico's headers or documents, or of zenoh-c or zenoh; a body of zenoh-pico is no promise
+- the same module: each value of an enum of an options struct has one scene, drawn from the headers at the pin (option_values of reference.json, 33 values), and a function may have named scenes beside its cells; --check refuses a cell a comment names that has no row; --added refuses a range that adds a comment that judges zenoh-pico and names no cell
+- deploy/capi-pico-differential: ten new rows (the consolidation modes NONE, LATEST and MONOTONIC, a borrow in the three elapsed clocks, the two node lists of a client that dialled a peer, a put and a delete of an unnamed congestion control), a promise for each of the three pico-defect rows there were, 30 values listed as not compared
+- crates/wz-session-core/src/reply_sink.rs, crates/wz-capi-pico/src/get.rs and zid.rs: the comments on MONOTONIC and on the node lists say what wz does and name the cell; no code of a library changes
+- crates/wz-integration-tests: pico_node_lists_twice_and_diff states both libraries' lists; the consolidation test reads the mode each constructor states; the clock test names the three functions
+- scripts/lib/land_preflight.py: the gate pico-diff also reads the sources under crates
+- tools/wz-verify: the budgets of line-form citations are lowered to 273 and 959, for the citations taken out
+'''
+verification = '''
+- capi_pico_differential.py --selftest and --check, land_preflight.py --selftest: exit 0 at 0dc3c824850; 746 of 794 functions and 30 of 33 values are not compared, 235 comments still judge and name no cell, 11 in the sources this range changes where the base has 17
+- Against the real library at 0dc3c824850: pico_node_lists_twice_and_diff, pico_reply_consolidation_twice_and_diff and a_closed_sessions_doors_answer_as_zenoh_pico_does 3 passed; clock_arithmetic_agrees_with_the_real_pico_library 1 passed
+- clippy over all targets of wz-integration-tests, wz-capi-pico and wz-session-core in their default forms: exit 0
+- The static gates of a lane at 0dc3c824850: exit 0 each, except fact_owner_gate --entities, whose exit 1 names types this item does not touch; the commit hook's change gates passed, upstream_citation_anchor_gate among them
+- Not run: the unit tests of tools/wz-verify, a new drawing of the reference (--draw), and Layer E whole; no image was measured, since the libraries change in comments alone
+'''
+carry = '''
+- 30 values of the options' enums and 746 functions are not compared with zenoh-pico yet; the values enter by the scene of each promise
+- 235 comments say wz and zenoh-pico differ and name no cell; the count may only fall in the sources a landing changes
+- Two unstamped replies of one key: which is kept is not judged by a row yet
+'''
