@@ -1,0 +1,17 @@
+title = "the receive buffer of a payload found where the payload is kept, not for each message"
+design = "docs/size/steps/receive-hand.md"
+section = "2"
+status = "branch"
+branch = "rx-lent-1224"
+change = "I2a1234a963f39984ab1870272031bc3c4b82f9e8"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+after = ["rxs-M", "rxs-B1"]
+# Judged on instructions, measured (note 1): 31 of a repeated Push at 8 and 64 B, 33 at 1,024 B, where 65 to
+# 75 were estimated. A receive of 8, 64 and 1,024 B stands at 3,666, 3,688 and 3,946 against 3,669, 3,669 and
+# 3,678. The replacement of the receive is finished with 60 to spare at 8 and 64 B, not at the 3 of here.
+# Sizes, of this step and the marked turn under it together (23e56125455f to c8eee1037ab): nostd -112, pdef
+# +1,040, api +1,024, ship +1,100, RAM 0 in each. This step's symbols: api +64 (shared_head +125, try_clone
+# +83, write_cell +16, write_kept -21, the read's hand -139).
+deletes = ["payload_cell_in", "FaceWires::payload_cell and its body", "the payload's cell written for each sample of a stretch"]
