@@ -36,6 +36,7 @@ use alloc::vec::Vec;
 use crate::payload::formats::{
     MessagePaths, PayloadField, PayloadFormat, PayloadFormatError, TypedValue,
 };
+use crate::value_limit::ValueLimit;
 
 /// The protobuf WIRE FORMAT, walked without a schema.
 ///
@@ -157,6 +158,7 @@ fn walk(
     depth: usize,
     prefix: &str,
     messages: &MessagePaths<'_>,
+    limit: ValueLimit,
     out: &mut Vec<PayloadField>,
 ) -> Result<(), PayloadFormatError> {
     let mut at = 0usize;
@@ -191,6 +193,9 @@ fn walk(
         // reads top-down, and a walk that pushed as it went would put
         // `2.1` above `2`.
         let mut children = Vec::new();
+        // Said of a value shown as text, the one kind this walk shows the
+        // bytes of.
+        let mut size = None;
         let value = match wire {
             0 => {
                 let v = varint(payload, &mut at).map_err(|e| rebase(e, base))?;
@@ -234,6 +239,7 @@ fn walk(
                     depth + 1,
                     &path,
                     messages,
+                    limit,
                     children,
                 ) {
                     Ok(()) if !children.is_empty() => Some(format!("{} field(s)", children.len())),
@@ -256,7 +262,11 @@ fn walk(
                     // length-delimited field is a string as often as it is
                     // a nested message and a reader should not have to
                     // decode hex to find out.
-                    (None, Some(text)) => format!("{text:?}"),
+                    (None, Some(text)) => {
+                        let (kept, whole) = limit.of_text(text);
+                        size = whole;
+                        format!("{kept:?}")
+                    }
                     // R311y701 (PF3) — otherwise it may be a NESTED
                     // MESSAGE, which nesting is common enough in real
                     // schemas that stopping here showed a reader one
@@ -286,6 +296,7 @@ fn walk(
             end: base + at,
             // The wire alone says no type: see `PayloadField::typed`.
             typed: None,
+            size,
         });
         out.append(&mut children);
     }
@@ -334,6 +345,15 @@ impl PayloadFormat for Protobuf {
         payload: &[u8],
         messages: &MessagePaths<'_>,
     ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        self.decode_within(payload, messages, ValueLimit::NONE)
+    }
+
+    fn decode_within(
+        &self,
+        payload: &[u8],
+        messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
         if payload.is_empty() {
             // An empty payload is not a protobuf message this reader can
             // vouch for; it is also not malformed. Saying NotThisFormat
@@ -342,7 +362,7 @@ impl PayloadFormat for Protobuf {
             return Err(PayloadFormatError::NotThisFormat);
         }
         let mut out = Vec::new();
-        walk(payload, 0, 0, "", messages, &mut out)?;
+        walk(payload, 0, 0, "", messages, limit, &mut out)?;
         Ok(out)
     }
 }
@@ -412,13 +432,22 @@ impl PayloadFormat for Json {
     }
 
     fn decode(&self, payload: &[u8]) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        self.decode_within(payload, &MessagePaths::none(), ValueLimit::NONE)
+    }
+
+    fn decode_within(
+        &self,
+        payload: &[u8],
+        _messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
         if payload.is_empty() {
             // Same answer `Protobuf` gives, for the same reason: an empty
             // payload is not a JSON document and is also not malformed, and
             // `NotThisFormat` sends the reader to their mapping.
             return Err(PayloadFormatError::NotThisFormat);
         }
-        crate::payload::walk_json(payload).map_err(|(at, why)| {
+        crate::payload::walk_json(payload, limit).map_err(|(at, why)| {
             // The scanner's own two failures map onto two of the three
             // answers, and WHICH one is the reader's next move. A document
             // that ran out is a capture question; one that broke at a byte
@@ -455,7 +484,7 @@ impl PayloadFormat for Json {
 ///
 /// # One grammar, not two
 ///
-/// The walk is `crate::payload_cbor::walk_cbor` (a code span and not a link, on
+/// The walk is `crate::payload_cbor::walk_cbor_within` (a code span and not a link, on
 /// this crate's own rule: that item is crate-private, and a link to it from a
 /// public doc is what Layer C1bz counts), the SAME scanner
 /// [`crate::payload::inspect`] validates with. A decoder with its own reading of
@@ -494,13 +523,22 @@ impl PayloadFormat for Cbor {
     }
 
     fn decode(&self, payload: &[u8]) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        self.decode_within(payload, &MessagePaths::none(), ValueLimit::NONE)
+    }
+
+    fn decode_within(
+        &self,
+        payload: &[u8],
+        _messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
         if payload.is_empty() {
             // The answer `Json` and `Protobuf` both give: an empty payload is
             // not a document and is also not malformed, and `NotThisFormat`
             // sends the reader to their mapping.
             return Err(PayloadFormatError::NotThisFormat);
         }
-        crate::payload_cbor::walk_cbor(payload).map_err(|(at, why)| {
+        crate::payload_cbor::walk_cbor_within(payload, limit).map_err(|(at, why)| {
             // The same two-of-three split the JSON built-in makes, and for the
             // same reason: a document that ran out is a capture question, one
             // that broke at a byte inside it is a sender question.
@@ -570,12 +608,26 @@ impl PayloadFormat for Text {
     }
 
     fn decode(&self, payload: &[u8]) -> Result<Vec<PayloadField>, PayloadFormatError> {
-        let text = core::str::from_utf8(payload).map_err(|e| match e.error_len() {
-            None => PayloadFormatError::Truncated(e.valid_up_to()),
-            Some(_) => PayloadFormatError::Malformed {
-                at: e.valid_up_to(),
-                why: String::from("not UTF-8, which the text encoding requires"),
-            },
+        self.decode_within(payload, &MessagePaths::none(), ValueLimit::NONE)
+    }
+
+    fn decode_within(
+        &self,
+        payload: &[u8],
+        _messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        let (text, size) = limit.of_utf8(payload).map_err(|at| {
+            let ends_inside_a_character =
+                core::str::from_utf8(&payload[at..]).is_err_and(|e| e.error_len().is_none());
+            if ends_inside_a_character {
+                PayloadFormatError::Truncated(at)
+            } else {
+                PayloadFormatError::Malformed {
+                    at,
+                    why: String::from("not UTF-8, which the text encoding requires"),
+                }
+            }
         })?;
         Ok(alloc::vec![PayloadField {
             path: String::from(crate::payload::JSON_ROOT_PATH),
@@ -588,6 +640,7 @@ impl PayloadFormat for Text {
                 json: Some(crate::proto_decode_json::text_json(text)),
                 enum_number: None,
             }),
+            size,
         }])
     }
 
