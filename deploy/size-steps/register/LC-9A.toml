@@ -16,8 +16,9 @@ owner = "lc8-n-r-1223"
 # The sending session's stack 9,144 B to 9,032.
 # MEASURED, bbebe22c290 against 8552e3b4e5c, the branch before the step, on the measuring machine: a
 # put's stores -22.0, its cycles -35, throughput +5.4 per cent at 8 B and +3.6 at 64 B.
-# IMAGES of 50ea74e86f against main 9abbb284680, LC-7 and LC-8 with it, flash: pico-client-coop-nostd
-# +136, pico-default +552, pico-api-coop-nostd +632, the DLL -32; RAM +0 in each. What the first three
-# grow by is paid when the one body takes TxRoute::push and the dispatch, whose bytes are among them.
+# IMAGES of 7f5ffabe977 against main fdd336817a9, LC-8's 7c-8 with it, flash: pico-client-coop-nostd
+# +160, pico-default +512, pico-api-coop-nostd +496, the DLL +376; RAM +0 in each. The DLL's by symbol:
+# publish_kept +347, the kept put's writer +240, TxRoute::push +168, and 415 less in the bodies they
+# took. It is paid when the one body takes TxRoute::push and the dispatch.
 deletes = ["TxRoute::push's write called from two places", "a leg's Result lent as &mut"]
 after = ["LC-7", "LC-8", "LC-8P"]
