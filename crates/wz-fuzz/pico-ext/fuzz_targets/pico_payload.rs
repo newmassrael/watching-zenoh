@@ -46,8 +46,8 @@ use wz_capi_pico::result::{
     Z_ERR_OVERFLOW, Z_OK,
 };
 use wz_capi_pico::z_owned_string_t;
-use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
+use wz_host_test_support::fed_input::units;
 
 /// The catalog the payloads are made for: the reader's synthetic one, whose two messages are put
 /// on keys of their own.

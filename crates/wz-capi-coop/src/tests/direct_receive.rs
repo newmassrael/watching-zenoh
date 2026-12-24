@@ -1775,6 +1775,91 @@ fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
     });
 }
 
+/// A program slow in each callback of a stream keeps its peer hearing the session. A keep-alive
+/// that falls due in a callback waits for the end of the run of units it fell in, within which the
+/// read reads no clock, and leaves once the next run has handed its first unit, however many the
+/// link holds behind it. The CONTROL is that several fell due within the stream. Turned red by a
+/// run with no bound, or one whose bookkeeping waits for every unit its first take brings.
+#[test]
+#[cfg(feature = "push")]
+fn a_keep_alive_due_in_a_callback_leaves_after_the_run_and_one_unit() {
+    const LEASE_MS: u64 = 4_000;
+    // What each callback takes: a run of them lasts longer than the keep-alive's pace, and ends
+    // within the lease.
+    const CALLBACK_MS: u64 = 50;
+    // The units of a run (`RUN_UNITS` of `wz_session_core::face_read::walk`), and the first of the
+    // next.
+    const HELD_OFF: usize = 32 + 1;
+    const PUTS: usize = 4 * HELD_OFF;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: super::config_zid(0xd5),
+                    lease_ms: LEASE_MS,
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        // The keep-alives sent when each callback began.
+        let sent: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_entity_on_wire(
+                "demo/in",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
+                    let (session, sent, clock) =
+                        (EngineHold::downgrade(&engine), sent.clone(), sim.clock());
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        if let Some(engine) = session.upgrade() {
+                            let sent_by_now = engine.takes.keep_alives.load(Ordering::SeqCst);
+                            sent.lock().unwrap().push(sent_by_now);
+                            clock.0.fetch_add(CALLBACK_MS * 1_000, Ordering::SeqCst);
+                        }
+                    })
+                }),
+            )
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        // The pace is asked whether the session sent anything since its last: a KeepAlive just
+        // sent begins one in which it sends nothing else.
+        let keep_alives = || engine.takes.keep_alives.load(Ordering::SeqCst);
+        let before = keep_alives();
+        while keep_alives() == before {
+            let _ = SessionDrive::read(&*engine, false);
+            sim.advance_ms(10);
+            sim.turn();
+        }
+        for _ in 0..PUTS {
+            router.send(Command::Push("demo/in", b"v"));
+            sim.turn();
+        }
+        sim.reads_until(&engine, "every sample", || {
+            sent.lock().unwrap().len() == PUTS
+        });
+        let sent = sent.lock().unwrap();
+        let between: Vec<usize> = sent.chunk_by(|a, b| a == b).map(<[usize]>::len).collect();
+        assert!(
+            between.len() > 3,
+            "CONTROL: a stream of several keep-alives: {between:?}"
+        );
+        assert!(
+            between.iter().all(|callbacks| *callbacks <= HELD_OFF),
+            "a keep-alive waited past the run it fell due in: {between:?}"
+        );
+        assert!(
+            !SessionDrive::is_closed(&*engine),
+            "the session outlived the stream"
+        );
+    });
+}
+
 /// Every unit of the link is read on from, so the next one its link holds whole comes in the same
 /// take: one that called nothing of the program (the peer's declarations, its keep-alives) and one
 /// that handed something out (a sample, or the token a liveliness subscriber is told of) alike, with
@@ -2509,6 +2594,52 @@ fn a_step_that_found_nothing_ends_at_its_wait() {
             walked > 0 && taken > 0,
             "CONTROL: a step of input held walks the rows (seed {seed:#x})"
         );
+    });
+}
+
+/// A read that found nothing answers by the flow of a link it did not step: one of datagrams apart
+/// from one of a stream, whether its wait ended it or, told to wait for nothing, it ended before
+/// one. A read that answers no flow takes no row's slot to learn it. Turned red by
+/// `Session::read_took` answering what the read's steps alone came to, or by a flow asked in every
+/// read (`Session::pump`).
+#[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
+#[test]
+fn a_read_that_found_nothing_answers_by_its_links_flow() {
+    use crate::ReadTook;
+    each_seed(|seed| {
+        for idle_wait_ms in [100, 0] {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(sim.config().with(|config| CoopConfig {
+                idle_wait_ms,
+                ..config
+            }));
+            sim.rest(&engine);
+            assert_eq!(
+                engine.read_took().ok(),
+                Some(ReadTook::NoDatagram),
+                "a link of datagrams, read for {idle_wait_ms} ms (seed {seed:#x})"
+            );
+            let taken = engine.takes.read_slot_takes.load(Ordering::SeqCst);
+            SessionDrive::read(&*engine, false).expect("the session stands");
+            assert_eq!(
+                engine.takes.read_slot_takes.load(Ordering::SeqCst),
+                taken,
+                "a read that answers no flow, of {idle_wait_ms} ms (seed {seed:#x})"
+            );
+        }
+        #[cfg(any(feature = "push", feature = "listen"))]
+        {
+            let sim = Sim::new(seed);
+            let _router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+            let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+            sim.rest(&engine);
+            assert_eq!(
+                engine.read_took().ok(),
+                Some(ReadTook::Nothing),
+                "CONTROL: a link of a stream (seed {seed:#x})"
+            );
+        }
     });
 }
 

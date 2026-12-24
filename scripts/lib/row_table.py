@@ -206,8 +206,6 @@ LINE_TABLES = {
     "docs/config-key-effect-witnesses.tsv": _COLUMNS,
     "docs/deterministic-tests/python-nondeterministic.tsv": _COLUMNS,
     "docs/deterministic-tests/python-system-layer.tsv": _COLUMNS,
-    "docs/deterministic-tests/system-layer.tsv": _COLUMNS,
-    "docs/deterministic-tests/wall-clock-lines.tsv": _COLUMNS,
     "docs/z8-examples-expected.tsv": _CELL,
     "docs/z8-expected-coop.tsv": _CELL,
     "docs/z8-expected.tsv": _CELL,
@@ -1220,7 +1218,7 @@ def selftest() -> int:
             got = sorted({len(run) for run in re.findall(r"^(<+|>+) ", x.read_text(encoding="utf-8"), re.M)})
             expect(f"a refused merge leaves markers of the {size} characters asked for",
                    status == 1 and got == [size], (status, got))
-    lines = "docs/deterministic-tests/system-layer.tsv"
+    lines = "docs/deterministic-tests/python-system-layer.tsv"
 
     def tsv(*rows: str, head: str = "# h") -> str:
         return "\n".join([head, "path\twhy", *rows]) + "\n"

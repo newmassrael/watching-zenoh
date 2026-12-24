@@ -4726,6 +4726,7 @@ dependencies = [
  "wz-session-core",
  "wz-session-core-test-support",
  "wz-session-mcu",
+ "wz-session-wire-fixtures",
  "wz-shm-host",
  "wz-tls-mbedtls",
  "wz-tls-rustls",
@@ -4828,6 +4829,7 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
+ "wz-host-sync",
  "wz-own",
  "wz-platform",
  "wz-session-core",

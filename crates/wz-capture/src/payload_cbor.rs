@@ -115,12 +115,14 @@
 //! walk and this module already has one. The two were one sentence in this doc
 //! until R311y916, and that sentence was wrong about which of them is which.
 
+use alloc::borrow::Cow;
 use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::payload::formats::{PayloadField, TypedValue};
+use crate::payload_run::{PayloadReader, PayloadRun};
 use crate::value_limit::{ValueLimit, ValueSize};
 
 /// Where a walk stopped, and why, in the shape `crate::payload` already uses.
@@ -428,17 +430,17 @@ use path_builder::{Path, Segment};
 ///
 /// Bytes keep what `limit` leaves of them; a text already holds no more than
 /// that ([`Walk::string_body`]).
-fn typed_reading(kind: CborKind, form: KeyForm<'_>, limit: ValueLimit) -> TypedValue {
+fn typed_reading(kind: CborKind, form: &KeyForm<'_>, limit: ValueLimit) -> TypedValue {
     use crate::proto_decode_json::{bytes_json, float_json, integer_json, text_json};
     let (ty, json) = match (kind, form) {
         (CborKind::Unsigned | CborKind::Negative, KeyForm::Int(v)) => {
-            ("number", Some(integer_json(v)))
+            ("number", Some(integer_json(*v)))
         }
-        (CborKind::Float, KeyForm::Float(v)) => ("number", Some(float_json(v))),
+        (CborKind::Float, KeyForm::Float(v)) => ("number", Some(float_json(*v))),
         (CborKind::Unsigned | CborKind::Negative | CborKind::Float, _) => ("number", None),
         (CborKind::Text, KeyForm::Text(text)) => ("string", Some(text_json(text))),
         (CborKind::Text, _) => ("string", None),
-        (CborKind::Bytes, KeyForm::Bytes(bytes)) => {
+        (CborKind::Bytes, KeyForm::Bytes(bytes, _)) => {
             ("bytes", Some(bytes_json(limit.of_bytes(bytes).0)))
         }
         (CborKind::Bytes, _) => ("bytes", None),
@@ -447,9 +449,9 @@ fn typed_reading(kind: CborKind, form: KeyForm<'_>, limit: ValueLimit) -> TypedV
         (CborKind::Tag, _) => ("tag", None),
         (CborKind::Simple, KeyForm::Simple("null")) => ("null", Some(String::from("null"))),
         (CborKind::Simple, KeyForm::Simple(word @ ("false" | "true"))) => {
-            ("bool", Some(String::from(word)))
+            ("bool", Some(String::from(*word)))
         }
-        (CborKind::Simple, KeyForm::Simple(word)) => (word, None),
+        (CborKind::Simple, KeyForm::Simple(word)) => (*word, None),
         (CborKind::Simple, _) => ("simple", None),
     };
     TypedValue {
@@ -471,14 +473,15 @@ struct Emit {
 /// afterwards. The difference matters: a re-read would need an arm for a failure
 /// the walk has already ruled out, and a fallback nothing can reach reads as a
 /// case that happens (R311y910's own note, in `push_key`).
-#[derive(Clone, Copy)]
 enum KeyForm<'a> {
     /// Major 0 or 1. `i128` because major 1's range reaches `-2^64`.
     Int(i128),
-    /// Major 2, definite length — the content bytes.
-    Bytes(&'a [u8]),
-    /// Major 3, definite length — the content, already validated as UTF-8.
-    Text(&'a str),
+    /// Major 2, definite length — the content's first bytes, all of them when no
+    /// limit cuts it, and how many it has.
+    Bytes(Cow<'a, [u8]>, usize),
+    /// Major 3, definite length — the content as far as the limit goes, already
+    /// validated as UTF-8.
+    Text(Cow<'a, str>),
     /// Major 7, 20-23 — the word for it.
     Simple(&'static str),
     /// Major 7, 24 — a simple value with no assigned word.
@@ -505,61 +508,86 @@ struct Head {
 
 /// Is `bytes` one well-formed CBOR data item, and nothing after it?
 pub(crate) fn scan_cbor(bytes: &[u8]) -> Result<CborSummary, CborErr> {
-    scan(bytes, None, ValueLimit::NONE).map(|(summary, _)| summary)
+    scan(&PayloadRun::together(bytes), None, ValueLimit::NONE)
+        .unwrap_or(Err((0, NOT_THERE)))
+        .map(|(summary, _)| summary)
 }
 
 /// The same walk, with the rows.
 #[cfg(test)]
 pub(crate) fn walk_cbor(bytes: &[u8]) -> Result<Vec<PayloadField>, CborErr> {
-    walk_cbor_within(bytes, ValueLimit::NONE)
+    crate::payload_run::in_pieces::assert_reads_alike(bytes, walk_cbor_run);
+    walk_cbor_run(&PayloadRun::together(bytes), ValueLimit::NONE).expect("the bytes are at hand")
 }
 
-/// The same walk, with the rows, each string and byte string kept as far as
-/// `limit` goes ([`crate::value_limit`]).
-pub(crate) fn walk_cbor_within(
-    bytes: &[u8],
+/// The same walk, with the rows, over a payload read where it stands, each
+/// string and byte string kept as far as `limit` goes ([`crate::value_limit`])
+/// and stepped over past that. `None` when bytes it goes to are not there to
+/// read.
+pub(crate) fn walk_cbor_run(
+    payload: &PayloadRun<'_>,
     limit: ValueLimit,
-) -> Result<Vec<PayloadField>, CborErr> {
+) -> Option<Result<Vec<PayloadField>, CborErr>> {
     let emit = Emit {
         fields: Vec::new(),
         path: Path::from(CBOR_ROOT_PATH),
     };
-    let (_, emit) = scan(bytes, Some(emit), limit)?;
-    Ok(emit.expect("the walk was handed an emitter").fields)
+    let walked = scan(payload, Some(emit), limit)?;
+    Some(walked.map(|(_, emit)| emit.expect("the walk was handed an emitter").fields))
 }
 
 fn scan(
-    bytes: &[u8],
+    payload: &PayloadRun<'_>,
     emit: Option<Emit>,
     limit: ValueLimit,
-) -> Result<(CborSummary, Option<Emit>), CborErr> {
+) -> Option<Result<(CborSummary, Option<Emit>), CborErr>> {
     let mut s = Walk {
-        b: bytes,
+        payload: PayloadReader::new(*payload),
+        end: payload.len(),
+        gone: false,
         i: 0,
         depth: 0,
         max_depth: 0,
         emit,
         limit,
     };
-    let (top, _) = s.item()?;
-    if s.i != s.b.len() {
+    let top = match s.item() {
+        // An embedded document says what stopped its walk and lets the outer one
+        // go on, so this is asked of every walk and not of a refused one alone.
+        _ if s.gone => return None,
+        Err(e) => return Some(Err(e)),
+        Ok((top, _)) => top,
+    };
+    if s.i != s.end {
         // RFC 8949 §5.1: a CBOR data item is ONE item. Trailing bytes are what
         // a `application/cbor` label over a stream of items looks like, and
         // naming it here is what lets `inspect` refute the label -- the whole
         // reason item 433's symptom was "no rule can be applied".
-        return Err((s.i, "trailing input after the one top-level data item"));
+        return Some(Err((
+            s.i,
+            "trailing input after the one top-level data item",
+        )));
     }
-    Ok((
+    Some(Ok((
         CborSummary {
             top_level: top,
             depth: s.max_depth,
         },
         s.emit,
-    ))
+    )))
 }
 
+/// What a walk says when bytes it goes to are not there to read, which its
+/// caller is told apart from a refusal ([`Walk::gone`]).
+const NOT_THERE: &str = "the payload's bytes are not there to read";
+
 struct Walk<'a> {
-    b: &'a [u8],
+    payload: PayloadReader<'a>,
+    /// Where the document being walked ends: the payload's end, or an embedded
+    /// document's.
+    end: usize,
+    /// Whether a byte the walk went to was not there to read.
+    gone: bool,
     i: usize,
     depth: usize,
     max_depth: usize,
@@ -573,26 +601,55 @@ struct Walk<'a> {
 const RESERVED_AI: &str = "additional information 28, 29 and 30 are reserved";
 
 impl<'a> Walk<'a> {
+    /// What was read at the walk's place, or the note that it was not there.
+    fn there<T>(&mut self, read: Option<T>) -> Result<T, CborErr> {
+        self.gone |= read.is_none();
+        read.ok_or((self.i, NOT_THERE))
+    }
+
+    fn peek(&mut self) -> Result<Option<u8>, CborErr> {
+        if self.i >= self.end {
+            return Ok(None);
+        }
+        let mut b = [0u8];
+        let read = self.payload.fill(self.i, &mut b);
+        self.there(read)?;
+        Ok(Some(b[0]))
+    }
+
     fn byte(&mut self) -> Result<u8, CborErr> {
-        let b = *self
-            .b
-            .get(self.i)
-            .ok_or((self.i, "the payload ends here"))?;
+        let b = self.peek()?.ok_or((self.i, "the payload ends here"))?;
         self.i += 1;
         Ok(b)
     }
 
-    fn take(&mut self, n: usize) -> Result<&'a [u8], CborErr> {
-        let end = self
-            .i
+    /// Step over the next `n` bytes and say where they begin.
+    fn step(&mut self, n: usize) -> Result<usize, CborErr> {
+        let start = self.i;
+        let end = start
             .checked_add(n)
-            .ok_or((self.i, "a length that overflows"))?;
-        let raw = self
-            .b
-            .get(self.i..end)
-            .ok_or((self.i, "the payload ends inside this item"))?;
+            .ok_or((start, "a length that overflows"))?;
+        if end > self.end {
+            return Err((start, "the payload ends inside this item"));
+        }
         self.i = end;
+        Ok(start)
+    }
+
+    /// The next `N` bytes, an argument's.
+    fn argument<const N: usize>(&mut self) -> Result<[u8; N], CborErr> {
+        let at = self.step(N)?;
+        let mut raw = [0u8; N];
+        let read = self.payload.fill(at, &mut raw);
+        self.there(read)?;
         Ok(raw)
+    }
+
+    /// Step over the next `n` bytes and answer the first `most` of them.
+    fn first(&mut self, n: usize, most: usize) -> Result<Cow<'a, [u8]>, CborErr> {
+        let at = self.step(n)?;
+        let read = self.payload.span(at, n.min(most));
+        self.there(read)
     }
 
     /// Read one item's head, advancing past its argument bytes.
@@ -607,26 +664,9 @@ impl<'a> Walk<'a> {
         let (arg, indefinite) = match ai {
             0..=23 => (u64::from(ai), false),
             24 => (u64::from(self.byte()?), false),
-            25 => {
-                let raw = self.take(2)?;
-                (u64::from(u16::from_be_bytes([raw[0], raw[1]])), false)
-            }
-            26 => {
-                let raw = self.take(4)?;
-                (
-                    u64::from(u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]])),
-                    false,
-                )
-            }
-            27 => {
-                let raw = self.take(8)?;
-                (
-                    u64::from_be_bytes([
-                        raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
-                    ]),
-                    false,
-                )
-            }
+            25 => (u64::from(u16::from_be_bytes(self.argument()?)), false),
+            26 => (u64::from(u32::from_be_bytes(self.argument()?)), false),
+            27 => (u64::from_be_bytes(self.argument()?), false),
             31 => {
                 // RFC 8949 §3.2: only the four container-ish majors may say
                 // "indefinite", and major 7 ai 31 is the break that ends one.
@@ -765,7 +805,7 @@ impl<'a> Walk<'a> {
             slot,
             start,
             value,
-            typed_reading(kind, form, self.limit),
+            typed_reading(kind, &form, self.limit),
             size,
         );
         Ok((kind, form))
@@ -773,9 +813,8 @@ impl<'a> Walk<'a> {
 
     /// Major 2 and 3. `text` selects the UTF-8 requirement and the rendering.
     ///
-    /// Bytes are answered whole whatever the limit, because a tag 24 around them
-    /// is walked into; a text is answered as far as the limit goes and not read
-    /// past it. An indefinite-length string has no value to cut and no size.
+    /// Either is answered as far as the limit goes and not read past it. An
+    /// indefinite-length string has no value to cut and no size.
     fn string_body(
         &mut self,
         h: &Head,
@@ -786,19 +825,28 @@ impl<'a> Walk<'a> {
             let len =
                 usize::try_from(h.arg).map_err(|_| (start, "a length wider than this host"))?;
             let at = self.i;
-            let raw = self.take(len)?;
+            let first = self.first(len, self.limit.reads())?;
             if !text {
+                let size = self.limit.of_bytes_front(&first, len).1;
                 return Ok((
-                    KeyForm::Bytes(raw),
+                    KeyForm::Bytes(first, len),
                     format!("bytes {len} byte(s)"),
-                    self.limit.of_bytes(raw).1,
+                    size,
                 ));
             }
-            let (s, size) = self
-                .limit
-                .of_utf8(raw)
-                .map_err(|valid| (at + valid, "not UTF-8, which RFC 8949 §3.1 requires"))?;
-            return Ok((KeyForm::Text(s), format!("text {s:?}"), size));
+            let not_utf8 = |valid| (at + valid, "not UTF-8, which RFC 8949 §3.1 requires");
+            let (s, size) = match &first {
+                Cow::Borrowed(first) => {
+                    let (s, size) = self.limit.of_utf8_front(first, len).map_err(not_utf8)?;
+                    (Cow::Borrowed(s), size)
+                }
+                Cow::Owned(first) => {
+                    let (s, size) = self.limit.of_utf8_front(first, len).map_err(not_utf8)?;
+                    (Cow::Owned(String::from(s)), size)
+                }
+            };
+            let value = format!("text {s:?}");
+            return Ok((KeyForm::Text(s), value, size));
         }
         // RFC 8949 §3.2.3 — the chunks of an indefinite-length string must
         // themselves be DEFINITE strings of the SAME major type. A nested
@@ -819,18 +867,20 @@ impl<'a> Walk<'a> {
             let len =
                 usize::try_from(c.arg).map_err(|_| (chunk_at, "a length wider than this host"))?;
             let at = self.i;
-            let raw = self.take(len)?;
             if h.major == 3 {
+                let raw = self.first(len, len)?;
                 // Per chunk, which is what §3.2.3 requires: each chunk is its
                 // own text string, so each must be UTF-8 on its own. A
                 // multi-byte character split across two chunks is therefore
                 // malformed rather than something to stitch.
-                core::str::from_utf8(raw).map_err(|e| {
+                core::str::from_utf8(&raw).map_err(|e| {
                     (
                         at + e.valid_up_to(),
                         "not UTF-8, which RFC 8949 §3.1 requires",
                     )
                 })?;
+            } else {
+                self.step(len)?;
             }
             total += len;
         }
@@ -944,12 +994,12 @@ impl<'a> Walk<'a> {
         let mark = self.push(&Reserved::Tag.segment(""));
         let walked = self.item();
         // Only a DEFINITE major 2 answers `KeyForm::Bytes`, which is exactly the
-        // case that can be re-entered: the content is then a contiguous slice of
-        // the buffer, so the offsets the sub-walk reports are still offsets into
-        // the capture. `self.i` is the end of the tag's one item, so the content
-        // start is that minus its length.
+        // case that can be re-entered: the content is then one run of the payload,
+        // so the offsets the sub-walk reports are still offsets into the capture.
+        // `self.i` is the end of the tag's one item, so the content start is that
+        // minus its length.
         let span = match (&walked, tag) {
-            (Ok((_, KeyForm::Bytes(raw))), TAG_EMBEDDED_CBOR) => Some((self.i - raw.len(), self.i)),
+            (Ok((_, KeyForm::Bytes(_, len))), TAG_EMBEDDED_CBOR) => Some((self.i - len, self.i)),
             _ => None,
         };
         if let Some((from, to)) = span {
@@ -963,10 +1013,10 @@ impl<'a> Walk<'a> {
 
     /// R311y916 (item 442) — walk the document a tag 24 byte string spells.
     ///
-    /// # Why the buffer is narrowed rather than copied
+    /// # Why the document is narrowed rather than copied
     ///
-    /// `start..end` is a slice of the ORIGINAL bytes, so the sub-walk runs over
-    /// `self.b` with its end moved in. Every offset it reports therefore stays
+    /// `start..end` is a run of the ORIGINAL bytes, so the sub-walk runs over the
+    /// same payload with its end moved in. Every offset it reports therefore stays
     /// an offset into the capture, which is the only kind of span a reader of
     /// this crate can act on — a row whose span means something else is worse
     /// than an absent row. It also shares the depth counter, so nesting through
@@ -988,9 +1038,8 @@ impl<'a> Walk<'a> {
             Err(e) => Err(e),
             Ok(()) => {
                 let rows = self.emit.as_ref().map(|e| e.fields.len());
-                let outer_b = self.b;
-                let outer_i = self.i;
-                self.b = &self.b[..end];
+                let outer = (self.end, self.i);
+                self.end = end;
                 self.i = start;
                 let walked = match self.item() {
                     Err(e) => Err(e),
@@ -1000,8 +1049,7 @@ impl<'a> Walk<'a> {
                     // item", singular.
                     Ok(_) => Err((self.i, "trailing input after the one top-level data item")),
                 };
-                self.b = outer_b;
-                self.i = outer_i;
+                (self.end, self.i) = outer;
                 self.leave();
                 if walked.is_err() {
                     if let (Some(rows), Some(e)) = (rows, self.emit.as_mut()) {
@@ -1156,12 +1204,12 @@ impl<'a> Walk<'a> {
         let (_, form) = walked?;
 
         let id = |segment: &Segment| KeyId::Named(segment.clone());
-        let segment = match form {
+        let segment = match &form {
             KeyForm::Text(s) => Segment::text(s),
             KeyForm::Int(v) => Reserved::Int.segment(&alloc::format!("{v}")),
-            KeyForm::Bytes(raw) => {
+            KeyForm::Bytes(raw, _) => {
                 let mut hex = String::new();
-                for b in raw {
+                for b in raw.iter() {
                     hex.push_str(&alloc::format!("{b:02x}"));
                 }
                 Reserved::Bytes.segment(&hex)
@@ -1190,7 +1238,7 @@ impl<'a> Walk<'a> {
 
     /// Is the next byte a break? Consumes it when it is.
     fn at_break(&mut self) -> Result<bool, CborErr> {
-        match self.b.get(self.i) {
+        match self.peek()? {
             Some(0xff) => {
                 self.i += 1;
                 Ok(true)
