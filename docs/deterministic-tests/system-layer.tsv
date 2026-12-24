@@ -329,7 +329,6 @@ crates/wz-runtime-tokio/src/writer_queue/router_egress_tests.rs	pending	clock,th
 crates/wz-runtime-tokio/tests/it/files/link_endpoints_pairing.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/session_congestion_close.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/session_fsm_drive_session.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/session_fsm_driver_loop.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/static_peer_faces.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/multicast_host_roundtrip.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-zephyr/src/fd.rs::tests	pending	clock,socket	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves); links from the simulated world's transport, no host socket

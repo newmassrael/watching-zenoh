@@ -173,11 +173,17 @@ fn r59_engine_drives_full_outbound_initiator_happy_path() {
             3,
             "three sends (INIT_SYN, OPEN_SYN, CLOSE) after Closing onentry"
         );
-        // Verify the last send is the Close codec output (2 bytes:
-        // [FLAG_T_CLOSE_S | T_MID_CLOSE, reason_byte]).
+        // The last send is the Close codec output (2 bytes: the header, whose
+        // FLAG_T_CLOSE_S says the session and not the link alone, and the
+        // reason).
         let close_wire = &snap.sends[2].0;
         assert_eq!(close_wire.len(), 2, "Close wire is 2 bytes");
-        assert_eq!(close_wire[0], 0x20 | 0x03, "Close header byte");
+        let scope = if wz_session_core::close_reason::CLOSES_NAME_THE_LINK {
+            0
+        } else {
+            0x20
+        };
+        assert_eq!(close_wire[0], scope | 0x03, "Close header byte");
         assert_eq!(close_wire[1], 0x00, "Close reason byte = Generic");
     }
 

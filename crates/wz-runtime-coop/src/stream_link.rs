@@ -314,6 +314,15 @@ pub trait StreamSocket: Sized {
         false
     }
 
+    /// The session over the connection is established. A connection that carries more than its one
+    /// stream reads that stream alone until then, for the handshake is on it and nothing orders it
+    /// before what the peer sends beside it once it is established itself: upstream starts the
+    /// read tasks of a link and of its companion only then
+    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    /// `associated_link.start_rx(transport, other_lease);`). The provided form reads one stream.
+    #[cfg(feature = "quic")]
+    fn session_established(&self) {}
+
     /// How long ago, in milliseconds, the connection last took a frame of [`Self::send_apart`],
     /// `None` before the first: the companion's last word, which the session keeps alive by its
     /// own clock since the peer leases it apart. The provided form never sent one.
@@ -4233,8 +4242,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // The bytes are copied into a slot the link lends and sent as one, so a frame handed over as
     // bytes takes the steps of a lent one, and the stream's answer to it is a lent frame's. The
     // heap profile's link sends through its own type's slot entries instead
-    // (`LinkBody::send_blocking`).
-    #[cfg(any(test, not(all(feature = "alloc", not(feature = "session-slot")))))]
+    // (`LinkBody::send_prioritized`).
+    #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
+    pub(crate) fn send_prioritized(
+        &self,
+        bytes: &[u8],
+        reliability: Reliability,
+        priority: Priority,
+    ) -> LinkSendOutcome {
+        crate::link_storage::send_copied(self, bytes, reliability, priority)
+    }
+
+    #[cfg(test)]
     pub(crate) fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
         crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)
     }
@@ -5018,6 +5037,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if let Some(state) = self.stream() {
             state.keep_waits(&shape.pipeline);
         }
+        #[cfg(feature = "quic")]
+        self.stream_socket().session_established();
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         {
             // A frame carried apart counts no length in its batch (`Self::batch_length_prefixed_for`)
