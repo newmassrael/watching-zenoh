@@ -213,6 +213,14 @@ impl<T> Rows<T> {
     pub(crate) fn is_empty(&self) -> bool {
         self.held == 0
     }
+
+    /// Every row with its place, in the order of the places.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (Place, &T)> + '_ {
+        (0..self.slots.len).filter_map(|at| match self.slots.get(at) {
+            Some(Slot::Held(row)) => Some((Place::nth(at), row)),
+            _ => None,
+        })
+    }
 }
 
 impl<T: Clone> Rows<T> {
@@ -460,6 +468,8 @@ mod tests {
         for (rows, held) in [(&rows, &held), (&copy.0, &copy.1)] {
             assert_eq!(rows.len(), held.len());
             assert!(held.iter().all(|(place, n)| rows[*place] == *n));
+            let every: HashMap<Place, u64> = rows.iter().map(|(place, n)| (place, *n)).collect();
+            assert_eq!(&every, held, "each once, and no free place");
         }
     }
 

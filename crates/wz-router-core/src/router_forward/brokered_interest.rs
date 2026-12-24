@@ -891,9 +891,15 @@ impl<
             return true;
         };
         let declared = if queryables {
-            hat.qabls.interested(keyexpr).contains(&zid)
+            hat.qabls
+                .on(&self.tables.keys)
+                .interested(keyexpr)
+                .contains(&zid)
         } else {
-            hat.subs.interested(keyexpr).contains(&zid)
+            hat.subs
+                .on(&self.tables.keys)
+                .interested(keyexpr)
+                .contains(&zid)
         };
         !declared
     }

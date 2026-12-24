@@ -303,8 +303,14 @@ impl<'s, V: Held> Declared<'s, V> {
 }
 
 impl<'s, V: Clone> Declared<'s, V> {
-    /// Whether any face declares exactly `keyexpr`: the resource question every route cache asks
-    /// on a miss.
+    /// Whether any face declares the key of `node`, a node of the tree: the resource question every
+    /// route cache asks on a miss.
+    #[cfg(feature = "router")]
+    pub(crate) fn names_node(self, node: Place) -> bool {
+        self.keys.first(node, self.rows.store).is_some()
+    }
+
+    /// Whether any face declares exactly `keyexpr`.
     pub fn names_key(self, keyexpr: &str) -> bool {
         self.holders(keyexpr).is_some()
     }
