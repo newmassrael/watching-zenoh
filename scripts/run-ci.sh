@@ -3941,6 +3941,11 @@ layer_c0_test_discipline() {
     _runci_leg tool_install_inputs_gate.selftest -- bash scripts/wz-verify.sh tool_install_inputs_gate --selftest
     _runci_leg tool_install_inputs_gate --after tool_install_inputs_gate.selftest -- \
         bash scripts/wz-verify.sh tool_install_inputs_gate
+    # A BUILD SCRIPT TELLS CARGO WHAT IT READS, ON EVERY WAY THROUGH. One that prints no rerun-if is taken to
+    # have read every file of its package, so an edit of a test builds the crate and its dependents again.
+    _runci_leg build_script_rerun_gate.selftest -- bash scripts/wz-verify.sh build_script_rerun_gate --selftest
+    _runci_leg build_script_rerun_gate --after build_script_rerun_gate.selftest -- \
+        bash scripts/wz-verify.sh build_script_rerun_gate
     # A FUNCTION A SCRIPT CALLS IS DEFINED WHERE IT IS CALLED FROM. Bash looks a command up when it
     # reaches it, so a definition deleted with its calls left ends with 127 in whichever lane runs
     # one of them first. The commit hook and the check before a landing ask the same gate.
