@@ -9,10 +9,15 @@
 //! `BLOCK` with no room on its link, waits on a time its own thread would have to move. Every wait
 //! reads the time at each look, so one that nothing ends reads it without bound: past the bound
 //! the world states, the clock ends the run and says why, and no runner's deadline has to.
+//!
+//! A call that only looks at the time until it has passed, and waits for no other end, is given its
+//! time by its own looks ([`StillClock::of_this_thread`]): it returns at the time it waited for,
+//! which the test reads, whatever the host's clock did meanwhile.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::ThreadId;
 
 std::thread_local! {
     /// Whether this thread says the clock's word from inside a read (`StillClock::tell`), which
@@ -30,6 +35,13 @@ pub struct StillClock {
     looks: AtomicUsize,
     most_looks: usize,
     word: Mutex<Option<Word>>,
+    reader: Option<Reader>,
+}
+
+/// The one thread whose reads are a clock's looks, and how far each moves its time on.
+struct Reader {
+    thread: ThreadId,
+    step_ns: u64,
 }
 
 impl StillClock {
@@ -40,6 +52,21 @@ impl StillClock {
             looks: AtomicUsize::new(0),
             most_looks,
             word: Mutex::new(None),
+            reader: None,
+        }
+    }
+
+    /// As [`Self::new`], for a session that runs on threads of its own beside the calls this one
+    /// makes: the reads of this thread alone are looks, and each moves the time on by `step_ms`
+    /// before it is answered, so the time a call ends at is a fact of the call. With a step of 0
+    /// the time stands still, and a call that waits for something else is held to `most_looks`.
+    pub fn of_this_thread(most_looks: usize, step_ms: u64) -> Self {
+        Self {
+            reader: Some(Reader {
+                thread: std::thread::current().id(),
+                step_ns: step_ms * 1_000_000,
+            }),
+            ..Self::new(most_looks)
         }
     }
 
@@ -86,8 +113,15 @@ impl StillClock {
     /// would read the time once and be counted no further. A wait reads the time after it noted
     /// the wakes it has seen, so one woken from inside its read does not sleep.
     pub fn read_ns(&self) -> u64 {
-        if TELLING.get() {
+        let reader = self.reader.as_ref();
+        let elsewhere = reader.is_some_and(|reader| reader.thread != std::thread::current().id());
+        if TELLING.get() || elsewhere {
             return self.ns.load(Ordering::SeqCst);
+        }
+        let step_ns = reader.map_or(0, |reader| reader.step_ns);
+        if step_ns > 0 {
+            self.ns.fetch_add(step_ns, Ordering::SeqCst);
+            self.turned();
         }
         self.tell();
         self.look().unwrap_or_else(|| {
@@ -142,6 +176,20 @@ mod tests {
         clock.advance_ms(1);
         assert!(stands_still(), "counted afresh from a move of the time");
         assert_eq!(clock.now_ms(), 1);
+    }
+
+    /// A clock its reader moves answers each read later than the last by its step, and a wait on it
+    /// ends however few looks a wait on a time that stands still is given; its time as the test reads
+    /// it moves nothing. Turned red by a read that does not move the time, or one counted against a
+    /// wait that ends.
+    #[test]
+    fn a_clock_of_its_reader_moves_with_each_read() {
+        let clock = StillClock::of_this_thread(1, 5);
+        clock.say_by(|| {});
+        for read in 1..=3 {
+            assert_eq!(clock.read_ns(), read * 5_000_000);
+            assert_eq!(clock.now_ms(), read * 5);
+        }
     }
 
     /// Each read of the library says the clock's word once, whose own read of the time is no look

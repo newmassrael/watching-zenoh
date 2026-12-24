@@ -878,6 +878,11 @@ where
         B::WAKE_LAYOUT
     };
 
+    #[cfg(feature = "app-link")]
+    fn wake_bytes(&self) -> usize {
+        self.shape::<N>().wake_bytes
+    }
+
     // The chosen stack's wake in the place where the place holds it, else of the heap; over both,
     // the stack whose layout the place has takes it, and the other its own of the heap, where it
     // makes one.
@@ -1702,6 +1707,8 @@ mod tests {
         type Listener = OneLink;
         const IPV6: bool = V6;
         const RESOLVES: bool = true;
+        #[cfg(feature = "app-link")]
+        const WAKE_LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<[u64; 9]>();
         fn resolve(
             &self,
             _: &crate::locator_text::NamedHost<'_>,
@@ -1922,10 +1929,20 @@ mod tests {
     }
 
     /// The shape read of a side before its links are made is the shape the links of that side
-    /// answer once made, so a plan laid out before the links are made holds them. Turned red by a
-    /// side read off the other stack, or a value that answers another stack's shape.
+    /// answer once made, so a plan laid out before the links are made holds them: the wake of the
+    /// chosen stack among it, and none for a stack that makes none beside one that does. Turned
+    /// red by a side read off the other stack, or a value that answers another stack's shape.
     #[test]
     fn a_sides_shape_is_the_shape_its_links_answer() {
+        #[cfg(feature = "app-link")]
+        assert_eq!(
+            [
+                Both::shape_of::<crate::link_cells::OneTask>(EitherSide::Left).wake_bytes,
+                Both::shape_of::<crate::link_cells::OneTask>(EitherSide::Right).wake_bytes,
+                <Both as SessionLinks>::WAKE_LAYOUT.size()
+            ],
+            [0, 72, 72]
+        );
         assert_eq!(
             Both::shape_of::<crate::link_cells::OneTask>(EitherSide::Left),
             LinksShape::of::<_, crate::link_cells::OneTask>(&left())

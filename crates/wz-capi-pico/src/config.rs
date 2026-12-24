@@ -1242,7 +1242,7 @@ impl ConfigState {
         if key == crate::config_limits::ZEXT_CONFIG_LIMITS_KEY {
             // Judged over a copy of what an open composes from, which the judgement drops.
             let mut probe = crate::config_limits::Stated::OPENING;
-            if let Err(code) = crate::config_limits::state_over(Some(value), &mut probe) {
+            if let Err(code) = crate::config_limits::state_over(Some(value), probe.at()) {
                 return code;
             }
         }
@@ -1768,7 +1768,7 @@ mod tests {
         };
         let text = alloc::format!("MAX_SUBSCRIPTIONS={fewer}");
         let mut expected = Stated::OPENING;
-        if state_over(Some(text.as_str()), &mut expected).is_err() || expected == Stated::OPENING {
+        if state_over(Some(text.as_str()), expected.at()).is_err() || expected == Stated::OPENING {
             return;
         }
         let mut config = Config::new();
@@ -1777,7 +1777,7 @@ mod tests {
         let state = unsafe { &*(config.0.handle as *const ConfigState) };
         let mut stated = Stated::OPENING;
         assert_eq!(
-            crate::session::resolve_open(state, &mut stated),
+            crate::session::resolve_open(state, stated.at()),
             Ok(crate::session::opening_policy())
         );
         assert_eq!(stated, expected);
@@ -1803,7 +1803,7 @@ mod tests {
             let state = unsafe { &*(config.0.handle as *const ConfigState) };
             let mut stated = Stated::OPENING;
             assert_eq!(
-                crate::session::resolve_open(state, &mut stated),
+                crate::session::resolve_open(state, stated.at()),
                 Ok(crate::session::opening_policy()),
                 "{text}"
             );

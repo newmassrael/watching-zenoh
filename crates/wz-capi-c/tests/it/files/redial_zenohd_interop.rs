@@ -11,7 +11,7 @@
 //! `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`), and
 //! R2948 made a wz-capi-c session do the same on its `connect/retry` schedule,
 //! replaying its declarations onto the re-dialled link. The unit leg beside
-//! the crate (`connect_retry_open::a_session_that_loses_its_link_redials_it`)
+//! the crate (`connect_set::a_session_that_lost_its_link_dials_it_again` of the engine's tests)
 //! proves that against a wz listener, which is wz agreeing with itself. Here
 //! the far side is a genuine zenohd router, killed and restarted on the SAME
 //! port underneath two live wz sessions.

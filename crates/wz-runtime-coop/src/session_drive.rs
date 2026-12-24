@@ -2951,38 +2951,66 @@ pub struct LinksShape {
     /// [`SessionLinks::program_queues`].
     #[cfg(feature = "app-link")]
     pub program_queues: bool,
+    /// [`SessionLinks::wake_bytes`].
+    #[cfg(feature = "app-link")]
+    pub wake_bytes: usize,
 }
 
 #[cfg(not(feature = "session-slot"))]
 impl LinksShape {
     /// The shape of every stack of type `L`, a type that chooses no stack at run time.
     pub const fn of_type<L: SessionLinks<N>, N: crate::link_cells::CountKind>() -> Self {
+        #[cfg(feature = "app-link")]
+        const {
+            Self::wake_lies_in_an_arena::<L, N>()
+        };
         Self {
             cell_bytes: L::LINK_CELL_BYTES,
             take_cells: L::LINKS_TAKE_CELLS,
             #[cfg(feature = "app-link")]
             program_queues: L::PROGRAM_QUEUES,
+            #[cfg(feature = "app-link")]
+            wake_bytes: L::WAKE_LAYOUT.size(),
         }
     }
 
     /// The shape `links` answer.
     pub fn of<L: SessionLinks<N>, N: crate::link_cells::CountKind>(links: &L) -> Self {
+        #[cfg(feature = "app-link")]
+        const {
+            Self::wake_lies_in_an_arena::<L, N>()
+        };
         Self {
             cell_bytes: links.link_cell_bytes(),
             take_cells: links.links_take_cells(),
             #[cfg(feature = "app-link")]
             program_queues: links.program_queues(),
+            #[cfg(feature = "app-link")]
+            wake_bytes: links.wake_bytes(),
         }
     }
 
+    /// Refuse to build over a stack whose wake asks a stricter alignment than an arena's, which a
+    /// session lays the wake's bytes on.
+    #[cfg(feature = "app-link")]
+    const fn wake_lies_in_an_arena<L: SessionLinks<N>, N: crate::link_cells::CountKind>() {
+        assert!(
+            L::WAKE_LAYOUT.align() <= wz_session_core::bounded::ARENA_ALIGN,
+            "the links' wake lies on an arena's alignment"
+        );
+    }
+
     /// The shape of two stacks held side by side, each link placed in a cell of either's: cells
-    /// large enough for the larger, and what either claims or keeps.
+    /// large enough for the larger, what either claims or keeps, and a place for the larger wake,
+    /// which the stack that asks it is lent (`EitherLinks`'s `lend_wake`).
     pub const fn beside(self, other: Self) -> Self {
         Self {
             cell_bytes: crate::link_cells::larger_cell(self.cell_bytes, other.cell_bytes),
             take_cells: self.take_cells || other.take_cells,
             #[cfg(feature = "app-link")]
             program_queues: self.program_queues || other.program_queues,
+            #[cfg(feature = "app-link")]
+            wake_bytes: crate::link_cells::larger_cell(self.wake_bytes, other.wake_bytes),
         }
     }
 }
@@ -3206,6 +3234,14 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// own.
     #[cfg(feature = "app-link")]
     const WAKE_LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<()>();
+
+    /// The bytes of [`Self::WAKE_LAYOUT`], and for a stack that chooses one of two at run time
+    /// (`crate::either_links::EitherLinks`) the chosen one's: a session of links that make no wake
+    /// lays out no place for one, whatever the stack it did not choose makes.
+    #[cfg(feature = "app-link")]
+    fn wake_bytes(&self) -> usize {
+        Self::WAKE_LAYOUT.size()
+    }
 
     /// Make the stack's wake in `place`, which every link the stack opens from now on and every
     /// waiter on its links waits on: `Err` with the bytes a wake of the heap takes when a stack

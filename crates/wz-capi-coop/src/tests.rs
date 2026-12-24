@@ -6178,7 +6178,7 @@ impl wz_capi_port::AbiPlaces for TwoPlaces {
 
     fn laid(
         laid: &wz_session_core::bounded::Laid,
-        mut at: wz_session_core::bounded::CellsAt,
+        mut at: wz_capi_port::PlacesAt,
         rows: &wz_capi_port::KindRows,
     ) -> Self {
         Self {
@@ -6347,7 +6347,7 @@ impl wz_capi_port::AbiPlaces for OrderedPlaces {
 
     fn laid(
         _: &wz_session_core::bounded::Laid,
-        _: wz_session_core::bounded::CellsAt,
+        _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
     ) -> Self {
         Self
@@ -6462,7 +6462,7 @@ impl wz_capi_port::AbiPlaces for HoldPlaces {
 
     fn laid(
         _: &wz_session_core::bounded::Laid,
-        _: wz_session_core::bounded::CellsAt,
+        _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
     ) -> Self {
         Self

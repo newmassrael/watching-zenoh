@@ -357,7 +357,9 @@ host-sys = [
 # the host's fresh pages (`wz-host-sync`'s `pages`) in place of the global allocator: a row is
 # never given back, so one of the allocator's would be a block the program still holds once its
 # last session closed, where zenoh-pico's program holds none. A page holds the rows of many opens.
-# A host's: an image maps no pages, and its rows are the heap's or its static table's.
+# A host's: an image maps no pages, and its rows are the heap's or its static table's. The host's
+# pages may also give a session's block before its config is read (`Session::take_ahead`), so the
+# open reads the config into the session and holds no copy of it in a frame.
 host-pages = []
 # Periodic jobs on the session (`SessionApi::start_ticker`): a job run from the call that steps
 # the session once its time has come, which the advanced publisher's heartbeat is. A build that
@@ -1890,7 +1892,9 @@ open-plan = [
 ]
 # The plan of a session's arena laid out at the open from the config it is handed
 # (`arena::PlanFrom::Config`, `Session::open` and the opens beside it), and kept row by row
-# (`ArenaPlan::rows`). Off, every open is by a region the build laid out when it was compiled
+# (`ArenaPlan::rows`). An open handed a region takes it where the config lays out what the build
+# laid the region out from, and lays its own plan out where it does not
+# (`arena::PlanFrom::region_from`). Off, every open is by a region the build laid out when it was compiled
 # (`arena::ArenaRegion`): the image carries neither the walk of the rows nor a table of them, a
 # plan keeping the bytes its rows take and the rows each layer lends from; the session's registry
 # and its key arena are fields of a region the build lays out (`region::StateRegion`), reserved
