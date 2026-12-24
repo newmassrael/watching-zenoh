@@ -30,7 +30,9 @@
 use std::ffi::{c_char, CStr};
 
 use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t, Handle};
-use crate::config_defaults::{default_at, give_way, turn_of, writes, DefaultAt, TURNS};
+use crate::config_defaults::{
+    default_at, document_writes, give_way, turn_of, writes, DefaultAt, TURNS,
+};
 use crate::ffi::guarded;
 use crate::result::{
     ZResult, Z_EGENERIC, Z_EINVAL, Z_EIO, Z_ENULL, Z_EPARSE, Z_EUNAVAILABLE, Z_OK,
@@ -548,18 +550,20 @@ impl ConfigState {
     ///
     /// A heap with no room for the document is [`NestRefused::NoRoom`], which no
     /// conflict is.
+    ///
+    /// The members upstream writes in no document are left out ([`document_writes`]).
     pub(crate) fn render_nested(&self) -> Result<String, NestRefused> {
-        let root = self.nested()?;
+        let root = self.nested(document_writes)?;
         let mut out = HeapText::new();
         root.write(&mut out, 1);
         out.finish().map_err(|_| NestRefused::NoRoom)
     }
 
     /// [`Self::render_nested`] for this library's own reader: the document states every
-    /// credential the config does, so it lies in one block, made its size first, and is
-    /// overwritten once it is read.
+    /// member the config does, its credentials among them, so it lies in one block, made its
+    /// size first, and is overwritten once it is read.
     pub(crate) fn read_nested(&self) -> Result<SecretText, NestRefused> {
-        let root = self.nested()?;
+        let root = self.nested(|_| true)?;
         let mut size = TextSize(0);
         root.write(&mut size, 1);
         let mut out = HeapText::with_room(size.0);
@@ -569,10 +573,10 @@ impl ConfigState {
             .map_err(|_| NestRefused::NoRoom)
     }
 
-    /// The tree of the stored keys.
-    fn nested(&self) -> Result<NestNode<'_>, NestRefused> {
+    /// The tree of the stored keys that `states` takes.
+    fn nested(&self, states: fn(&str) -> bool) -> Result<NestNode<'_>, NestRefused> {
         let mut root = NestNode::default();
-        for (key, value) in &self.entries {
+        for (key, value) in self.entries.iter().filter(|(key, _)| states(key)) {
             root.insert(key, value, key)?;
         }
         // Each top-level `zext` member as it was stated, so the document read back, here or by any
@@ -1587,6 +1591,12 @@ pub unsafe extern "C" fn zc_config_insert_json5_from_substr(
 /// and what `zenoh_c_config_document_oracle` holds them to, is that each side's
 /// document is READ by the other with every value arriving intact.
 ///
+/// # Key material is left out
+///
+/// The `*_base64` members of `transport/link/tls` are not written, nor are the two members of
+/// `routing` that no longer have an effect: upstream writes neither. A program that hands the
+/// document on hands the key material on by itself; a config copied with `z_config_clone` keeps it.
+///
 /// # A config that cannot be a document is refused
 ///
 /// `ConfigState` is a flat map, so it can hold `"mode"` and `"mode/router"` at
@@ -1775,6 +1785,54 @@ mod tests {
         let document = state.render_nested().expect("no conflicting keys here");
         assert!(document.contains("wz-fixturex"), "{document}");
         assert!(document.contains("alpha"), "{document}");
+    }
+
+    /// What is written for another reader holds no key material, and what this library's own
+    /// reader opens a session with holds all of it.
+    #[test]
+    fn the_document_leaves_out_the_key_material_the_open_reads() {
+        let mut state = ConfigState::default();
+        for (key, text) in [
+            ("transport/link/tls/listen_private_key_base64", "material"),
+            ("transport/link/tls/root_ca_certificate_base64", "material"),
+            ("transport/link/tls/listen_private_key", "key.pem"),
+            ("routing/peer/mode", "linkstate"),
+            ("routing/peers", "kept"),
+        ] {
+            state.insert_value(key, scalar_of(text).expect("a scalar"));
+        }
+        let document = state.render_nested().expect("no conflicting keys here");
+        for left_out in ["_base64", "material", "linkstate"] {
+            assert!(!document.contains(left_out), "{left_out} in {document}");
+        }
+        assert!(document.contains("key.pem"), "{document}");
+        assert!(document.contains("peers"), "{document}");
+
+        let read = state.read_nested().expect("no conflicting keys here");
+        for held in [
+            "listen_private_key_base64",
+            "root_ca_certificate_base64",
+            "material",
+            "linkstate",
+        ] {
+            assert!(read.expose().contains(held), "the open reads no {held}");
+        }
+    }
+
+    /// A config that states key material alone is written as an empty document.
+    #[test]
+    fn a_config_of_key_material_alone_is_an_empty_document() {
+        let mut state = ConfigState::default();
+        state.insert_value(
+            "transport/link/tls/connect_private_key_base64",
+            scalar_of("material").expect("a scalar"),
+        );
+        assert_eq!(
+            state.render_nested().expect("nothing conflicts"),
+            ConfigState::default()
+                .render_nested()
+                .expect("nothing conflicts")
+        );
     }
 
     #[test]
@@ -2916,8 +2974,8 @@ mod tests {
             // SAFETY: a live owned config, only read here.
             let state =
                 unsafe { config_state(z_config_loan(cfg) as *mut _) }.expect("a live state");
-            let document = state.render_nested().expect("the config nests");
-            ZenohNodeConfig::from_json5(&document)
+            let document = state.read_nested().expect("the config nests");
+            ZenohNodeConfig::from_json5(document.expose())
                 .ok()
                 .map(|ingest| ingest.config.policies)
         }
