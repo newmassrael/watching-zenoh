@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every submission waited for the push hook's home-path rule, and most of the wait was for blobs that could not decide it. The rule grades each commit a push publishes: a path is the commit's own addition where the count of its lines rose over every parent. For a merge of main it read, for each parent, every file that parent's side had moved, one git process a blob, and dropped them after it had counted them. A path that one parent's diff lacks is now dropped before a blob of it is read. The verdict is the same function of the same commits.
+'''
+changes = '''
+- tools/wz-verify/wz-home-path/src/lib.rs: a merge's paths are those every parent's diff names, before any is read
+'''
+verification = '''
+- The rule's four tests and the thirteen of its gate pass. The new one gives a merge whose one-sided blobs cannot be read, and it is graded; the arm of a merge that adds a line of its own is still refused.
+- Counted over twelve submissions of the queue: 1838 blobs become 49, 2387 become 326, 3297 become 456; an item with no merge reads what it read.
+- clippy of the package and the static gates: rc 0.
+'''
+carry = '''
+- The seconds of a submission's push are read again from the queue's record after the landing; they were not measured beside the change.
+'''
