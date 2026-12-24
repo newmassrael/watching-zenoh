@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A face's row was written whole when its face was made, the places a dial of its link and its link lie in among them, so a row no link was placed in took every page it lies on. The fields a face's making writes now stand at the front of the row, and what a dial, a link or a refusal of one leaves is written by that dial, that link or that refusal. Each part of a session's arena answers who writes it first, the plan's head, the open, a link or a later use, and the plan takes the section a part lies in from that answer alone. It is a step of the replacement that has a session take its memory at its open and keeps what the open writes in one run of pages.
+'''
+changes = '''
+- crates/wz-session-core/src/peer_row.rs and session_state: a peer's row states the bytes its making writes, and its later parts are written by the call that needs them
+- crates/wz-capi-coop/src/engine/direct.rs: a face is made in the front of its row, held to 4,096 bytes when the build is compiled
+- crates/wz-capi-coop/src/arena.rs: ArenaPart::run answers who writes each part first, and the plan lays the part out by it
+- deploy/size-steps/register/AO-face-front.toml and its pending record; docs/size/steps/tables-at-open.md section 6.8 and docs/size/steps/listener-face-at-open.md section 8.13 state what was read
+'''
+verification = '''
+- At b0d6e9ebf0f, named tests, 0 failed: wz-capi-coop with listen, group, memory-rows, commit-rows and host-pages 91, with one thread 61, with tables-on-use, listen and group 59; wz-session-core with every feature 59
+- clippy with all targets, exit 0, at ca54505cd19 and after: two forms of wz-capi-coop and one of wz-session-core that nondefault_legs.py forms lists for the change; at 458ec2f1045, before main was merged: wz-capi-coop default, every feature, runtime-plan with host-pages, and tables-on-use, wz-session-core default and every feature, wz-runtime-coop every feature, wz-capi-pico in the package form
+- Sizes of ca54505cd19 against main bd451fe66a: nostd +64, pdef +128, api +352, ship +256, and no byte of RAM; the commit after it changes one register row alone
+- A joined dialler holds 12 pages of its block and its listener 16, before the step and after it, region_pages in a release build with the comparison's features and limits, read at 63bba682eb4
+- The static gates of a lane exit 0; fact_owner_gate --entities exits 2, its argument unknown to the tool of this tree
+- Not run: a whole test suite, the other forms of the list, and a 32-bit target
+'''
+carry = '''
+- The step takes no page by itself: the first row of a face still ends on pages its link writes. The links' one table, designed next, is what lays that row against the run the open writes.
+- The four images grow by it, which the finished replacement repays.
+'''
