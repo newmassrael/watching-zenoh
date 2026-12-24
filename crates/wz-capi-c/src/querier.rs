@@ -31,7 +31,7 @@ use crate::matching::{
     z_matching_status_t, z_moved_closure_matching_status_t, z_owned_closure_matching_status_t,
     CMatchClosure, MatchingHold,
 };
-use crate::option_defaults::{image, preset, write_defaults, Defaults};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::QueryStatement;
@@ -72,33 +72,36 @@ pub struct z_querier_options_t {
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_options_default(this_: *mut z_querier_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &QUERIER_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), QUERIER_DEFAULTS) };
 }
 
 /// The defaults [`z_querier_options_default`] writes: a get's
 /// ([`crate::get::z_get_options_default`]) target, consolidation, levels and reply keys, no
 /// express and the session's timeout (0).
-static QUERIER_DEFAULTS: Defaults = Defaults::of::<z_querier_options_t>(image!(&[
-    preset!(z_querier_options_t, target: c_int = crate::get::Z_QUERY_TARGET_BEST_MATCHING),
-    preset!(
-        z_querier_options_t,
-        consolidation.mode: c_int = crate::get::Z_CONSOLIDATION_MODE_AUTO
-    ),
-    preset!(
-        z_querier_options_t,
-        congestion_control: c_int = crate::publisher::REQUEST_CONGESTION
-    ),
-    preset!(
-        z_querier_options_t,
-        allowed_destination: c_int = crate::publisher::ZC_LOCALITY_ANY
-    ),
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    preset!(
-        z_querier_options_t,
-        accept_replies: c_int = crate::get::ZC_REPLY_KEYEXPR_MATCHING_QUERY
-    ),
-    preset!(z_querier_options_t, priority: c_int = crate::publisher::Z_PRIORITY_DATA),
-]));
+const QUERIER_DEFAULTS: Defaults = defaults!(
+    z_querier_options_t,
+    &[
+        preset!(z_querier_options_t, target: c_int = crate::get::Z_QUERY_TARGET_BEST_MATCHING),
+        preset!(
+            z_querier_options_t,
+            consolidation.mode: c_int = crate::get::Z_CONSOLIDATION_MODE_AUTO
+        ),
+        preset!(
+            z_querier_options_t,
+            congestion_control: c_int = crate::publisher::REQUEST_CONGESTION
+        ),
+        preset!(
+            z_querier_options_t,
+            allowed_destination: c_int = crate::publisher::ZC_LOCALITY_ANY
+        ),
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+        preset!(
+            z_querier_options_t,
+            accept_replies: c_int = crate::get::ZC_REPLY_KEYEXPR_MATCHING_QUERY
+        ),
+        preset!(z_querier_options_t, priority: c_int = crate::publisher::Z_PRIORITY_DATA),
+    ]
+);
 
 /// zenoh-c `z_querier_get_options_t`, mirrored field for field on both arms.
 #[repr(C)]
@@ -151,12 +154,12 @@ unsafe fn querier_get_token(
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_get_options_default(this_: *mut z_querier_get_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &QUERIER_GET_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), QUERIER_GET_DEFAULTS) };
 }
 
 /// The defaults [`z_querier_get_options_default`] writes: every field null, no cancellation
 /// token among them, which is what upstream's own default writes.
-static QUERIER_GET_DEFAULTS: Defaults = Defaults::of::<z_querier_get_options_t>(&[]);
+const QUERIER_GET_DEFAULTS: Defaults = defaults!(z_querier_get_options_t);
 
 /// Behind a `z_owned_querier_t` handle: the keyexpr, the declared options, and
 /// whatever matching listener the C side attached.

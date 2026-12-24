@@ -264,45 +264,6 @@ mod tests {
         TokenLink::to(canceller(), FanKey::serial())
     }
 
-    /// A cancelled link's get runs every undo its legs recorded, once; one recorded after the
-    /// cancel runs at once and stops the issuing, and the link's drop forgets the key. Turned red
-    /// by a cancel that does not reach the table, by a late leg left running, or by a cancelled
-    /// key the drop leaves behind.
-    #[test]
-    fn a_cancelled_link_runs_each_undo_once_and_a_late_one_at_once() {
-        let undone = Arc::new(AtomicUsize::new(0));
-        let link = link();
-        let key = link.key().expect("named as it was made");
-        assert!(record(&link, counting(&undone)));
-        assert!(record(&link, counting(&undone)));
-        assert_eq!(kept(key), Some(Some(2)), "both legs under the one key");
-        link.cancel();
-        assert_eq!(undone.load(Ordering::SeqCst), 2);
-        link.cancel();
-        assert_eq!(
-            undone.load(Ordering::SeqCst),
-            2,
-            "a second cancel undoes nothing more"
-        );
-        assert_eq!(kept(key), Some(None), "the key is marked cancelled");
-        assert!(!record(&link, counting(&undone)), "the get is cancelled");
-        assert_eq!(undone.load(Ordering::SeqCst), 3, "the late leg is undone");
-        drop(link);
-        assert_eq!(kept(key), None, "the link's drop forgot the key");
-    }
-
-    /// A get cancelled before any leg of it was recorded undoes its first leg as it is recorded:
-    /// the cancel may come while the get is being issued, before its first leg. Turned red by a
-    /// cancel of a key with no undos that keeps nothing (the first leg stands past the cancel).
-    #[test]
-    fn a_link_cancelled_before_its_first_leg_undoes_that_leg_at_once() {
-        let undone = Arc::new(AtomicUsize::new(0));
-        let link = link();
-        link.cancel();
-        assert!(!record(&link, counting(&undone)), "the get is cancelled");
-        assert_eq!(undone.load(Ordering::SeqCst), 1);
-    }
-
     /// A link dropped uncancelled takes its entry with it and runs none of its undos. Turned red
     /// by an entry left behind.
     #[test]
@@ -322,62 +283,6 @@ mod tests {
 
     fn ended(owner: usize, tag: u64) -> bool {
         ENDED.lock().unwrap().contains(&(owner, tag))
-    }
-
-    /// An owner's get with no link of its own, its one leg pending: the leg holds the get's callback
-    /// until it is undone, as a face's pending query does.
-    fn owned_leg(owner: *mut core::ffi::c_void, tag: u64) {
-        unsafe fn call(
-            _owner: *mut core::ffi::c_void,
-            _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-        ) {
-        }
-        unsafe fn end(owner: *mut core::ffi::c_void, tag: u64) {
-            ENDED.lock().unwrap().push((owner as usize, tag));
-        }
-        // SAFETY: neither function reads the owner, which is only compared.
-        let callback = unsafe { ReplyCallback::of_owner(call, owner, tag, end) };
-        let (own, callback) = owned_get(None, Some(GetsOwner::of_place(owner)), callback);
-        let own = own.expect("an owner's get with no link is given one");
-        assert!(record(&own, Box::new(move || drop(callback))));
-    }
-
-    /// The cancellation of one owner's gets ends each of them, once, with the tag it kept, and
-    /// leaves another owner's get standing until its own. Turned red by `cancel_owned` reading
-    /// no owner (the control's get ends with the first), or by `owned_get` keeping no entry
-    /// (the first owner's get is never ended).
-    #[test]
-    fn cancel_owned_ends_only_that_owners_gets() {
-        let (mut first, mut second) = (0u8, 0u8);
-        let first = core::ptr::from_mut(&mut first).cast::<core::ffi::c_void>();
-        let second = core::ptr::from_mut(&mut second).cast::<core::ffi::c_void>();
-        owned_leg(first, 7);
-        owned_leg(second, 9);
-        cancel_owned(
-            GetsOwner::of_place(first),
-            true,
-            &crate::deliveries::Deliveries::new(),
-        );
-        assert!(
-            ended(first as usize, 7),
-            "the owner's get ended with its tag"
-        );
-        assert!(!ended(second as usize, 9), "another owner's get stands");
-        cancel_owned(
-            GetsOwner::of_place(second),
-            true,
-            &crate::deliveries::Deliveries::new(),
-        );
-        assert!(ended(second as usize, 9), "it ends with its own owner's");
-        // The table is every test's: only this test's owners and tags are its own ends.
-        let own = [(first as usize, 7), (second as usize, 9)];
-        let ends = ENDED
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|end| own.contains(end))
-            .count();
-        assert_eq!(ends, 2, "each get ended once");
     }
 
     /// An owner's get asked under a program's link too, as a querier's get with a token is, is

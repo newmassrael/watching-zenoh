@@ -1750,10 +1750,19 @@ pub trait EventSink {
         self.event(IterationEvent::InPlace(record));
     }
 
+    /// Whether this host keeps a Request to dispatch later and lends it again
+    /// ([`LentWalk::kept`]). One that answers `false` is lent none so, and its read of a Request
+    /// is compiled with neither the key a kept one is named by nor the hand of one
+    /// ([`Self::kept_request`]): the answer is a constant of the host's build. A sink around another
+    /// asks that one. Defaults to `true`.
+    fn keeps_requests(&self) -> bool {
+        true
+    }
+
     /// A Request the reader kept to dispatch later, lent again from where it was kept
     /// ([`LentWalk::kept`]): handed here and not as a record read now ([`Self::record`]), its
     /// key's note, its judging and its keeping having been done as it was first read. Defaults to
-    /// the record's hand.
+    /// the record's hand. Asked of no host that keeps none ([`Self::keeps_requests`]).
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-request",
@@ -2138,7 +2147,7 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
         feature = "session-unicast",
         feature = "storage-profile"
     ))]
-    if kept.is_some() {
+    if sink.keeps_requests() && kept.is_some() {
         if let Some(record) = lent_in_place(one, reliable, sn, priority)
             .filter(|record| record.request_read().is_some())
         {
@@ -2533,6 +2542,13 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
         feature = "storage-profile"
     ))]
     fn kept_key(&self) -> Option<&'f str> {
+        if !self.on_event.keeps_requests() {
+            debug_assert!(
+                self.place.kept.is_none(),
+                "a host that keeps no Request is lent a kept one"
+            );
+            return None;
+        }
         self.place.kept
     }
 
@@ -5302,5 +5318,72 @@ mod kept_request_tests {
             (&[][..], &[RecordKind::Request][..]),
             "CONTROL: a Request read now is a record"
         );
+    }
+
+    /// A host that keeps no Request ([`EventSink::keeps_requests`]).
+    #[derive(Default)]
+    struct KeepsNone(Telling);
+
+    impl EventSink for KeepsNone {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn record(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+            self.0.record(record);
+        }
+
+        fn keeps_requests(&self) -> bool {
+            false
+        }
+
+        fn kept_request(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+            self.0.kept_request(record);
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+
+    /// A host that keeps no Request is handed one read now as any other host is: as a record, and
+    /// nothing as a kept one. Turned red by a lend that hands such a host no Request.
+    #[test]
+    fn a_host_that_keeps_no_request_is_handed_one_read_now() {
+        let query = crate::request_build::laid_out::literal(5, "demo/sent");
+        let mut host = KeepsNone::default();
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+        let mut walk = LentWalk::new(
+            crate::ext_admit::ChainRules::PICO,
+            &query,
+            true,
+            0,
+            Priority::Data,
+            false,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            &mut uncounted,
+        );
+        assert_eq!(
+            host.lend_request(&mut walk).expect("the query is read"),
+            query.len()
+        );
+        assert_eq!(
+            (host.0.kept.as_slice(), host.0.read.as_slice()),
+            (&[][..], &[RecordKind::Request][..])
+        );
+    }
+
+    /// A kept Request lent to a host that says it keeps none is a fault of the host's build, told
+    /// where assertions are on: it would be dispatched under the key it was sent with, which its
+    /// peer may have let go of since. Turned red by a lend that passes the kept key by unsaid
+    /// (`LentRecords::kept_key`).
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a host that keeps no Request is lent a kept one")]
+    fn a_kept_request_lent_to_a_host_that_keeps_none_is_told() {
+        let query = crate::request_build::laid_out::literal(5, "demo/sent");
+        let _ = KeepsNone::default().lend_request(&mut LentWalk::kept(
+            &query,
+            "demo/resolved",
+            true,
+            Priority::Data,
+        ));
     }
 }

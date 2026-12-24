@@ -19,20 +19,21 @@ Its copy is the driver, the commit the verdict is run from: this file, `ship_ima
 deploy/size-pair.commit, which names the commits a call that gives none builds. bx lays beside it,
 read-only, the sources the call names (`--source <name>=<commit>`):
 
-- `measured` at products/size-src: the tree whose image is built, projected on the paths an image
+- `measured` at products/size-work/<image>/tree: the tree whose image is built, projected on the paths an image
   is built from (bx docs/rfc/0107, 15), so its key is what those paths hold and not the commit;
 - `toolchain` at products/size-toolchain: the `rust-toolchain.toml` whose compiler builds it. A
   verdict builds a base with the head's (see "A base built by another compiler").
 
 ## The build
 
-The tree is copied to products/size-work/<image>/tree, a place git ignores in the copy, so the
+The tree is built where it is laid, a place git ignores in the action's copy, and copied nowhere: a
+copy wrote its half gigabyte a second time in every run. The place is the same words for one image, so the
 build's paths are the same in every run of the action and a compiler cache the run is given
 (`RUSTC_WRAPPER`, which `build_normalization.measured_env` keeps) is asked by the same words. A
 build whose bytes are measured dates itself by its HEAD commit (`build_normalization.
-source_date_epoch`), and a projected source has no commit: the copy is made a repository of one
-commit at `EPOCH`, so what the image holds is a function of the key and of nothing a commit adds.
-Then the tree's own program builds the image as Layer C1cs builds it (`capability_cost_gate.py`) or
+source_date_epoch`), and a projected source has no commit: the tree is made a repository of one
+commit at `EPOCH`, by the bx that lays it or here where it came with none (`own`), so what the
+image holds is a function of the key and of nothing a commit adds. Then the tree's own program builds the image as Layer C1cs builds it (`capability_cost_gate.py`) or
 links the package DLL as Layer C1pd links it (`ship_image.py`, by this driver's text), and the
 lines of its receipt are written to products/size-<image>/receipt: `RSEC`/`PSEC`, `SYM`, `CAP` and
 `FP` (scripts/lib/size_verdict.py, "The receipt"). The verdict adds the two lines that say where
@@ -46,7 +47,7 @@ the code became, and a verdict asked for it disassembles the two images it was h
 
 ## A base built by another compiler
 
-When the `toolchain` source names another channel than the tree's own file, the copy takes it, and
+When the `toolchain` source names another channel than the tree's own file, the tree takes it, and
 the workspace manifest's denied and forbidden lints are brought down to warnings (`warned`): a newer
 compiler warns of code an older one took, and wz denies every warning. A lint level is no argument of
 code generation. The receipt says so, `FP lints warned`, and stands for a base alone
@@ -96,10 +97,10 @@ SHIP, SHIP_FORM = "ship", "pico-ship-dll"
 IMAGE_FORMS = Path("deploy/image_forms.toml")
 #: One `key = "value"` line of a row of the images' forms, the value as the generator quotes it.
 _FORM_TEXT = re.compile(r'^(\w+) = ("(?:[^"\\]|\\.)*")$')
-#: Where bx lays the sources (bx.toml [actions.size-*]) and where the build runs, from the copy's root.
-SOURCE, TOOLCHAIN_SOURCE = Path("products/size-src"), Path("products/size-toolchain")
-WORK = Path("products/size-work")
-#: The commit time of the copy's one commit (1980-01-01, the earliest an archive's file can say).
+#: Where bx lays the sources (bx.toml [actions.size-*]), from the copy's root: the measured tree at
+#: `<image>/tree` below WORK, which is where it is built.
+WORK, TOOLCHAIN_SOURCE = Path("products/size-work"), Path("products/size-toolchain")
+#: The commit time of the measured tree's one commit (1980-01-01, the earliest an archive's file can say).
 EPOCH = "315532800"
 #: The file of a product that is the image's receipt.
 RECEIPT = "receipt"
@@ -234,20 +235,18 @@ def _writable(tree: Path) -> None:
             path.chmod(path.stat().st_mode | stat.S_IWUSR)
 
 
-def lay(source: Path, tree: Path) -> None:
-    """A writable copy of the tree at `source` at `tree`, in place of anything there."""
-    if not (source / "crates").is_dir():
-        raise Unbuilt(f"{source} holds no tree of this repository")
-    if tree.exists():
+def own(tree: Path) -> None:
+    """Make the tree laid at `tree` one the build may write and date: writable, and a repository of
+    one commit at `EPOCH`. One laid as a repository is both already, and is left as it is."""
+    if not (tree / "crates").is_dir():
+        raise Unbuilt(f"{tree} holds no tree of this repository")
+    if not (tree / ".git").is_dir():
         _writable(tree)
-        shutil.rmtree(tree)
-    tree.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(source, tree, symlinks=True)
-    _writable(tree)
+        commit_tree(tree)
 
 
 def git_env() -> dict[str, str]:
-    """The environment of the copy's own git: no configuration of the machine or the caller, and
+    """The environment of the tree's own git: no configuration of the machine or the caller, and
     the author and committer of the one commit at `EPOCH`."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     who = {"NAME": "size-image", "EMAIL": "size-image@invalid", "DATE": f"@{EPOCH} +0000"}
@@ -341,10 +340,8 @@ def give_cc(image: str, use: Callable[[], object] = pinned_cc.use) -> bool:
 def build(image: str, out: Path, root: Path) -> list[str]:
     """The receipt of `image` built in the action's copy at `root`."""
     give_cc(image)
-    work = root / WORK / image
-    tree = work / "tree"
-    lay(root / SOURCE, tree)
-    commit_tree(tree)
+    tree = root / WORK / image / "tree"
+    own(tree)
     extra = take_toolchain(tree, root / TOOLCHAIN_SOURCE)
     output = run_in(tree, image_argv(image, root))
     lines = receipt_lines(output) + extra
@@ -445,30 +442,32 @@ def selftest() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        source = root / "src"
-        (source / "crates").mkdir(parents=True)
-        (source / ".gitignore").write_text("/target\n")
-        (source / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.97.0"\n')
-        (source / "Cargo.toml").write_text(MANIFEST)
-        (source / "crates" / "a.rs").write_text("fn main() {}\n")
-        (source / "target").mkdir()
-        (source / "target" / "left").write_text("x\n")
-        for path in [*source.rglob("*")]:
-            path.chmod(0o555 if path.is_dir() else 0o444)
         tree = root / "work" / "tree"
-        lay(source, tree)
-        (tree / "crates" / "b.rs").write_text("\n")
-        lay(source, tree)
-        expect("a source laid read-only is copied writable, over the copy before it",
-               (tree / "crates" / "a.rs").is_file() and not (tree / "crates" / "b.rs").exists()
-               and os.access(tree / "crates", os.W_OK))
-        commit_tree(tree)
+        (tree / "crates").mkdir(parents=True)
+        (tree / ".gitignore").write_text("/target\n")
+        (tree / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.97.0"\n')
+        (tree / "Cargo.toml").write_text(MANIFEST)
+        (tree / "crates" / "a.rs").write_text("fn main() {}\n")
+        (tree / "target").mkdir()
+        (tree / "target" / "left").write_text("x\n")
+        for path in [*tree.rglob("*")]:
+            path.chmod(0o555 if path.is_dir() else 0o444)
+        own(tree)
+        expect("a source laid read-only is writable where it lies",
+               all(path.stat().st_mode & stat.S_IWUSR for path in (tree, tree / "crates", tree / "crates" / "a.rs")))
         when = subprocess.run(["git", "log", "-1", "--format=%ct"], cwd=tree, env=git_env(), capture_output=True,
                               text=True, check=True).stdout.strip()
         listed = subprocess.run(["git", "ls-files"], cwd=tree, env=git_env(), capture_output=True, text=True,
                                 check=True).stdout.split()
-        expect("the copy is a repository of one commit at the epoch, of what its .gitignore keeps",
+        expect("... and a repository of one commit at the epoch, of what its .gitignore keeps",
                when == EPOCH and "crates/a.rs" in listed and "target/left" not in listed, (when, listed))
+        # Red if a source laid as a repository is committed again: its commit is the one it came with.
+        head = (tree / ".git" / "logs" / "HEAD").read_text()
+        (tree / "crates" / "a.rs").chmod(0o444)
+        own(tree)
+        expect("a source laid as a repository is left as it is",
+               (tree / ".git" / "logs" / "HEAD").read_text() == head
+               and not (tree / "crates" / "a.rs").stat().st_mode & stat.S_IWUSR)
         tool = root / "tool"
         tool.mkdir()
         (tool / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.97.0"\n')
@@ -486,8 +485,8 @@ def selftest() -> int:
         except Unbuilt:
             pass
         try:
-            lay(root / "tool", root / "elsewhere")
-            failures.append("a directory that holds no tree is laid")
+            own(root / "tool")
+            failures.append("a directory that holds no tree is built")
         except Unbuilt:
             pass
 

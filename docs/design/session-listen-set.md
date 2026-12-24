@@ -36,7 +36,7 @@ The limit is NOT in the core. Where wz holds listeners today:
 | endpoint texts | `crates/wz-capi-coop/src/open_source.rs:150-176` (admitted against `(dials, listens)` rows), `:226-236` (`read_listens`) | the list |
 | Hello and admin locators | `crates/wz-capi-coop/src/scout_answer.rs:252-262`, `crates/wz-capi-coop/src/advertised.rs:27-48` | every port that listens |
 | zid by address-ports | `crates/wz-capi-coop/src/engine.rs:3037-3041` (`derived_zid`: the first listener that binds an address of the node's) | the list |
-| zenoh-c ABI | `crates/wz-capi-c/src/session.rs:226-241` (`stated_endpoints`: `listen: all(LISTEN_KEY)`); `crates/wz-capi-c/tests/it/files/listen_set.rs` | the list, today |
+| zenoh-c ABI | `crates/wz-capi-c/src/session.rs:226-241` (`stated_endpoints`: `listen: all(LISTEN_KEY)`); `crates/wz-capi-c/src/session/coop_engine/tests/listen_set.rs` | the list, today |
 | **pico C ABI** | every site of section 1.1 | **one** |
 
 So the zenoh-c library already opens several listeners on the same engine; the pico C ABI narrows
@@ -286,7 +286,7 @@ Sessions (the in-process world and a loopback twin):
     `udp/` addresses with a peer on each.
 13. The admin locators and the Hello name every address.
 
-The zenoh-c ABI keeps `crates/wz-capi-c/tests/it/files/listen_set.rs` as its own proof.
+The zenoh-c ABI keeps `crates/wz-capi-c/src/session/coop_engine/tests/listen_set.rs` as its own proof.
 
 ## 5. Profiles
 

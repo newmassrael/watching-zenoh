@@ -221,7 +221,7 @@ pub enum LinkMember {
 const MEMBERS: usize = LinkMember::ALL.len();
 
 /// How many keys of an endpoint's config a link's statement reads
-/// ([`LinkSettings::with_endpoint_config`]).
+/// ([`LinkSettings::read_endpoint_config`]).
 const ENDPOINT_WORDS: usize = LinkSettings::ENDPOINT_KEYS.count();
 
 /// Those keys as the bits of their set, the form the words' type keeps it in.
@@ -596,8 +596,8 @@ impl LinkSettings {
         }
     }
 
-    /// This statement with the times `words` states of the endpoint's links where it states none
-    /// of its own: the waits between the dials of the endpoint upstream reads off its config, laid
+    /// Take the times `words` states of the endpoint's links where this statement states none of
+    /// its own: the waits between the dials of the endpoint upstream reads off its config, laid
     /// over the session's as upstream lays them (`commons/zenoh-config/src/connection_retry.rs` @
     /// `pub fn get_retry_config(`), each a value upstream parses or none, as its
     /// `zparse_default!` leaves the session's; and wz's own bound of a dial after a loss, total
@@ -605,10 +605,10 @@ impl LinkSettings {
     /// ([`Self::admit_endpoint_config`]). A statement that states any wait of its own keeps all
     /// of its own.
     #[cfg(feature = "link-times")]
-    fn with_endpoint_times(
-        mut self,
+    fn read_endpoint_times(
+        &mut self,
         words: &crate::locator_grammar::PickedWords<'_, ENDPOINT_BITS, ENDPOINT_WORDS>,
-    ) -> Self {
+    ) {
         use crate::locator_grammar::LinkKey;
         let retry_stated = self.retry_stated().states();
         // Only a schedule grows a wait by a factor other than two.
@@ -644,7 +644,6 @@ impl LinkSettings {
                 self.put(member, number.filter(|value| schedule || *value != 0));
             }
         }
-        self
     }
 
     /// The width the link offers in a session of width `session`.
@@ -745,31 +744,36 @@ impl LinkSettings {
         self.batch_size().unwrap_or(outer)
     }
 
-    /// This statement with what the config of `endpoint`, the text a link is made by, states of
-    /// the members the statement leaves to the session: its batch
+    /// Take what the config of `endpoint`, the text a link is made by, states of the members this
+    /// statement leaves to the session: its batch
     /// (`crate::locator_grammar::BATCH_SIZE`) and whether it batches at all
     /// (`crate::locator_grammar::BATCHING`). Read here, with the rest of what the link reads of
     /// its endpoint; a member the statement made for the endpoint through the door states keeps
     /// the statement's value, and a value the open refused states nothing.
-    pub fn with_endpoint_config(self, endpoint: &str) -> Self {
+    ///
+    /// Read into the statement where it lies: a link's making holds one of it, not one before and
+    /// one after its endpoint's.
+    pub fn read_endpoint_config(&mut self, endpoint: &str) {
         use crate::locator_grammar::{endpoint_config, PairRule, PickedWords};
         let config = endpoint_config(endpoint);
         if config.is_empty() {
-            return self;
+            return;
         }
         // The words of the keys read alone: the frame of a link's open holds no room for the
         // reading of every key of the build.
         let mut words = PickedWords::<ENDPOINT_BITS, ENDPOINT_WORDS>::new();
         let (written, _) = words.read_in(config, PairRule::OF_THE_BUILD);
-        let read_batch = self
-            .with_batch_size(self.batch_size().or(written.batch))
-            .with_unbatched(self.unbatched() || written.unbatched);
+        if let (None, Some(batch)) = (self.batch_size(), written.batch) {
+            self.put(LinkMember::Batch, Some(u64::from(batch)));
+        }
+        if written.unbatched {
+            self.put(LinkMember::Unbatched, Some(1));
+        }
         #[cfg(feature = "link-times")]
-        let read_batch = read_batch.with_endpoint_times(&words);
-        read_batch
+        self.read_endpoint_times(&words);
     }
 
-    /// The keys of an endpoint's config a link's statement reads ([`Self::with_endpoint_config`]):
+    /// The keys of an endpoint's config a link's statement reads ([`Self::read_endpoint_config`]):
     /// its batch, and where the build states the times of a link (`link-times`) its waits.
     #[cfg(feature = "link-times")]
     const ENDPOINT_KEYS: crate::locator_grammar::LinkKeys = crate::locator_grammar::BATCH_KEYS
@@ -1498,6 +1502,12 @@ mod tests {
         }
     }
 
+    /// `stated` with what the config of `endpoint` states read into it.
+    fn read_of(mut stated: LinkSettings, endpoint: &str) -> LinkSettings {
+        stated.read_endpoint_config(endpoint);
+        stated
+    }
+
     /// A link reads the batch its endpoint's config states where the statement made for the
     /// endpoint states none, and the statement's own where it does; an endpoint that states none,
     /// or one the open refused, leaves the statement as it is. Turned red by an endpoint's batch
@@ -1506,12 +1516,12 @@ mod tests {
     fn a_link_reads_its_endpoints_batch_where_its_statement_states_none() {
         let none = LinkSettings::default();
         assert_eq!(
-            none.with_endpoint_config("tcp/192.0.2.7:7447#batch_size=1024"),
+            read_of(none, "tcp/192.0.2.7:7447#batch_size=1024"),
             none.with_batch_size(Some(1024))
         );
         let stated = none.with_batch_size(Some(512));
         assert_eq!(
-            stated.with_endpoint_config("tcp/192.0.2.7:7447#batch_size=1024"),
+            read_of(stated, "tcp/192.0.2.7:7447#batch_size=1024"),
             stated
         );
         for endpoint in [
@@ -1519,7 +1529,7 @@ mod tests {
             "tcp/192.0.2.7:7447#tout=5",
             "tcp/192.0.2.7:7447#batch_size=0",
         ] {
-            assert_eq!(none.with_endpoint_config(endpoint), none, "{endpoint}");
+            assert_eq!(read_of(none, endpoint), none, "{endpoint}");
         }
     }
 
@@ -1534,7 +1544,7 @@ mod tests {
     fn two_links_each_read_the_times_their_own_endpoint_states() {
         let none = LinkSettings::default();
         let stated = "tcp/192.0.2.7:7447#retry_period_init_ms=250;retry_period_max_ms=4000;wait_before_close_ms=300";
-        let own = none.with_endpoint_config(stated);
+        let own = read_of(none, stated);
         assert_eq!(
             own.retry(),
             Some(LinkRetry {
@@ -1543,13 +1553,13 @@ mod tests {
             })
         );
         assert_eq!(own.send_ms(), Some(300));
-        let plain = none.with_endpoint_config("tcp/192.0.2.7:7448");
+        let plain = read_of(none, "tcp/192.0.2.7:7448");
         assert_eq!((plain.retry(), plain.send_ms()), (None, None));
-        let unread = none.with_endpoint_config("tcp/192.0.2.7:7447#retry_period_init_ms=soon");
+        let unread = read_of(none, "tcp/192.0.2.7:7447#retry_period_init_ms=soon");
         assert_eq!(unread.retry(), None);
         let made = none.with_send_ms(Some(90));
-        assert_eq!(made.with_endpoint_config(stated).send_ms(), Some(90));
-        let most = none.with_endpoint_config("tcp/192.0.2.7:7447#retry_period_max_ms=4000");
+        assert_eq!(read_of(made, stated).send_ms(), Some(90));
+        let most = read_of(none, "tcp/192.0.2.7:7447#retry_period_max_ms=4000");
         assert_eq!(
             most.retry_stated(),
             RetryStated {
@@ -1558,7 +1568,8 @@ mod tests {
             },
             "one wait stated, the others the session's"
         );
-        let own = none.with_endpoint_config(
+        let own = read_of(
+            none,
             "tcp/192.0.2.7:7447#reconnect_attempt_timeout_ms=40;tx_no_progress_window_us=900",
         );
         assert_eq!(
@@ -1566,8 +1577,7 @@ mod tests {
             (Some(40), Some(900))
         );
         assert_eq!(own.life_times().attempt_ms, Some(40));
-        let zeros = none.with_endpoint_config(
-            "tcp/192.0.2.7:7447#retry_period_init_ms=0;wait_before_close_ms=0;tx_no_progress_window_us=0",
+        let zeros = read_of(none, "tcp/192.0.2.7:7447#retry_period_init_ms=0;wait_before_close_ms=0;tx_no_progress_window_us=0",
         );
         assert_eq!(
             (
@@ -1631,10 +1641,10 @@ mod tests {
     fn a_link_whose_endpoint_says_batching_off_is_unbatched() {
         let none = LinkSettings::default();
         assert!(!none.unbatched());
-        let off = none.with_endpoint_config("udp/192.0.2.7:7447#batching=off");
+        let off = read_of(none, "udp/192.0.2.7:7447#batching=off");
         assert!(off.unbatched());
         assert_eq!(off, none.with_unbatched(true));
-        let both = none.with_endpoint_config("tcp/192.0.2.7:7447#batch_size=1024;batching=off");
+        let both = read_of(none, "tcp/192.0.2.7:7447#batch_size=1024;batching=off");
         assert_eq!(both, none.with_batch_size(Some(1024)).with_unbatched(true));
         for endpoint in [
             DIAL,
@@ -1642,13 +1652,10 @@ mod tests {
             "tcp/192.0.2.7:7447#xbatching=off",
             "tcp/192.0.2.7:7447#batching",
         ] {
-            assert!(
-                !none.with_endpoint_config(endpoint).unbatched(),
-                "{endpoint}"
-            );
+            assert!(!read_of(none, endpoint).unbatched(), "{endpoint}");
         }
         let stated = none.with_unbatched(true);
-        assert_eq!(stated.with_endpoint_config(DIAL), stated);
+        assert_eq!(read_of(stated, DIAL), stated);
         assert!(!stated.with_unbatched(false).unbatched(), "cleared");
     }
 

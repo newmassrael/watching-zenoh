@@ -8,7 +8,6 @@
 
 use wz_runtime_coop::ClockSource;
 
-#[cfg(feature = "dial-in-flight")]
 use super::sim::{answer_told_dials, DialPlan, Dials};
 use super::sim::{each_seed, Sim};
 use super::CatchAll;
@@ -46,7 +45,6 @@ fn an_open_returns_with_its_link_up_and_waits_for_nothing_after_it() {
 /// (`LinkSupervisor::put_session_waits`), which spends the dial's paced look of the clock before the open
 /// asks the dial again: on a clock the program moves, which stands while the program waits in its
 /// open, that open waits for good.
-#[cfg(feature = "dial-in-flight")]
 #[test]
 fn an_open_reads_a_dial_answered_inside_its_wait_with_no_time_spent() {
     each_seed(|seed| {

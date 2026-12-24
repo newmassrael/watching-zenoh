@@ -93,8 +93,7 @@ const fn state_row(bytes: usize) -> MemoryRow {
     row_of((c"session state", c""), 1, bytes)
 }
 
-/// The row of the session's keys, `bytes` of them, where they take their blocks of their own.
-#[cfg(wz_on_use)]
+/// The row of the session's keys, `bytes` of them, which no plan of an arena counts.
 const fn key_row(bytes: usize) -> MemoryRow {
     row_of((c"session keys", c"KEY_ARENA_BYTES"), bytes, 1)
 }
@@ -110,15 +109,15 @@ mod placed {
     use super::*;
     #[cfg(feature = "app-transport")]
     use crate::arena::ArenaPart;
-    use crate::arena::{ListedRows, RegionPlan, ARENA_ROWS};
-    use crate::engine::app_table;
+    use crate::arena::{ListedRows, RegionPlan, ARENA_ROWS, ROWS_BESIDE};
+    use crate::engine::{app_table, AfterArena};
     use core::ptr::addr_of_mut;
     use wz_session_core::byte_cells::LentByteCells;
 
     /// The rows of the block the build lays out whatever the open's config says: the tables of the
     /// application's half of callback set `Abi`, none of a count or a size of zero where the build
-    /// keeps that table. A constant, so a report walks no description. The session's keys are a
-    /// row of the arena's plan (`ArenaPart::SessionKeys`).
+    /// keeps that table. A constant, so a report walks no description. The session's keys are
+    /// the open's limit's ([`key_row`]).
     const fn build_rows<Abi: EngineCallbacks>() -> [MemoryRow; TABLES.len()] {
         let mut rows = [row_of((c"", c""), 0, 0); TABLES.len()];
         let mut at = 0;
@@ -138,6 +137,8 @@ mod placed {
         block: usize,
         rows: ListedRows<ARENA_ROWS>,
         laid: usize,
+        /// The bytes of the keys' blocks.
+        keys: usize,
         /// The rows that hold a link's queues and the bytes of one row's, where the memory the
         /// block came from gives each link its own.
         #[cfg(feature = "app-transport")]
@@ -148,9 +149,10 @@ mod placed {
     }
 
     impl HeldMemory {
-        /// Write at `at` what the open of a block of `block` bytes laid out by `plan` took, the queues
-        /// of the links over a program's transport taken apart from it where `per_link`: the plan's
-        /// list copied where it lies, so the open's frame holds no table of the rows.
+        /// Write at `at` what the open of a block of `block` bytes laid out by `plan` took, `keys` of
+        /// them the keys' blocks, the queues of the links over a program's transport taken apart from
+        /// it where `per_link`: the plan's list copied where it lies, so the open's frame holds no
+        /// table of the rows.
         ///
         /// # Safety
         /// `at` is valid for writes of a `Self` and aligned for it; `late` is of the block the
@@ -159,6 +161,7 @@ mod placed {
             at: *mut Self,
             block: usize,
             plan: &RegionPlan,
+            keys: usize,
             #[cfg(feature = "app-transport")] per_link: bool,
             #[cfg(wz_rows_late)] late: Option<wz_heap::late_commit::LateRef>,
         ) {
@@ -170,6 +173,7 @@ mod placed {
             unsafe {
                 addr_of_mut!((*at).block).write(block);
                 addr_of_mut!((*at).laid).write(laid);
+                addr_of_mut!((*at).keys).write(keys);
                 #[cfg(wz_rows_late)]
                 addr_of_mut!((*at).late).write(late);
                 let held = addr_of_mut!((*at).rows);
@@ -196,14 +200,10 @@ mod placed {
             0
         }
 
-        /// Hand `each` the parts of the block beside the state.
+        /// Hand `each` the parts of the block beside the state, in the order they lie in it: the
+        /// arena's, then the application's rows, those of tables that lie beside one another each
+        /// as if apart and the places they leave unused before them, and then the keys.
         fn parts<Abi: EngineCallbacks>(&self, each: &mut dyn FnMut(MemoryRow)) {
-            let built: &'static [MemoryRow] = const { &build_rows::<Abi>() };
-            for row in built {
-                if row.count != 0 && row.entry_bytes != 0 {
-                    each(*row);
-                }
-            }
             // A table's links lie in its body beside its cells, which its row counts alone.
             let mut links = 0usize;
             for row in self.rows.in_place(self.laid) {
@@ -215,6 +215,20 @@ mod placed {
             if links != 0 {
                 each(row_of((c"table links", c""), links, 1));
             }
+            if ROWS_BESIDE {
+                each(row_of(
+                    (c"places between tables", c""),
+                    AfterArena::<Abi>::UNUSED,
+                    1,
+                ));
+            }
+            let built: &'static [MemoryRow] = const { &build_rows::<Abi>() };
+            for row in built {
+                if row.count != 0 && row.entry_bytes != 0 {
+                    each(*row);
+                }
+            }
+            each(key_row(self.keys));
         }
 
         /// Hand `each` every row of the session's, the rows of its block first.
