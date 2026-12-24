@@ -35,6 +35,9 @@ use crate::streams::Streams;
 /// The bound the program gives a step: the session's own wait of a quiet link is the shorter.
 const BOUND_MS: u32 = 60_000;
 
+/// The steps after which a session that just opened has nothing left to do.
+const SETTLED: usize = 8;
+
 /// Every schedule that switches away from a thread that could go on at most once: a run opens and
 /// closes a session, so a second switch is a search of many times the runs.
 const SEARCH: Search = Search {
@@ -88,11 +91,14 @@ fn bytes_another_thread_hands_in_end_the_wait_of_a_step() {
         let streams = Streams::new();
         // SAFETY: the streams outlive the session, closed below.
         let mut listener = unsafe { listening(&streams) };
-        let opened_ns = now_ns();
+        for _ in 0..SETTLED {
+            step(&listener);
+        }
+        let settled_ns = now_ns();
         step(&listener);
         let from_ns = now_ns();
         assert!(
-            from_ns > opened_ns,
+            from_ns > settled_ns,
             "CONTROL: a step nothing is handed waits"
         );
         let handed = AtomicBool::new(false);
