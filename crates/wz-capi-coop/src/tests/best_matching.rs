@@ -18,6 +18,7 @@ use wz_session_core::query_sink::AnswerParts;
 use super::get::{ask, remote_get};
 use super::listen::{world_client, world_listening};
 use super::sim::{each_seed, HandedSession, SetClock, Sim};
+use super::south_interest::{dialled_by, CLIENT, ROUTER};
 use crate::{CoopLinks, EngineHold, Session};
 
 /// The key each query asks.
@@ -88,7 +89,7 @@ fn counts<const N: usize>(asked: &[Arc<AtomicUsize>; N]) -> [usize; N] {
 /// it are one asked. Where none covers it every peer is asked, and so is every peer by a query
 /// that states `All`, whichever covers it. Turned red by a choice made by the completeness alone
 /// (`KeyRule::Meets` read as an intersection), by one made where the query names a target, or by a
-/// query sent on to the other faces beside the peer chosen (`best_matching` read and not kept).
+/// query sent on to the other faces beside the peer chosen (`narrow_to_target` answering and not kept).
 #[test]
 fn a_query_with_no_target_asks_the_one_peer_that_covers_its_key() {
     type Case = (
@@ -250,10 +251,94 @@ fn a_peer_whose_declarations_were_missed_is_not_chosen() {
     });
 }
 
+/// A query that asks the complete queryables alone goes to the peers that declared one whose key
+/// includes its own and to no other; where none did it is asked of nobody and is over at once. A
+/// peer whose declarations were missed is asked too, as what it lacks is unknown. The CONTROL is
+/// the same peers under a query that asks every one. Turned red by a query sent whichever its target
+/// (`narrow_to_target` not asked), by a choice of the first one alone, or by one that reads a
+/// peer's held rows for all it declared (`RemoteQueryables::covers` in place of
+/// `answers_query`).
+#[test]
+fn a_query_of_the_complete_ones_asks_every_peer_that_may_hold_one() {
+    let lowers = wz_session_core::limits::SessionLimits::defaults()
+        .select_max_remote_decls(Quota::at_most(1))
+        .is_ok();
+    const FOUR: [(&str, bool); 4] = [
+        (COVERS, true),
+        (COVERS, false),
+        (MEETS, true),
+        (COVERS, true),
+    ];
+    each_seed(|seed| {
+        for (target, declared, misses, legs, expected) in [
+            (QueryTarget::All, FOUR, false, 4, [1, 1, 1, 1]),
+            (QueryTarget::AllComplete, FOUR, false, 2, [1, 0, 0, 1]),
+            (
+                QueryTarget::AllComplete,
+                [(COVERS, false); 4],
+                false,
+                0,
+                [0; 4],
+            ),
+            // The second peer's queryable is asked nothing by its own session, as it is not complete.
+            (QueryTarget::AllComplete, FOUR, true, 3, [1, 0, 0, 1]),
+        ] {
+            if misses && !lowers {
+                // A build whose domain is one value states no lower quota.
+                continue;
+            }
+            let case = format!("{target:?} of {declared:?}, misses {misses}");
+            let sim = Sim::new(seed);
+            let (listener, clients) = listener_of::<4>(&sim, |config| {
+                if misses {
+                    config
+                        .limits
+                        .select_max_remote_decls(Quota::at_most(1))
+                        .expect("the quota the test began by asking for");
+                }
+            });
+            let asked = core::array::from_fn(|n| {
+                let (key, complete) = declared[n];
+                responder(clients[n].holder(), key, complete)
+            });
+            sim.turns_to_rest();
+            if misses {
+                let _missed = responder(clients[1].holder(), "demo/other", true);
+                sim.turns_to_rest();
+            }
+            let mut opts = remote_get();
+            opts.target = Some(target);
+            let (issued, leg) = ask(&listener, ASKED, &opts, None);
+            assert_eq!(issued, Ok(legs), "{case}");
+            assert_eq!(leg.lock().unwrap().ended, legs == 0, "{case}: in the call");
+            sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+            assert_eq!(counts(&asked), expected, "{case}");
+        }
+    });
+}
+
+/// A router tells a session the queryables behind it only where it is asked, so one that told none
+/// is asked a query of the complete ones all the same. The CONTROL is a client, which tells each as
+/// it makes it: one that told none is asked nothing. Turned red by a peer read as one that told
+/// all it declares whatever its role (`told_whole`).
+#[test]
+fn a_query_of_the_complete_ones_asks_a_router_that_told_of_none() {
+    each_seed(|seed| {
+        for (node, legs) in [(ROUTER, 1), (CLIENT, 0)] {
+            let sim = Sim::new(seed);
+            let (listener, _nodes) = dialled_by(&sim, &[node]);
+            let mut opts = remote_get();
+            opts.target = Some(QueryTarget::AllComplete);
+            let (issued, _leg) = ask(&listener, ASKED, &opts, None);
+            assert_eq!(issued, Ok(legs), "{:?}", node.2);
+        }
+    });
+}
+
 /// A group beside a link is asked nothing where the link's peer covers the key: the query is one
 /// peer's. Where that peer only meets the key, the link and the group are both asked. Turned red by
 /// a choice made among the links alone while the group is asked beside it (`asks_groups` set
-/// whatever `best_matching` answers), or by one a single link never makes (`names_one` read with
+/// whatever `narrow_to_target` answers), or by one a single link never makes (`asks_one` read with
 /// a group beside it).
 #[cfg(all(
     feature = "group",

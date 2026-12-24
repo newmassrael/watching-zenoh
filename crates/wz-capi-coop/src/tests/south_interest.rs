@@ -24,14 +24,14 @@ use crate::CoopConfig;
 const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
 
 /// The client that dials the peer: its host and its zid.
-const CLIENT: (IpAddr, u8, WhatAmI) = (
+pub(super) const CLIENT: (IpAddr, u8, WhatAmI) = (
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
     0xc1,
     WhatAmI::Client,
 );
 
 /// The router that dials the peer: its host and its zid.
-const ROUTER: (IpAddr, u8, WhatAmI) = (
+pub(super) const ROUTER: (IpAddr, u8, WhatAmI) = (
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)),
     0xb1,
     WhatAmI::Router,
@@ -39,7 +39,10 @@ const ROUTER: (IpAddr, u8, WhatAmI) = (
 
 /// A peer listening at [`LISTENER_AT`] and a stand-in of each node of `dialling` that dialled
 /// it, once the peer holds a face of each and the world rests.
-fn dialled_by(sim: &Sim, dialling: &[(IpAddr, u8, WhatAmI)]) -> (HandedSession, Vec<StandIn>) {
+pub(super) fn dialled_by(
+    sim: &Sim,
+    dialling: &[(IpAddr, u8, WhatAmI)],
+) -> (HandedSession, Vec<StandIn>) {
     dialled_by_told(sim, dialling, None)
 }
 
