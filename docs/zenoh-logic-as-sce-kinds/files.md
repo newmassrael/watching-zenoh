@@ -986,6 +986,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-rest/src/json.rs` | S10 | |
 | `crates/wz-rest/src/lib.rs` | S10 | |
 | `crates/wz-rest/src/sse.rs` | S10 | |
+| `crates/wz-rest/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/client_store.rs` | S5 | |
 | `crates/wz-router-core/src/declared_rows.rs` | S5 | |
 | `crates/wz-router-core/src/face.rs` | S4 | |

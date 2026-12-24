@@ -8626,6 +8626,46 @@
       "carry_forward_bullets": [
         "The instructions of the let go are not measured; the lock it takes stays, and one without it needs a model first."
       ]
+    },
+    "Round 7174": {
+      "decision_summary": "Four test files of the tokio engine that opened host sockets are dropped, each test after its twin on the new engine went red on a planted defect.",
+      "changes_bullets": [
+        "Dropped from wz-runtime-tokio tests/it: qos_e2e, echo_demo, echo_demo_del_and_udp, session_fsm_real_tcp, with the C1bb leg qos-e2e.",
+        "The InitSyn version test of wz-session-core reads the header byte before the version too.",
+        "removed.toml names the three qos_e2e tests C1bb's record lists."
+      ],
+      "verification_bullets": [
+        "Tip 09da619782c6363f85c53d433e094dfd364516b1, 72f874789cc merged with 277d98480ce: the_init_syn_wz_sends_announces_the_protocol_version, 1 passed.",
+        "Defects planted on a branch that never lands (b83f03fce88, 796deacd9f8, eea186a40af, bb0c753e003): each of the nine twins went red.",
+        "Clippy with -D warnings, all targets: wz-runtime-tokio default on the tip; its all features, and wz-session-core default, all features and the handshake form, on 72f874789cc; rc 0.",
+        "Static gates rc 0; fact_owner_gate --entities rc 1. The landing preflight and the lanes were not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The other test files of wz-runtime-tokio tests/it that open host sockets are still to be dropped or moved the same way."
+      ]
+    },
+    "Round 7175": {
+      "decision_summary": "- The tests of the storage host and of the REST bridge no longer depend on the host's time, ports or thread order. Their sessions are nodes of the simulated world, and what the crates' own threads run is stepped by the test.\n- One system test target is left in wz-rest, for what only a socket shows: a silent client keeps no other waiting, and the bridge reports the address it was given for port 0 while its accept loop runs.",
+      "changes_bullets": [
+        "wz-storage-host: the publisher's cycle, the aligner's read of a reply and the managed storage's collector are functions their threads call, so a test calls them without the thread; what a program does is unchanged",
+        "wz-rest: a connection is served on any byte stream; the accept loop hands it the socket, as before",
+        "wz-rest: three socket test files become four tests in the crate and the target wz_rest_system"
+      ],
+      "verification_bullets": [
+        "wz-storage-host: 40 tests with every feature, 17 in the default form; wz-rest: 21 and 2 with both features, 15 and 1 in the default form",
+        "defects put in and taken out again: five in the storage host turned five tests red, five in the bridge turned five tests red",
+        "clippy of every target of both crates, all features and default, warnings denied: rc 0; the static gates: rc 0, but the entity holders' verdict, which is red on main",
+        "not run: an accept loop that serves one connection at a time, whose test would end in no answer; the workspace lanes; the size of the images, none of which holds these crates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "that the drivers' threads run the stepped functions is held by the storage replication test against upstream's storage manager"
+      ]
     }
   },
   "inventory_entries": {
