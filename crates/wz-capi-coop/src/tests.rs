@@ -4464,6 +4464,62 @@ fn a_growing_sessions_step_leaves_a_best_effort_chain_open() {
     assert_eq!(open_chains(), 1, "the step leaves the chain open");
 }
 
+/// The word of a write filter let go of is cleared by the let-go of the hold that let it go, the
+/// session's last filter with it, and a let-go that finds no filter and no word keeps what the
+/// verdicts stand at as one that writes them does. Turned red by a let-go that leaves the
+/// verdicts because no filter stands while a gone one's word is still published
+/// (`Declarations::leave_verdicts_at`), or that leaves what they stand at as it was.
+#[test]
+#[cfg(feature = "push")]
+fn the_last_write_filters_word_goes_with_it() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let declare = || {
+        engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/o",
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id
+    };
+    let filter = declare();
+    let (word, stands) = engine.verdict_published(filter);
+    assert!(word.is_some(), "CONTROL: a filter declared has its word");
+    assert!(stands, "the verdicts stand at the session's inputs");
+    engine.undeclare_write_filter(filter);
+    assert_eq!(
+        engine.verdict_published(filter),
+        (None, true),
+        "the word goes with the last filter"
+    );
+    engine
+        .declare_entity_on_wire(
+            "demo/o",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
+        )
+        .expect("declared");
+    assert_eq!(
+        engine.verdict_published(filter),
+        (None, true),
+        "a let-go with no filter keeps what the verdicts stand at"
+    );
+    let again = declare();
+    assert!(
+        engine.verdict_published(again).0.is_some(),
+        "a filter declared after has its word"
+    );
+}
+
 /// A Push and, after it in the same batch, the retraction of the router's subscriber that opened a
 /// write filter. The read hands each record out where it lies, a read task's among them, and
 /// applies the retraction after the Push's callback returned, so the callback sees the filter

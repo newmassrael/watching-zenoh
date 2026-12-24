@@ -9018,6 +9018,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.filter_moves
     }
 
+    /// Whether no write filter stands, read off the table's count: a row let go of that still
+    /// holds its slot counts as one that stands.
+    pub fn keeps_no_write_filter(&self) -> bool {
+        self.write_filters_table()
+            .is_none_or(|filters| filters.is_empty())
+    }
+
     /// Every write filter, in the table's order, each step one call: none where the tables keep
     /// no write filter.
     pub fn kept_write_filter_rows(

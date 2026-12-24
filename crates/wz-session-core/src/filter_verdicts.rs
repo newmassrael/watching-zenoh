@@ -283,6 +283,15 @@ impl FilterVerdicts {
         });
     }
 
+    /// Whether no row's word is written: none was since the last [`Self::publish`] of no row, or
+    /// ever. Read by the words' one writer, under the session's lock.
+    pub fn none_written(&self) -> bool {
+        self.written
+            .0
+            .iter()
+            .all(|word| word.load(Ordering::Relaxed) == 0)
+    }
+
     /// Whether the write filter `filter` holds what it filters back, as last written: `None`
     /// where nothing was written for that row.
     pub fn holds_back(&self, filter: WriteFilterHandle) -> Option<bool> {

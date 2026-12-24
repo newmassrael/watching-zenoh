@@ -4919,7 +4919,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(never)]
     fn let_go_moved(core: &EngineState<L, C, Abi>, lock: &Session<L, C, Abi>) {
         let inputs = Self::let_go_inputs(core);
-        core.publish_verdicts_at(inputs.verdicts, lock.published());
+        core.leave_verdicts_at(inputs.verdicts, lock.published());
         #[cfg(any(feature = "listen", feature = "group"))]
         lock.due.leave(core);
         core.engine.let_go_at.set(Some(inputs));
@@ -12783,6 +12783,10 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// that read them already publishes without reading them again (`CoreGuard::letting_go`).
     fn publish_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
 
+    /// [`Self::publish_verdicts_at`] for a let-go: a session that keeps no write filter and has no
+    /// word of a gone one published has none to judge, so the inputs alone are kept.
+    fn leave_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
+
     /// [`Self::publish_verdicts_at`] where the verdicts stand at other inputs: every filter's
     /// verdict judged and written, and the inputs kept as what they stand at.
     fn write_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
@@ -12967,6 +12971,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     fn publish_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>) {
         if self.engine.verdicts_at.get() != Some(inputs) {
             self.write_verdicts_at(inputs, published);
+        }
+    }
+
+    #[inline(always)]
+    fn leave_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>) {
+        if tables(&self.app).keeps_no_write_filter() && published.verdicts.none_written() {
+            self.engine.verdicts_at.set(Some(inputs));
+        } else {
+            self.publish_verdicts_at(inputs, published);
         }
     }
 
@@ -17220,6 +17233,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut core = self.lock();
         let core = &mut core.0;
         core.engine.transport.links.places_mut(&mut core.faces);
+    }
+
+    /// Whether the write filter `id` holds back, as its word was last published, and what the
+    /// verdicts were last published at stands: what a test of a let-go reads. Under the lock,
+    /// uncounted as a take.
+    #[cfg(all(feature = "push", test))]
+    pub(crate) fn verdict_published(&self, id: FilterId) -> (Option<bool>, bool) {
+        let held = self.lock();
+        let core = &held.0;
+        (
+            row_of(id).and_then(|filter| self.verdicts.holds_back(filter)),
+            core.engine.verdicts_at.get() == Some(core.verdict_inputs()),
+        )
     }
 
     /// How often a put looked its write filter's row up since the open (`Self::filter_row`):
