@@ -6,3 +6,10 @@ commit = "2f4cdc619614b1a72400174d1195e7d21eee3303"
 base = "98c14191105043c6cdae333c7a9625e714cb8184"
 machine = "mf977c53d872e"
 at = 1798129625
+
+[return]
+reason = "violated-alone"
+detail = "judged alone on main@1c4cd2d0555f : its judge failed it (its account says how)"
+report = "m4ebcafa55b94:0000003896-1e705dbb45d1/alone-1c4cd2d0555f.log"
+at = 1798132650
+spared = 7
