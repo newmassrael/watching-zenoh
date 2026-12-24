@@ -372,10 +372,12 @@ mod tests {
         );
     }
 
-    /// What a caller of `act` finds of the log while another holds the lock `held` gives: nothing
-    /// done, under every schedule of the two, and the act done once the lock is let go. In some
-    /// schedule the actor came to the lock while it was held, or the search proves nothing.
+    /// What a caller of `act` finds of a log of `before` events, full at `SLOTS`, while another
+    /// holds the lock `held` gives: nothing done, under every schedule of the two, and the act done
+    /// once the lock is let go. In some schedule the actor came to the lock while it was held, or
+    /// the search proves nothing.
     fn waits_for_the_one_at_a_time(
+        before: usize,
         held: impl for<'a> Fn(&'a EventLog<'static>) -> &'a Mutex<()> + Send + Sync + 'static,
         act: impl Fn(&EventLog<'static>) + Send + Sync + 'static,
         done: impl Fn(&EventLog<'static>) -> bool + Send + Sync + 'static,
@@ -383,8 +385,10 @@ mod tests {
         let met = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&met);
         check(move || {
-            let log = log(FullPolicy::OverwriteOldest);
-            log.emit_at(0, 0, 0, &[]);
+            let log = log(FullPolicy::DropNewest);
+            for _ in 0..before {
+                log.emit_at(0, 0, 0, &[]);
+            }
             let asked = AtomicBool::new(false);
             let one = held(&log).lock();
             scope(|scope| {
@@ -413,6 +417,7 @@ mod tests {
     #[test]
     fn an_event_waits_for_the_one_being_written() {
         waits_for_the_one_at_a_time(
+            1,
             |log| &log.producers,
             |log| {
                 log.emit_at(0, 1, 0, &[]);
@@ -425,11 +430,21 @@ mod tests {
     /// Turned red by either taking no lock.
     #[test]
     fn a_drain_and_a_release_wait_for_the_consumer_that_is_in() {
-        fn emptied(log: &EventLog<'static>) -> bool {
-            matches!(log.observer().reader().poll(), Read::Empty)
+        fn has_room(log: &EventLog<'static>) -> bool {
+            matches!(log.emit_at(0, 0, 0, &[]), Pushed::Stored(_))
         }
-        waits_for_the_one_at_a_time(|log| &log.consumers, |log| log.drain(|_| {}), emptied);
-        waits_for_the_one_at_a_time(|log| &log.consumers, |log| log.release_to(1), emptied);
+        waits_for_the_one_at_a_time(
+            SLOTS,
+            |log| &log.consumers,
+            |log| log.drain(|_| {}),
+            has_room,
+        );
+        waits_for_the_one_at_a_time(
+            SLOTS,
+            |log| &log.consumers,
+            |log| log.release_to(1),
+            has_room,
+        );
     }
 
     /// A log built from a snapshot gives up what that snapshot's `event-ring-full` says, whatever
