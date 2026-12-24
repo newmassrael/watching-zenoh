@@ -68,13 +68,7 @@ here from what cargo writes; bx RFC 0084 makes the same trace from the run's sys
 take its place. A pass whose reads cannot be read (an artifact with no dep-info) says UNAUDITED and
 is unmeasured.
 
-<<<<<<< ours
-    python3 -I scripts/lib/shape_runner.py --cwd D [--env K=V]... [--inputs I] -- cargo ...
-||||||| base
-    python3 scripts/lib/shape_runner.py --cwd D [--env K=V]... [--inputs I] -- cargo ...
-=======
-    python3 scripts/lib/shape_runner.py --cwd D [--env K=V]... [--inputs I] [--slot NAME] -- cargo ...
->>>>>>> theirs
+    python3 -I scripts/lib/shape_runner.py --cwd D [--env K=V]... [--inputs I] [--slot NAME] -- cargo ...
     python3 scripts/lib/shape_runner.py --selftest
 
 Exit: 0 the shape compiled (and read nothing its key leaves out); 1 it did not; 2 usage; 3
@@ -88,17 +82,21 @@ from __future__ import annotations
 import base64
 import contextlib
 import io
+import itertools
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, NamedTuple
 
+#: How a program is started: `subprocess.run`, or a selftest's stand-in of it.
+Run = Callable[..., subprocess.CompletedProcess]
 #: The planner's word for the root of the checkout a unit runs in.
 ROOT = "@ROOT@"
 #: The planner's word for the host triple of the toolchain where a unit runs.
@@ -228,9 +226,11 @@ def tag(target: Path) -> None:
     if at.is_file():
         return
     target.mkdir(parents=True, exist_ok=True)
-    # Two copies that share the directory may give two runs one process id.
-    made = at.with_name(f"{TAG}.{os.getpid()}.{time.time_ns()}.tmp")
-    made.write_text(TAG_TEXT, encoding="utf-8")
+    # A name no other run is given: two copies that share the directory may give two runs one process id.
+    fd, made = tempfile.mkstemp(prefix=f"{TAG}.", dir=target)
+    with open(fd, "w", encoding="utf-8") as out:
+        out.write(TAG_TEXT)
+    os.chmod(made, 0o644)
     os.replace(made, at)
 
 
@@ -241,8 +241,9 @@ def slot_order(name: str, count: int) -> list[int]:
 
 
 @contextlib.contextmanager
-def slot(name: str, place: Path, count: int) -> Iterator[Path]:
-    """The first free slot of `name`'s order, held until the context ends. The lock's descriptor is
+def slot(name: str, place: Path, count: int, wait: Callable[[float], object] = time.sleep) -> Iterator[Path]:
+    """The first free slot of `name`'s order, held until the context ends; where each is held, `wait`
+    is called and they are asked again. The lock's descriptor is
     this process's alone, so a build it leaves behind holds the directory by cargo's own lock."""
     import fcntl  # noqa: PLC0415 -- not on Windows, where no unit asks for a slot
 
@@ -256,7 +257,7 @@ def slot(name: str, place: Path, count: int) -> Iterator[Path]:
                     continue
                 yield place / str(n)
                 return
-        time.sleep(SLOT_ASK_SECS)
+        wait(SLOT_ASK_SECS)
 
 
 def into(argv: list[str], target: Path) -> list[str]:
@@ -407,19 +408,18 @@ def _cargo_words(argv: list[str]) -> tuple[list[str], list[str]]:
     return head, picked
 
 
-def covered_dirs(where: Path, argv: list[str], env: dict[str, str]) -> list[str]:
+def covered_dirs(where: Path, argv: list[str], env: dict[str, str], run: Run = subprocess.run) -> list[str]:
     """The directories outside the checkout a key holds by the lock and the toolchain: the build's
     target directory (`cargo metadata`), cargo's home and the toolchain's sysroot."""
     head, picked = _cargo_words(argv)
     out: list[str] = []
-    meta = subprocess.run([*head, "metadata", "--format-version", "1", "--no-deps", *picked], cwd=where, env=env,
+    meta = run([*head, "metadata", "--format-version", "1", "--no-deps", *picked], cwd=where, env=env,
                           capture_output=True, text=True, check=False)
     if meta.returncode == 0:
         out.append(str(json.loads(meta.stdout).get("target_directory") or ""))
     out.append(env.get("CARGO_HOME") or str(Path.home() / ".cargo"))
     rustc = ["rustc", *head[1:]]
-    sysroot = subprocess.run([*rustc, "--print", "sysroot"], cwd=where, env=env, capture_output=True, text=True,
-                             check=False)
+    sysroot = run([*rustc, "--print", "sysroot"], cwd=where, env=env, capture_output=True, text=True, check=False)
     if sysroot.returncode == 0:
         out.append(sysroot.stdout.strip())
     return [d for d in out if d]
@@ -433,7 +433,8 @@ def _read_file(path: str) -> str | None:
 
 
 def run_shape(root: Path, cwd: str, env: list[str], argv: list[str], inputs: str | None = None,
-              name: str | None = None) -> int:
+              name: str | None = None, *, run: Run = subprocess.run,
+              clock: Callable[[], float] = time.monotonic) -> int:
     """One unit: build the shape, say PASS or FAIL; NO_TARGET when the machine has no standard
     library for its target. With `inputs` (`encode_inputs`), a pass is checked against what the
     build read: UNSOUND when it read what the key leaves out, UNAUDITED when its reads could not be
@@ -444,7 +445,7 @@ def run_shape(root: Path, cwd: str, env: list[str], argv: list[str], inputs: str
     def host_of() -> str:
         nonlocal host
         if host is None:
-            done = subprocess.run(["rustc", "-vV"], cwd=where, capture_output=True, text=True, check=False)
+            done = run(["rustc", "-vV"], cwd=where, capture_output=True, text=True, check=False)
             m = re.search(r"(?m)^host: (\S+)", done.stdout)
             if m is None:
                 raise RuntimeError(f"rustc -vV named no host: {done.stderr.strip()}")
@@ -457,8 +458,8 @@ def run_shape(root: Path, cwd: str, env: list[str], argv: list[str], inputs: str
     if "--target" in argv:
         target = argv[argv.index("--target") + 1]
         if not target.endswith(".json"):
-            done = subprocess.run(["rustc", "--print", "target-libdir", "--target", target], cwd=where,
-                                  capture_output=True, text=True, check=False)
+            done = run(["rustc", "--print", "target-libdir", "--target", target], cwd=where, capture_output=True,
+                       text=True, check=False)
             libdir = done.stdout.strip()
             if done.returncode != 0 or not libdir or not Path(libdir).is_dir():
                 print(f"{SAY} NO-TARGET this machine's toolchain has no standard library for {target}: "
@@ -471,7 +472,7 @@ def run_shape(root: Path, cwd: str, env: list[str], argv: list[str], inputs: str
               flush=True)
         command, listing = argv, None
     run_env = {**os.environ, **env_words}
-    asked = time.monotonic()
+    asked = clock()
     with contextlib.ExitStack() as held:
         if name is not None:
             try:
@@ -482,12 +483,12 @@ def run_shape(root: Path, cwd: str, env: list[str], argv: list[str], inputs: str
             if place == root / SLOT_PLACE:
                 tag(place.parent)
             target = held.enter_context(slot(name, place, count))
-            print(f"{SAY} slot {target.name} of {count} in {place}, after {round(time.monotonic() - asked)}s", flush=True)
+            print(f"{SAY} slot {target.name} of {count} in {place}, after {round(clock() - asked)}s", flush=True)
             command, argv = into(command, target), into(argv, target)
-        started = time.monotonic()
-        done = subprocess.run(command, cwd=where, env=run_env, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT if listing is None else subprocess.PIPE, text=True, check=False)
-        secs = round(time.monotonic() - started)
+        started = clock()
+        done = run(command, cwd=where, env=run_env, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT if listing is None else subprocess.PIPE, text=True, check=False)
+        secs = round(clock() - started)
     said = done.stdout if listing is None else done.stderr
     if done.returncode != 0:
         print(f"{SAY} FAIL (exit {done.returncode}, {secs}s) {shown_cmd}", flush=True)
@@ -504,7 +505,7 @@ def run_shape(root: Path, cwd: str, env: list[str], argv: list[str], inputs: str
         print("\n".join(f"  no dep-info: {u}" for u in reads.unread[:NAMED_READS]), flush=True)
         return UNAUDITED
     files, links = listing
-    left_out = unkeyed(reads, str(root), files, links, covered_dirs(where, argv, run_env), env_words)
+    left_out = unkeyed(reads, str(root), files, links, covered_dirs(where, argv, run_env, run), env_words)
     if left_out:
         print(f"{SAY} UNSOUND ({secs}s) it compiled and read {len(left_out)} thing(s) its key leaves out, so a "
               f"change to them would keep its key: {shown_cmd}", flush=True)
@@ -551,8 +552,6 @@ def parse(args: list[str]) -> tuple[str, list[str], list[str], str | None, str |
 
 def _slot_cases(expect: Callable[..., None]) -> None:
     """The slots, over a directory of their own."""
-    import tempfile  # noqa: PLC0415 -- the selftest's alone
-
     # Red if a slot reaches cargo by a variable, which would split the compiler cache by slot, or lands
     # after a clippy's own `--`.
     expect("a slot is cargo's option, before a clippy's lints",
@@ -580,18 +579,27 @@ def _slot_cases(expect: Callable[..., None]) -> None:
             expect("a slot is free once its run ends, and a name returns to its own", again == place / str(own))
         # Red if the slot does not reach the command, or the run does not say which it had.
         told = io.StringIO()
-        saw = Path(tmp) / "saw"
+        ran: list[list[str]] = []
+        ticks = itertools.count()
+
+        def shape(env: list[str]) -> int:
+            """A run of `cargo check` in a slot of "c": a cargo that passes, and a clock a second on at each reading."""
+            def run(command: list[str], **_: object) -> subprocess.CompletedProcess:
+                ran.append(command)
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            return run_shape(Path(tmp), ".", env, ["cargo", "check"], name="c", run=run, clock=lambda: float(next(ticks)))
+
         with contextlib.redirect_stdout(told):
-            status = run_shape(Path(tmp), ".", [f"{PLACE_ENV}={place}", f"{SLOTS_ENV}=2"],
-                               [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(sys.argv[3])",
-                                str(saw)], name="c")
-        expect("a run builds into its slot and says it", status == 0 and saw.read_text(encoding="utf-8") == str(place / str(own))
-               and f"slot {own} of 2 in {place}" in told.getvalue(), told.getvalue())
+            status = shape([f"{PLACE_ENV}={place}", f"{SLOTS_ENV}=2"])
+        expect("a run builds into its slot and says it",
+               status == 0 and ran == [["cargo", "check", "--target-dir", str(place / str(own))]]
+               and f"slot {own} of 2 in {place}, after 1s" in told.getvalue(), (ran, told.getvalue()))
         # Red if a run leaves the checkout's target unmarked, whose slots each copy of it then has alone, or
         # writes over the mark that is there, or marks a place the environment named.
         expect("a place the environment names is not marked", not (Path(tmp) / "target").exists() and not (place / TAG).exists())
         with contextlib.redirect_stdout(io.StringIO()):
-            status = run_shape(Path(tmp), ".", [f"{PLACE_ENV}="], [sys.executable, "-c", ""], name="c")
+            status = shape([f"{PLACE_ENV}=", f"{SLOTS_ENV}="])
         marked = Path(tmp) / "target" / TAG
         expect("the checkout's target is marked a build cache before a slot of it is taken",
                status == 0 and marked.read_text(encoding="utf-8") == TAG_TEXT
@@ -600,30 +608,24 @@ def _slot_cases(expect: Callable[..., None]) -> None:
         tag(marked.parent)
         expect("a mark that is there is left as it is", marked.read_text(encoding="utf-8") == "another's")
         with contextlib.redirect_stderr(io.StringIO()) as why:
-            status = run_shape(Path(tmp), ".", [f"{SLOTS_ENV}=none"], [sys.executable, "-c", ""], name="c")
-        expect("a number of slots that is none runs nothing", status == 2 and SLOTS_ENV in why.getvalue(), why.getvalue())
-        # A run that is killed while it holds the one slot there is.
-        holder = subprocess.Popen(
-            [sys.executable, "-c", "import sys, pathlib, time; sys.path.insert(0, sys.argv[1]); import shape_runner as s\n"
-             "with s.slot('c', pathlib.Path(sys.argv[2]), 1): print('held', flush=True); time.sleep(600)",
-             str(Path(__file__).resolve().parent), str(place / "one")], stdout=subprocess.PIPE, text=True)
-        assert holder.stdout is not None
-        said = holder.stdout.readline().strip()
-        import fcntl  # noqa: PLC0415
+            before = len(ran)
+            status = shape([f"{SLOTS_ENV}=none"])
+        expect("a number of slots that is none runs nothing",
+               status == 2 and len(ran) == before and SLOTS_ENV in why.getvalue(), why.getvalue())
+        # Red if a run takes a slot another holds, or gives up on one: the lock is of the descriptor, which
+        # the system closes with a run however it ends, and the run that waits then takes the slot.
+        waits: list[float] = []
+        with contextlib.ExitStack() as holder:
+            holder.enter_context(slot("c", place / "one", 1))
 
-        with open(place / "one" / "0.lock", "a", encoding="utf-8") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                free = True
-            except BlockingIOError:
-                free = False
-        holder.kill()
-        holder.wait()
-        holder.stdout.close()
-        with slot("c", place / "one", 1) as taken:
-            # Red if a killed run keeps its slot, and every later run of the machine waits for it.
-            expect("a slot is held while its run lives, and let go when it is killed",
-                   said == "held" and not free and taken == place / "one" / "0", (said, free))
+            def let_go(secs: float) -> None:
+                waits.append(secs)
+                if len(waits) == 2:
+                    holder.close()
+
+            with slot("c", place / "one", 1, wait=let_go) as taken:
+                expect("a run waits for the one slot while another holds it, and takes it once it is let go",
+                       taken == place / "one" / "0" and waits == [SLOT_ASK_SECS] * 2, (taken, waits))
 
 
 def selftest() -> int:
