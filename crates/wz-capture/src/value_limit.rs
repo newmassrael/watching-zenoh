@@ -83,21 +83,22 @@ impl ValueLimit {
 
     /// The bytes kept of a byte string, and its size.
     pub(crate) fn of_bytes(self, whole: &[u8]) -> (&[u8], Option<ValueSize>) {
-        let kept = self.max().and_then(|max| whole.get(..max)).unwrap_or(whole);
-        (kept, self.size(whole.len(), kept.len()))
+        self.of_bytes_front(whole, whole.len())
     }
 
-    /// The characters kept of a string, read from its bytes, and its size.
+    /// [`Self::of_bytes`] of a byte string of `whole` bytes that begins with
+    /// `first`, at least the [`Self::reads`] first of them.
+    pub(crate) fn of_bytes_front(self, first: &[u8], whole: usize) -> (&[u8], Option<ValueSize>) {
+        let kept = self.max().and_then(|max| first.get(..max)).unwrap_or(first);
+        (kept, self.size(whole, kept.len()))
+    }
+
+    /// The characters kept of a string of `whole` bytes that begins with `first`,
+    /// at least the [`Self::reads`] first of them, and its size.
     ///
     /// # Errors
     ///
     /// The offset of the first byte that is not UTF-8, among the bytes read.
-    pub(crate) fn of_utf8(self, whole: &[u8]) -> Result<(&str, Option<ValueSize>), usize> {
-        self.of_utf8_front(whole, whole.len())
-    }
-
-    /// [`Self::of_utf8`] of a string of `whole` bytes that begins with `first`,
-    /// at least the [`Self::reads`] first of them.
     pub(crate) fn of_utf8_front(
         self,
         first: &[u8],
@@ -133,6 +134,11 @@ mod tests {
         Some(ValueSize { whole_bytes, cut })
     }
 
+    /// What is kept of a string whose bytes are all at hand.
+    fn of_utf8(limit: ValueLimit, whole: &[u8]) -> Result<(&str, Option<ValueSize>), usize> {
+        limit.of_utf8_front(whole, whole.len())
+    }
+
     #[test]
     fn a_limit_of_zero_is_none_and_says_no_size() {
         let none = ValueLimit::at_most(0);
@@ -140,8 +146,8 @@ mod tests {
         assert!(!none.is_set());
         assert_eq!(none.of_bytes(b"abc"), (&b"abc"[..], None));
         assert_eq!(none.of_text("abc"), ("abc", None));
-        assert_eq!(none.of_utf8(b"abc"), Ok(("abc", None)));
-        assert_eq!(none.of_utf8(b"ab\xff"), Err(2));
+        assert_eq!(of_utf8(none, b"abc"), Ok(("abc", None)));
+        assert_eq!(of_utf8(none, b"ab\xff"), Err(2));
     }
 
     #[test]
@@ -150,7 +156,7 @@ mod tests {
         assert!(three.is_set());
         assert_eq!(three.of_bytes(b"abc"), (&b"abc"[..], size(3, false)));
         assert_eq!(three.of_bytes(b"abcd"), (&b"abc"[..], size(4, true)));
-        assert_eq!(three.of_utf8(b"abcd"), Ok(("abc", size(4, true))));
+        assert_eq!(of_utf8(three, b"abcd"), Ok(("abc", size(4, true))));
         assert_eq!(three.of_text("abcd"), ("abc", size(4, true)));
         assert_eq!(three.of_text(""), ("", size(0, false)));
     }
@@ -163,7 +169,8 @@ mod tests {
             for len in 0..=text.len() {
                 let whole = &text[..len];
                 let first = &whole[..limit.reads().min(len)];
-                assert_eq!(limit.of_utf8_front(first, len), limit.of_utf8(whole));
+                assert_eq!(limit.of_utf8_front(first, len), of_utf8(limit, whole));
+                assert_eq!(limit.of_bytes_front(first, len), limit.of_bytes(whole));
             }
         }
     }
@@ -175,7 +182,7 @@ mod tests {
         for (max, kept) in [(1, ""), (2, "\u{e9}"), (4, "\u{e9}")] {
             let limit = ValueLimit::at_most(max);
             assert_eq!(limit.of_text(text), (kept, size(5, true)), "at {max}");
-            assert_eq!(limit.of_utf8(text.as_bytes()), Ok((kept, size(5, true))));
+            assert_eq!(of_utf8(limit, text.as_bytes()), Ok((kept, size(5, true))));
         }
     }
 }

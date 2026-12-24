@@ -119,8 +119,6 @@ fn print_the_parts_of_a_sessions_image() {
     engine.push(("ways", offset_of!(Engine, ways)));
     #[cfg(wz_prepared_puts)]
     engine.push(("prepared", offset_of!(Engine, prepared)));
-    #[cfg(all(wz_prepared_puts, wz_face_places))]
-    engine.push(("prepared_lock", offset_of!(Engine, prepared_lock)));
     #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("due", offset_of!(Engine, due)));
     #[cfg(all(test, feature = "std"))]

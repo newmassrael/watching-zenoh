@@ -5479,6 +5479,7 @@ mod tests {
     /// and drop, leaving every guard here quiet while the census read a floor
     /// as a total. `absorb` is the only door now, and it is the census's, so
     /// "removed from the list" and "counted" are one act rather than two.
+    #[cfg(feature = "codec-keep-alive")]
     #[test]
     fn absorbing_the_receipt_discharges_the_obligation() {
         let mut list = MessageList::new();
@@ -5547,6 +5548,7 @@ mod tests {
     /// the doc on these buckets exists for — a bound discarding garbage and a
     /// bound discarding a `Close` are different findings, and a census that
     /// could not tell them apart would say the wrong one.
+    #[cfg(feature = "codec-keep-alive")]
     #[test]
     fn the_census_names_what_it_counted_rather_than_only_how_many() {
         let mut list = MessageList::new();
@@ -6249,6 +6251,7 @@ mod tests {
 
     /// Discarding a unit's last row releases its logged bytes, and what stays
     /// reads as it did, including a unit a discard cut.
+    #[cfg(feature = "codec-keep-alive")]
     #[test]
     fn discarding_a_datagram_releases_its_bytes_and_keeps_the_rest_readable() {
         // Enough units that the log is mostly chunks of its largest size: what a
@@ -6299,6 +6302,7 @@ mod tests {
     /// its TCP stream) read back with every row and head, through every
     /// discard; the last row of a unit lets its end go, and a unit whose
     /// records disagree on their end is kept whole rather than given one.
+    #[cfg(feature = "codec-keep-alive")]
     #[test]
     fn a_unit_framed_below_keeps_its_end_through_every_discard() {
         let units = datagrams(95);

@@ -1,0 +1,12 @@
+title = "step 5 of 5: a datagram handed in as in a build without the places, and the ABI record of the two functions"
+design = "docs/size/steps/link-reads-into-the-place.md"
+section = "7"
+status = "branch"
+branch = "ao-lend-5-1224"
+change = "Ic73a9d2d49b65f54146c2f071d78dd137d36ccd3"
+families = []
+cases = ["*"]
+owner = "ao-1222"
+estimate = [0, 0]
+after = ["app-transport-lend-4"]
+deletes = []
