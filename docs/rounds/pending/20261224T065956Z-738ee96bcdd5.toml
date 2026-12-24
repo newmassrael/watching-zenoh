@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The simulated world's tests of a link's send ring take a frame at the batch a session opens at. The host profile holds a batch of 65535 and opens at 2048, and four tests took the bound for the frame.
+'''
+changes = '''
+- wz-capi-pico: sim_world.rs states the opened batch and its frame, and drive_mode.rs reads them
+'''
+verification = '''
+- wz-capi-pico in the host profile's features and limits: drive_mode and redial_world, all passed; the four tests failed without the change
+- clippy with warnings denied and the static gates: rc 0
+- not run: the sanitizer lane, the whole suite
+'''
+carry = '''
+- none
+'''
