@@ -105,7 +105,8 @@ fn documents(d: &Dissection, file: &[u8]) -> Vec<(String, String)> {
     }
     said.push(("rows".to_string(), row_facts(d, file, None, 0)));
     for text in READINGS {
-        for limit in [0, 1, 40] {
+        // A shorter limit is each decoder's own test's, at every byte.
+        for limit in [0, 40] {
             said.push((
                 format!("rows by {text} within {limit}"),
                 row_facts(d, file, Some(text), limit),
