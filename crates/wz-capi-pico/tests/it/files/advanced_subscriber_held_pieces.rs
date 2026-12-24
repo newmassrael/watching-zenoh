@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! An advanced subscriber that holds back history samples longer than one of its chunks and hands
+//! An advanced subscriber that holds back history samples in bytes the program lends it and hands
 //! them to the program from where they lie, across two sessions: a listener whose advanced
 //! publisher keeps the samples in its cache, and a dialler whose subscriber asks for them.
 //!
 //! ## What is measured
 //!
 //! - Each sample the history gives is handed with every byte the publisher put, in the order put.
-//! - Its payload is lent as the pieces the sample lies in across the subscriber's chunks, more
-//!   than one, which the contiguous view refuses: nothing is laid whole for the call.
+//! - Its payload is lent as the one piece the sample's record keeps it in, which the contiguous
+//!   view answers for, inside the bytes the program lent: nothing is copied out for the call.
 //!
 //! ## What keeps it non-vacuous
 //!
-//! Each payload is several times a chunk's bytes, so a sample held back lies across several
-//! chunks; and the subscriber is declared once the cache's declaration has crossed the link, its
-//! history waited for, so the samples the assertions read came through the hold-back.
+//! A payload handed as it came off the link lies outside the bytes the program lent, so one that
+//! lies inside them came through the hold-back; and the subscriber is declared once the cache's
+//! declaration has crossed the link, its history waited for, so there are samples to read.
 
 #![cfg(feature = "link-tcp")]
 #![cfg(all(
@@ -55,9 +55,9 @@ use wz_capi_pico::{
 use crate::streams::Streams;
 use crate::world::{Node, World};
 
-/// How a payload was handed: its pieces, whether the contiguous view answered for it, and its
-/// bytes read piece by piece.
-type Handed = (usize, bool, Vec<u8>);
+/// How a payload was handed: the address of each piece that has bytes, whether the contiguous view
+/// answered for it, and its bytes read piece by piece.
+type Handed = (Vec<usize>, bool, Vec<u8>);
 
 /// What the subscriber was handed.
 type Delivered = Arc<Mutex<Vec<Handed>>>;
@@ -65,7 +65,7 @@ type Delivered = Arc<Mutex<Vec<Handed>>>;
 /// How many samples the publisher's cache keeps before the subscriber asks.
 const SAMPLES: u8 = 3;
 
-/// Each sample's payload: several times a chunk's bytes, so a held sample lies across chunks.
+/// Each sample's payload, longer than every other part of its record.
 const PAYLOAD_BYTES: usize = 300;
 
 /// The bytes a lent hold-back is sized for per sample: the payload, its key and room to spare.
@@ -86,7 +86,7 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
     let bytes = z_sample_payload(sample);
     let mut view: z_view_slice_t = std::mem::zeroed();
     let contiguous = z_bytes_get_contiguous_view(bytes, &mut view) == Z_OK;
-    let mut pieces = 0usize;
+    let mut pieces = Vec::new();
     let mut read = Vec::new();
     let mut walk = z_bytes_get_slice_iterator(bytes);
     let mut piece: z_view_slice_t = std::mem::zeroed();
@@ -95,8 +95,8 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
         let (data, len) = (z_slice_data(loaned), z_slice_len(loaned));
         if len != 0 {
             read.extend_from_slice(std::slice::from_raw_parts(data, len));
+            pieces.push(data as usize);
         }
-        pieces += 1;
     }
     delivered.lock().unwrap().push((pieces, contiguous, read));
 }
@@ -168,7 +168,7 @@ unsafe fn publisher_with_history(
 }
 
 #[test]
-fn held_samples_across_chunks_are_handed_in_their_pieces() {
+fn held_samples_are_handed_from_the_bytes_they_are_held_in() {
     let _program = crate::programs::admit();
     unsafe {
         let world = World::new();
@@ -189,6 +189,10 @@ fn held_samples_across_chunks_are_handed_in_their_pieces() {
             Z_OK
         );
         let mut words = vec![0u64; sized.div_ceil(8)];
+        let (lent_at, lent_len) = (
+            words.as_ptr() as usize,
+            std::mem::size_of_val(words.as_slice()),
+        );
         let released = AtomicUsize::new(0);
         let ext = zext_advanced_subscriber_options_t {
             storage: zext_history_storage_t {
@@ -239,12 +243,13 @@ fn held_samples_across_chunks_are_handed_in_their_pieces() {
             .collect();
         let put: Vec<Vec<u8>> = (0..SAMPLES).map(payload).collect();
         assert_eq!(bytes, put, "every byte put, in the order put");
+        let lent = lent_at..lent_at + lent_len;
         for (pieces, contiguous, _) in &handed {
-            assert!(*pieces > 1, "lent in the pieces it lies in: {pieces}");
             assert!(
-                !contiguous,
-                "the contiguous view refuses a payload of pieces"
+                matches!(pieces[..], [at] if lent.contains(&at) && lent.contains(&(at + PAYLOAD_BYTES - 1))),
+                "one piece inside the lent bytes {lent:x?}: {pieces:x?}"
             );
+            assert!(contiguous, "the contiguous view answers for one piece");
         }
         assert_eq!(
             ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
