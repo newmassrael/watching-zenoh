@@ -452,7 +452,6 @@ wz-capi-pico:--test=object_pool_doors:a031b592 0  # wz-capi-pico --features <6> 
 wz-capi-pico:--test=object_pool_doors:d3759313 0  # wz-capi-pico --features <6> --test=object_pool_doors
 wz-capi-pico:--test=object_pool_region_pages:a031b592 32  # wz-capi-pico --features <1> --test=object_pool_region_pages
 wz-capi-pico:--test=object_pool_unread_limits:a031b592 11  # wz-capi-pico --features <5> --test=object_pool_unread_limits
-wz-capi-pico:--test=open_scouts_for_a_locator:71be70df 1  # wz-capi-pico --features <6> --test=open_scouts_for_a_locator
 wz-capi-pico:--test=raweth_door:2d88bc92 0  # wz-capi-pico --features <2> --test=raweth_door
 wz-capi-pico:--test=segment_sender_doors:6056c827 0  # wz-capi-pico --features <3> --test=segment_sender_doors
 wz-capi-pico:--test=session_memory_door:af8920e9 0  # wz-capi-pico --features <2> --test=session_memory_door
@@ -541,13 +540,11 @@ wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 0  # wz-capi-pico --feature
 wz-capi-pico:files::open_declared_sessions:::06d64013 0  # wz-capi-pico --features <7> files::open_declared_sessions::
 wz-capi-pico:files::open_declared_sessions:::416211b0 0  # wz-capi-pico --features <7> files::open_declared_sessions::
 wz-capi-pico:files::open_declared_sessions:::d7fc8de2 0  # wz-capi-pico --features <6> files::open_declared_sessions::
-wz-capi-pico:files::open_scouts_for_a_locator:::219bed2b 1  # wz-capi-pico --features <2> files::open_scouts_for_a_locator::
 wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054 0  # wz-capi-pico --features <5> files::pico_defaults_on_the_wire::
 wz-capi-pico:files::placed_channel_doors:::97b9ce0d 0  # wz-capi-pico --features <2> files::placed_channel_doors::
 wz-capi-pico:files::querier_get_moved_parts:::5a1be054 0  # wz-capi-pico --features <5> files::querier_get_moved_parts::
 wz-capi-pico:files::replay_cache_doors:::875ca7de 1  # wz-capi-pico --features <18> files::replay_cache_doors::
 wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 0  # wz-capi-pico --features <8> files::replay_subscriber_ended_session::
-wz-capi-pico:files::scout_window_storage:::fa9bebb7 3  # wz-capi-pico --features <2> files::scout_window_storage::
 wz-capi-pico:files::serial_link_roundtrip:::44b748a3 0  # wz-capi-pico --features <2> files::serial_link_roundtrip::
 wz-capi-pico:files::session_check:::015a9756 0  # wz-capi-pico --features <7> files::session_check::
 wz-capi-pico:files::session_groups:::bdcc1bd0 0  # wz-capi-pico --features <6> files::session_groups::
@@ -621,6 +618,8 @@ wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf 0  # wz-capi
 wz-capi-pico:query::tests::a_query_and_its_kept_copy_name_the_link_peer:59875b29 0  # wz-capi-pico --features <1> query::tests::a_query_and_its_kept_copy_name_the_link_peer
 wz-capi-pico:request_id:::c981a47e 0  # wz-capi-pico --features <1> request_id::
 wz-capi-pico:scout::tests:::7cf6240d 0  # wz-capi-pico --features <2> scout::tests::
+wz-capi-pico:scout_world:::e7927709 3  # carried from wz-capi-pico:files::scout_window_storage:::fa9bebb7 (the leg before it was renamed)
+wz-capi-pico:scout_world:::fac40d3f 1  # carried from wz-capi-pico:--test=open_scouts_for_a_locator:71be70df (the leg before it was renamed)
 wz-capi-pico:segment_sender::tests:::6056c827 0  # wz-capi-pico --features <3> segment_sender::tests::
 wz-capi-pico:serde:::7a87c73a 0  # wz-capi-pico --features <1> serde::
 wz-capi-pico:session::preset_open_tests:::50997a15 0  # wz-capi-pico --features <1> session::preset_open_tests::

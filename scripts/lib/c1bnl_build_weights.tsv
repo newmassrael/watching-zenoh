@@ -473,7 +473,6 @@ wz-capi-pico:--test=memory_provider_session_door:2ecee502 27 wz-capi-pico:4b78e3
 wz-capi-pico:--test=no_heap_after_open:50997a15 33 wz-capi-pico:3ea8a738
 wz-capi-pico:--test=object_pool_doors:a031b592 4 wz-capi-pico:8fd71221
 wz-capi-pico:--test=object_pool_doors:d3759313 4 wz-capi-pico:dbd1de6e
-wz-capi-pico:--test=open_scouts_for_a_locator:71be70df 29 wz-capi-pico:2230d2ca
 wz-capi-pico:--test=session_region_door:f1340a37 25 wz-capi-pico:c380d7f7
 wz-capi-pico:--test=subscriber_bound:93e587a6 28 wz-capi-pico:497efe18
 wz-capi-pico:00446912 23

@@ -4699,17 +4699,6 @@
 "wz-capi-pico:--test=object_pool_unread_limits:a031b592 session-step" = ""
 "wz-capi-pico:--test=object_pool_unread_limits:a031b592 time-base" = ""
 
-# The scout of an image (`scout-mcu`), over one datagram socket of the cooperative engine's
-# stack, here the host's: an open that names no locator scouts for the budget and finds nobody,
-# where a build that cannot scout answers at once. The C1co lane runs the same file with `scout`.
-"wz-capi-pico:--test=open_scouts_for_a_locator:71be70df" = "wz-capi-pico|hook|--test=open_scouts_for_a_locator|"
-"wz-capi-pico:--test=open_scouts_for_a_locator:71be70df -default" = ""
-"wz-capi-pico:--test=open_scouts_for_a_locator:71be70df link-tcp" = ""
-"wz-capi-pico:--test=open_scouts_for_a_locator:71be70df link-udp" = ""
-"wz-capi-pico:--test=open_scouts_for_a_locator:71be70df object-pool" = ""
-"wz-capi-pico:--test=open_scouts_for_a_locator:71be70df os-host" = ""
-"wz-capi-pico:--test=open_scouts_for_a_locator:71be70df scout-mcu" = ""
-
 # Open-debt item 911 -- `z_open` with a `reth/` listen endpoint opens pico's raweth
 # transport, or fails as its raw socket does where `CAP_NET_RAW` is absent. The target is
 # compiled only with `raweth-transport` on Linux, which no other leg turns on.
@@ -5551,13 +5540,6 @@
 "wz-capi-pico:files::open_declared_sessions:::d7fc8de2 session-step" = ""
 "wz-capi-pico:files::open_declared_sessions:::d7fc8de2 time-base" = ""
 
-# The files of the merged target `it` are built only with the pools' door, which the two rows
-# above leave out: the scouting window of the program's time runs with it, over the build of
-# the `time_base_accept` row.
-"wz-capi-pico:files::open_scouts_for_a_locator:::219bed2b" = "wz-capi-pico|hook|files::open_scouts_for_a_locator::|"
-"wz-capi-pico:files::open_scouts_for_a_locator:::219bed2b object-pool" = ""
-"wz-capi-pico:files::open_scouts_for_a_locator:::219bed2b time-base" = ""
-
 # What a peer sees of the library's defaults, over the program's transport on the program's time:
 # no default leg builds the four doors its world steps by.
 "wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054" = "wz-capi-pico|hook|files::pico_defaults_on_the_wire::|"
@@ -5618,13 +5600,6 @@
 "wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 replay-cache" = ""
 "wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 session-step" = ""
 "wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 time-base" = ""
-
-# A scout through `zext_scout_in` over storage the test lends (`scout-storage`): the Hellos
-# `z_scout` finds, the same again over the storage zeroed, and a scout on another thread over
-# its own storage that does not wait; the file's `z_scout` tests ride along.
-"wz-capi-pico:files::scout_window_storage:::fa9bebb7" = "wz-capi-pico|hook|files::scout_window_storage::|"
-"wz-capi-pico:files::scout_window_storage:::fa9bebb7 object-pool" = ""
-"wz-capi-pico:files::scout_window_storage:::fa9bebb7 scout-storage" = ""
 
 # The `serial/` link on the cooperative engine, the default one: the host's ttys beside its
 # sockets, a sample across two pty pairs this process pumps into each other, and a pin pair,
@@ -6177,6 +6152,23 @@
 "wz-capi-pico:scout::tests:::7cf6240d" = "wz-capi-pico|hook|scout::tests::|"
 "wz-capi-pico:scout::tests:::7cf6240d config-policy" = ""
 "wz-capi-pico:scout::tests:::7cf6240d scout-storage" = ""
+
+# The scouts and the scouting opens over a scouting group the test stands up (`scout_world::`), on
+# the program's time (`time-base`): a window in `z_scout`'s frame and in storage the program
+# lends (`scout-storage`). The C1co lane runs them in a client-only build.
+"wz-capi-pico:scout_world:::e7927709" = "wz-capi-pico|hook|scout_world::|"
+"wz-capi-pico:scout_world:::e7927709 scout-storage" = ""
+"wz-capi-pico:scout_world:::e7927709 time-base" = ""
+
+# The scout of an image (`scout-mcu`), over one datagram socket: the scouts and the scouting opens
+# of the row above in a build with no `scout`, whose window and lookup are other bodies.
+"wz-capi-pico:scout_world:::fac40d3f" = "wz-capi-pico|hook|scout_world::|"
+"wz-capi-pico:scout_world:::fac40d3f -default" = ""
+"wz-capi-pico:scout_world:::fac40d3f link-tcp" = ""
+"wz-capi-pico:scout_world:::fac40d3f link-udp" = ""
+"wz-capi-pico:scout_world:::fac40d3f os-host" = ""
+"wz-capi-pico:scout_world:::fac40d3f scout-mcu" = ""
+"wz-capi-pico:scout_world:::fac40d3f time-base" = ""
 "wz-capi-pico:segment_sender::tests:::6056c827" = "wz-capi-pico|hook|segment_sender::tests::|"
 "wz-capi-pico:segment_sender::tests:::6056c827 object-pool" = ""
 "wz-capi-pico:segment_sender::tests:::6056c827 peer" = ""
@@ -6317,10 +6309,8 @@
 
 # A time base the program supplies (`zext_time_base_*`): the doors' refusals and ownership
 # and a listening session that runs on the program's time with its control on the system's
-# (`time_base::`), a silent inbound link held to the accept timeout of the program's time
-# (`files::time_base_accept::`) and an open's scouting window of the program's time
-# (`files::open_scouts_for_a_locator::an_open_on_a_time_base_...`): every name says
-# `time_base`, which is the filter. The default build first, then the multi-threaded peer,
+# (`time_base::`) and a silent inbound link held to the accept timeout of the program's time
+# (`files::time_base_accept::`): every name says `time_base`, which is the filter. The default build first, then the multi-threaded peer,
 # where the session's clock itself and its read's word run too.
 "wz-capi-pico:time_base:0a17fd74" = "wz-capi-pico|hook|time_base|"
 "wz-capi-pico:time_base:0a17fd74 time-base" = ""

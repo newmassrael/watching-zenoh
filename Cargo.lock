@@ -4798,6 +4798,7 @@ dependencies = [
  "wz-package-slot",
  "wz-platform",
  "wz-router-core",
+ "wz-runtime-coop",
  "wz-runtime-freertos",
  "wz-runtime-posix",
  "wz-runtime-zephyr",
