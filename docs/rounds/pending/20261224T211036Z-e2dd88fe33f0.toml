@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two gates of Layer C0 were red over main for reasons of the workflows and lanes themselves. Three nightly jobs restore the router build that the interop job saves, which their own comments say, and the registry of cache classes did not name them as readers. Three legs hand cargo two test programs at once without `--no-fail-fast`, so a red first program hid what the second would have said.
+
+The registry names the three readers, and the three legs run every program they name.
+'''
+changes = '''
+- .github/cache-classes.json: nondefault-legs, verify-asan and verify-tsan of nightly.yml are readers of the class oracle-binaries
+- scripts/run-ci.sh: --no-fail-fast on posix-tcp-seam (C1m), unprivileged (C1bs) and sessions-driver-roles (C1ay)
+'''
+verification = '''
+- Over this repository, runci_leg_ledger_gate, workflow_cache_budget_gate and workflow_cache_save_gate, red before: exit 0; lane_reach_gate and unguarded_test_filter_lint: exit 0
+- silent_skip_gate is red over main for tests of two crates this does not touch
+- 14 python gates and four wz-verify gates: exit 0
+- Not run: the three lanes, the nightly jobs, land_preflight.py --check, the push hook
+'''
+carry = '''
+- None
+'''
