@@ -9505,12 +9505,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A callback reads nothing either while a delivery other than a read's runs it (a put to
         // the session's own subscribers): a record read here would be handed to a callback inside
         // another.
-        // The door that found the links marked asked it on this thread, with no callback since.
-        #[cfg(any(feature = "listen", feature = "group"))]
-        let asked = at.marked.is_some();
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let asked = false;
-        if !asked && self.deliveries.delivers_here() {
+        if self.deliveries.delivers_here() {
             return Err(self.reads_nothing());
         }
         // Where reads lead and follow each other, the read leads a pass in the seat and steps
@@ -9587,7 +9582,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if bits == 0 || bits & own.others != 0 {
             return None;
         }
-        let waits = self.rooms.waits();
         #[cfg(all(test, feature = "threads"))]
         let _inside = ReaderInside::enter(&self.takes);
         #[cfg(test)]
@@ -9622,10 +9616,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(face) = entry.face_row().and_then(|at| self.direct.get(at)) else {
                 continue;
             };
-            if waits
-                .mark_of(entry.on)
-                .is_none_or(|bit| marked.bits & bit == 0)
-            {
+            if waits.mark_of(entry.on).is_none_or(|bit| bits & bit == 0) {
                 continue;
             }
             #[cfg(test)]

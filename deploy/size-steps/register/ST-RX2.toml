@@ -1,6 +1,6 @@
 title = "a step that finds nothing asks only what its door can know"
 design = "docs/size/steps/rx-session.md"
-section = "2.15"
+section = "2.19"
 status = "branch"
 branch = "st-rx-door"
 change = "I2bc397272d0d62bce26b934e8f3abb8cc80cf1fa"
@@ -8,6 +8,6 @@ families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "st-rx"
 # Judged on the instructions of a step that finds nothing, three a message in the one-thread form (note
-# 2.15): about 70 a message, estimated from the lines of zext_session_step and step_at.
+# 2.19): about 70 a message, estimated from the lines of zext_session_step and step_at.
 deletes = ["the door's question whether its thread delivers", "the second read of the thread's word in a driven step", "the clamp of a report's links at the C door"]
 after = ["ST-RX1"]

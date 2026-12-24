@@ -1,13 +1,13 @@
 title = "every read a program makes is asked at one door, by the wait its config and its caller leave it"
 design = "docs/size/steps/rx-session.md"
-section = "2.15"
+section = "2.19"
 status = "branch"
 branch = "st-rx-door"
 change = "Icff62032dd6cc25446d1910ac11392055c5095b3"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "st-rx"
-# Judged on the instructions of the one-thread form (note 2.15), from main 3277bf771a9: a receive of 8 B is
+# Judged on the instructions of the one-thread form (note 2.19), from main 3277bf771a9: a receive of 8 B is
 # 5,910 against 4,250, its L1 misses 373 against 205. Estimated 3,800 to 4,200 and 240: at the upper end 50
 # are left under the target, and B1 (-148) lies on top. The stack is not less.
 # Measured by d9 at 9e1b333940e, the branch whole (rxs-K, Q, F, M, ST-RX1 and ST-RX2), against main cbb475cae40
