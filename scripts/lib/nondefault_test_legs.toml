@@ -5314,20 +5314,20 @@
 # in a step (`files::hand_in_beside_a_step::`), in a build of one thread (`single-thread`), whose own
 # locks are flags. One test, so the process enters the library on one thread. Loopback only. Scope
 # `lane`: its seconds are not measured on a build host yet.
-"wz-capi-pico:files::hand_in_beside_a_step:::73c46d71" = "wz-capi-pico|lane|files::hand_in_beside_a_step::|"
-"wz-capi-pico:files::hand_in_beside_a_step:::73c46d71 -default" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::73c46d71 app-transport" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::73c46d71 config-drive" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::73c46d71 link-tcp" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::73c46d71 link-udp" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::73c46d71 object-pool" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::73c46d71 os-host" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::73c46d71 peer" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::73c46d71 query" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::73c46d71 queryable" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::73c46d71 session-step" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::73c46d71 single-thread" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::73c46d71 time-base" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::731e5270" = "wz-capi-pico|lane|files::hand_in_beside_a_step::|"
+"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 -default" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 app-transport" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 config-drive" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 link-tcp" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 link-udp" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 object-pool" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 os-host" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 peer" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 query" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 queryable" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 session-step" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 single-thread" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 time-base" = ""
 
 # The puts and gets by a shared id through the C doors (`files::key_ids::`), whose file names no
 # engine: here on the default build, the library's own, with the dictionary and the
@@ -5422,20 +5422,20 @@
 # What a put costs in locked instructions in a build of one thread (`single-thread`), read from the
 # processor a trap an instruction (`files::locked_instructions::`): one test enters the library, the
 # other reads the counter itself. Shares the build of the leg of the hand-in (above). Loopback only.
-"wz-capi-pico:files::locked_instructions:::73c46d71" = "wz-capi-pico|lane|files::locked_instructions::|"
-"wz-capi-pico:files::locked_instructions:::73c46d71 -default" = ""
-"wz-capi-pico:files::locked_instructions:::73c46d71 app-transport" = ""
-"wz-capi-pico:files::locked_instructions:::73c46d71 config-drive" = ""
-"wz-capi-pico:files::locked_instructions:::73c46d71 link-tcp" = ""
-"wz-capi-pico:files::locked_instructions:::73c46d71 link-udp" = ""
-"wz-capi-pico:files::locked_instructions:::73c46d71 object-pool" = ""
-"wz-capi-pico:files::locked_instructions:::73c46d71 os-host" = ""
-"wz-capi-pico:files::locked_instructions:::73c46d71 peer" = ""
-"wz-capi-pico:files::locked_instructions:::73c46d71 query" = ""
-"wz-capi-pico:files::locked_instructions:::73c46d71 queryable" = ""
-"wz-capi-pico:files::locked_instructions:::73c46d71 session-step" = ""
-"wz-capi-pico:files::locked_instructions:::73c46d71 single-thread" = ""
-"wz-capi-pico:files::locked_instructions:::73c46d71 time-base" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270" = "wz-capi-pico|lane|files::locked_instructions::|"
+"wz-capi-pico:files::locked_instructions:::731e5270 -default" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 app-transport" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 config-drive" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 link-tcp" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 link-udp" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 object-pool" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 os-host" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 peer" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 query" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 queryable" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 session-step" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 single-thread" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 time-base" = ""
 
 # A matching listener past the table a document lowered, refused with pico's out of memory and
 # its slot left null (`files::matching_listener_refused::`, its test behind `config-document`).
@@ -6742,9 +6742,9 @@
 
 # The lock of what the program's own threads reach keeps a thread out in a build of one thread too,
 # where the build's own lock is a flag (`sync::tests::a_threads_lock`).
-"wz-platform:sync::tests::a_threads_lock:fb3206bf" = "wz-platform|hook|sync::tests::a_threads_lock|"
-"wz-platform:sync::tests::a_threads_lock:fb3206bf std" = ""
-"wz-platform:sync::tests::a_threads_lock:fb3206bf wz-host-sync/one-thread" = ""
+"wz-platform:sync::tests::a_threads_lock:ba3c3c70" = "wz-platform|hook|sync::tests::a_threads_lock|"
+"wz-platform:sync::tests::a_threads_lock:ba3c3c70 std" = ""
+"wz-platform:sync::tests::a_threads_lock:ba3c3c70 wz-host-sync/one-thread" = ""
 
 # A link's pre-shared key as material (`tls-psk`): shown by its length, never its bytes.
 "wz-platform:tls_material::tests::debug_shows_the_length_of_a_pre_shared_key_and_never_its_bytes:de41c958" = "wz-platform|hook|tls_material::tests::debug_shows_the_length_of_a_pre_shared_key_and_never_its_bytes|"
