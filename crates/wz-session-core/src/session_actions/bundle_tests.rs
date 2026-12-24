@@ -5435,7 +5435,9 @@ mod lent_frame_refusal {
                 };
                 let Some(kept) = parts.kept_head(key) else {
                     // A build that carries no QoS writes every head at the default one.
-                    assert!(!cfg!(feature = "pubsub-qos"), "{name}: a head is kept");
+                    if cfg!(feature = "pubsub-qos") {
+                        panic!("{name}: a head is kept");
+                    }
                     continue;
                 };
                 let want = one_frame(&|actions| {

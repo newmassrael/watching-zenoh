@@ -2011,7 +2011,8 @@ mod tests {
                         .then(|| SourceInfo::new(&[0xa1, 0xa2, 0xa3], 0x5150, 9001)),
                     attachment: (fields & 16 != 0).then_some(&[3u8; 200] as &[u8]),
                     qos: Some(qos),
-                    ..PushMetadata::default()
+                    #[cfg(feature = "pubsub-ts-stack")]
+                    ts_stack: None,
                 };
                 for id in [5u16, 300] {
                     let head = PutHead::new(id, qos).expect("a declared id");
