@@ -54,7 +54,7 @@ publish = false
 cargo-fuzz = true
 
 [workspace]
-members = [".", "ingress-common", "session-heap", "session-slot", "coop-engine", "pico-ext"]
+members = [".", "session-heap", "session-slot", "coop-engine", "pico-ext"]
 
 [dependencies]
 libfuzzer-sys = "0.4.10"
@@ -76,7 +76,7 @@ wz-codecs = { path = "../wz-codecs", default-features = false, features = [
     "codec-response-final",
     "codec-declare",
 ] }
-wz-fuzz-ingress-common = { path = "ingress-common" }
+wz-host-test-support = { path = "../wz-host-test-support" }
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "alloc",
     "codec-frame",

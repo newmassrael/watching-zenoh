@@ -46,6 +46,18 @@ use crate::face_io::FaceIo;
 use crate::router_engine::RouterEngine;
 use crate::router_locks::RouterLocks;
 
+/// The reader of an engine whose sessions offer no shared memory, in a build another crate asked a
+/// relay of ([`RouterEngine::shm_resolver`]): no face of that engine negotiates any, so a
+/// descriptor its router is handed names no segment the node reads, and holds none.
+#[derive(Clone, Copy, Debug)]
+pub struct NoSharedMemory;
+
+impl ShmResolver for NoSharedMemory {
+    fn resolve(&self, _: &ShmDescriptor) -> Option<Vec<u8>> {
+        None
+    }
+}
+
 /// A message a forwarder routes whose payload may be a buffer of shared memory: the payload of a
 /// Push, the value of a Request's query and the payload of a Response's reply. Upstream maps all
 /// three with one function, so a forwarder holds and sends all three the same way.
@@ -386,5 +398,25 @@ impl<L: RouterLocks> Drop for RelayPass<'_, L> {
             held.split_off(start)
         });
         drop(released);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An engine that reads no shared memory resolves and holds no chunk, so a relay that opens a
+    /// message over it keeps nothing. Turned red by a reader that answers a chunk it was not sent.
+    #[test]
+    fn an_engine_without_shared_memory_reads_and_holds_no_chunk() {
+        let descriptor = ShmDescriptor {
+            data_len: 8,
+            metadata_id: 1,
+            metadata_index: 0,
+            generation: 0,
+        };
+        assert_eq!(NoSharedMemory.resolve(&descriptor), None);
+        assert!(NoSharedMemory.resolve_shared(&descriptor).is_none());
+        assert!(NoSharedMemory.hold(&descriptor).is_none());
     }
 }

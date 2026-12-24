@@ -61,15 +61,21 @@ impl Runtime for TestRuntime {
         f(&mut mutex.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    fn try_with_mutex_mut<T, U>(mutex: &Mutex<T>, f: impl FnOnce(&mut T) -> U) -> Option<U>
+    fn take_mutex_mut<T, U>(mutex: &Mutex<T>, wait: bool, f: impl FnOnce(&mut T) -> U) -> Option<U>
     where
         T: Send + 'static,
     {
-        match mutex.try_lock() {
-            Ok(mut held) => Some(f(&mut held)),
-            Err(TryLockError::Poisoned(poisoned)) => Some(f(&mut poisoned.into_inner())),
-            Err(TryLockError::WouldBlock) => None,
-        }
+        let taken = if wait {
+            mutex.lock().map_err(TryLockError::Poisoned)
+        } else {
+            mutex.try_lock()
+        };
+        let mut held = match taken {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        Some(f(&mut held))
     }
 
     fn new_mutex<T>(value: T) -> Mutex<T>
@@ -163,13 +169,6 @@ impl SessionRuntime for TestRuntime {
 
     fn with_own_lock<T: OwnLocked, U>(lock: &Mutex<T>, f: impl FnOnce(&mut T) -> U) -> U {
         Self::with_mutex_mut(lock, f)
-    }
-
-    fn try_with_own_lock<T: OwnLocked, U>(
-        lock: &Mutex<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        Self::try_with_mutex_mut(lock, f)
     }
 
     #[cfg(wz_unicast_runtime_items)]

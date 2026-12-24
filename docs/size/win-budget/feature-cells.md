@@ -163,7 +163,7 @@ then Windows x64 by the same ratio as today.
   own (`PolicyValue::NAMES`, its id and each value after a NUL, checked against `POLICY` and
   `IDS` when the row is made); a row holds that text and two counts, 40 bytes where it held 56,
   and no array of value names is linked. The reads are one body each (`PolicyEntry::id`,
-  `ValueNames::get`, `ValueNames::position`); `PolicyEntry::is_named` is the one comparison of
+  `ValueNames::get`, `ValueNames::place_of`); `PolicyEntry::is_named` is the one comparison of
   a policy with an id. One text for every policy with a row of offsets was not taken: the tests'
   own value types make rows the build's text does not hold, and the row would fall 8 bytes more.
 - **Measured and not taken.** `is_named` out of line: +2,608 (the resolution's callers grew

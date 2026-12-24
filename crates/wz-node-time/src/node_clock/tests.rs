@@ -618,6 +618,27 @@ fn a_node_stamps_by_the_snapshot_it_is_handed() {
     assert!(built >= 1, "the build's domain holds at least its default");
 }
 
+/// A time given to the clock is one of its stamps: past the ones before it, and the clock's own
+/// next is past it, with the last of them read back. Turned red by a word given apart from the
+/// clock's stamps.
+#[cfg(feature = "time-hlc")]
+#[test]
+fn a_word_given_to_the_clock_is_one_of_its_stamps() {
+    let node = frozen_node(&[0x01]);
+    let clock = node.view();
+    assert_eq!(clock.last_word(), None, "no stamp was given yet");
+    let stamp = clock.clock_stamp().expect("the node holds a clock").time;
+    assert_eq!(clock.last_word(), Some(stamp));
+    assert_eq!(clock.give_word(stamp + 7), Some(stamp + 7));
+    assert_eq!(clock.give_word(stamp), Some(stamp + 8), "behind the last");
+    let next = clock.clock_stamp().expect("and gives another").time;
+    assert_eq!(next, stamp + 9);
+
+    let none = NodeHlc::disabled();
+    assert_eq!(none.view().give_word(1), None);
+    assert_eq!(none.view().last_word(), None);
+}
+
 #[cfg(feature = "time-hlc")]
 #[test]
 fn a_node_that_holds_no_clock_gives_no_reading_either() {

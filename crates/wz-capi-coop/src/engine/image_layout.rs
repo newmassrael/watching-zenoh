@@ -119,8 +119,6 @@ fn print_the_parts_of_a_sessions_image() {
     engine.push(("ways", offset_of!(Engine, ways)));
     #[cfg(wz_prepared_puts)]
     engine.push(("prepared", offset_of!(Engine, prepared)));
-    #[cfg(all(wz_prepared_puts, wz_face_places))]
-    engine.push(("prepared_lock", offset_of!(Engine, prepared_lock)));
     #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("due", offset_of!(Engine, due)));
     #[cfg(all(test, feature = "std"))]
@@ -129,6 +127,8 @@ fn print_the_parts_of_a_sessions_image() {
         "wait_before_drop_us",
         offset_of!(Engine, wait_before_drop_us),
     ));
+    #[cfg(all(feature = "push", wz_links_lent))]
+    engine.push(("rx_shares", offset_of!(Engine, rx_shares)));
     #[cfg(not(wz_links_wait))]
     engine.push(("chain_senders", offset_of!(Engine, chain_senders)));
     #[cfg(feature = "interceptors")]
@@ -382,8 +382,6 @@ fn print_the_parts_of_a_sessions_image() {
     half.push(("rooms", offset_of!(Half, rooms)));
     #[cfg(wz_on_use)]
     half.push(("rooms", offset_of!(Half, rooms)));
-    #[cfg(wz_links_lent)]
-    half.push(("rx_shares", offset_of!(Half, rx_shares)));
     half.push(("entropy", offset_of!(Half, entropy)));
     #[cfg(all(feature = "resource-snapshot", feature = "group"))]
     half.push(("retired_groups", offset_of!(Half, retired_groups)));

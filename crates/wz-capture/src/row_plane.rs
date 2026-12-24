@@ -192,7 +192,9 @@ impl RowPlane {
                 continue;
             }
             let names = MessageNames::of(base.frame, Some(message.name()));
-            let tree = crate::field_path::RecordAt::new(span, envelope.as_ref()).tree(base.frame);
+            let tree =
+                crate::field_path::RecordAt::new(base.frame, record, span, envelope.as_ref())
+                    .tree(base.frame);
             // A close the exchange plane could not pair answers its record
             // terms as the request it closes, which the capture does not hold:
             // they are undecided, never `no`. Every other message here is a
@@ -333,7 +335,8 @@ fn judged_by_a_census_plane(
 ) -> bool {
     match message {
         NetworkMessage::ResponseFinal(_) => exchanges.closing(key, record).is_some(),
-        _ => crate::agg::classify(message).is_some(),
+        // Which records are traffic is asked, and not how large one is.
+        _ => crate::agg::classify(message, 0).is_some(),
     }
 }
 

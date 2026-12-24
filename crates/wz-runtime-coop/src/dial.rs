@@ -72,9 +72,10 @@ impl<'a> LinkPlan<'a> {
 /// The addresses of a named host a dial has not tried yet, each at the port the name is dialled
 /// at, and the link the dial opens at each: it begins the first, and passes to the next in turn
 /// when the network refuses the one it dials, at once or later (a connection
-/// refused once under way, or not answered in its time), as zenoh-pico's open walks the resolver's answer
-/// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `it = it->ai_next`). None for a
-/// dial of an address.
+/// refused once under way, or not answered in its time); and those a port to listen on is bound at
+/// in turn until one takes it. As zenoh-pico's open walks the resolver's answer
+/// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `it = it->ai_next`). None for an
+/// address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostWalk {
     addresses: [SocketAddr; HOST_ADDRESSES],
@@ -100,13 +101,28 @@ impl HostWalk {
     /// The locator of the next address left, which is then passed: `None` once none is left.
     // Out of line: a host's first address and each one after a refusal are read by this one body.
     #[inline(never)]
-    fn next_locator(&mut self) -> Option<Locator> {
+    pub(crate) fn next_locator(&mut self) -> Option<Locator> {
         if self.next >= self.count {
             return None;
         }
         let at = *self.addresses.get(usize::from(self.next))?;
         self.next = self.next.wrapping_add(1);
         Some(self.link.locator(at))
+    }
+
+    /// Have `resolve` write a host's addresses in the walk's room, each opened as a `link`, and pass
+    /// to the first of them: a dial's host and a listener's (`TransportState::listen_row`) are
+    /// resolved and walked by this one.
+    #[inline(always)]
+    pub(crate) fn begin(
+        &mut self,
+        link: NamedLink,
+        resolve: impl FnOnce(&mut [SocketAddr]) -> usize,
+    ) -> Option<Locator> {
+        self.link = link;
+        let found = resolve(&mut self.addresses);
+        self.resolved(found);
+        self.next_locator()
     }
 
     /// The resolver wrote `count` addresses at the front of the walk's room: those past the room
@@ -302,12 +318,7 @@ pub(crate) fn begin_planned<D>(
 ) -> Result<(), Refusal> {
     let to = match (plan.read)(plan.endpoint).map_err(Refusal::Locator)? {
         DialTarget::At(to) => Some(to),
-        DialTarget::Named(name) => {
-            begun.walk.link = name.link();
-            let found = resolve(&name, &mut begun.walk.addresses);
-            begun.walk.resolved(found);
-            begun.walk.next_locator()
-        }
+        DialTarget::Named(name) => begun.walk.begin(name.link(), |found| resolve(&name, found)),
     };
     begun
         .begin_next(to, LinkOpenError::Refused, begin_at)

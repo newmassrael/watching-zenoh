@@ -466,6 +466,11 @@ enum Command {
     /// [`Command::Push`] stamped with a time by the router.
     #[cfg(feature = "push")]
     PushStamped(&'static str, &'static [u8]),
+    /// Push `.1` on the key, or delete the key where there is none, with the attachment `.2` where
+    /// there is one. Sent only by the tests of the runs of Pushes (`tests::push_runs`), and compiled
+    /// where they are.
+    #[cfg(wz_push_runs)]
+    PushAttached(&'static str, Option<&'static [u8]>, Option<&'static [u8]>),
     /// Push `.1` naming id `.0` in the RECEIVER's space, as a zenoh router does for a subscriber it
     /// routes to once the subscriber has declared a key expression to it: the id is one the
     /// session under test declared, and the key is what that declaration says.
@@ -2173,6 +2178,26 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self
                     .actions
                     .send_push_with_meta_literal(key, value, true, &meta);
+            }
+            #[cfg(wz_push_runs)]
+            Command::PushAttached(key, value, attachment) => {
+                use wz_session_core::push_build::{
+                    build_push_del_literal_with_meta, build_push_literal_with_meta,
+                };
+                let meta = wz_session_core::metadata::PushMetadata {
+                    attachment,
+                    ..Default::default()
+                };
+                let push = match value {
+                    Some(value) => build_push_literal_with_meta(key, value, &meta),
+                    None => build_push_del_literal_with_meta(key, &meta),
+                }
+                .expect("a publication");
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Push(Box::new(push)),
+                    true,
+                    false,
+                );
             }
             #[cfg(feature = "push")]
             Command::PushReceiverAlias(id, value) => {
@@ -8070,6 +8095,15 @@ mod router_group;
 // A peer found by the engine's own scout over the host's loopback multicast.
 #[cfg(feature = "scout-answer")]
 mod scout_answer;
+// Which peer a query that states no target is asked of, in the simulated world of the listener's
+// tests.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod best_matching;
 // A get addressed to one node, in the simulated world of the listener's tests.
 #[cfg(all(
     feature = "get-to-peer",
@@ -8341,6 +8375,9 @@ mod close_drain;
 // The locators a listening session's ports are reached at.
 #[cfg(feature = "host-locators")]
 mod listen_locators;
+// A port to listen on whose endpoint names its host.
+#[cfg(feature = "listen-host-names")]
+mod listen_names;
 // What a listener's read task does on a thread of its own, timed by the wall clock: the quiet read
 // a build whose read steps every face itself enters, under the face's locks or, in the one-lock
 // form, under the session's.
@@ -8644,16 +8681,17 @@ fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_on
 }
 
 /// The Pushes of one publisher are handed as runs (`wz_push_runs`) by exactly the builds that name
-/// `push-runs` and whose read task steps a host's faces with the session's lock let go of, whether
-/// its faces share one send place (the send-lock form) or each keep one, a read team's build and one
-/// whose faces join a second link among them, where the session core's walk hands the records it
-/// knows by their bytes (`wz_core_walk_repeats`): a core that counts each record on its way
-/// (`transport-stats`, `rx-shared-bytes`) hands none. Turned red by a script that asks for each
-/// face's own send place, that leaves either of those out, that keeps the runs in a build without
-/// the switch, or that keeps them where the core's walk hands none.
+/// `push-runs` and whose steps hand a link's records with the session's lock let go of: a build of
+/// one thread, which takes no lock, and one whose read task steps so, whether its faces share one
+/// send place (the send-lock form) or each keep one, a read team's build and one whose faces join a
+/// second link among them, where the session core's walk hands the records it knows by their bytes
+/// (`wz_core_walk_repeats`): a core that counts each record on its way (`transport-stats`,
+/// `rx-shared-bytes`) hands none. Turned red by a script that asks for each face's own send place or
+/// for `threads`, that leaves either of those out, that keeps the runs in a build without the
+/// switch, or that keeps them where the core's walk hands none.
 #[test]
 fn runs_are_handed_by_exactly_the_builds_that_name_them_and_step_faces_beside_the_session() {
-    let steps_beside = cfg!(any(wz_send_lock, wz_face_places));
+    let steps_beside = cfg!(any(not(feature = "threads"), wz_send_lock, wz_face_places));
     assert_eq!(
         cfg!(wz_push_runs),
         cfg!(all(

@@ -803,7 +803,9 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
                 *to_engine = Some(crate::session_fsm_unicast::SessionFsmUnicastEvent::FramingError);
                 return DriverLoopOutcome::LinkNoRoom;
             }
-            read_for.actions.refuse_link();
+            // Refused with no event for the machine: the Close that tells the peer is written by
+            // the step that drives the session (`control_unit`), under what its sends are made
+            // under, as the judgement drives nothing.
             return DriverLoopOutcome::LinkRefused;
         }
     }
@@ -2064,6 +2066,23 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             )
         }
     };
+    // A link this node's admission refused (`decide_admitted`) is told so by the Close the read
+    // writes on it, made under what the host's sends on the link are made under, as the answer to
+    // a peer's Close is, so it is never written beside another thread's send. A peer's own refusal
+    // comes with its Close for the machine to take (`decided`), and writes nothing here.
+    #[cfg(all(
+        feature = "link-admission",
+        target_has_atomic = "ptr",
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        wz_frame_admission
+    ))]
+    if decided.is_none() && matches!(outcome, DriverLoopOutcome::LinkRefused) {
+        crate::driver_loop::EventSink::sends(
+            &mut crate::face_read::walk::Around(&mut *on_event),
+            true,
+            crate::thin_call::Step::new(&mut || read_for.actions.refuse_link()),
+        );
+    }
     if let Some(event) = decided {
         let mut sink = crate::face_read::walk::Around(&mut *on_event);
         // A client's established session answers its peer's Close where its `loss-close` policy

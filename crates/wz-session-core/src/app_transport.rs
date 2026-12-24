@@ -52,6 +52,8 @@ use crate::app_link_table::{
     InboundRefusal, Lender, LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend,
     Retired, SendGate, SendStep,
 };
+#[cfg(feature = "app-link-lend")]
+use crate::app_link_table::{Committed, LentPlace};
 #[cfg(target_has_atomic = "ptr")]
 use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, RunKeep};
 use crate::limit_binding::Quota;
@@ -392,6 +394,18 @@ pub struct AppTransport {
     ready: ReadyWord,
 }
 
+/// Who does what is due ([`AppTransport::take_due`]).
+#[derive(Clone, Copy)]
+enum Performer {
+    /// The thread of this word, which makes the calls into the program where it may
+    /// ([`AppTransport::may_call_as`]).
+    Thread(usize),
+    /// A commit of a lent place, which makes no call into the program from any thread: its caller
+    /// may be the program's stack in the middle of one, holding what the program's calls take.
+    #[cfg(feature = "app-link-lend")]
+    Commit,
+}
+
 /// What a hold of the table took of what is due ([`AppTransport::take_due`]).
 enum Taken {
     /// Nothing is due: the perform ended in that hold.
@@ -532,13 +546,14 @@ impl AppTransport {
     #[inline(never)]
     fn settle_owed(&self) {
         let word = self.caller();
+        let by = Performer::Thread(word);
         let mut retired = None;
         let first = self.with(|table| {
             self.may_call_as(word)
-                .then(|| self.take_due(table, word, &mut retired))
+                .then(|| self.take_due(table, by, &mut retired))
         });
         if let Some(first) = first {
-            self.perform_from(word, first, retired);
+            self.perform_from(by, first, retired);
         }
     }
 
@@ -566,10 +581,10 @@ impl AppTransport {
         if effects.is_empty() {
             return;
         }
-        let word = self.caller();
+        let by = Performer::Thread(self.caller());
         let mut retired = None;
-        let first = self.with(|table| self.take_due(table, word, &mut retired));
-        self.perform_from(word, first, retired);
+        let first = self.with(|table| self.take_due(table, by, &mut retired));
+        self.perform_from(by, first, retired);
     }
 
     /// Run `f` on the table with the lock held and do what it left due ([`Self::perform`]), the
@@ -577,32 +592,36 @@ impl AppTransport {
     /// the lock once.
     fn held_then_performed<T>(&self, f: impl FnOnce(&mut HeldTable<'_>) -> (T, Effects)) -> T {
         let mut retired = None;
-        let mut word = 0;
+        let mut by = Performer::Thread(0);
         let (value, first) = self.with(|table| {
             let (value, effects) = f(table);
             if effects.is_empty() {
                 return (value, None);
             }
-            word = self.caller();
-            (value, Some(self.take_due(table, word, &mut retired)))
+            by = Performer::Thread(self.caller());
+            (value, Some(self.take_due(table, by, &mut retired)))
         });
         if let Some(first) = first {
-            self.perform_from(word, first, retired);
+            self.perform_from(by, first, retired);
         }
         value
     }
 
-    /// Take the next thing due for the thread whose word is `word` in this hold of the table. The
-    /// hold that finds nothing past what it takes ends the perform: a thread that may not call
-    /// leaves what it queued for a settle, one that may leaves none but a call behind one out,
-    /// and the runs retired meanwhile go to `retired`, whose keeps go back once the hold is let go.
+    /// Take the next thing due for `by` in this hold of the table. The hold that finds nothing past
+    /// what it takes ends the perform: a thread that may not call leaves what it queued for a
+    /// settle, one that may leaves none but a call behind one out, and the runs retired meanwhile
+    /// go to `retired`, whose keeps go back once the hold is let go.
     fn take_due(
         &self,
         table: &mut AppLinkTable,
-        word: usize,
+        by: Performer,
         retired: &mut Option<Retired>,
     ) -> Taken {
-        let calls = self.may_call_as(word);
+        let calls = match by {
+            Performer::Thread(word) => self.may_call_as(word),
+            #[cfg(feature = "app-link-lend")]
+            Performer::Commit => false,
+        };
         let taken = match table.next_due_where(calls) {
             None => Taken::Done,
             Some(Due::Wake(waker)) if !table.has_due_where(calls) => Taken::Last(waker),
@@ -613,9 +632,9 @@ impl AppTransport {
         taken
     }
 
-    /// Do `first` and what is due after it, for the thread whose word is `word`, each with the
-    /// lock let go; the report of a call and the take of what follows it are one hold.
-    fn perform_from(&self, word: usize, first: Taken, mut retired: Option<Retired>) {
+    /// Do `first` and what is due after it for `by`, each with the lock let go; the report of a
+    /// call and the take of what follows it are one hold.
+    fn perform_from(&self, by: Performer, first: Taken, mut retired: Option<Retired>) {
         let mut next = first;
         loop {
             let due = match next {
@@ -632,19 +651,19 @@ impl AppTransport {
                     // What the report makes due is the table's, and the take that follows finds it.
                     self.with(|table| {
                         let _ = table.close_done(link);
-                        self.take_due(table, word, &mut retired)
+                        self.take_due(table, by, &mut retired)
                     })
                 }
                 Due::Drained(link) => {
                     self.call(|port| port.drained(link));
                     self.with(|table| {
                         let _ = table.drained_done(link);
-                        self.take_due(table, word, &mut retired)
+                        self.take_due(table, by, &mut retired)
                     })
                 }
                 Due::Wake(waker) => {
                     waker.wake();
-                    self.with(|table| self.take_due(table, word, &mut retired))
+                    self.with(|table| self.take_due(table, by, &mut retired))
                 }
             };
         }
@@ -725,6 +744,32 @@ impl AppTransport {
         self.held_then_performed(|table| answered(table.received_meta(link, bytes, meta)))
     }
 
+    /// Lend the program's stack the place the next bytes of stream `link` are received into
+    /// ([`HeldTable::lend_place`]).
+    #[cfg(feature = "app-link-lend")]
+    pub fn lend_place(&self, link: LinkHandle) -> Result<LentPlace, InboundRefusal> {
+        self.with(|table| table.lend_place(link))
+    }
+
+    /// The stack wrote `taken` bytes into the place lent of `link` as `loan` and writes there no
+    /// more ([`HeldTable::commit_place`]): `None` for a loan that is not out, else what the commit
+    /// that ended it answers. The session is woken, and no call into the program is made: one due
+    /// meanwhile stays for whoever left it.
+    #[cfg(feature = "app-link-lend")]
+    pub fn commit_place(&self, link: LinkHandle, loan: u64, taken: usize) -> Option<Committed> {
+        let mut retired = None;
+        let (answer, first) = self.with(|table| {
+            let (answer, effects) = table.commit_place(link, loan, taken);
+            let first = (!effects.is_empty())
+                .then(|| self.take_due(table, Performer::Commit, &mut retired));
+            (answer, first)
+        });
+        if let Some(first) = first {
+            self.perform_from(Performer::Commit, first, retired);
+        }
+        answer
+    }
+
     /// The program says `event` happened to `link`.
     pub fn event(&self, link: LinkHandle, event: ProgramEvent) -> Result<(), InboundRefusal> {
         self.held_then_performed(|table| answered(table.event(link, event)))
@@ -777,6 +822,16 @@ impl AppTransport {
         lender: Option<Lender>,
     ) -> Option<LinkHandle> {
         let handle = self.with(|table| table.open_row(kind, queue, lender, locator))?;
+        self.ask_open(handle, kind, locator);
+        Some(handle)
+    }
+
+    /// Ask the program to open `handle`, whose row holds what it says meanwhile, and keep what it
+    /// answered.
+    // Out of line: the row is taken, which may map its memory, on a frame that holds none of what
+    // the answer leaves due.
+    #[inline(never)]
+    fn ask_open(&self, handle: LinkHandle, kind: AppLinkKind, locator: &str) {
         let answer = if locator.len() > kind.longest_locator() {
             ProgramOpen::Refused
         } else if self.may_call() {
@@ -785,7 +840,6 @@ impl AppTransport {
             ProgramOpen::Refused
         };
         self.held_then_performed(|table| ((), table.opened(handle, answer)));
-        Some(handle)
     }
 
     /// The session lets `link` go: a link that is not closed is closed on the program.
@@ -1233,6 +1287,52 @@ mod tests {
             Some(0),
             "the hold went with the link's close, after its rows"
         );
+    }
+
+    /// A commit wakes the session and calls nothing of the program's: a `drained` of another link,
+    /// due when the commit is made, stays for whoever left it, and is told then. Turned red by a
+    /// commit that does what is due as the calling thread, which any other call of the program's
+    /// into the transport does.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn a_commit_leaves_a_call_of_the_programs_that_is_due() {
+        struct Woken(AtomicUsize);
+        impl alloc::task::Wake for Woken {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let (calls, transport) = transport();
+        let (link, other) = (open(&transport), open(&transport));
+        transport.received(other, &[1; 64], None).expect("taken");
+        assert_eq!(
+            transport.received(other, b"x", None),
+            Err(InboundRefusal::Full)
+        );
+        let left = transport.with(|table| {
+            let _ = table.hold_stream(other, None);
+            table.let_go_stream(other, 32)
+        });
+        assert!(
+            !left.is_empty(),
+            "a place is free, and the program not told"
+        );
+
+        let woken = Arc::new(Woken(AtomicUsize::new(0)));
+        let waker = Waker::from(Arc::clone(&woken));
+        let _ = transport.with(|table| table.hold_stream(link, Some(&waker)));
+        let place = transport.lend_place(link).expect("a place");
+        // SAFETY: the place is lent to this test for as long as the loan is out.
+        unsafe { place.at.write(7) };
+        let next = transport.commit_place(link, place.loan, 1);
+        let next = next.expect("out").expect("taken").expect("the other");
+        assert_eq!(woken.0.load(Ordering::SeqCst), 1, "the session is woken");
+        assert_eq!(transport.commit_place(link, next.loan, 0), Some(Ok(None)));
+        assert_eq!(transport.commit_place(link, next.loan, 0), None);
+        assert!(calls.drained.lock().unwrap().is_empty());
+        transport.perform(left);
+        assert_eq!(calls.drained.lock().unwrap().as_slice(), [other]);
     }
 
     /// Two sessions over one transport each open in the rows of their own storage, and the one
