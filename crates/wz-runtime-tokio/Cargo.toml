@@ -4,15 +4,7 @@
 # wz-runtime-tokio — sce_link_runtime_tokio (Rust + tokio + mio epoll
 # baseline) per docs/runtime-crate-tokio.md.
 #
-# Phase Z entry (R51). Initial surface: `LinkDriver` trait + tokio
-# TCP impl.
-#
-# Scope reduction vs the full docs/runtime-crate-tokio.md spec:
-#   - LinkDriver trait shape matches §2.1 but only the 4 core methods;
-#     trust-class gating (§2.4) + io_uring opt-in (§4.1) + pool-slot
-#     Rx borrows (§2.3) all deferred to later rounds.
-#   - Codec wiring is fixed to msg_put for the demo; full SCXML-driven
-#     binding lands when session_fsm wiring closes (R54+).
+# The `LinkDriver` trait keeps the 4 core methods of its §2.1.
 
 [package]
 name = "wz-runtime-tokio"
