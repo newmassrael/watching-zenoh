@@ -628,13 +628,15 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// The final of the initial interest arrived, if `ended`: the peer's first declarations are
     /// ended. The subscribers' counter moves, because an answer kept against it (a write
-    /// filter's) changes with this.
+    /// filter's) changes with this. Whether they ended by this one: a final after it moves nothing.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub(super) fn final_arrived(&mut self, ended: bool) {
-        if ended && !self.initial_final {
+    pub(super) fn final_arrived(&mut self, ended: bool) -> bool {
+        let first = ended && !self.initial_final;
+        if first {
             self.initial_final = true;
             self.changed(DeclKind::Subscriber);
         }
+        first
     }
 
     /// A Declare that names `interest_id` arrived: one that names an Interest other than the
@@ -1514,7 +1516,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// `Self::dispatch_declare_with_local` for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same arms, refusals and fan-out over the declaration as
     /// it is decoded where its frame lies. Only the reading differs: a key that has to be composed
-    /// is composed in `out`.
+    /// is composed in `out`. Whether it moved a row whose key `reads` says the session watches: one
+    /// refused or not resolved is read as moving it ([`Self::missed`]), and a declaration of
+    /// another kind, a token's among them, moves no row of this table.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
@@ -1526,7 +1530,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         reads: Reads<'_>,
         out: KeyexprOut<'_>,
-    ) -> Told {
+    ) -> bool {
         let (id, wire, complete) = match (kind, body) {
             (DeclKind::Subscriber, DeclareVariant::CodecZenohDeclSubscriber(decl)) => {
                 (decl.id, &decl.keyexpr.body, false)
@@ -1540,17 +1544,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 .complete,
             ),
             (DeclKind::Subscriber, DeclareVariant::CodecZenohUndeclSubscriber(undecl)) => {
-                return Told::of(self.apply_undeclared(kind, peer, keys, undecl.id, reads));
+                return self.apply_undeclared(kind, peer, keys, undecl.id, reads);
             }
             (DeclKind::Queryable, DeclareVariant::CodecZenohUndeclQueryable(undecl)) => {
-                return Told::of(self.apply_undeclared(kind, peer, keys, undecl.id, reads));
+                return self.apply_undeclared(kind, peer, keys, undecl.id, reads);
             }
-            // The rows hold no token, and its own hand tells what reads the tokens.
-            (
-                _,
-                DeclareVariant::CodecZenohDeclToken(_) | DeclareVariant::CodecZenohUndeclToken(_),
-            ) => return Told::Unmoved,
-            _ => return Told::Elsewhere,
+            _ => return false,
         };
         let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
         let Some(resolved) = peer.resolved(
@@ -1558,16 +1557,16 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             kind,
             resolve_wireexpr_viewed(wire, peer_keyexpr_table, out),
         ) else {
-            return Told::of(self.missed(kind, peer, keys, reads.local));
+            return self.missed(kind, peer, keys, reads.local);
         };
-        Told::of(self.apply_declared(
+        self.apply_declared(
             kind,
             crate::table_view::TableViewMut::new(peer, keys),
             id,
             resolved,
             complete,
             reads,
-        ))
+        )
     }
 
     /// A declaration of `kind` the peer's rows do not hold, refused and counted, or of a key that
@@ -1762,9 +1761,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     }
 
     /// One Declare lent where its frame lies, through the table of `kind`, read as
-    /// [`Self::dispatch_declare_view_with_local`] reads it: what it did to the table, read against
-    /// `reads` ([`Told`]). The subscribers' kind is the one whose reader takes the records that
-    /// declare nothing, so the final of the initial interest is taken with it.
+    /// [`Self::dispatch_declare_view_with_local`] reads it. Whether it moved what the session reads
+    /// the peer's declarations for: a row `reads` answers for, or what the record says of the peer
+    /// beside it, that it answers Interests or that its first declarations ended. The subscribers'
+    /// kind is the one whose reader takes the records that declare nothing, so the final of the
+    /// initial interest is taken with it.
     // Written into its caller: a dispatch that tells the record's kind hands it to the one table
     // of that kind from one place (`SlotObserverOf::declarations_of_record`).
     #[inline]
@@ -1779,13 +1780,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         reads: Reads<'_>,
         out: KeyexprOut<'_>,
-    ) -> Told {
+    ) -> bool {
         let sender = declare.sender();
         let declare = declare.view();
         // A peer learnt to answer Interests reads every row it holds by another rule
         // (`KeyRule::for_peer`), whatever key the record names.
         let learnt = peer.interest_named(declare.interest_id.as_option().copied());
-        let told = self.dispatch_declare_view_with_local(
+        let met = self.dispatch_declare_view_with_local(
             kind,
             peer,
             keys,
@@ -1794,23 +1795,18 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             reads,
             out,
         );
-        if kind == DeclKind::Subscriber {
-            peer.final_arrived(ends_first_declarations(
+        let ended = kind == DeclKind::Subscriber
+            && peer.final_arrived(ends_first_declarations(
                 matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_)),
                 declare.interest_id.as_option().copied(),
             ));
-        }
-        if learnt {
-            Told::Met
-        } else {
-            told
-        }
+        learnt | met | ended
     }
 }
 
 /// What the session reads of a peer's declarations, which a dispatch reads each row it moves
 /// against: its own half of every matching verdict (`local`), and its write filters (`watches`, what
-/// [`Told`] answers by).
+/// a dispatch answers by).
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 #[derive(Clone, Copy)]
 pub(crate) struct Reads<'r> {
@@ -1859,7 +1855,7 @@ impl<'r> Watches<'r> {
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 crate::thin_fn! {
     /// Whether a key meets one of the session's write filters, as a dispatch reads each row it
-    /// moves (`Told`): a thin callback, so the closure a caller hands is one body in the image
+    /// moves: a thin callback, so the closure a caller hands is one body in the image
     /// and not a second copy behind a vtable's `call_once`.
     pub struct KeyMeets: Fn(key: &str) -> bool;
 }
@@ -1921,42 +1917,6 @@ impl Met {
     pub fn under(self, at: FilterMoves) -> Option<bool> {
         let met = self.0 & 1 != 0;
         (self != Self::UNREAD && self == Self::read(at, met)).then_some(met)
-    }
-}
-
-/// What one Declare did to the table of the kind it was handed to, read against what the session
-/// watches of the peer's declarations (`meets`, the keys of the session's own write filters): a
-/// caller that reads the peer's declarations again only where they moved them reads them again
-/// only for [`Self::Met`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Told {
-    /// No declaration or undeclaration of the table's kind: another table's, or a Final.
-    Elsewhere,
-    /// One of the table's kind that moved no row whose key the session watches: refused, not
-    /// resolved, an id the table does not hold, or a key `meets` answers no for. A token too, which
-    /// no table of this kind holds and no filter counts.
-    Unmoved,
-    /// One that moved a row whose key the session watches.
-    Met,
-}
-
-impl Told {
-    /// What a declaration of the table's kind that moved a row did, `met` whether its key is one
-    /// the session watches.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn of(met: bool) -> Self {
-        if met {
-            Self::Met
-        } else {
-            Self::Unmoved
-        }
-    }
-
-    /// Whether the record, its plane having told what it did, moved what the session watches: one
-    /// the plane took as no declaration of its kind (a Final) is read as moving it, since what reads
-    /// it is not known here.
-    pub fn moves(self) -> bool {
-        self != Self::Unmoved
     }
 }
 
@@ -2108,7 +2068,7 @@ mod tests {
         body: &DeclareVariant<'_>,
         meets: &dyn Fn(&str) -> bool,
         at: FilterMoves,
-    ) -> Told {
+    ) -> bool {
         let mut theirs = HashMap::new();
         theirs.insert(7u64, "theirs/7".to_string());
         let mut own: HashMap<crate::wire_id::ExprId, String> = HashMap::new();
@@ -2128,14 +2088,13 @@ mod tests {
         )
     }
 
-    /// What a lent declaration did to the table, read against the keys the session watches
-    /// (`Told`): a declaration and an undeclaration of a row whose key `meets` answers yes for
-    /// are `Met`, one it answers no for and an undeclaration of an id the table does not hold are
-    /// `Unmoved`, and one of another table's kind is `Elsewhere`, but for a token, which is `Unmoved`
-    /// to both tables whatever its key. The CONTROL is the table's
-    /// rows, both gone at the end. Turned red by a dispatch that answers `Met` whatever `meets`
-    /// says (`Told::of`), that reads `meets` off another key than the row's, or that takes a token
-    /// for one of no kind it knows.
+    /// Whether a lent declaration moved a row whose key the session watches: a declaration and an
+    /// undeclaration of a row whose key `meets` answers yes for did, and one it answers no for, an
+    /// undeclaration of an id the table does not hold, and one of another table's kind did not, nor
+    /// did a token to either table whatever its key. The CONTROL is the table's rows, both gone at
+    /// the end. Turned red by a dispatch that answers yes whatever `meets` says, that reads `meets`
+    /// off another key than the row's, or that takes a declaration of no kind of its table as moving
+    /// it.
     #[test]
     fn a_lent_declaration_tells_whether_it_met_a_watched_key() {
         use wz_codecs::undecl_subscriber::UndeclSubscriberView;
@@ -2173,20 +2132,17 @@ mod tests {
                 FilterMoves::UNCOUNTED,
             )
         };
-        assert_eq!(told(sub, &declare(1), &unwatched), Told::Unmoved);
-        assert_eq!(
+        assert!(!told(sub, &declare(1), &unwatched));
+        assert!(
             told(sub, &declare(2), &watched),
-            Told::Met,
             "the watched key, read as the row holds it"
         );
-        assert_eq!(
-            told(DeclKind::Queryable, &declare(3), &watched),
-            Told::Elsewhere,
+        assert!(
+            !told(DeclKind::Queryable, &declare(3), &watched),
             "a subscriber is nothing to the queryables' table"
         );
-        assert_eq!(
-            told(sub, &undeclare(9), &watched),
-            Told::Unmoved,
+        assert!(
+            !told(sub, &undeclare(9), &watched),
             "an id the table does not hold"
         );
         let token = DeclareVariant::CodecZenohDeclToken(wz_codecs::decl_token::DeclTokenView {
@@ -2207,15 +2163,14 @@ mod tests {
             });
         for kind in [sub, DeclKind::Queryable] {
             for body in [&token, &untoken] {
-                assert_eq!(
-                    told(kind, body, &watched),
-                    Told::Unmoved,
+                assert!(
+                    !told(kind, body, &watched),
                     "a token on the watched key, to {kind:?}"
                 );
             }
         }
-        assert_eq!(told(sub, &undeclare(1), &unwatched), Told::Unmoved);
-        assert_eq!(told(sub, &undeclare(2), &watched), Told::Met);
+        assert!(!told(sub, &undeclare(1), &unwatched));
+        assert!(told(sub, &undeclare(2), &watched));
         let keys = <Profile as Storage>::Keys::default();
         assert_eq!(
             peer.declared_count(&keys, sub),
@@ -2270,14 +2225,14 @@ mod tests {
         let none = FilterMoves::default();
         let mut one = none;
         one.moved();
-        for (met, told) in [(true, Told::Met), (false, Told::Unmoved)] {
-            assert_eq!(after(&declare, met, none), (told, 1), "CONTROL");
-            assert_eq!(after(&undeclare, !met, none), (told, 0), "as declared");
+        for met in [true, false] {
+            assert_eq!(after(&declare, met, none), (met, 1), "CONTROL");
+            assert_eq!(after(&undeclare, !met, none), (met, 0), "as declared");
             assert_eq!(after(&declare, !met, none).1, 1, "CONTROL");
-            assert_eq!(after(&undeclare, met, one), (told, 1), "the filters moved");
+            assert_eq!(after(&undeclare, met, one), (met, 1), "the filters moved");
             let stopped = FilterMoves::UNCOUNTED;
             assert_eq!(after(&declare, !met, stopped).1, 1, "CONTROL");
-            assert_eq!(after(&undeclare, met, stopped), (told, 1), "not counted");
+            assert_eq!(after(&undeclare, met, stopped), (met, 1), "not counted");
         }
     }
 
@@ -2303,17 +2258,6 @@ mod tests {
             FilterMoves::UNCOUNTED,
             "CONTROL: the ceiling was reached"
         );
-    }
-
-    /// A record moves what the session watches where its plane met a watched key, or where the
-    /// plane took it as no declaration of its kind (a Final), and not where the plane moved
-    /// nothing watched. Turned red by `Told::moves` reading a record no plane
-    /// took as moving nothing, or a plane that moved nothing watched as moving it.
-    #[test]
-    fn a_record_moves_what_is_watched_where_its_plane_met_it_or_took_it_as_no_declaration() {
-        assert!(Told::Met.moves());
-        assert!(Told::Elsewhere.moves());
-        assert!(!Told::Unmoved.moves());
     }
 
     /// A peer is learnt to answer Interests once, by the first Declare that names one other than
@@ -2343,7 +2287,7 @@ mod tests {
         id: u64,
         mapping: crate::wire_id::ExprId,
         own: &HashMap<crate::wire_id::ExprId, String>,
-    ) -> Told {
+    ) -> bool {
         let theirs: HashMap<u64, String> = HashMap::new();
         let keys = <Profile as Storage>::Keys::default();
         let body = DeclareVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
@@ -2402,18 +2346,16 @@ mod tests {
             |peer: &RemoteDeclPeer<Profile>, kind: DeclKind, key: &str, locality: Locality| {
                 peer.reaches(&keys, kind, key, locality, false, KeyRule::Meets)
             };
-        assert_eq!(
-            declare_on_ours(&mut table, &mut peer, 1, 1, &own),
-            Told::Unmoved,
+        assert!(
+            !declare_on_ours(&mut table, &mut peer, 1, 1, &own),
             "CONTROL: a held row no watched key meets"
         );
         assert!(
             !peer.misses(sub) && !reach(&peer, sub, "elsewhere/x", Locality::Any),
             "CONTROL: whole rows reach only what they hold"
         );
-        assert_eq!(
+        assert!(
             declare_on_ours(&mut table, &mut peer, 2, 2, &own),
-            Told::Met,
             "the first refusal moves what every filter reads"
         );
         assert_eq!(
@@ -2435,9 +2377,8 @@ mod tests {
                 && !reach(&peer, DeclKind::Queryable, "elsewhere/x", Locality::Any),
             "the queryables' rows miss nothing"
         );
-        assert_eq!(
+        assert!(
             declare_on_ours(&mut table, &mut peer, 3, 3, &own),
-            Told::Met,
             "every refusal reads as moved, a repeat as the first"
         );
         assert_eq!(
@@ -2494,10 +2435,7 @@ mod tests {
         let keys = <Profile as Storage>::Keys::default();
         let mut table = Table::default();
         let mut peer = RemoteDeclPeer::<Profile>::default();
-        assert_eq!(
-            declare_on_ours(&mut table, &mut peer, 1, 9, &own),
-            Told::Met
-        );
+        assert!(declare_on_ours(&mut table, &mut peer, 1, 9, &own));
         assert_eq!(peer.declared_count(&keys, DeclKind::Subscriber), 0);
         assert!(peer.reaches(
             &keys,

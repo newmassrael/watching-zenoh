@@ -1951,10 +1951,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// through (`Self::planes_of_record`'s Declare arm), and no sample reaches `cx`, so a
     /// delivery that holds no sample is enough for it. What else the caller took itself it says
     /// with `taken`, as [`Self::dispatch_record_among`] does. Whether the record moved what the
-    /// session reads the peer's declarations for (`Told::moves`): a declaration or an
+    /// session reads the peer's declarations for: a declaration or an
     /// undeclaration whose key meets none of the session's own write filters moves nothing their
-    /// verdicts or listeners read, nor does a token's, nor a key's own record, which no plane is
-    /// handed.
+    /// verdicts or listeners read, nor does a token's, nor a Final but the one that ends the peer's
+    /// first declarations, nor a key's own record, which no plane is handed.
     #[inline(never)]
     #[cfg(all(wz_lent_records, feature = "codec-declare"))]
     pub fn dispatch_declare_record<Q: RequesterTables, O: OtherPeers, T: Storage>(
@@ -2462,7 +2462,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         // One place reads the record into the table of the kind its plane is, the subscribers' and
         // the queryables' being one table's body.
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
-        let told = {
+        let moved = {
             #[cfg(all(feature = "declare-subscriber", feature = "declare-queryable"))]
             let (kind, table) = if by_queryables {
                 (DeclKind::Queryable, &mut self.remote_queryables.0)
@@ -2491,8 +2491,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 self.room.buffer(&mut frame),
             )
         };
+        // A build that keeps no table of a peer's declarations reads none.
         #[cfg(not(any(feature = "declare-subscriber", feature = "declare-queryable")))]
-        let told = crate::declare::remote::Told::Elsewhere;
+        let moved = false;
         #[cfg(feature = "liveliness-token")]
         if (<K::Declared as DeclSink>::OBSERVES || <K::Undeclared as UndeclSink>::OBSERVES)
             && named == Some(DeclKind::Token)
@@ -2510,7 +2511,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
         // Read by the planes the build has, which a build with none of them lacks.
         let _ = (&cx, &peers, &requesters, declare, others, taken.ahead);
-        told.moves()
+        moved
     }
 
     /// The pending gets' plane of a Response or a ResponseFinal lent where its frame lies, unless
@@ -3548,7 +3549,7 @@ mod tests {
     }
 
     /// A Declare's own entry answers whether it moved what the session reads the peer's
-    /// declarations for (`Told::moves`): a subscriber on a key none of the session's write filters
+    /// declarations for: a subscriber on a key none of the session's write filters
     /// meets moves nothing, nor does its undeclaration; one on a key a publisher's filter meets
     /// moves it, as does its undeclaration; a key's own declaration and undeclaration move nothing,
     /// though a filter meets the key, and so do a token's; and the first record that tells the peer
@@ -3762,7 +3763,8 @@ mod tests {
     /// One plane takes a Declare, and reads of the peer what the record says beside its
     /// declaration: a queryable's lands among the peer's queryables and no subscriber of its id
     /// stands, its undeclaration takes it out, and the Interest it answers is learnt from it; the
-    /// initial interest's Final ends the peer's first declarations. The CONTROL is a subscriber of
+    /// initial interest's Final ends the peer's first declarations, which it moves once, and another
+    /// interest's moves nothing. The CONTROL is a subscriber of
     /// the same id, which the undeclared queryable leaves. Another peer learnt to answer Interests by
     /// a token's record moves what is watched once. Turned red by an entry that hands a queryable's
     /// record to the subscribers' plane, or a Final to the queryables', or a token's record answered
@@ -3846,12 +3848,18 @@ mod tests {
         assert_eq!(held(&peers), (1, 0), "CONTROL: the subscriber stands");
         assert!(!peers.remote_subscribers().initial_declarations_final());
         let ended = DeclareViewVariant::CodecZenohDeclFinal(DeclFinalView::default());
-        assert!(take(
-            &mut peers,
-            ended,
-            Some(crate::extbound::INITIAL_INTEREST_ID)
-        ));
+        let initial = Some(crate::extbound::INITIAL_INTEREST_ID);
+        assert!(
+            !take(&mut peers, ended.clone(), Some(5)),
+            "another interest's Final ends no first declarations"
+        );
+        assert!(!peers.remote_subscribers().initial_declarations_final());
+        assert!(take(&mut peers, ended.clone(), initial));
         assert!(peers.remote_subscribers().initial_declarations_final());
+        assert!(
+            !take(&mut peers, ended, initial),
+            "ended once, and a Final after it moves nothing"
+        );
         #[cfg(feature = "liveliness-token")]
         {
             let mut other = PeerTables::new();

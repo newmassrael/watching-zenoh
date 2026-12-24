@@ -124,7 +124,7 @@ fn a_peers_key_declaration_marks_nothing_written() {
 /// undeclaration mark the faces' tables written no more than a key's do, and no verdict is judged
 /// again for them, though the token stands on a filter's own key. The CONTROL is the subscriber on
 /// that key after them, which is the one write and the one judging counted. Turned red by a token's
-/// record told as a move of what is watched (`Told`).
+/// record answered as a move of what the session reads (`dispatch_declare_view_with_local`).
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_peers_token_marks_nothing_written_and_judges_no_filter_again() {
