@@ -1,0 +1,12 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1ad extlowlatency :: wz-session-core|src/lib.rs|extlowlatency::tests::lowlatency_ext_encodes_to_a_single_byte" = ""
+"C1ad extlowlatency :: wz-session-core|src/lib.rs|extlowlatency::tests::lowlatency_ext_header_is_unit_id_five" = ""
+"C1ad extlowlatency :: wz-session-core|src/lib.rs|extlowlatency::tests::peer_offer_absent_without_the_ext" = ""
+"C1ad extlowlatency :: wz-session-core|src/lib.rs|extlowlatency::tests::peer_offer_detected_in_a_chain" = ""
+"C1ad lowlatency_e2e :: wz-runtime-tokio|tests/lowlatency_e2e.rs|a_lean_unit_is_read_in_place_and_handed_over_as_the_batch_decoder_reads_it" = ""
+"C1ad lowlatency_e2e :: wz-runtime-tokio|tests/lowlatency_e2e.rs|lowlatency_negotiates_and_delivers_put_over_real_tcp" = ""
+"C1ad lowlatency_e2e :: wz-runtime-tokio|tests/lowlatency_e2e.rs|lowlatency_put_rides_a_bare_network_message_not_a_frame" = ""

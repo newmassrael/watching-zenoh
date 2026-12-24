@@ -10568,15 +10568,16 @@
 # entities the engine carries, the refusals of what it does not, a blocking wait inside its
 # callback, the four wz-only doors it carries, and the sessions it opens for a driver of the
 # program's (`program-driver`), turned by its own driver, those of the simulated world among them
-# (`app-transport`, `time-base`). Without the default features no other leg
-# and no `--all-features` build compiles the module, so the census never counts it; the filter
-# is the module, so a test added there is run.
+# (`app-transport`, `time-base`) and those of the `unstable` and `internal` surfaces. Without the
+# default features no other leg and no `--all-features` build compiles the module, so the census
+# never counts it; the filter is the module, so a test added there is run.
 "zenoh:api::session::coop_engine:::72f83dc3" = "zenoh|hook|api::session::coop_engine::|"
 "zenoh:api::session::coop_engine:::72f83dc3 -default" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 admission-retry" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 app-transport" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 atomic-publish" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 engine-coop" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 internal" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 link-restriction" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 open-policies" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 program-driver" = ""
@@ -10585,6 +10586,7 @@
 "zenoh:api::session::coop_engine:::72f83dc3 time-base" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 transport_tcp" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 transport_udp" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 unstable" = ""
 
 # The cooperative engine's sessions where the build's defaults turn on the four policies its
 # wz-only doors state, so a statement each refuses without them is taken, and carried to the
@@ -10726,8 +10728,8 @@
 "zenoh:api::session::coop_engine::tests::gossip:::3057e504 transport_tcp" = ""
 
 # The levels a dialler's handshake offers and the axes both ends settle (`internal`), on the
-# cooperative engine in the simulated world (`app-transport`, `program-driver`). The filter is the
-# module.
+# cooperative engine in the simulated world (`app-transport`, `program-driver`). No other leg builds
+# this form, so its one test stays beside the wide leg's run of it. The filter is the module.
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560" = "zenoh|hook|api::session::coop_engine::tests::handshake::|"
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 -default" = ""
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 app-transport" = ""
@@ -10738,17 +10740,6 @@
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 unstable" = ""
 
-# One transport to a node on the cooperative engine, its links listed (`unstable`), in the
-# simulated world (`app-transport`, `program-driver`). The filter is the module.
-"zenoh:api::session::coop_engine::tests::links:::5da6be58" = "zenoh|hook|api::session::coop_engine::tests::links::|"
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 -default" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 app-transport" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 program-driver" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 time-base" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 unstable" = ""
-
 # The NICs the host's stack names for a link of the cooperative engine over the host's loopback
 # (`unstable`). The filter is the module.
 "zenoh:api::session::coop_engine::tests::links_host:::be04c196" = "zenoh|hook|api::session::coop_engine::tests::links_host::|"
@@ -10756,17 +10747,6 @@
 "zenoh:api::session::coop_engine::tests::links_host:::be04c196 engine-coop" = ""
 "zenoh:api::session::coop_engine::tests::links_host:::be04c196 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::links_host:::be04c196 unstable" = ""
-
-# More than one link to a peer on the cooperative engine (`unstable`), in the simulated world
-# (`app-transport`, `program-driver`). The filter is the module.
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58" = "zenoh|hook|api::session::coop_engine::tests::multilink::|"
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 -default" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 app-transport" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 program-driver" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 time-base" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 unstable" = ""
 
 # Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
 # names `engine-tokio` does not compile, so the leg builds without the default features: a
@@ -10843,8 +10823,8 @@
 "zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e program-driver" = ""
 
 # The admin space a router of the cooperative engine answers, judged against the fixed bytes in
-# the simulated world (`app-transport`, `program-driver`); the tokio engine's half runs in the
-# default build. The filter is the module.
+# the simulated world (`app-transport`, `program-driver`), its own admin queryables (`unstable`)
+# among what it holds; the tokio engine's half runs in the default build. The filter is the module.
 "zenoh:api::session::tests::admin_bytes:::3057e504" = "zenoh|hook|api::session::tests::admin_bytes::|"
 "zenoh:api::session::tests::admin_bytes:::3057e504 -default" = ""
 "zenoh:api::session::tests::admin_bytes:::3057e504 app-transport" = ""
@@ -10852,6 +10832,7 @@
 "zenoh:api::session::tests::admin_bytes:::3057e504 program-driver" = ""
 "zenoh:api::session::tests::admin_bytes:::3057e504 time-base" = ""
 "zenoh:api::session::tests::admin_bytes:::3057e504 transport_tcp" = ""
+"zenoh:api::session::tests::admin_bytes:::3057e504 unstable" = ""
 
 # The faces of a session opened in a span run in it on the tokio engine with `tracing-instrument`
 # on, beside the span witness's leg.

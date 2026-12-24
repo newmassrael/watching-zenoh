@@ -547,7 +547,14 @@ pub(super) fn payload_of_sample(sample: &SampleRef<'_>) -> ZBytes {
 
 /// Whether `payload` is handed on as references to storage the engine received, every slice of
 /// it, rather than as a copy.
-#[cfg(all(test, feature = "engine-coop", not(feature = "engine-tokio")))]
+#[cfg(all(
+    test,
+    feature = "engine-coop",
+    not(feature = "engine-tokio"),
+    feature = "app-transport",
+    feature = "program-driver",
+    feature = "time-base"
+))]
 pub(super) fn lies_in_received_storage(payload: &ZBytes) -> bool {
     let whole = zenoh_buffers::ZBuf::from(payload.clone());
     let mut slices = whole.zslices().peekable();

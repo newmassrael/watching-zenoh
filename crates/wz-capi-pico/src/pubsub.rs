@@ -1930,22 +1930,27 @@ pub(crate) trait PicoLevels: Sized {
     unsafe fn declared_by(options: *const z_publisher_options_t) -> Result<Self, ZResult>;
 }
 
-/// The levels `z_publisher_options_default` writes, read through the conversions a program's are
-/// read through, so the defaults are stated once, as the C values the options carry.
-const PICO_LEVELS: QosLevels = match (
-    crate::qos::congestion_of(crate::qos::Z_CONGESTION_CONTROL_DROP),
-    crate::qos::priority_of(crate::qos::Z_PRIORITY_DEFAULT),
-    crate::qos::reliability_of(Z_RELIABILITY_RELIABLE),
-) {
-    (Ok(congestion_control), Ok(priority), Ok(reliability)) => QosLevels {
-        congestion_control,
-        priority,
-        is_express: false,
-        reliability,
-        destination: crate::locality::default_locality!("local-subscriber"),
-    },
-    _ => panic!("pico's defaults are values of its enums"),
+/// The levels `z_publisher_options_default` writes, as a publish carries them.
+const PICO_LEVELS: QosLevels = QosLevels {
+    congestion_control: wz_session_core::qos::CongestionControl::Drop,
+    priority: wz_session_core::qos::Priority::DEFAULT,
+    is_express: false,
+    reliability: Reliability::Reliable,
+    destination: crate::locality::default_locality!("local-subscriber"),
 };
+// Each is what the C value the default door writes reads as.
+const _: () = assert!(
+    matches!(
+        crate::qos::congestion_of(crate::qos::Z_CONGESTION_CONTROL_DROP),
+        Ok(wz_session_core::qos::CongestionControl::Drop)
+    ) && matches!(
+        crate::qos::priority_of(crate::qos::Z_PRIORITY_DEFAULT),
+        Ok(wz_session_core::qos::Priority::DEFAULT)
+    ) && matches!(
+        crate::qos::reliability_of(Z_RELIABILITY_RELIABLE),
+        Ok(Reliability::Reliable)
+    )
+);
 
 impl PicoLevels for QosLevels {
     #[inline(never)]

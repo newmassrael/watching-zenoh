@@ -12782,6 +12782,10 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// that read them already publishes without reading them again (`CoreGuard::letting_go`).
     fn publish_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
 
+    /// [`Self::publish_verdicts_at`] where the verdicts stand at other inputs: every filter's
+    /// verdict judged and written, and the inputs kept as what they stand at.
+    fn write_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
+
     /// Install the session's gate ([`Self::key_gate`]) on its tables, where a peer's message, a
     /// key it declares and a local declaration are judged, and on the replies of its own
     /// queryables; each face is given it as its link comes up (`Self::link_tables`). Before the
@@ -12956,10 +12960,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         unmoved && unasked == self.filters_left_unasked()
     }
 
+    // In line at its callers: most turns of a session find the verdicts where they stand, and pay
+    // the compare alone and not the frame of the body that writes them.
+    #[inline(always)]
     fn publish_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>) {
-        if self.engine.verdicts_at.get() == Some(inputs) {
-            return;
+        if self.engine.verdicts_at.get() != Some(inputs) {
+            self.write_verdicts_at(inputs, published);
         }
+    }
+
+    #[inline(never)]
+    fn write_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>) {
         self.engine.verdicts_at.set(Some(inputs));
         // Published under a hold, the verdicts stand at what this reads, which the let-go after it
         // may read otherwise: it reads its inputs anew and publishes again where they differ.
@@ -16823,17 +16834,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Whether a get made now asks nobody because the session holds no transport, in a session
-    /// opened with [`OpenUntil::DialBegun`]: such a get is counted ([`Self::take_writes_not_sent`])
-    /// and the caller answers it as zenoh-pico answers a get with no one to ask. A transport is
-    /// what the batch doors ask of the session too (`wz_capi_port::SessionApi::has_transport`): a
-    /// link up, a port that listens or a group joined, so a session that only joins a group takes
-    /// a write once the group is joined, and, for a session that is not a client, a link that came
-    /// up once, so a peer takes a write after its last link is lost. A declaration is not a write:
-    /// the session's tables keep it, and the link that comes up is told it as a link that comes up
-    /// again is, unless a client's link was lost ([`Self::declaration_unlinked`]). `false` in any
-    /// other session. A put with no transport is the engine's to answer,
-    /// whoever drives the session (`Answer::Unlinked`).
+    /// Whether a get made now that asks none of the session's own queryables asks nobody because
+    /// the session holds no transport, in a session opened with [`OpenUntil::DialBegun`]: such a get
+    /// is counted ([`Self::take_writes_not_sent`]) and the caller answers it as zenoh-pico answers a
+    /// get with no one to ask. A transport is what the batch doors ask of the session too
+    /// (`wz_capi_port::SessionApi::has_transport`): a link up, a port that listens or a group
+    /// joined, so a session that only joins a group takes a write once the group is joined, and, for
+    /// a session that is not a client, a link that came up once, so a peer takes a write after its
+    /// last link is lost. A declaration is not a write: the session's tables keep it, and the link
+    /// that comes up is told it as a link that comes up again is, unless a client's link was lost
+    /// ([`Self::declaration_unlinked`]). `false` in any other session. A put with no transport is
+    /// the engine's to answer, whoever drives the session (`Answer::Unlinked`).
     pub fn write_unlinked(&self) -> bool {
         self.live().is_some_and(|core| self.unlinked_under(&core.0))
     }
@@ -19505,9 +19516,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _owed = ended_walk.then(|| self.deliveries.owe());
             let after_calls = taken.callback.is_none();
             drop(core);
-            // What it held, then its timeout, by the end's walk of the one hand-out, from its row
+            // What it held, then its timeout, by the one body of every get's call, from its row
             // in hand or through the call begun where one of it ran.
-            self.call_pinned(None, true, pinned::Walk::Ended(&mut taken), false);
+            self.call_get(pinned::GetHand::Ended(&mut taken));
             // What it held is given back where it lies, with no lock taken for it: the next hold
             // that holds a reply fills its rows.
             // SAFETY: the rows lie apart from the tables (the assertion above), which stand while
@@ -20436,10 +20447,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of shared memory `shm` sends each link whose peer reads it the buffer's descriptor. The
     /// session's life is read first: a closed session, or one whose close has begun,
     /// refuses it ([`Declined::Closed`]), and a session held for its program to start has no link
-    /// to ask ([`Declined::NotStarted`]). A query on a session its program drives while no link of
-    /// it is up asks nobody and is counted, read in the hold that takes it
-    /// (`Self::write_unlinked`): it is over at once, its
-    /// callback let go within the call, as zenoh-pico's get with no peer to ask ends
+    /// to ask ([`Declined::NotStarted`]). A query asks the session's own queryables whether or not
+    /// a link of it is up and whoever drives it, as zenoh's get does (`zenoh/src/api/session.rs` @
+    /// `if destination != Locality::Remote {`) and zenoh-pico's
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (ret == _Z_RES_OK && allow_local) {`). One
+    /// that asks none of them, on a session its program drives while no link of it is up, asks
+    /// nobody and is counted, read in the hold that takes it (`Self::write_unlinked`): it is over at
+    /// once, its callback let go within the call, as zenoh-pico's get with no one to ask ends
     /// (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`). A snapshot limited
     /// to a set of links is refused by name where the session honours no set, and asked on its set
@@ -20677,9 +20691,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.is_closing() {
                     return Err(Err(Declined::Closed));
                 }
-                // A query on a session its program drives while no link of it is up asks nobody
-                // and is counted, read in this hold (`Self::write_unlinked`).
-                if query.is_some() && self.unlinked_under(core) {
+                // The session's own queryables are not the node a query is addressed to, and are asked
+                // only while its `local-queryable` policy is on, which upstream leaves off.
+                #[cfg(feature = "local-queryable")]
+                let asks_own = self.local_queryables
+                    && !reach.addresses_a_node()
+                    && query.is_some_and(|query| query.allowed_destination.allows_local());
+                #[cfg(not(feature = "local-queryable"))]
+                let asks_own = false;
+                // A query on a session its program drives while no link of it is up, which asks
+                // none of the session's own, asks nobody and is counted, read in this hold
+                // (`Self::write_unlinked`).
+                if query.is_some() && !asks_own && self.unlinked_under(core) {
                     return Err(Ok(0));
                 }
                 // A key the program named by a declaration the session holds back still goes whole
@@ -20769,13 +20792,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // under the id of the reserved row, before the callback is handed, and the leg owed
                 // once the row is begun. A session with no such row free refuses the get whole,
                 // nothing kept of it, as zenoh-pico refuses a get its own queryables could not be
-                // handed. The session's own queryables are not the node a query is addressed to, and
-                // are asked only while its `local-queryable` policy is on, which upstream leaves off.
-                #[cfg(feature = "local-queryable")]
-                let asks_own = self.local_queryables
-                    && !reach.addresses_a_node()
-                    && query
-                        .is_some_and(|query| query.allowed_destination.allows_local());
+                // handed.
                 #[cfg(feature = "local-queryable")]
                 if asks_own {
                     own = query::OwnFinalHold::take(&self.plane, rid);
@@ -21320,50 +21337,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "queryable")]
     fn send_reply(&self, answer: &query::Answer, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         let (generation, raised) = (answer.generation, &answer.raised);
-        let fits = |core: &EngineState<L, C, Abi>| {
-            let (payload, attachment) = parts.bounded_lengths();
-            let most = core.engine.limits.max_reply_payload_bytes();
-            if !most.admits(payload) || !most.admits(attachment) {
-                return Err(ReplyError::PayloadTooLarge);
-            }
-            Ok(())
-        };
-        // The session's own get is answered to its pending entry, which is the registry's: what
-        // the entry's consolidation forwards at once is handed to the leg's callback by this
-        // thread, once it lets go of the session, and what it holds is handed out when the answer
-        // ends (`Self::answer`).
         #[cfg(feature = "local-queryable")]
         if generation == query::LOCAL_QUERY {
-            let Some(mut core) = self.live() else {
-                return Ok(());
-            };
-            fits(&core.0)?;
-            // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
-            // a buffer of shared memory as its page, as it keeps the owned projection's.
-            let reply = wz_session_core::reply::LocalReplyView::new(*parts);
-            let reply = reply.record();
-            // Completed before the admission, as a peer's reply is (`Self::hand_reply`).
-            #[cfg(feature = "pubsub-ts-stack")]
-            let arrived = core.0.hand().arrived_stack(&reply);
-            #[cfg(feature = "pubsub-ts-stack")]
-            let reply = ReplyRef {
-                ts_stack: arrived.as_ref().or(reply.ts_stack),
-                ..reply
-            };
-            let call = core.0.hand().admit_local_reply(&reply);
-            drop(core);
-            if let Some(call) = call {
-                // A callback that steps the session from inside the reply hands out nothing
-                // itself, as one inside a delivery does.
-                self.call_pinned(None, true, pinned::Walk::Reply(&reply, call), false);
-            }
-            return Ok(());
-        }
-        // Refused before anything of it is sent, as zenoh-pico's reply fails in its encoding and
-        // answers the failed send
-        // (`vendor/zenoh-pico/src/net/primitives.c` @ `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_TX_FAILED);`).
-        if parts.stamped_by_no_clock() {
-            return Err(ReplyError::UnnamedClock);
+            return self.answer_own_get(parts);
         }
         // The place the query came by, kept in its row as it arrived and read off it for the
         // reply: a reply goes there while the place holds the session the query came on, and is
@@ -21388,7 +21364,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
         #[cfg(wz_owes_answers)]
         let reads = !cfg!(wz_plans) || self.waits_for_no_room();
-        let unsent = core::cell::Cell::new(false);
+        // Why the reply is refused to its caller: past the session's bound, no room for it, or its
+        // own bytes unwritable and no Err in its place (`unwritable-reply`), which zenoh-pico's
+        // reply answers as its failed send.
+        let refused = core::cell::Cell::new(None);
         #[cfg(wz_owes_answers)]
         let to =
             wz_session_core::query_plane::UnsentFinal::of(generation, answer.rid, at, answer.qos);
@@ -21405,25 +21384,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 held.set(actions.hold_replies());
             }
             #[cfg(wz_owes_answers)]
-            let went = !(if first.replace(false) {
+            let short = if first.replace(false) {
                 answer.short
             } else {
                 self.plane.with_holds(|holds| holds.is_short(&to))
-            }) && self.reply_behind_owed(actions, to, parts, reads);
+            };
+            #[cfg(wz_owes_answers)]
+            let went = if short {
+                Err(ReplyError::NoRoom)
+            } else {
+                self.reply_behind_owed(actions, to, parts, reads)
+            };
             // A reply after one told as sent was lost is refused, as the answer is not whole any more.
             #[cfg(wz_holds_in_call)]
             let whole = !answer.short && !actions.replies_lost();
             #[cfg(not(any(wz_owes_answers, wz_holds_in_call)))]
             let whole = true;
             #[cfg(not(wz_owes_answers))]
-            let went = whole && actions.send_reply_or_err(parts).is_some();
+            let went = if whole {
+                actions.send_reply_or_err(parts).map(|_| ())
+            } else {
+                Err(ReplyError::NoRoom)
+            };
             #[cfg(wz_holds_in_call)]
-            if went {
+            if went.is_ok() {
                 self.plane
                     .with_holds(|holds| holds.joined_held(generation, answer.rid));
             }
-            if !went {
-                unsent.set(true);
+            if let Err(refusal) = went {
+                refused.set(Some(refusal));
             }
             true
         };
@@ -21433,29 +21422,75 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reply = replay::Answer {
             link: reply,
             group: |push: &group::GroupTx<SinkOf<L>, C>| {
-                if !push.reply(parts) {
-                    unsent.set(true);
+                if let Err(refusal) = push.reply(parts) {
+                    refused.set(Some(refusal));
                 }
             },
         };
-        let refused = core::cell::Cell::new(None);
-        let stale = self.write_at_query_place(generation, &reply, &mut |core| match fits(core) {
-            Ok(()) => Some(at),
-            Err(refusal) => {
-                refused.set(Some(refusal));
-                None
-            }
-        });
+        let stale =
+            self.write_at_query_place(generation, &reply, &mut |core| match Self::reply_fits(
+                core, parts,
+            ) {
+                Ok(()) => Some(at),
+                Err(refusal) => {
+                    refused.set(Some(refusal));
+                    None
+                }
+            });
         if stale == Some(true) {
             self.plane.note_stale();
         }
         if held.get() {
             raised.set(true);
         }
-        if unsent.get() {
-            return Err(ReplyError::NoRoom);
-        }
         refused.take().map_or(Ok(()), Err)
+    }
+
+    /// Whether the payload and the attachment of the reply `parts` describe are within the session's
+    /// `MAX_REPLY_PAYLOAD_BYTES`.
+    #[cfg(feature = "queryable")]
+    fn reply_fits(core: &EngineState<L, C, Abi>, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
+        let (payload, attachment) = parts.bounded_lengths();
+        let most = core.engine.limits.max_reply_payload_bytes();
+        if !most.admits(payload) || !most.admits(attachment) {
+            return Err(ReplyError::PayloadTooLarge);
+        }
+        Ok(())
+    }
+
+    /// One reply to the session's own get, answered to its pending entry, which is the registry's:
+    /// what the entry's consolidation forwards at once is handed to the leg's callback by this
+    /// thread, once it lets go of the session, and what it holds is handed out when the answer
+    /// ends (`Self::answer`). Refused and dropped as [`Self::send_reply`] says.
+    // Out of line: the reply as the get is handed it lies in this frame, and a reply that goes onto
+    // a link holds none of it.
+    #[cfg(all(feature = "queryable", feature = "local-queryable"))]
+    #[inline(never)]
+    fn answer_own_get(&self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
+        let Some(mut core) = self.live() else {
+            return Ok(());
+        };
+        Self::reply_fits(&core.0, parts)?;
+        // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
+        // a buffer of shared memory as its page, as it keeps the owned projection's.
+        let reply = wz_session_core::reply::LocalReplyView::new(*parts);
+        let reply = reply.record();
+        // Completed before the admission, as a peer's reply is (`Self::hand_reply`).
+        #[cfg(feature = "pubsub-ts-stack")]
+        let arrived = core.0.hand().arrived_stack(&reply);
+        #[cfg(feature = "pubsub-ts-stack")]
+        let reply = ReplyRef {
+            ts_stack: arrived.as_ref().or(reply.ts_stack),
+            ..reply
+        };
+        let call = core.0.hand().admit_local_reply(&reply);
+        drop(core);
+        if let Some(call) = call {
+            // A callback that steps the session from inside the reply hands out nothing
+            // itself, as one inside a delivery does.
+            self.call_get(pinned::GetHand::Reply(&reply, call));
+        }
+        Ok(())
     }
 
     /// The legs of one operation on the answer to a query, written to the place the query came
@@ -22066,7 +22101,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let call = held.0.hand().admit_own_token(get, &reply);
             drop(held);
             if let Some(call) = call {
-                self.call_pinned(None, true, pinned::Walk::Reply(&reply, call), false);
+                self.call_get(pinned::GetHand::Reply(&reply, call));
             }
         }
     }
