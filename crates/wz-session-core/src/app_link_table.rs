@@ -1148,9 +1148,17 @@ impl Link {
 
     /// Whether the link holds no byte and no datagram unread.
     fn holds_nothing(&self) -> bool {
+        // A stream's bytes lie in its places, so its ring is empty whatever they hold, and a
+        // datagram of no bytes is one all the same: neither answers for the other.
         #[cfg(feature = "app-link-lend")]
-        if self.kind.is_stream() {
-            return self.places.is_empty();
+        {
+            debug_assert!(
+                !self.kind.is_stream() || self.places.is_empty() == (self.queued == 0),
+                "the places hold what the link counts"
+            );
+            if self.queued != 0 {
+                return false;
+            }
         }
         self.rx.is_empty()
     }
@@ -1189,9 +1197,25 @@ impl Link {
         half
     }
 
-    /// Whether a stream whose storage is places takes `len` bytes the program hands in
-    /// ([`Self::admit`]): both places hold the bound between them, so an empty link takes any call
-    /// within it.
+    /// Hold `bytes` the program hands in on a stream whose storage is places, behind what they hold,
+    /// and wake the reader. A body of its own beside [`Self::admit`] and [`Self::push`], which take
+    /// datagrams alone here, so a datagram's path is the one it has in a build that lends no place.
+    #[cfg(feature = "app-link-lend")]
+    fn push_placed(
+        &mut self,
+        dues: &mut Dues<'_>,
+        bytes: &[u8],
+    ) -> Result<Effects, InboundRefusal> {
+        self.admit_placed(bytes.len())?;
+        let base = self.rx.buf.base();
+        // SAFETY: as `Self::take_stream`; the program's bytes are no part of the storage, as no
+        // place of it is lent (`Self::admit_placed`).
+        unsafe { self.places.push(base, bytes) };
+        Ok(self.brought(dues, bytes.len()))
+    }
+
+    /// Whether a stream whose storage is places takes `len` bytes the program hands in: both places
+    /// hold the bound between them, so an empty link takes any call within it.
     #[cfg(feature = "app-link-lend")]
     fn admit_placed(&mut self, len: usize) -> Result<(), InboundRefusal> {
         if self.places.is_lent() {
@@ -1243,10 +1267,10 @@ impl Link {
         unsafe { NonNull::new_unchecked(self.rx.buf.base().add(n)) }
     }
 
-    /// Lower the `mark` of a link that holds bytes or datagrams once a read left it nothing more to
-    /// read.
-    fn lower_if_read(&self, mark: Mark<'_>) {
-        if !self.is_readable(false) {
+    /// Lower the `mark` of a link once a read left it nothing more to read: `empty`, which the
+    /// reader answers of the storage it read.
+    fn lower_if_read(&self, empty: bool, mark: Mark<'_>) {
+        if empty && !self.is_gone() {
             mark.lower();
         }
     }
@@ -1294,11 +1318,14 @@ impl Link {
     /// After a read: a link that refused the program for being full and is now read down to half
     /// of its bound is one the program is told of. A link with no bound refuses nothing.
     fn note_read(&mut self, dues: &mut Dues<'_>) {
+        if !self.refused_full {
+            return;
+        }
         let read_down = match self.queue.most() {
             Some(most) => self.queued() <= self.half_of(most.max(1)),
             None => true,
         };
-        if self.refused_full && read_down && self.has_room_again() {
+        if read_down && self.has_room_again() {
             self.refused_full = false;
             if !self.drained_due {
                 dues.owed.drains = dues.owed.drains.saturating_add(1);
@@ -1372,10 +1399,6 @@ impl Link {
     /// queue holds now ([`InboundRefusal::Full`]), when the program is told once it is read down.
     /// An empty queue takes whatever is within the bound: the storage holds the bound.
     fn admit(&mut self, len: usize, stored: usize) -> Result<(), InboundRefusal> {
-        #[cfg(feature = "app-link-lend")]
-        if self.kind.is_stream() {
-            return self.admit_placed(len);
-        }
         let widest = self.queue.most().map(|most| most.max(1));
         if widest.is_some_and(|widest| len > widest) {
             return Err(InboundRefusal::TooLarge);
@@ -1413,23 +1436,15 @@ impl Link {
             self.rx.push(&[low, high, named]);
             self.rx.push(name);
         }
-        self.store(bytes);
-        self.queued = self.queued.saturating_add(bytes.len());
-        let reader = self.reader.take();
-        self.wake(dues, reader)
+        self.rx.push(bytes);
+        self.brought(dues, bytes.len())
     }
 
-    /// Put `bytes`, which [`Self::admit`] took, behind what the link holds.
-    fn store(&mut self, bytes: &[u8]) {
-        #[cfg(feature = "app-link-lend")]
-        if self.kind.is_stream() {
-            let base = self.rx.buf.base();
-            // SAFETY: as `Self::take_stream`; the program's bytes are no part of the storage, as
-            // no place of it is lent (`Self::admit_placed`).
-            unsafe { self.places.push(base, bytes) };
-            return;
-        }
-        self.rx.push(bytes);
+    /// The link holds `len` bytes more of the program's: they are counted and the reader woken.
+    fn brought(&mut self, dues: &mut Dues<'_>, len: usize) -> Effects {
+        self.queued = self.queued.saturating_add(len);
+        let reader = self.reader.take();
+        self.wake(dues, reader)
     }
 
     /// Whether a group datagram sent to `destination`, arriving on `interface` where the program
@@ -2597,6 +2612,10 @@ impl HeldTable<'_> {
             return Ok(Effects::default());
         }
         let datagram = link.kind.is_datagram();
+        #[cfg(feature = "app-link-lend")]
+        if !datagram {
+            return link.push_placed(&mut dues, bytes);
+        }
         // A stream's bytes carry no locator: a source the program names with them is dropped.
         let source = if datagram { meta.source } else { None };
         if datagram
@@ -2661,7 +2680,7 @@ impl HeldTable<'_> {
         if copied > 0 {
             link.note_read(&mut dues);
         }
-        link.lower_if_read(dues.mark);
+        link.lower_if_read(link.holds_nothing(), dues.mark);
         if copied > 0 || buf.is_empty() {
             return StreamRead::Bytes(copied);
         }
@@ -2706,7 +2725,7 @@ impl HeldTable<'_> {
         link.places.read(read);
         link.queued = link.queued.saturating_sub(read);
         link.note_read(&mut dues);
-        link.lower_if_read(dues.mark);
+        link.lower_if_read(link.holds_nothing(), dues.mark);
         let mut effects = Effects {
             due: link.drained_due,
         };
@@ -2775,9 +2794,7 @@ impl HeldTable<'_> {
             let effects = self.fail(handle, cause).unwrap_or_default();
             return (Some(Err(InboundRefusal::TooLarge)), effects);
         }
-        link.queued = link.queued.saturating_add(taken);
-        let reader = link.reader.take();
-        let effects = link.wake(&mut dues, reader);
+        let effects = link.brought(&mut dues, taken);
         (Some(Ok(link.lend_next(next))), effects)
     }
 
@@ -2870,7 +2887,7 @@ impl HeldTable<'_> {
             source,
         });
         link.datagram_read(&mut dues, len);
-        link.lower_if_read(dues.mark);
+        link.lower_if_read(link.rx.is_empty(), dues.mark);
         DatagramRead::Datagram(taken)
     }
 
@@ -6711,6 +6728,26 @@ mod tests {
         let _ = table.event(datagram, ProgramEvent::Writable).unwrap();
         assert!(matches!(read(&mut table), DatagramRead::Empty));
         assert!(!word.marked(datagram), "found empty");
+    }
+
+    /// A datagram of no bytes is one to read: its link is marked and readable until it is read, and
+    /// one behind it keeps the mark. Turned red by a link asked what it holds by the count of its
+    /// bytes alone (`Link::holds_nothing`, `HeldTable::read_datagram`).
+    #[test]
+    fn a_datagram_of_no_bytes_is_input_until_it_is_read() {
+        let mut alone = Alone::new();
+        let (mut table, word) = alone.parts();
+        let link = open_datagram_under(&mut table, Quota::at_most(64));
+        let _ = table.received(link, b"", None).unwrap();
+        let _ = table.received(link, b"", None).unwrap();
+        assert_eq!(table.queued_bytes(link), 0, "CONTROL: no byte is counted");
+        for behind in [true, false] {
+            assert!(word.marked(link) && table.poll_readable(link, None));
+            let read = table.read_datagram(link, None, |datagram| datagram.len());
+            assert!(matches!(read, DatagramRead::Datagram(0)));
+            assert_eq!(word.marked(link), behind);
+        }
+        assert!(!table.poll_readable(link, None));
     }
 
     /// A listener is marked while a link it accepted waits to be taken, of two accepted until the

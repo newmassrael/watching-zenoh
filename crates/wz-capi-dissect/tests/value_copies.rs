@@ -92,11 +92,59 @@ struct Case {
     payload: fn(usize) -> Vec<u8>,
 }
 
-const CASES: [Case; 1] = [Case {
-    declarations: c"large/**=text",
-    path: c"$",
-    payload: |length| vec![b'a'; length],
-}];
+const CASES: [Case; 5] = [
+    Case {
+        declarations: c"large/**=text",
+        path: c"$",
+        payload: |length| vec![b'a'; length],
+    },
+    // Two numbers around a message that holds the large value.
+    Case {
+        declarations: c"#@image.proto=\"syntax = \\\"proto3\\\"; package syn; message Pixels { uint32 step = 1; bytes data = 2; } message Image { uint32 id = 1; Pixels pixels = 2; uint32 after = 3; }\"\nlarge/**=protobuf@syn.Image",
+        path: c"2.2",
+        payload: |length| {
+            let pixels = [vec![0x08, 0x03], field_of(2, &vec![7; length])].concat();
+            [vec![0x08, 0x01], field_of(2, &pixels), vec![0x18, 0x09]].concat()
+        },
+    },
+    // Each below holds the large value between two numbers too.
+    Case {
+        declarations: c"#@syn_msgs/msg/Image.msg=\"uint32 id\\nuint8[] data\\nuint32 after\"\nlarge/**=cdr@syn_msgs/msg/Image",
+        path: c"$.data",
+        payload: |length| {
+            let length = length / 4 * 4;
+            let count = u32::try_from(length).expect("a short payload").to_le_bytes();
+            [&[0, 1, 0, 0, 1, 0, 0, 0], &count[..], &vec![7; length], &[9, 0, 0, 0]].concat()
+        },
+    },
+    Case {
+        declarations: c"#record=id:u32le,data:rest\nlarge/**=record",
+        path: c"data",
+        payload: |length| [vec![1, 0, 0, 0], vec![7; length]].concat(),
+    },
+    Case {
+        declarations: c"large/**=cbor",
+        path: c"$.data",
+        payload: |length| {
+            let count = u32::try_from(length).expect("a short payload").to_be_bytes();
+            [&b"\xa3\x62id\x01\x64data\x5a"[..], &count, &vec![7; length], b"\x65after\x09"]
+                .concat()
+        },
+    },
+];
+
+/// A length-delimited protobuf field: its number, below 16, and its bytes.
+fn field_of(number: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![number << 3 | 2];
+    let mut len = body.len();
+    while len > 0x7f {
+        out.push(len as u8 | 0x80);
+        len >>= 7;
+    }
+    out.push(len as u8);
+    out.extend_from_slice(body);
+    out
+}
 
 /// A handle that was pushed every packet of a capture.
 struct Tap(*mut LiveDissection);
