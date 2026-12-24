@@ -1680,10 +1680,12 @@
 
 # The engine's sessions on two threads under the model checker, in the simulated world
 # (`model`) and over a group the program supplies (`group`, `app-transport`): the tests of the
-# modules named `searches`.
+# modules named `searches`, those of the faces a connectivity plane reads among them
+# (`connectivity`).
 "wz-capi-coop:searches:::ef0eca03" = "wz-capi-coop|hook|searches::|"
 "wz-capi-coop:searches:::ef0eca03 advanced" = ""
 "wz-capi-coop:searches:::ef0eca03 app-transport" = ""
+"wz-capi-coop:searches:::ef0eca03 connectivity" = ""
 "wz-capi-coop:searches:::ef0eca03 group" = ""
 "wz-capi-coop:searches:::ef0eca03 listen" = ""
 "wz-capi-coop:searches:::ef0eca03 liveliness" = ""
@@ -3506,6 +3508,13 @@
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 publish-target" = ""
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 router" = ""
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 transport-shm" = ""
+
+# The close of a routing hub beside a step that sends on its face and its own read, on threads
+# under the model checker: the drawn sample, and the wait each way it has to find
+# (`tests::router_role::searches::`). Every schedule of one preemption is Layer C1mc's.
+"wz-capi-coop:tests::router_role::searches:::38609510" = "wz-capi-coop|lane|tests::router_role::searches::|"
+"wz-capi-coop:tests::router_role::searches:::38609510 model" = ""
+"wz-capi-coop:tests::router_role::searches:::38609510 router" = ""
 
 # The spans of upstream's routing a session that is no node opens round what its link declares
 # (`tracing-spans`, which brings `router`), its queryable's among them (`queryable`), read by the

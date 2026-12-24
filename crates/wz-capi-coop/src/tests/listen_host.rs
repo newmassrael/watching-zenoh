@@ -3417,6 +3417,57 @@ fn subscribe(session: &Engine, key: &str) {
         .expect("the listener declares the subscriber");
 }
 
+/// A KeepAlive the listener's read owes its client while another thread holds the client's face's
+/// send place is not written beside that hold: the read tries the place for it and, finding it
+/// held, goes on with the KeepAlive owed, so the client, which hears nothing more of the listener,
+/// ends the link within the lease. CONTROL: the read sent KeepAlives while the place was free.
+/// Turned red by a read whose own writes take no face's place (`DirectSink::sends` left at its
+/// default in the form whose faces keep their own places): its KeepAlive reaches the client beside
+/// the hold, and the client keeps the link.
+#[cfg(all(wz_face_places, debug_assertions, feature = "std"))]
+#[test]
+fn a_keep_alive_is_not_written_beside_a_hold_of_its_faces_send_place() {
+    const LEASE_MS: u64 = 1_000;
+    let (listener, endpoint) = listening(|config| config.lease_ms = LEASE_MS);
+    let peer = Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc6),
+                lease_ms: LEASE_MS,
+                ..config
+            })
+            .dial(vec![endpoint]),
+    ));
+    until("the client's link up at both ends", || {
+        peer.faces_up() == 1 && listener.faces_up() == 1
+    });
+    let at = (0..crate::arena::MAX_FACE_SETS)
+        .find(|&at| listener.holding_the_send_place_of(at, || ()).is_some())
+        .expect("the client's face holds its link");
+    let engine: &Engine = &listener;
+    let sent = engine.takes.keep_alives.load(Ordering::SeqCst);
+    until("CONTROL: a KeepAlive sent while the place is free", || {
+        engine.takes.keep_alives.load(Ordering::SeqCst) > sent
+    });
+    std::thread::scope(|scope| {
+        let (held_tx, held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        scope.spawn(move || {
+            engine
+                .holding_the_send_place_of(at, || {
+                    held_tx.send(()).expect("the test waits for the hold");
+                    let _ = released.recv_timeout(STALL);
+                })
+                .expect("the client's face holds its link");
+        });
+        held.recv().expect("the holder holds the place");
+        until("the client to end a link silent past the lease", || {
+            peer.faces_up() != 1
+        });
+        release.send(()).expect("the holder waits to let go");
+    });
+}
+
 /// Run `beside` while another thread holds the send place of the listener's face at `at`, as a
 /// send on that face holds it, and let it go once `beside` returns; the holder's answer, whether
 /// it held one. Held once no face's replay is under way: a replay's first turn waits for its
@@ -3444,6 +3495,39 @@ fn holding_place_beside<'s>(
     beside();
     let _ = go.send(());
     holder.join().expect("the holder").is_some()
+}
+
+/// Run `beside` while another thread holds the send place of the listener's face at `at`, whose link
+/// `end` has its peer end, as a send holds it that took the place after the read's step of that end
+/// and before the read's look at it: a send that holds the place before holds the step back for its
+/// write (`DirectSink::sends`). The look waits until `beside` calls what it is handed, so what
+/// `beside` does before is decided with the face still up, and what it does after finds the face
+/// gone and its place held. The holder's answer, whether it held one.
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
+fn holding_an_ended_place_beside<'s>(
+    scope: &'s std::thread::Scope<'s, '_>,
+    listener: &'s Engine,
+    at: usize,
+    end: impl FnOnce(),
+    beside: impl FnOnce(&dyn Fn()),
+) -> bool {
+    until("every face to be told what the session holds", || {
+        listener.no_replay_under_way()
+    });
+    let (ended, ends) = std::sync::mpsc::channel();
+    let (look, looks) = std::sync::mpsc::channel::<()>();
+    listener.takes.before_ended_look.set(Box::new(move || {
+        let _ = ended.send(());
+        let _ = looks.recv();
+    }));
+    end();
+    ends.recv_timeout(STALL)
+        .expect("the read steps the end of the face's link");
+    holding_place_beside(scope, listener, at, || {
+        beside(&|| {
+            let _ = look.send(());
+        });
+    })
 }
 
 /// A declaration's leg to one face is written while another face's send place is held: the
@@ -3562,7 +3646,7 @@ fn a_face_is_told_two_declarations_in_the_order_of_their_decisions() {
 /// A face that went between an operation's decision and its write is written nothing: what was
 /// decided for it, a plan's leg or the change it was owed, meets a place that holds no link and is
 /// counted once as reaching no link, while the face that stays is told and the operation returns
-/// once the gone face's place comes free. The CONTROL is the face that stays, told while the
+/// once the gone face's place comes free (`holding_an_ended_place_beside`). The CONTROL is the face that stays, told while the
 /// other's place is held. Turned red by a write made on a link that went (`plan::Leg::is_on`,
 /// `FaceGate::link`), by one not counted, or by a face held up by another face's place.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
@@ -3584,16 +3668,23 @@ fn a_write_to_a_face_that_went_before_it_reaches_no_link() {
     let off_link = listener.takes.writes_off_link.load(Ordering::SeqCst);
     std::thread::scope(|scope| {
         let mut declaring = None;
-        let held = holding_place_beside(scope, &listener, 1, || {
-            declaring = Some(scope.spawn(|| subscribe(&listener, "demo/gone/**")));
-            until("CONTROL: the free face's peer to be told", || {
-                told(&peers, 0) || told(&peers, 1)
-            });
-            // The peer whose face's place is held goes, its leg still to be written.
-            let gone = usize::from(told(&peers, 0));
-            peers[gone] = None;
-            until("the held face to go", || listener.faces_up() == 1);
-        });
+        // The first client's link was taken into the first row past the dial role's.
+        let gone = peers[0].take();
+        let held = holding_an_ended_place_beside(
+            scope,
+            &listener,
+            1,
+            || drop(gone),
+            |look| {
+                declaring = Some(scope.spawn(|| subscribe(&listener, "demo/gone/**")));
+                until("CONTROL: the free face's peer to be told", || {
+                    told(&peers, 1)
+                });
+                // The gone peer's leg is still to be written.
+                look();
+                until("the held face to go", || listener.faces_up() == 1);
+            },
+        );
         assert!(held, "a client's face holds its link at place 1");
         declaring
             .expect("the declaration began")
@@ -3618,24 +3709,30 @@ fn a_write_to_a_face_that_went_before_it_reaches_no_link() {
 #[test]
 fn a_link_taken_while_a_send_holds_the_first_rows_last_parts_takes_the_next_row() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
-    let mut first = Some(client(&endpoint, 0xc1));
+    let first = client(&endpoint, 0xc1);
     until("CONTROL: the first face", || listener.faces_up() == 1);
     let passed = listener.takes.rows_passed_over.load(Ordering::SeqCst);
     std::thread::scope(|scope| {
         let mut second = None;
-        let held = holding_place_beside(scope, &listener, 1, || {
-            first = None;
-            until("the held face to go", || listener.faces_up() == 0);
-            second = Some(client(&endpoint, 0xc2));
-            until(
-                "the next client's face up while the first row is held",
-                || listener.faces_up() == 1,
-            );
-            assert!(
-                listener.takes.rows_passed_over.load(Ordering::SeqCst) > passed,
-                "the row holding the last link's parts passed over"
-            );
-        });
+        let held = holding_an_ended_place_beside(
+            scope,
+            &listener,
+            1,
+            || drop(first),
+            |look| {
+                look();
+                until("the held face to go", || listener.faces_up() == 0);
+                second = Some(client(&endpoint, 0xc2));
+                until(
+                    "the next client's face up while the first row is held",
+                    || listener.faces_up() == 1,
+                );
+                assert!(
+                    listener.takes.rows_passed_over.load(Ordering::SeqCst) > passed,
+                    "the row holding the last link's parts passed over"
+                );
+            },
+        );
         assert!(held, "the first client's face holds its link at place 1");
         drop(second);
     });
@@ -3656,16 +3753,23 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     until("both faces", || listener.faces_up() == 2);
     let (issued, leg) = std::thread::scope(|scope| {
         let mut asking = None;
-        let held = holding_place_beside(scope, &listener, 1, || {
-            asking = Some(scope.spawn(|| ask(&*listener, "demo/back/x", &remote_get(), None)));
-            until("the free face's peer to be asked", || {
-                asked.iter().any(|asked| asked.load(Ordering::SeqCst) > 0)
-            });
-            // The peer whose face's place is held goes, its leg still to be written.
-            let gone = usize::from(asked[0].load(Ordering::SeqCst) > 0);
-            peers[gone] = None;
-            until("the held face to go", || listener.faces_up() == 1);
-        });
+        // The first client's link was taken into the first row past the dial role's.
+        let gone = peers[0].take();
+        let held = holding_an_ended_place_beside(
+            scope,
+            &listener,
+            1,
+            || drop(gone),
+            |look| {
+                asking = Some(scope.spawn(|| ask(&*listener, "demo/back/x", &remote_get(), None)));
+                until("the free face's peer to be asked", || {
+                    asked[1].load(Ordering::SeqCst) > 0
+                });
+                // The gone peer's leg is still to be written.
+                look();
+                until("the held face to go", || listener.faces_up() == 1);
+            },
+        );
         assert!(held, "a client's face holds its link at place 1");
         asking
             .expect("the get began")
@@ -3856,7 +3960,7 @@ fn a_gets_request_behind_two_held_places_spends_little_cpu_waiting() {
 #[test]
 fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
-    let mut peer = Some(client(&endpoint, 0xc1));
+    let peer = client(&endpoint, 0xc1);
     until("the face", || listener.faces_up() == 1);
     // The face at place 1 refuses the get's message at its write and keeps its link.
     listener.takes.refuse_own_at.store(2, Ordering::SeqCst);
@@ -3877,15 +3981,21 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
     let off_link = listener.takes.writes_off_link.load(Ordering::SeqCst);
     let (issued, leg) = std::thread::scope(|scope| {
         let mut asking = None;
-        let held = holding_place_beside(scope, &listener, 1, || {
-            asking = Some(scope.spawn(|| ask(&*listener, "demo/went/y", &remote_get(), None)));
-            until("the get's writer to wait for the face's place", || {
-                listener.takes.plan_place_waits.load(Ordering::SeqCst) > waits
-            });
-            // The face's peer goes, the get's leg to it still to be written.
-            drop(peer.take());
-            until("the face to go", || listener.faces_up() == 0);
-        });
+        let held = holding_an_ended_place_beside(
+            scope,
+            &listener,
+            1,
+            || drop(peer),
+            |look| {
+                asking = Some(scope.spawn(|| ask(&*listener, "demo/went/y", &remote_get(), None)));
+                until("the get's writer to wait for the face's place", || {
+                    listener.takes.plan_place_waits.load(Ordering::SeqCst) > waits
+                });
+                // The get's leg to the face is still to be written.
+                look();
+                until("the face to go", || listener.faces_up() == 0);
+            },
+        );
         assert!(held, "the client's face holds its link at place 1");
         asking
             .expect("the get began")
