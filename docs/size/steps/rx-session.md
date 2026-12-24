@@ -828,9 +828,9 @@ The step was counted at -850 off the bodies and took 516.
 | `step_at`, now 302 | not read | | | the door's look |
 
 The cell is won when a message takes no more instructions than the target and its L1 misses, 215 at most, are fewer
-over twenty layouts and with both linkers. No step is made for the lines it touches alone: d9 counted 292
-code lines a message here and 284 in the target. What differs is how many are read again, 89% against 76%,
-and why is not known.
+over twenty layouts and with both linkers. One layout spreads by 10 misses, so a step is judged by its
+instructions and L1 by twenty. A code line a receive need not read again is one miss less: the misses are of
+the cache's size, not of where the lines lie, as d9 measured with a cache that knows no conflict.
 
 **The one look.** `stands_quiet` answers one of three: nothing came; input came on marked links and all else
 stands; look. In the second everything a look would read was read, so the step sits, checks that the kept
@@ -895,6 +895,105 @@ took the pair apart into the answer.
 | the range of a shared frame is named by a map in every build | only in a build that shares frames |
 
 Not measured yet.
+
+### 2.17 The whole receive as one structure, before any code
+
+d9 counted `22299b8a538` line by line, 8 B, on the program's transport, with no Push taken from the one before it:
+the mean of the first eight messages, 5,140 instructions, the cell being 5,037. The split by layer is this note's,
+by function; a body that holds two layers is put whole in the larger. The target's layers are of an older
+count of the same 3,669, split by its functions' names, so 100 either way may be the split.
+
+| layer | bodies | now | code lines | target | behind |
+|---|---|---:|---:|---:|---:|
+| the hand-in | `zext_transport_received` 58, `received_meta` 108, `admit` 31, `Link::push` 37, `RxRing::push` 63, `wake` 23 | 351 | 28 | | |
+| the link's read | `receive` 252, `try_read` 110, `take_into` 79, `input_held` 70, the pool's `claim` and `in_use` 45, `waits_for_buffer` 17 | 603 | 47 | both 545 | +409 |
+| the frame | `OnUnit` 224, `walk_read` 126, `walk_lent` 103, `take_held` 61 | 514 | 52 | 365 | +149 |
+| the record | `read_push` 136, `walk_chain_with` 206, `MsgPutView` 146, `admit_judged` 103, `judge_entry_body` 43, the length reads 68, the entry's 38, the rest 145 | 885 | 84 | 188 | +697 |
+| the key and who hears it | `lend_view` 313, `KeyFacts::of` 112, `fan_reaches` and `hears` 58, the rest 84 | 567 | 50 | 543 | +24 |
+| the step's door | `zext_session_step` 314, `step_at` 302, `delivers_here` 60, the clock 42, `pthread_self` 30 | 750 | 4 | | |
+| the turn | `read_direct` 381, `row_turn` 256, the rest 51 | 688 | 69 | | |
+| the hand-out | `call_pinned` 148, `sample_of` 92, `Deliveries` 52, the program's callback 77, the rest 108 | 477 | 50 | the three 1,535 | +380 |
+| the simulator | | 285 | | 493 | -208 |
+| sum | | 5,120 | 384 | 3,669 | 1,451 |
+
+**What is asked twice.** Each put is two steps, one that reads and one that finds nothing, so the door is paid
+twice: 157 and 151 of it each. The calling thread is asked for ten times (30 instructions at 3 a call), the clock is
+read twice, `delivers_here` asked three times, `input_held` twice. The table's lock is taken twice. Within the turn,
+`row_turn` asks what the row owes in five words of its own before the read and writes each fact back after it.
+
+**What is read twice.** The payload is moved twice, into the ring and out of it. The key's bytes are read by
+`KeyFacts::of` and by the comparison. The entry of the Push's own chain, two bytes, passes through 430 instructions,
+and is moved three times. A `MsgPutView` with no chain moves two empty 48-byte entries twice.
+
+**The form.** One pass forward over the bytes where they lie; what a layer found is handed to the next as a value and
+asked by none after it.
+
+| layer | the form | estimate | owner | goes |
+|---|---|---:|---|---|
+| the door | one word that every writer beside the seat raises. A step that finds it down compares the clock with the kept due and answers; one that finds a mark sits at once and asks nothing else. The thread is asked for once a step and handed down | 240 | ST-8 | `stands_quiet`'s walk of the rows, `refuses_step` and `delivers_here` as questions of their own |
+| the turn | a row holds one word of what it owes; none owed, the read follows at once. Its facts are written where the read changed them, and the look after the turn is that comparison | 300 | RXS | the five questions in `row_turn` and `walk`, `ReadyRows` on this path, `answer_put_off`, the second `input_held` |
+| the hand-in and the link's read, no new door | the ring is the read's window (2.10): the length is read at its front and the batch handed where it lies | 455 | GET, DECL-rx, RXS | `RxRing::take_into`, `read_stream`'s copy, the pool's claim a message |
+| the same, with the lent door below | the bytes are written once, by the stack | 420 | RXS | `RxRing::push` for a program that uses it |
+| the frame | the link's state, the serial number and the gates are read once and handed to the walk of the records | 280 | GET, DECL-rx | the header written to memory, `take_held`'s and `walk_lent`'s own reads of the same facts |
+| the record | a generated straight read of the known entries, each to its place | 220 | SCE | `walk_chain_with`, `admit_judged`, `judge_entry_body`, `RuleScan` on a known entry |
+| the key | a key's facts are not read where the row's pattern is the same text; the view's places are written once | 320 | DECL-rx, RXS | `KeyFacts::of` on this path, the view's default |
+| the hand-out | one subscriber, one sample: the call follows the pin | 270 | DECL-rx, RXS | the walk's kind asked again in `call_pinned`, `Deliveries::enter` and `leave` for the reader's own thread |
+| the simulator | | 285 | | |
+| **sum** | | **2,370** | | |
+
+**What the sum says.** 2,750 less is an estimate, and the steps measured so far gave about half of theirs. At
+half, the message costs about 3,745: 76 more than the target. So the replacement wins only if more than 53% of it
+comes true, and it is not shown to win. Without the record's part, 665, it needs 70% of the rest.
+Code lines: 384 now, and the target's misses are 228 to 243. The record and the turn hold 153 of them.
+
+**The record, if the generator does not change.** One walk stays, so wz can cut only what stands beside it: read with
+no set of rules on the cursor and judge each entry shown in the hook the reads already have. That takes
+`admit_judged` and `judge_entry_body`, 146, and adds about 30. It also puts the rules of the entries in wz's hook
+beside the documents that state them, two places for one fact, so it is written here and not recommended. The rest,
+about 430, cannot be reached from wz.
+
+**With time, encoding or an attachment.** Not measured by entry: d9 says only that such Puts cost more. By the source
+a time and an encoding are fields, read straight; an attachment is an entry of the inner chain and goes through the
+same general walk, so it should cost what the QoS entry costs, about 430, and its body besides. The straight read
+serves both chains.
+
+**A length of two bytes** costs 36 in `read_vle_inner` from 64 to 1,024 B, and 9 in the target. The first byte is read
+in place and every longer length by a loop out of line. A second byte read in place is a change of its own, ready to
+be asked of the generator.
+
+**The lent door: a place to receive into.** This is a door of the ABI, and the owner's to decide. No code is made.
+
+A session over the system's sockets has it already: `StreamFlow::receive` hands the free end of its window to the
+socket's read, and the library moves nothing. On the program's transport `zext_transport_received` takes bytes
+the program holds, so one copy is the least. The target's harness reads by a socket call into the target's own
+buffer; that is the form the lent door gives here.
+
+| state of the link's receive | the program may | the session may | next |
+|---|---|---|---|
+| free | ask for a place of at least `n` bytes | read what the ring holds | lent; or no place, noted as a refused hand-in is |
+| lent | give it back unused | read what the ring held before | armed when the stack takes it, which the library is not told |
+| armed | nothing on this link but wait: the place neither moves nor goes | the same | done, with a length; or withdrawn, with none |
+| done | ask for the next place, at once | read the new bytes | free |
+| closing, a place lent | hand the place back, with a length or none | nothing: what comes is dropped | the row is let go of |
+
+- **How long the place stands.** From the lend to the give-back, over any number of steps. The row counts what it
+  lent; a row with a lent place is not done, so neither a closed link nor a session let go of frees its storage. A table
+  already keeps a row its link still holds after its lender went, and hands the storage back later. A program that lent
+  the storage may free it only after the transport's `drop`, as now.
+- **One receive at a time.** The next place is another run of the same ring, past the bytes the session still reads. The
+  two never overlap, so there is no second buffer, and nothing is allocated after the open.
+- **No room.** Nothing is lent and the refusal is noted. The `drained` notice that follows a refused
+  `zext_transport_received` follows this one too, by the same word.
+- **What is moved.** A place is always one run. A part of a batch at the ring's end, whose rest would not fit behind it,
+  is moved to the front when the next place is asked for: nothing is lent to the stack then. It must also wait until no
+  callback reads from the ring; if one does, there is no room yet. Less than one batch is moved, and only where the
+  ring's end cuts one. An empty ring starts again at its front.
+- **The old door** keeps its meaning. It costs one more test, of the lent count. While a place is lent on the link it
+  answers a code of its own, which no program that never asks for a place can meet.
+- **A stack that receives into buffers it registered beforehand** cannot use the door. It keeps the old one and one copy:
+  the same as the other at 8 B but for the copy's call, and about 103 more at 1,024 B, where it loses by about 130.
+- **RAM.** The row's count fits in the 4 bytes `accepted_order` gives up (2.10). The window a link takes beside its
+  ring is still taken, for a batch no run can hold, until the ring's least length is shown to spare it.
 
 ## 3. Axis 1: the read of the link
 
