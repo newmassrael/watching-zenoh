@@ -1447,19 +1447,22 @@ pub unsafe extern "C" fn zp_config_insert(
         let Some(val) = crate::abi::text_of(CStr::from_ptr(value).to_bytes()) else {
             return Z_EINVAL;
         };
-        let held = (*config).handle as *mut ConfigState;
-        if !held.is_null() {
-            return (*held).insert(key, val);
+        let mut state = (*config).handle as *mut ConfigState;
+        let null = state.is_null();
+        if null {
+            let Some(made) = ConfigState::place(None) else {
+                return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+            };
+            (*made).made_of_null = true;
+            state = made;
         }
-        let Some(made) = ConfigState::place(None) else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        (*made).made_of_null = true;
-        let code = (*made).insert(key, val);
-        if code == Z_OK {
-            (*config).handle = made as *mut c_void;
-        } else {
-            free_config(made as *mut c_void);
+        let code = (*state).insert(key, val);
+        if null {
+            if code == Z_OK {
+                (*config).handle = state as *mut c_void;
+            } else {
+                free_config(state as *mut c_void);
+            }
         }
         code
     })
@@ -1497,9 +1500,10 @@ pub unsafe extern "C" fn zp_config_get(config: *const z_loaned_config_t, key: u8
             .entries
             .c_str(key)
             .or_else(|| {
-                default_value(key)
-                    .filter(|_| !state.made_of_null)
-                    .map(CStr::as_ptr)
+                if state.made_of_null {
+                    return None;
+                }
+                default_value(key).map(CStr::as_ptr)
             })
             .unwrap_or(core::ptr::null())
     })
