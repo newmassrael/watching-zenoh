@@ -147,7 +147,8 @@ impl WsSource for Open {
     }
 }
 
-/// A stack with no link of its own.
+/// A stack with no link of its own, whose network knows the host `router.example` at [`SERVER`]'s
+/// address and no other.
 struct NoLinks;
 
 impl SessionLinks for NoLinks {
@@ -176,6 +177,22 @@ impl SessionLinks for NoLinks {
         _: &mut dyn BodyPlace<HeapBody>,
     ) -> Result<(), LinkOpenError> {
         Err(LinkOpenError::AddressInUse)
+    }
+
+    const RESOLVES: bool = true;
+
+    fn resolve(
+        &self,
+        name: &crate::locator_text::NamedHost<'_>,
+        found: &mut [SocketAddr],
+    ) -> usize {
+        match found.first_mut() {
+            Some(first) if name.host() == "router.example" => {
+                *first = SocketAddr::new(SERVER.ip(), name.port());
+                1
+            }
+            _ => 0,
+        }
     }
 }
 
@@ -277,6 +294,58 @@ fn a_dial_upgrades_its_connection_and_keeps_what_followed_the_answer() {
     dial.net.inbox.borrow_mut().extend([0x82, 0x02, b'o', b'k']);
     let link = pending.poll().expect("answered").expect("upgraded");
     assert_eq!(received(&link).as_deref(), Some(&b"ok"[..]));
+}
+
+/// A `ws/` host name is resolved by the network its links' dials resolve on, and the request the
+/// server reads names the host written, at the port dialled, though the endpoint's text went back
+/// to its holder before the connection was made; one of an endpoint that writes an address names
+/// the address. A host the network answers no address of is refused before any connection. Turned
+/// red by a `ws/` name refused before the resolver is asked, or by a request that names the address
+/// a name resolved to, which a server that keeps several hosts on one address reads as another
+/// host's.
+#[test]
+fn a_dial_names_the_host_its_endpoint_writes_in_its_request() {
+    for (endpoint, host) in [
+        ("ws/router.example:7447", "router.example:7447"),
+        ("ws/10.0.0.1:7447", "10.0.0.1:7447"),
+    ] {
+        let (links, dial) = stack();
+        let written = alloc::string::String::from(endpoint);
+        let Ok((None, begun)) =
+            crate::dial::begin_held::<OneTask, _>(DialPeer::of(&written), &links)
+        else {
+            panic!("{endpoint}: a dial under way");
+        };
+        drop(written);
+        let mut pending = begun.pending.expect("under way");
+        dial.net.connected.set(true);
+        assert!(pending.poll().is_none(), "no answer yet");
+        let request = dial.net.outbox.borrow().clone();
+        assert!(
+            request.starts_with(alloc::format!("GET / HTTP/1.1\r\nHost: {host}\r\n").as_bytes()),
+            "{endpoint}: {}",
+            alloc::string::String::from_utf8_lossy(&request)
+        );
+        request_accept(&dial.net);
+    }
+    let (links, dial) = stack();
+    assert!(matches!(
+        crate::dial::begin_held::<OneTask, _>(DialPeer::of("ws/nowhere.example:7447"), &links),
+        Err(wz_session_core::transport_refusal::Refusal::Link(
+            LinkOpenError::Refused
+        ))
+    ));
+    assert_eq!(dial.dials.get(), 0, "no connection is begun");
+}
+
+/// The host name a dial keeps for its request widens no cell of a session's: the cell a dial
+/// under way is held in is no larger than the one its link takes in its place.
+#[test]
+fn a_dials_cell_is_no_larger_than_its_links() {
+    type Link = crate::link_body::LinkBody<crate::erased_socket::OneStream<Stream<Open>>>;
+    let dial = CellRc::<DialCell<Open, OneTask>>::cell_bytes();
+    let link = CellRc::<Link>::cell_bytes();
+    assert!(dial <= link, "a dial's cell {dial}, its link's {link}");
 }
 
 /// A dial of links lent cells holds one for its handshake from the moment it is begun, and gives
@@ -420,7 +489,7 @@ fn a_listener_answers_the_request_and_yields_the_link() {
     let net = Rc::new(Net::default());
     let key = client_key(b"the sample nonce");
     let mut request = [0u8; 256];
-    let len = write_request(&mut request, SERVER, &key).expect("room");
+    let len = write_request(&mut request, None, SERVER, &key).expect("room");
     net.inbox.borrow_mut().extend(&request[..len - 1]);
     dial.queue.borrow_mut().push_back(Conn(Rc::clone(&net)));
     assert!(
@@ -476,7 +545,7 @@ fn a_listener_lets_go_of_a_bad_or_silent_connection() {
     assert!(listener.accepted().expect("no failure").is_none());
     let key = client_key(b"the sample nonce");
     let mut request = [0u8; 256];
-    let len = write_request(&mut request, SERVER, &key).expect("room");
+    let len = write_request(&mut request, None, SERVER, &key).expect("room");
     silent.inbox.borrow_mut().extend(&request[..len]);
     assert!(listener.accepted().expect("no failure").is_none());
     assert!(
@@ -518,7 +587,7 @@ fn a_listener_leaves_a_connection_queued_while_its_table_is_full() {
 
     let key = client_key(b"the sample nonce");
     let mut request = [0u8; 256];
-    let len = write_request(&mut request, SERVER, &key).expect("room");
+    let len = write_request(&mut request, None, SERVER, &key).expect("room");
     nets[1].inbox.borrow_mut().extend(&request[..len]);
     assert!(listener.accepted().expect("no failure").is_some());
     assert_eq!(

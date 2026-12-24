@@ -25,7 +25,9 @@ use core::marker::PhantomData;
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::ws_link::{MaskKeys, KEY_LEN, MAX_HEAD_LEN};
 
-use super::handshake::{answer_request, client_keys, read_answer, send_request, OPEN_WAIT_US};
+use super::handshake::{
+    answer_request, client_keys, read_answer, send_request, KeptName, OPEN_WAIT_US,
+};
 use super::{WsFraming, WsSource, WS_MTU};
 use crate::erased_socket::{ErasedSocket, HoldsSocket};
 use crate::ip_link::PlacesStream;
@@ -36,7 +38,8 @@ use crate::session_drive::{
     SessionLinks, WaitOn, WsLocator,
 };
 use crate::stream_link::{
-    stream_ends_fit, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket, Taken,
+    stream_ends_fit, DialPeer, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
+    Taken,
 };
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -184,6 +187,8 @@ impl<N: CountKind> WsPlace<N> {
 /// server's answer read into the buffer of the link it makes.
 struct WsDialing<P, N: CountKind> {
     stream: P,
+    /// The host name its request names, an address of which is `at`; empty to name `at` itself.
+    name: KeptName,
     at: WsLocator,
     rx: RxOf<N>,
     tx: TxOf<N>,
@@ -203,7 +208,9 @@ impl<P: StreamSocket, N: CountKind> WsDialing<P, N> {
                 Err(_) => return Some(Err(LinkOpenError::Refused)),
                 Ok(true) => {}
             }
-            if let Err(refused) = send_request(&self.stream, self.at.at, &self.key) {
+            let name = Some(self.name.as_str()).filter(|name| !name.is_empty());
+            let sent = send_request(&self.stream, self.rx.bytes(), name, self.at.at, &self.key);
+            if let Err(refused) = sent {
                 return Some(Err(refused));
             }
             self.filled = Some(0);
@@ -539,11 +546,11 @@ impl<S, O: WsOpen, N: CountKind> WsLinks<S, O, N> {
         self
     }
 
-    /// A dial of `at`: a cell claimed for its handshake, the connection begun, the link's buffers
-    /// claimed and the client's key and mask keys drawn, so what the server answers is read into
-    /// the link's buffer. The cell is claimed first, so a dial the table has no cell for is refused
-    /// before it connects.
-    fn dial_ws(&self, at: WsLocator) -> Result<WsDial<O, S, N>, LinkOpenError>
+    /// A dial of `at`, an address of `peer`: a cell claimed for its handshake, the connection
+    /// begun, the link's buffers claimed and the client's key and mask keys drawn, so what the
+    /// server answers is read into the link's buffer. The cell is claimed first, so a dial the
+    /// table has no cell for is refused before it connects.
+    fn dial_ws(&self, at: WsLocator, peer: DialPeer<'_>) -> Result<WsDial<O, S, N>, LinkOpenError>
     where
         O: Clone,
     {
@@ -551,6 +558,8 @@ impl<S, O: WsOpen, N: CountKind> WsLinks<S, O, N> {
         {
             return Err(LinkOpenError::Unsupported);
         }
+        let name = KeptName::try_from(peer.host_name().unwrap_or_default())
+            .map_err(|_| LinkOpenError::Unsupported)?;
         let cell = CellRc::<DialCell<O, N>, N>::try_claim_of(&self.shape.place.cells)?;
         let (key, keys) = client_keys(&self.opener)?;
         let (rx, tx) = self.shape.buffers()?;
@@ -559,6 +568,7 @@ impl<S, O: WsOpen, N: CountKind> WsLinks<S, O, N> {
             .made(|place| {
                 place.write(RefCell::new(Some(WsDialing {
                     stream,
+                    name,
                     at,
                     rx,
                     tx,
@@ -724,20 +734,20 @@ where
         to: Locator,
         place: &mut dyn BodyPlace<S::Body>,
     ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE, place)
+        self.begin_initiator_for(to, DialPeer::NONE, place)
     }
 
-    // The wrapped stack's dial is handed the endpoint it reaches, as a secure channel there checks
-    // the server by it.
+    // A dial is handed the endpoint it reaches: a `ws/` request names its host, and a secure channel
+    // of the wrapped stack checks the server by it.
     fn begin_initiator_for(
         &self,
         to: Locator,
-        peer: crate::stream_link::DialPeer<'_>,
+        peer: DialPeer<'_>,
         place: &mut dyn BodyPlace<S::Body>,
     ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
         match to.as_ws() {
             Some(at) => self
-                .dial_ws(at)
+                .dial_ws(at, peer)
                 .map(|dial| DialBegun::Pending(WsLinksDial::Ws(dial))),
             None => self
                 .links

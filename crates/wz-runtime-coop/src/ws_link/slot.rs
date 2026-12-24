@@ -102,8 +102,8 @@ where
     }
 
     /// [`Self::bind_initiator_in`] of a dial of `peer`'s endpoint: a `tcp/` or `tls/` stream is
-    /// dialled as an address of it (`IpStack::bind_initiator_in_for`); a `ws/` request names the
-    /// address it dials as its host, so it reads no more of the endpoint.
+    /// dialled as an address of it (`IpStack::bind_initiator_in_for`), and a `ws/` request names the
+    /// host it writes.
     pub fn bind_initiator_in_for(
         &self,
         to: Locator,
@@ -111,7 +111,7 @@ where
         out: &mut MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
         match to.as_ws() {
-            Some(ws) => self.dial_ws_in(ws.at, out),
+            Some(ws) => self.dial_ws_in(ws.at, peer, out),
             None => self.ip.bind_initiator_in_for(to, peer, out),
         }
     }
@@ -120,18 +120,19 @@ where
     fn dial_ws_in(
         &self,
         at: SocketAddr,
+        peer: DialPeer<'_>,
         out: &mut MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
         if !D::CARRIED || (at.is_ipv6() && !D::IPV6) {
             return Err(LinkOpenError::Unsupported);
         }
         let (key, keys) = client_keys(&self.source)?;
-        let (rx, tx) = self.ip.claim()?;
+        let (mut rx, tx) = self.ip.claim()?;
         let stream = named(made_within(
             self.ip.dial.dial_for(at, DialPeer::NONE)?,
             self.ip.dial_wait_ms,
         )?)?;
-        send_request(&stream, at, &key)?;
+        send_request(&stream, rx.bytes(), peer.host_name(), at, &key)?;
         let flow = StreamFlow::framed(
             stream,
             rx,

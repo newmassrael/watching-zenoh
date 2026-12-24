@@ -23,9 +23,15 @@ use wz_session_core::transport_refusal::LinkOpenError;
 /// session, which a waiting open of a serial line is held to as well.
 pub(crate) const OPEN_WAIT_US: u64 = 10_000_000;
 
-/// The room an opening request or answer is written in: the longest, a request to a scoped IPv6
-/// end, is some two hundred bytes.
+/// The room an opening answer is written in, longer than any this end writes.
 const HEAD_ROOM: usize = 256;
+
+/// The host name a dial under way names in its request once its connection is made; empty for a
+/// dial of an endpoint that writes an address. The endpoint's text is lent to the call that begins
+/// the dial alone, so the dial keeps the name.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub(crate) type KeptName =
+    wz_session_core::json5_lex::TextRoom<{ crate::locator_text::HOST_NAME_MAX }>;
 
 /// The bytes of the nonce a client's key is the base64 of.
 const KEY_NONCE_LEN: usize = 16;
@@ -49,17 +55,22 @@ pub(crate) fn client_keys<W: WsSource + ?Sized>(
     Ok((client_key(nonce), MaskKeys::seeded(mask_seed)))
 }
 
-/// Write the client's opening request to `at` with `key` on `stream`: an end whose request does
-/// not fit the room is one this link cannot name, and a stream that fails the write has refused it.
+/// Write the client's opening request to `at`, an address of the host `name` where the endpoint
+/// writes one, with `key` on `stream`. The request is written in `rx`, the link's receive buffer
+/// (`None` where a pool had none free), which holds nothing until the server answers it: an end
+/// whose request does not fit there is one this link cannot name, and a stream that fails the write
+/// has refused it.
 pub(crate) fn send_request<P: StreamSocket>(
     stream: &P,
+    rx: Option<&mut [u8]>,
+    name: Option<&str>,
     at: SocketAddr,
     key: &[u8; KEY_LEN],
 ) -> Result<(), LinkOpenError> {
-    let mut request = [0u8; HEAD_ROOM];
-    let len = write_request(&mut request, at, key).ok_or(LinkOpenError::Unsupported)?;
+    let room = rx.ok_or(LinkOpenError::Exhausted)?;
+    let len = write_request(room, name, at, key).ok_or(LinkOpenError::Unsupported)?;
     stream
-        .write_all(request.get(..len).unwrap_or_default())
+        .write_all(room.get(..len).unwrap_or_default())
         .map_err(|_| LinkOpenError::Refused)
 }
 

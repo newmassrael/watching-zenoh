@@ -186,7 +186,8 @@ fn upgrade_answer(key: &[u8; wz_session_core::ws_link::KEY_LEN]) -> Vec<u8> {
 /// A client's opening request to `ROUTER`.
 fn upgrade_request() -> Vec<u8> {
     let mut request = [0u8; 256];
-    let len = write_request(&mut request, ROUTER, &client_key(b"the sample nonce")).expect("room");
+    let len =
+        write_request(&mut request, None, ROUTER, &client_key(b"the sample nonce")).expect("room");
     request[..len].to_vec()
 }
 
@@ -268,6 +269,35 @@ fn a_ws_dial_returns_at_once_and_its_link_reads_the_upgrade_on_its_turns() {
     assert_eq!(link.lost(), None);
     assert_eq!(DIAL_RX.in_use(), 1);
     assert_eq!(DIAL_TX.in_use(), 1);
+}
+
+static NAMED_RX: ByteCells<512, 1> = ByteCells::new();
+static NAMED_TX: ByteCells<64, 1> = ByteCells::new();
+
+/// A dial of an address a host name resolved to names the host its endpoint writes in its request.
+/// Turned red by a slot stack that writes the address it dials (`WsStack::bind_initiator_in_for`
+/// handing the request no endpoint).
+#[test]
+fn a_ws_dial_names_the_host_its_endpoint_writes() {
+    let clock = Clock::default();
+    let net = Net::new(&clock);
+    let mut stack =
+        IpStack::<NoDatagram, Dial>::new(NODE, &NAMED_RX, &NAMED_TX, Dial(Rc::clone(&net)))
+            .with_ws(Source(Rc::clone(&clock)));
+    let mut place = MaybeUninit::uninit();
+    stack
+        .bind_in_for(
+            Locator::ws(ROUTER),
+            DialPeer::of("ws/router.example:7447"),
+            &mut place,
+        )
+        .expect("the connection was taken");
+    // SAFETY: `bind_in_for` answered `Ok`, so it wrote the place.
+    let link: Link = unsafe { place.assume_init() };
+    let written = net.written();
+    assert!(written.starts_with(b"GET / HTTP/1.1\r\nHost: router.example:7447\r\n"));
+    assert_eq!(request_len(&written), written.len(), "the request alone");
+    drop(link);
 }
 
 static HELD_RX: ByteCells<512, 1> = ByteCells::new();
