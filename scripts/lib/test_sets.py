@@ -86,9 +86,28 @@ and the commit naming the run, its workflow and its commit. The unit is the laye
 job that failed holds the layers before its red, passed. A layer is taken when its block is whole
 and closed (the rule `unit_readings` reads a unit by) and its log holds the line `run_layer` prints
 after the last reading that can refuse the pass (`PASSED`). A run is read only when it is a
-completed push or schedule run of main (a dispatched run may have checked out a candidate) whose
-commit is an ancestor of `--base`. A timing is taken from a failed or cancelled job too, since a
-lane prints one only for a piece that finished (below).
+completed push, schedule or dispatched run of main and the commit its jobs checked out is an
+ancestor of `--base`: a dispatched run given a candidate checks that out and says so in its name
+(`judged_commit`), and a lane of nightly cadence runs in a dispatched night alone. A timing is
+taken from a failed or cancelled job too, since a lane prints one only for a piece that finished
+(below).
+
+## The hosted runs of main, with no one to ask (`--gather`, `--carry`)
+
+A record filled only by a command someone remembers is empty (every layer's was, until 2026-12-24).
+When a run of main ends, .github/workflows/lane-verdicts.yml runs `--gather`: every finished run it
+has not read is read as `--harvest` reads one, and what the layers that passed ran and main's
+records lack is kept as the artifact `HOSTED_NAME`, in the form of the pending files. Every landing
+with a round carries what those artifacts hold and main's records still lack (`scripts/land.sh`,
+`--carry`), and the queue's test-sets action files it. What cannot be read is said and holds no
+landing back, and two landings that carry one run's rows file one record.
+
+A name that went is never carried: the filing refuses a gone name that removed.toml gives no
+reason for, so one would return an item that has nothing to do with it. It is judged where it is
+seen: the run's rows against the record of the commit the run judged, each name the record holds
+under a label that ran and no leg lists is `LOST`, unless main's removed.toml says why it went.
+`--gather` then exits 1 and sets the status `LOST_CONTEXT` on the commit, which the next push's
+`nightly-verdict` job names among the night's reds.
 
 ## The runs of a lane runner of its own tree (`--pend-kept`)
 
@@ -147,6 +166,8 @@ Usage:
     test_sets.py --pend --log FILE [--log FILE...] --pending DIR
     test_sets.py --file-pending DIR
     test_sets.py --harvest RUN [--base REF] [--pending DIR]
+    test_sets.py --gather --repo OWNER/NAME --read FILE --out DIR [--apply]
+    test_sets.py --carry --base REV
     test_sets.py --pend-kept REV [--pending DIR]
     test_sets.py --timed LAYER --tier TIER [--same-tier]
     test_sets.py --census-shards [--write | --list [--rev REV]]
@@ -510,9 +531,21 @@ def layer_passes(text: str) -> tuple[dict[str, set[str]], dict[str, str]]:
     return taken, refused
 
 
-#: The events of a hosted run whose jobs ran the commit the run names. A dispatched run may check
-#: out a candidate its inputs name (`night_dispatch`), which the run's record does not say.
-HARVESTED_EVENTS = ("push", "schedule")
+#: The events of a hosted run the records are gathered from.
+HARVESTED_EVENTS = ("push", "schedule", "workflow_dispatch")
+
+
+def judged_commit(run: dict) -> str | None:
+    """The commit a hosted run's jobs checked out (`commit_verdict.judged_commit`). None when a
+    dispatched run has no name, or one whose candidate is no whole commit id: what it ran is then
+    not known."""
+    import commit_verdict  # noqa: PLC0415 -- the reader of hosted runs; no lane's reading needs it
+
+    if run.get("event") == "workflow_dispatch":
+        name = str(run.get("display_title") or "")
+        if not name or (" @ " in name and not commit_verdict.NAMED_SHA.search(name)):
+            return None
+    return commit_verdict.judged_commit(run) or None
 
 
 class Harvest(NamedTuple):
@@ -527,15 +560,18 @@ class Harvest(NamedTuple):
 def hosted_blocks(run: dict, jobs: list[dict], logs: dict[int, str], on_main: bool) -> Harvest:
     """The rows of the layers a hosted run's jobs show passed (`layer_passes`), the unit of a
     verdict being the layer and not its job: a job that failed holds the layers before its red,
-    passed; and the timings every job printed, a failed or cancelled one's too. Only a completed push or schedule run of main is read, and only when its
-    commit is an ancestor of the target."""
-    sha = str(run.get("head_sha") or "")
+    passed; and the timings every job printed, a failed or cancelled one's too. Only a completed run
+    of main is read, and only when the commit its jobs checked out (`judged_commit`) is an ancestor
+    of the target (`on_main`)."""
+    sha = judged_commit(run)
     if run.get("status") != "completed":
         return Harvest({}, {}, [], f"run {run.get('id')} has not completed")
     if run.get("head_branch") != "main" or run.get("event") not in HARVESTED_EVENTS:
         return Harvest({}, {}, [], (f"run {run.get('id')} is a {run.get('event')} run of "
                                     f"{run.get('head_branch')}: only a {' or '.join(HARVESTED_EVENTS)} "
-                                    "run of main ran the commit it names"))
+                                    "run of main is read"))
+    if sha is None:
+        return Harvest({}, {}, [], f"run {run.get('id')} does not say which commit its jobs checked out")
     if not on_main:
         return Harvest({}, {}, [], f"its commit {sha} is not an ancestor of the target")
     blocks: dict[str, set[str]] = {}
@@ -563,9 +599,28 @@ def _gh(*args: str) -> str:
                           text=True, errors="replace").stdout
 
 
+def _job_log(repo: str, job_id: int) -> str | None:
+    """The lines of a job's log that say what its layers ran, which is all a record reads: the logs
+    of a night hold gigabytes. None for a job GitHub keeps no log of (one cancelled before a step)."""
+    import commit_verdict  # noqa: PLC0415 -- the reader of hosted runs; no lane's reading needs it
+
+    text = commit_verdict.job_log(repo, job_id)
+    return None if text is None else "".join(line + "\n" for line in text.splitlines() if "test-sets " in line)
+
+
+def _job_logs(repo: str, jobs: list[dict]) -> dict[int, str]:
+    """The logs of a run's jobs. A skipped job ran nothing; any other completed one may hold layers
+    that passed."""
+    logs = {job["id"]: _job_log(repo, job["id"]) for job in jobs
+            if job.get("status") == "completed" and job.get("conclusion") != "skipped"}
+    return {job: text for job, text in logs.items() if text is not None}
+
+
 def harvest(run_id: str, base: str, pending: pathlib.Path) -> int:
     """Pend the tests a hosted run printed and commit the pending files, naming the run and its
     commit; the landing files them (`--file-pending`)."""
+    import commit_verdict  # noqa: PLC0415 -- the reader of hosted runs; no lane's reading needs it
+
     def git(*args: str) -> subprocess.CompletedProcess:
         return subprocess.run(["git", *args], cwd=ROOT, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True)
@@ -578,15 +633,13 @@ def harvest(run_id: str, base: str, pending: pathlib.Path) -> int:
         jobs = [json.loads(line) for line in _gh(
             "--paginate", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?per_page=100",
             "--jq", ".jobs[] | {id, name, status, conclusion}").splitlines() if line.strip()]
-        sha = str(run.get("head_sha") or "")
+        sha = judged_commit(run) or ""
         ancestry = git("merge-base", "--is-ancestor", sha, base).returncode if sha else 2
-        if ancestry not in (0, 1):
-            print(f"test-sets: {sha or 'no commit'} is not in this clone; fetch {base} first", file=sys.stderr)
+        if sha and ancestry not in (0, 1):
+            print(f"test-sets: {sha} is not in this clone; fetch {base} first", file=sys.stderr)
             return 2
-        # A skipped job ran nothing; any other completed one may hold layers that passed.
-        logs = {job["id"]: _gh(f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs")
-                for job in jobs if job.get("status") == "completed" and job.get("conclusion") != "skipped"}
-    except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError) as err:
+        logs = _job_logs("{owner}/{repo}", jobs)
+    except (subprocess.CalledProcessError, commit_verdict.Unreadable, json.JSONDecodeError, KeyError) as err:
         print(f"test-sets: the run could not be read from the hosted API: {err}", file=sys.stderr)
         return 2
     got = hosted_blocks(run, jobs, logs, ancestry == 0)
@@ -616,6 +669,190 @@ def harvest(run_id: str, base: str, pending: pathlib.Path) -> int:
             return 2
         print(f"test-sets: committed the pending files of run {run_id}; the landing files them")
     return 1 if findings else 0
+# ---------------------------------------------------------------------------
+# --gather and --carry: what main's hosted runs ran, to the next landing
+# ---------------------------------------------------------------------------
+
+#: The artifact the tests of main's runs are kept as (.github/workflows/lane-verdicts.yml).
+HOSTED_NAME = "test-records"
+#: The status a run's reading sets on the commit it judged, before the workflow's file.
+LOST_CONTEXT = "tests kept"
+#: The seconds one reading starts another run in: the job is stopped at its timeout with what it
+#: read kept nowhere, so it ends by itself and the next reading takes the rest.
+GATHER_SECS = 900.0
+_PENDING_FILE = re.compile(r"(times/)?([A-Za-z0-9]+)\.[0-9a-f]+\.txt")
+
+
+class Records(NamedTuple):
+    """What one commit's deploy/test-sets says of every layer."""
+
+    rows: dict[str, set[str]]
+    removed: dict[str, str]
+    times: dict[str, dict[str, str]]
+
+    def let_go(self, layer: str) -> set[str]:
+        return removed_names(self.removed, layer)
+
+
+def records_at(root: pathlib.Path, rev: str) -> Records:
+    """The records, removed.toml and timings of the tree of `rev`; ValueError for one that does not
+    read."""
+    place = RECORD_DIR.relative_to(ROOT).as_posix()
+    listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", rev, "--", place], cwd=root,
+                            capture_output=True, text=True, check=False)
+    if listed.returncode != 0:
+        raise ValueError(f"the records of {rev} do not read: {listed.stderr.strip()}")
+    rows: dict[str, set[str]] = {}
+    times: dict[str, dict[str, str]] = {}
+    removed: dict[str, str] = {}
+    for path in listed.stdout.splitlines():
+        at = pathlib.PurePosixPath(path)
+        kept = at.parent.relative_to(place).as_posix()
+        if at.name == "removed.toml" and kept == ".":
+            removed = row_table.parse(git_show(root, rev, path)[0] or "").values()
+        elif at.suffix == ".txt" and kept == ".":
+            rows[at.stem] = record_rows(git_show(root, rev, path)[0])
+        elif at.suffix == ".txt" and kept == TIMES_DIR.name:
+            times[at.stem] = times_rows(git_show(root, rev, path)[0])
+    return Records(rows, removed, times)
+
+
+def lacked(blocks: dict[str, set[str]], times: dict[str, dict[str, str]], held: Records
+           ) -> tuple[dict[str, set[str]], dict[str, dict[str, str]]]:
+    """The rows and the timings `held` lacks, less the names its removed.toml let go: what a filing
+    on it would add."""
+    grown = {layer: {row for row in rows - held.rows.get(layer, set())
+                     if row.partition(SEP)[2] not in held.let_go(layer)} for layer, rows in blocks.items()}
+    late = {layer: {key: value for key, value in table.items() if value > held.times.get(layer, {}).get(key, "")}
+            for layer, table in times.items()}
+    return ({layer: rows for layer, rows in grown.items() if rows},
+            {layer: table for layer, table in late.items() if table})
+
+
+def lost_rows(blocks: dict[str, set[str]], then: Records, now: Records) -> list[str]:
+    """The rows of the record the run's own commit held that its legs list no more, less the names
+    that commit's or main's removed.toml says why of, as `<layer> :: <row>`. The record is the run's
+    commit's and not main's: a test added after that commit is in main's and not gone from the run."""
+    out = []
+    for layer, rows in sorted(blocks.items()):
+        _, _, gone = judge_layer(layer, rows, then.rows.get(layer, set()), set())
+        let_go = then.let_go(layer) | now.let_go(layer)
+        out += [f"{layer}{SEP}{row}" for row in sorted(gone) if row.partition(SEP)[2] not in let_go]
+    return out
+
+
+def gather(repo: str, read_file: pathlib.Path, out: pathlib.Path, apply: bool) -> int:
+    """`--gather` (the module docstring): 1 when a run lost a test or was not read."""
+    import time  # noqa: PLC0415
+
+    import lane_verdicts  # noqa: PLC0415 -- the listener's record of the runs it has read
+
+    now = records_at(ROOT, "HEAD")
+    blocks: dict[str, set[str]] = {}
+    times: dict[str, dict[str, str]] = {}
+
+    def read(run: dict) -> lane_verdicts.Reading:
+        run_id, workflow = str(run["id"]), pathlib.PurePath(str(run.get("path") or "?").split("@")[0]).name
+        jobs = lane_verdicts._run_jobs(repo, run_id, int(run.get("run_attempt") or 1))
+        if lane_verdicts.replaced(run, jobs):
+            return lane_verdicts.Reading(False, 0, True)
+        sha = judged_commit(run)
+        on_main = bool(sha) and _gh(f"repos/{repo}/compare/{sha}...main", "--jq", ".status").strip() in (
+            "ahead", "identical")
+        got = hosted_blocks(run, jobs, _job_logs(repo, jobs) if on_main else {}, on_main)
+        if got.refused is not None or sha is None:
+            print(f"test-sets: run {run_id} ({workflow}) is not read: {got.refused}")
+            return lane_verdicts.Reading(True, 0, True)
+        if git_show(ROOT, sha, RUNCI)[0] is None:
+            subprocess.run(["git", "fetch", "-q", "--refmap=", "--no-tags", "--depth=1", "origin", sha], cwd=ROOT,
+                           check=True, capture_output=True, text=True)
+        went = lost_rows(got.blocks, records_at(ROOT, sha), now)
+        for line in went:
+            print(f"LOST {line} (run {run_id}, {workflow}, at {sha[:12]}): the record holds it and no leg of the "
+                  "layer lists it; a row of deploy/test-sets/removed.toml says why it went")
+        for layer, rows in got.blocks.items():
+            blocks.setdefault(layer, set()).update(rows)
+        for layer, table in got.times.items():
+            times[layer] = fold_times(times.get(layer, {}), table)
+        print(f"test-sets: run {run_id} ({workflow}) at {sha[:12]}: {len(got.blocks)} passed layer(s) read, "
+              f"{len(got.said)} left out, {len(went)} test(s) lost")
+        said = (f"{len(went)} recorded test(s) no leg lists, in {', '.join(sorted({w.split(SEP)[0] for w in went}))}"
+                if went else "every recorded test of the layers that passed was run")
+        settled = not apply or lane_verdicts._set_status(repo, sha, f"{LOST_CONTEXT} ({workflow})", len(went), said,
+                                                         run_id)
+        return lane_verdicts.Reading(True, len(went), settled)
+
+    record, rc = lane_verdicts.ReadRuns.load(read_file), 0
+    todo = lane_verdicts.pending_runs(lane_verdicts.finished_runs(repo), record.runs, repo)
+    end = time.monotonic() + GATHER_SECS
+    for done, run in enumerate(todo):
+        if time.monotonic() > end:
+            print(f"test-sets: {len(todo) - done} finished run(s) are left to the next reading")
+            break
+        record, one = lane_verdicts.read_each([run], record, read)
+        rc = rc or one
+    grown, late = lacked(blocks, times, now)
+    note = "# Kept from main's hosted runs (scripts/lib/test_sets.py --gather)."
+    write_pending(out, grown, note)
+    write_times_pending(out / TIMES_DIR.name, late, note)
+    # Last: a reading that ended before its files were written has read no run.
+    record.save(read_file)
+    print(f"test-sets: {sum(map(len, grown.values()))} name(s) of {len(grown)} layer(s) and "
+          f"{sum(map(len, late.values()))} timing(s) main's records lack")
+    return rc
+
+
+def kept_rows(files: dict[str, str]) -> tuple[dict[str, set[str]], dict[str, dict[str, str]], list[str]]:
+    """The rows and the timings the files of the artifacts hold, by layer, and why each other file
+    is not read. One that does not read is left out whole, so none reaches a filing."""
+    blocks: dict[str, set[str]] = {}
+    times: dict[str, dict[str, str]] = {}
+    said: list[str] = []
+    for name, text in files.items():
+        named = _PENDING_FILE.fullmatch(name.rpartition(", ")[2])
+        try:
+            if named is None:
+                raise ValueError("no file --gather writes has its name")
+            layer = named.group(2)
+            if named.group(1):
+                table = times_rows(text)
+                if not all(map(time_value, table.values())):
+                    raise ValueError("a value of it is no timing")
+                times[layer] = fold_times(times.get(layer, {}), table)
+            else:
+                rows = record_rows(text)
+                if not all(SEP in row for row in rows):
+                    raise ValueError("a row of it names no leg")
+                blocks.setdefault(layer, set()).update(rows)
+        except ValueError as why:
+            said.append(f"{name} is not read: {why}")
+    return blocks, times, said
+
+
+def carry(base: str) -> int:
+    """`--carry` (the module docstring): writes the pending files of what main's runs kept and the
+    records of `base` lack, and prints them, one a line; the rest is said on stderr."""
+    import hosted_artifacts  # noqa: PLC0415 -- the landing's reader of GitHub; no lane's reading needs it
+
+    kind = hosted_artifacts.Kind(HOSTED_NAME, ".txt", 512, 64 << 20)
+    try:
+        held = records_at(ROOT, base)
+        read, said = hosted_artifacts.kept_by_main(kind)
+    except (hosted_artifacts.Refused, ValueError) as why:
+        print(f"test-sets: {why}", file=sys.stderr)
+        return 2
+    blocks, times, more = kept_rows({f"run artifact {one}, {name}": text for (one, name), text in read.items()})
+    for line in said + more:
+        print(f"test-sets: {line}", file=sys.stderr)
+    grown, late = lacked(blocks, times, held)
+    # A file of the same rows is the item's own already, and stays as it was committed.
+    grown = {layer: rows for layer, rows in grown.items() if not (PENDING_DIR / pending_name(layer, rows)).exists()}
+    note = "# Carried from main's hosted runs (scripts/lib/test_sets.py --carry)."
+    for path in write_pending(PENDING_DIR, grown, note) + write_times_pending(PENDING_DIR / TIMES_DIR.name, late, note):
+        print(path.relative_to(ROOT).as_posix(), flush=True)
+    return 0
+
+
 def pend_kept(root: pathlib.Path, rev: str, records: pathlib.Path, pending: pathlib.Path) -> int:
     """Pend the tests the logs the clone's receipts of runs at `rev` keep (`gate_ledger.kept_logs`)
     printed, as `--pend` pends a log: a lane runner that keeps its call's log (`dll_lanes.py`,
@@ -2429,13 +2666,63 @@ def selftest() -> int:
            got.refused is None and got.blocks == {"C1h": {row_key("h one", "p|src/lib.rs|a")}}
            and len(got.said) == 2 and "layer C1c not read" in got.said[0]
            and "layer C1r not read, no line says it passed" in got.said[1], got)
-    refusals = [hosted_blocks(dict(run, event="workflow_dispatch"), jobs, {}, True).refused,
+    # Red if a night of the branch, or a candidate's run, is read at another commit than its jobs
+    # checked out, or a run that does not say its commit is read at the branch's.
+    night, whole = dict(run, event="workflow_dispatch", display_title="CI night"), "c" * 40
+    expect("a dispatched night is read at the branch's commit, a candidate's run at the one it names, "
+           "and one that names none is not read",
+           [judged_commit(r) for r in (run, dict(run, display_title="fix: a @ b"), night,
+                                       dict(night, display_title=f"CI change @ {whole}"),
+                                       dict(night, display_title="CI night @ main"),
+                                       dict(run, event="workflow_dispatch"))]
+           == ["ab", "ab", "ab", whole, None, None]
+           and hosted_blocks(night, jobs, {2: hosted(passed_h)}, True).blocks
+           == {"C1h": {row_key("h one", "p|src/lib.rs|a")}}
+           and "which commit" in str(hosted_blocks(dict(night, display_title="CI night @ main"), jobs, {},
+                                                   True).refused))
+    # --gather and --carry. Red if a test added after the run's commit is said gone from the run, one
+    # with a reason is, or one with none is not.
+    def row(name: str, label: str = "h one") -> str:
+        return row_key(label, f"p|src/lib.rs|{name}")
+
+    why = {f"C1h{SEP}p|src/lib.rs|told": "it went"}
+    then = Records({"C1h": {row("a"), row("went"), row("told"), row("x", "h two")}}, {}, {})
+    main_now = Records({"C1h": {row("a"), row("went"), row("later")}}, why, {"C1cn": {"t/k": "2026-12-09T07:00:00Z 9"}})
+    ran_now = {"C1h": {row("a"), row("new"), row("told")}, "C1z": {row("z")}}
+    expect("a recorded test the run's legs list no more is lost, and one that has a reason, was added after "
+           "the run's commit or is of a leg that did not run is not",
+           lost_rows({"C1h": {row("a")}}, then, main_now) == [f"C1h{SEP}{row('went')}"]
+           and lost_rows({"C1h": {row("a")}}, main_now._replace(rows={"C1h": {row("a")}}), main_now) == []
+           and lost_rows({"C1z": {row("z")}}, then, main_now) == [],
+           lost_rows({"C1h": {row("a")}}, then, main_now))
+    newer = {"C1cn": {"t/k": "2026-12-09T08:00:00Z 3", "t/old": "2026-12-09T07:00:00Z 1"}}
+    expect("what main's records lack is kept, with no name they let go and no timing they hold a later of",
+           lacked(ran_now, newer, main_now) == ({"C1h": {row("new")}, "C1z": {row("z")}}, newer)
+           and lacked({"C1h": {row("a")}}, main_now.times, main_now) == ({}, {}), lacked(ran_now, newer, main_now))
+    with tempfile.TemporaryDirectory() as scratch:
+        kept_at = pathlib.Path(scratch)
+        write_pending(kept_at, ran_now)
+        write_times_pending(kept_at / "times", newer)
+        texts = {f"run artifact 1, {p.relative_to(kept_at).as_posix()}": p.read_text(encoding="utf-8")
+                 for p in kept_at.rglob("*.txt")}
+    odd = {"run artifact 2, ../C1h.ab.txt": "", "run artifact 2, C1h.ab.txt": '"no leg"\n',
+           "run artifact 2, times/C1h.ab.txt": '"k" = "soon"\n'}
+    got_kept = kept_rows({**texts, **odd})
+    expect("what a run kept is read back as it was written, and a file of another name or form is said and "
+           "left out", got_kept[:2] == (ran_now, newer) and len(got_kept[2]) == 3, got_kept)
+    listener = (ROOT / ".github/workflows/lane-verdicts.yml")
+    if listener.is_file():
+        text = listener.read_text(encoding="utf-8")
+        expect("the listener keeps what a reading wrote under the name a landing asks for",
+               len(re.findall(rf"^ +name: {HOSTED_NAME}\n +path: test-records/\n", text, re.M)) == 1
+               and "--out test-records" in text)
+    refusals = [hosted_blocks(dict(run, event="pull_request"), jobs, {}, True).refused,
                 hosted_blocks(dict(run, head_branch="other"), jobs, {}, True).refused,
                 hosted_blocks(dict(run, status="in_progress"), jobs, {}, True).refused,
                 hosted_blocks(run, jobs, {}, False).refused]
-    expect("a dispatched run, a run of another branch, an unfinished run and a commit main does not "
+    expect("a pull request's run, a run of another branch, an unfinished run and a commit main does not "
            "hold are refused whole",
-           all(refusals) and "workflow_dispatch" in str(refusals[0]) and "other" in str(refusals[1])
+           all(refusals) and "pull_request" in str(refusals[0]) and "other" in str(refusals[1])
            and "not completed" in str(refusals[2]) and "not an ancestor" in str(refusals[3]), refusals)
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
@@ -2581,8 +2868,17 @@ def main(argv: list[str]) -> int:
                       help="print each timed key of LAYER and its seconds on --tier, rounded up")
     mode.add_argument("--harvest", metavar="RUN",
                       help="pend the tests hosted run RUN of main printed, and commit the pending files")
+    mode.add_argument("--gather", action="store_true",
+                      help="keep what the finished runs of main not read before ran (--repo, --read, --out)")
+    mode.add_argument("--carry", action="store_true",
+                      help="write the pending files of what main's runs kept and the records of --base lack")
     p.add_argument("--base", default="origin/main",
-                   help="with --harvest: the target the run's commit must be an ancestor of")
+                   help="with --harvest: the target the run's commit must be an ancestor of; with --carry: "
+                        "the commit whose records are read")
+    p.add_argument("--repo", help="with --gather: OWNER/NAME")
+    p.add_argument("--read", type=pathlib.Path, metavar="FILE", help="with --gather: the runs read before")
+    p.add_argument("--out", type=pathlib.Path, metavar="DIR", help="with --gather: where the files go")
+    p.add_argument("--apply", action="store_true", help="with --gather: set each run's status on its commit")
     mode.add_argument("--bootstrap", metavar="LAYER",
                       help="write a pending record of LAYER from its legs' listings, the layer not run")
     mode.add_argument("--census-shards", action="store_true",
@@ -2633,6 +2929,13 @@ def main(argv: list[str]) -> int:
         sys.stderr.write(said)
         sys.stdout.write(rows)
         return 0
+    if args.gather:
+        if not (args.repo and args.read and args.out):
+            print("test-sets: --gather takes --repo OWNER/NAME, --read FILE and --out DIR", file=sys.stderr)
+            return 2
+        return gather(args.repo, args.read, args.out, args.apply)
+    if args.carry:
+        return carry(args.base)
     if args.harvest:
         return harvest(args.harvest, args.base, args.pending or PENDING_DIR)
     if args.bootstrap:

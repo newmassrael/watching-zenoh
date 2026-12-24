@@ -8973,36 +8973,107 @@ mod tests {
         );
     }
 
-    /// A put the node refuses is the put's own error, and is published nowhere: a node used to
-    /// answer `Ok` whatever it did not send (the fan-in lane, Round 4617). The node refuses a
-    /// publication longer than it may send before any face is sent it; the build's bound is none,
-    /// so the test declares one.
+    /// A put of the node longer than a receiver rejoins leaves the node as a fragment chain and is
+    /// the put's `Ok`: only the receiver's bound (`transport/link/rx/max_message_size`) drops it,
+    /// as upstream's pipeline cuts what does not fit a batch and refuses no send for what a peer
+    /// rejoins. CONTROL: a put within that bound, past the batch too, is rejoined whole, and one
+    /// put after the long ones is heard with none of them before it. Turned red by a node that
+    /// refuses its own publication for what a receiver stages.
     // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
     #[test]
-    fn a_put_the_node_refuses_is_the_puts_error() {
-        let session = with_the_node(|| open(peer("a1b2fe40")).wait().expect("opens"));
-        let Engine::Router(router) = &*session.0.engine else {
-            panic!("a peer that listens and does not scout is a node");
-        };
-        router.node.forwarder().set_max_reassembly_bytes(100);
-        let error = session
-            .put("demo/refused", vec![0x5Au8; 200])
+    fn a_put_of_the_node_past_a_receivers_bound_leaves_and_only_the_receiver_drops_it() {
+        use std::time::Duration;
+        const BATCH: usize = 1_024;
+        const BOUND: usize = 4_096;
+        let port = unautoselected_port();
+        let node = with_the_node(|| {
+            open(
+                Config::from_json5(&format!(
+                    r#"{{ id: "a1b2fe40", mode: "peer",
+                          listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
+                          transport: {{ link: {{ tx: {{ batch_size: {BATCH} }} }} }},
+                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
+                ))
+                .expect("a configuration zenoh reads"),
+            )
             .wait()
-            .expect_err("a put past the node's bound");
-        assert!(error.to_string().contains("demo/refused"), "{error}");
-        session
-            .put("demo/refused", vec![0x5Au8; 20])
-            .wait()
-            .expect("a put within the bound");
-        let publisher = session
-            .declare_publisher("demo/refused")
+            .expect("opens")
+        });
+        assert!(
+            matches!(&*node.0.engine, Engine::Router(_)),
+            "a peer that listens and does not scout is a node"
+        );
+        let reader = open(
+            Config::from_json5(&format!(
+                r#"{{ id: "a1b2fe41", mode: "peer",
+                      connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
+                      transport: {{ link: {{ rx: {{ max_message_size: {BOUND} }} }} }},
+                      scouting: {{ multicast: {{ enabled: false }} }} }}"#
+            ))
+            .expect("a configuration zenoh reads"),
+        )
+        .wait()
+        .expect("opens");
+        let (sender, heard) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _subscriber = reader
+            .declare_subscriber("demo/past")
+            .callback(move |sample| {
+                let _ = sender
+                    .lock()
+                    .unwrap()
+                    .send(sample.payload().to_bytes().into_owned());
+            })
             .wait()
             .expect("declares");
+        let within = vec![0x3Cu8; 2 * BATCH];
+        let past = vec![0x5Au8; 4 * BOUND];
+        let after = vec![0xC3u8; 2 * BATCH];
+
+        // Put again until the reader's subscription has reached the node.
+        let first = (0..50).find_map(|_| {
+            node.put("demo/past", within.clone())
+                .wait()
+                .expect("a put within the bound");
+            heard.recv_timeout(Duration::from_millis(200)).ok()
+        });
         assert!(
-            publisher.put(vec![0x5Au8; 200]).wait().is_err(),
-            "a declared publisher's put is refused the same"
+            first.as_deref() == Some(within.as_slice()),
+            "CONTROL: a put within the reader's bound is rejoined whole: {:?} bytes",
+            first.as_deref().map(<[u8]>::len)
         );
+
+        node.put("demo/past", past.clone())
+            .wait()
+            .expect("a put past a receiver's bound is the node's Ok");
+        let publisher = node
+            .declare_publisher("demo/past")
+            .wait()
+            .expect("declares");
+        publisher
+            .put(past.clone())
+            .wait()
+            .expect("a declared publisher's put past it is the same Ok");
+        node.put("demo/past", after.clone()).wait().expect("puts");
+        loop {
+            let bytes = heard
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the reader hears the put after the long ones");
+            assert_ne!(
+                bytes.len(),
+                past.len(),
+                "only the reader's bound drops a put past it, and it did not"
+            );
+            if bytes == after {
+                break;
+            }
+            assert!(
+                bytes == within,
+                "a put the test made: {} bytes",
+                bytes.len()
+            );
+        }
     }
 
     // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).

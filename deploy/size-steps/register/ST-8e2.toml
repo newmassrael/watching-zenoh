@@ -13,6 +13,8 @@ owner = "stack-paths-1221"
 # the kind folds again. A build that keeps the table keeps it in bytes (18 B). pdef's .rodata +80
 # is OpenBeside::NONE, whose 80 B place_session copies in five loads: a function writes its tags.
 # The stage takes the snapshots and not two references, so a region build reads its constants.
+# Measured at 2baa169c1c8 against a84bdff0e88: nostd is code -55 and .rodata -144 with its alignment.
+measured = ["nostd=-208", "pdef=-350", "api=-334", "ship=-336"]
 estimate = [-250, -80]
 deletes = [
     "KIND_PLACES' places of 16 B, and in a build without peer its look-up",

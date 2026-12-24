@@ -430,7 +430,7 @@ pub(crate) unsafe fn put_published(
         // build before the owned family shipped. A payload that is a chunk of
         // shared memory goes out as its descriptor on either (R3059).
         // SAFETY: the caller's contract for the handle.
-        let mapping = unsafe { crate::keyexpr::keyexpr_mapping(key_expr, held.engine_ref()) };
+        let wire = unsafe { crate::keyexpr::keyexpr_wire(key_expr, held.engine_ref()) };
         // A large plain payload the session copies into its provider, so that a peer that
         // negotiated shared memory is sent its descriptor.
         #[cfg(all(
@@ -441,7 +441,7 @@ pub(crate) unsafe fn put_published(
             return Ok(publish_promoted(
                 held.engine_ref(),
                 keyexpr,
-                mapping,
+                &wire,
                 handle,
                 &publish,
             ));
@@ -449,7 +449,7 @@ pub(crate) unsafe fn put_published(
         Ok(publish_outbound(
             held.engine_ref(),
             keyexpr,
-            mapping,
+            &wire,
             payload,
             &publish,
         ))
@@ -458,8 +458,7 @@ pub(crate) unsafe fn put_published(
 
 /// Publish a put whose payload the session copied into its provider, as the port publishes a
 /// buffer of shared memory: its descriptor to a face that negotiated shared memory, and its bytes
-/// to any other and to the session's own subscribers, under the declared id where the key was
-/// declared (`mapping`).
+/// to any other and to the session's own subscribers, named as `wire` says.
 #[cfg(all(
     feature = "zenoh-c-shared-memory",
     not(feature = "zenoh-c-no-unstable-api")
@@ -467,20 +466,14 @@ pub(crate) unsafe fn put_published(
 pub(crate) fn publish_promoted(
     engine: &crate::session::Engine,
     keyexpr: &str,
-    mapping: Option<wz_session_core::wire_id::ExprId>,
+    wire: &wz_capi_port::WireKey,
     handle: wz_session_core::extshm::ShmSendHandle,
     options: &PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
     // The session is stamped here, as `crate::bytes::publish_outbound` stamps a put of bytes.
     #[cfg(feature = "os-host")]
     let options = &*crate::session::own_publication(engine, options);
-    wz_capi_port::SessionApi::publish_shm_on_wire_all(
-        engine,
-        keyexpr,
-        &crate::bytes::wire_key(mapping),
-        handle,
-        options,
-    )
+    wz_capi_port::SessionApi::publish_shm_on_wire_all(engine, keyexpr, wire, handle, options)
 }
 
 /// Delete the data behind `key_expr` (zenoh-c `z_delete`).
@@ -549,8 +542,8 @@ pub(crate) unsafe fn delete_stated(
         let publish = stated_on(held.publication_options(keyexpr, publish), &statement);
         // The DEL half of the same aliasing choice — see `z_put`.
         // SAFETY: the caller's contract for the handle.
-        let mapping = unsafe { crate::keyexpr::keyexpr_mapping(key_expr, held.engine_ref()) };
-        match delete_outbound(held.engine_ref(), keyexpr, mapping, &publish) {
+        let wire = unsafe { crate::keyexpr::keyexpr_wire(key_expr, held.engine_ref()) };
+        match delete_outbound(held.engine_ref(), keyexpr, &wire, &publish) {
             Ok(_) => Z_OK,
             Err(why) => publish_refusal(why),
         }
