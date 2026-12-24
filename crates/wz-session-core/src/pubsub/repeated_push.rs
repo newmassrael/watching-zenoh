@@ -674,14 +674,8 @@ mod tests {
         wire
     }
 
-    /// The wire a sample says its time and its encoding by, off the read of the whole Push.
-    fn said_of<'s>(
-        push: &'s PushRead<'_>,
-    ) -> (
-        Option<(u64, &'s [u8])>,
-        Option<(u32, Option<&'s [u8]>)>,
-        &'s [u8],
-    ) {
+    /// What the read of the whole Push says a repeat of it says of its own.
+    fn said_of<'s>(push: &'s PushRead<'_>) -> Repeat<'s> {
         let wz_codecs::push::PushViewVariant::CodecZenohMsgPut(put) = &push.view.body else {
             panic!("a Put");
         };
@@ -690,11 +684,11 @@ mod tests {
         else {
             panic!("a Put whose payload is one run");
         };
-        (
-            put.timestamp.as_option().map(time_of),
-            put.encoding.as_option().map(encoding_of),
-            payload.into_inner().as_slice(),
-        )
+        Repeat {
+            payload: payload.into_inner().as_slice(),
+            timestamp: put.timestamp.as_option().map(time_of),
+            encoding: put.encoding.as_option().map(encoding_of),
+        }
     }
 
     /// A Put with a time, an encoding or both is known again by the bytes up to its Put's header,
@@ -733,14 +727,13 @@ mod tests {
                 let (sample, behind) = next_of(&kept, frame, &rest).expect("the same Push");
                 assert_eq!(behind, first.as_slice());
                 let whole = read(&wire);
-                let (timestamp, encoding, whole_payload) = said_of(&whole);
-                assert_eq!(whole_payload, payload, "CONTROL: the whole read");
+                let whole = said_of(&whole);
+                assert_eq!(whole.payload, payload, "CONTROL: the whole read");
                 assert_eq!(sample.payload, payload);
                 #[cfg(feature = "pubsub-timestamp")]
-                assert_eq!(sample.timestamp, timestamp);
+                assert_eq!(sample.timestamp, whole.timestamp);
                 #[cfg(feature = "pubsub-encoding")]
-                assert_eq!(sample.encoding, encoding);
-                let _ = (timestamp, encoding);
+                assert_eq!(sample.encoding, whole.encoding);
                 for cut in 0..wire.len() {
                     assert!(
                         next_of(&kept, frame, &wire[..cut]).is_none(),

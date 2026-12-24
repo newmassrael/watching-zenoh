@@ -181,7 +181,8 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
             return;
         };
         if kept.push.keep(wire) {
-            self.next = at.wrapping_add(1) % KEPT as u8;
+            let next = at.wrapping_add(1);
+            self.next = if usize::from(next) < KEPT { next } else { 0 };
         }
     }
 
