@@ -1069,8 +1069,24 @@ impl<'a> OwedDials<'a> {
     }
 }
 
-/// The span a table's caller keeps between its calls: the dials owed from the first of `B`'s bytes to
-/// `used`, and the room after them, where a list is written to be sent.
+/// The bytes an [`OwingTable`] keeps between its calls: the dials owed, and the room after them,
+/// where a list is written to be sent.
+pub trait OwedRoom {
+    /// `f` handed the bytes, after the dials owed.
+    fn with<R>(&mut self, f: impl FnOnce(&mut Owed<'_>) -> R) -> R;
+
+    /// Whether any dial is owed.
+    fn owes(&self) -> bool;
+
+    /// The dials owed.
+    fn dials(&self) -> OwedDials<'_>;
+
+    /// No dial is owed any longer.
+    fn clear(&mut self);
+}
+
+/// The room of a table whose rows a store holds a fixed number of: the dials owed from the first of
+/// `B`'s bytes to `used`, and the room after them.
 pub struct OwedSpan<B> {
     bytes: B,
     used: usize,
@@ -1081,28 +1097,124 @@ impl<B: DerefMut<Target = [u8]>> OwedSpan<B> {
     pub fn over(bytes: B) -> Self {
         Self { bytes, used: 0 }
     }
+}
 
-    /// `f` handed the span, after the dials owed.
-    pub fn with<R>(&mut self, f: impl FnOnce(&mut Owed<'_>) -> R) -> R {
+impl<B: DerefMut<Target = [u8]>> OwedRoom for OwedSpan<B> {
+    fn with<R>(&mut self, f: impl FnOnce(&mut Owed<'_>) -> R) -> R {
         let mut owed = Owed::resume(&mut self.bytes, self.used);
         let made = f(&mut owed);
         self.used = owed.used();
         made
     }
 
-    /// Whether any dial is owed.
-    pub fn owes(&self) -> bool {
+    fn owes(&self) -> bool {
         self.used != 0
     }
 
-    /// The dials owed.
-    pub fn dials(&self) -> OwedDials<'_> {
+    fn dials(&self) -> OwedDials<'_> {
         OwedDials::of(self.bytes.get(..self.used).unwrap_or(&[]))
     }
 
-    /// No dial is owed any longer.
-    pub fn clear(&mut self) {
+    fn clear(&mut self) {
         self.used = 0;
+    }
+}
+
+/// The room of a table that grows with its peers: every dial it names is kept until the caller
+/// begins it, room is made after them for each list as it is written, and the bytes go back once
+/// no dial is owed.
+#[derive(Debug, Default)]
+pub struct GrownSpan {
+    bytes: Vec<u8>,
+}
+
+impl OwedRoom for GrownSpan {
+    fn with<R>(&mut self, f: impl FnOnce(&mut Owed<'_>) -> R) -> R {
+        f(&mut Owed::growing(&mut self.bytes))
+    }
+
+    fn owes(&self) -> bool {
+        !self.bytes.is_empty()
+    }
+
+    fn dials(&self) -> OwedDials<'_> {
+        OwedDials::of(&self.bytes)
+    }
+
+    fn clear(&mut self) {
+        self.bytes = Vec::new();
+    }
+}
+
+/// A [`GossipTable`] with the room `R` it owes in, for a caller that begins the dials it names in a
+/// turn of its own ([`Self::take_dials`]).
+pub struct OwingTable<S: GossipStore, R> {
+    table: GossipTable<S>,
+    /// `None` while the caller begins the dials.
+    room: Option<R>,
+}
+
+impl<S: GossipStore, R: OwedRoom> OwingTable<S, R> {
+    /// `table` owing into `room`.
+    pub fn over(table: GossipTable<S>, room: R) -> Self {
+        Self {
+            table,
+            room: Some(room),
+        }
+    }
+
+    /// The table.
+    pub fn table(&self) -> &GossipTable<S> {
+        &self.table
+    }
+
+    /// The table, for what it is told that names no dial and writes no list.
+    pub fn table_mut(&mut self) -> &mut GossipTable<S> {
+        &mut self.table
+    }
+
+    /// An OAM arrived on `face`, read where its frame lies: a link-state list is taken in
+    /// ([`Self::received`]), and any other OAM is not gossip's.
+    pub fn inbound(&mut self, face: u64, oam: &OamView<'_>) {
+        if let LinkstateOamIn::List(list) = read_linkstate_oam(oam) {
+            self.received(face, &list);
+        }
+    }
+
+    /// A list arrived on `face` ([`GossipTable::received`]). None is read while the caller begins
+    /// the dials, which it does under the hold that keeps the table.
+    pub fn received(&mut self, face: u64, list: &LinkstateListView<'_>) {
+        let table = &mut self.table;
+        if let Some(room) = self.room.as_mut() {
+            room.with(|owed| table.received(face, list, owed));
+        }
+    }
+
+    /// Tell the face `face` what it is owed ([`GossipTable::tell`]). While the caller begins the
+    /// dials there is no room to write a list in, and what is owed stays owed.
+    pub fn tell(&mut self, face: u64, send: impl FnOnce(&[u8]) -> bool) -> bool {
+        let table = &mut self.table;
+        match self.room.as_mut() {
+            Some(room) => room.with(|owed| table.tell(face, owed, send)),
+            None => table.owes_list(face),
+        }
+    }
+
+    /// Whether any node the table named is still to be dialled.
+    pub fn owes_dials(&self) -> bool {
+        self.room.as_ref().is_some_and(R::owes)
+    }
+
+    /// The dials owed, taken for the caller to begin each and give their room back
+    /// ([`Self::dials_begun`]): `None` when none is owed.
+    pub fn take_dials(&mut self) -> Option<R> {
+        self.room.take_if(|room| room.owes())
+    }
+
+    /// Each dial of `room` was begun, or needed none.
+    pub fn dials_begun(&mut self, mut room: R) {
+        room.clear();
+        self.room = Some(room);
     }
 }
 
@@ -1649,14 +1761,6 @@ impl<S: GossipStore> GossipTable<S> {
             for face in self.store.faces_mut().iter_mut().flatten() {
                 face.debt.settle(row);
             }
-        }
-    }
-
-    /// An OAM arrived on `face`, read where its frame lies: a link-state list is taken in
-    /// ([`Self::received`]), and any other OAM is not gossip's.
-    pub fn inbound(&mut self, face: u64, oam: &OamView<'_>, owed: &mut Owed<'_>) {
-        if let LinkstateOamIn::List(list) = read_linkstate_oam(oam) {
-            self.received(face, &list, owed);
         }
     }
 
@@ -2811,35 +2915,40 @@ mod tests {
     #[test]
     fn a_face_takes_in_topology_lists_and_nothing_else() {
         let list = hub_bootstrap(&[locator(1)], &[2]);
-        let mut table =
-            GossipTable::new(GrowingGossipStore::new(), &zid(9), WhatAmI::Peer).expect("a zid");
-        let hub = zid(1);
-        let mut bytes = Vec::new();
-        table.face_up(5, hub_seen(&hub));
-        assert!(!table.told_by(5), "the face came up and told nothing yet");
+        let table = || {
+            let mut table =
+                GossipTable::new(GrowingGossipStore::new(), &zid(9), WhatAmI::Peer).expect("a zid");
+            table.face_up(5, hub_seen(&zid(1)));
+            OwingTable::over(table, GrownSpan::default())
+        };
+        let mut owing = table();
+        assert!(
+            !owing.table().told_by(5),
+            "the face came up and told nothing yet"
+        );
         let mut oam =
             wz_session_core::linkstate_oam::linkstate_oam_owned_of(&list).expect("an OAM");
         let wire = oam.encode_to_vec();
         let read = OamView::decode(&mut SceCursor::new(&wire)).expect("an OAM");
-        table.inbound(5, &read, &mut Owed::growing(&mut bytes));
+        owing.inbound(5, &read);
+        let dials = owing.take_dials().expect("a dial is owed");
         assert!(
-            OwedDials::of(&bytes).any(|dial| dial.zid() == zid(2)),
+            dials.dials().any(|dial| dial.zid() == zid(2)),
             "the list is taken in and node 2 named to dial"
         );
-        assert_eq!(table.node_count(), 3, "CONTROL: this node, the hub and 2");
-        assert!(table.told_by(5), "the hub told its list");
-        assert!(!table.told_by(6), "a face the table does not hold");
+        let held = owing.table();
+        assert_eq!(held.node_count(), 3, "CONTROL: this node, the hub and 2");
+        assert!(held.told_by(5), "the hub told its list");
+        assert!(!held.told_by(6), "a face the table does not hold");
 
         oam.id += 1;
         let wire = oam.encode_to_vec();
         let other = OamView::decode(&mut SceCursor::new(&wire)).expect("an OAM");
-        let mut fresh =
-            GossipTable::new(GrowingGossipStore::new(), &zid(9), WhatAmI::Peer).expect("a zid");
-        fresh.face_up(5, hub_seen(&hub));
-        take_lists(&mut fresh);
-        bytes.clear();
-        fresh.inbound(5, &other, &mut Owed::growing(&mut bytes));
-        assert!(bytes.is_empty(), "an OAM of another id is not gossip's");
+        let mut owing = table();
+        take_lists(owing.table_mut());
+        owing.inbound(5, &other);
+        assert!(!owing.owes_dials(), "an OAM of another id is not gossip's");
+        let fresh = owing.table();
         assert!(!fresh.owes_lists(), "and is answered on no face");
         assert_eq!(fresh.node_count(), 2, "this node and the hub alone");
         assert!(!fresh.told_by(5), "nor a list the hub told");
@@ -3483,6 +3592,48 @@ mod tests {
         assert_eq!(span.dials().count(), 0);
         // A dial count past the span is held to the span.
         assert_eq!(Owed::resume(&mut [0u8; 256], 999).used(), 256);
+    }
+
+    /// A table owes its dials and writes its lists in one room, of either kind: a list told beside
+    /// a dial leaves the dial owed, none is told while the caller begins the dials, and the room
+    /// given back owes nothing. Turned red by a list written over the dials, by a `tell` with no
+    /// room that settles the face, or by a `dials_begun` that keeps what was begun.
+    #[test]
+    fn a_tables_dials_and_lists_share_its_room() {
+        fn check<R: OwedRoom>(room: R) {
+            let policy = GossipPolicy::shipped(WhatAmI::Peer);
+            let store = GrowingGossipStore::new();
+            let table =
+                GossipTable::with_policy(store, &zid(9), WhatAmI::Peer, policy).expect("a zid");
+            let mut owing = OwingTable::over(table, room);
+            assert!(owing.take_dials().is_none(), "CONTROL: no dial is owed");
+            let mut kept = FixedLocators::<1>::default();
+            assert!(kept.keep("tcp/1.2.3.4:5"));
+            let room = owing.room.as_mut().expect("the room is held");
+            assert!(room.with(|owed| owed.push_dial(&Zid::from_slice(&zid(2)), &kept)));
+            owing.table_mut().face_up(5, hub_seen(&zid(3)));
+            assert!(owing.owes_dials() && owing.table().owes_list(5));
+
+            let taken = owing.take_dials().expect("a dial is owed");
+            assert!(owing.tell(5, |_| panic!("no room to write a list in")));
+            assert_eq!(taken.dials().count(), 1);
+            owing.dials_begun(taken);
+            assert!(!owing.owes_dials());
+
+            let room = owing.room.as_mut().expect("the room is back");
+            assert!(room.with(|owed| owed.push_dial(&Zid::from_slice(&zid(4)), &kept)));
+            let mut told = 0;
+            assert!(!owing.tell(5, |list| {
+                told = list.len();
+                true
+            }));
+            assert_ne!(told, 0, "the list was written");
+            let left = owing.take_dials().expect("the dial is owed still");
+            let zids: Vec<Vec<u8>> = left.dials().map(|dial| dial.zid().to_vec()).collect();
+            assert_eq!(zids, [zid(4)]);
+        }
+        check(OwedSpan::over(vec![0u8; 1024]));
+        check(GrownSpan::default());
     }
 
     /// An entry with every field at its longest fits the bound the owed span is sized by: the

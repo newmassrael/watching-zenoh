@@ -24,7 +24,9 @@
 
 use super::*;
 use core::fmt::Display;
-use wz_router_core::gossip::rows::{FaceSeen, GossipCounts, GossipTable};
+use wz_router_core::gossip::rows::{
+    FaceSeen, GossipCounts, GossipTable, OwedRoom as _, OwingTable,
+};
 #[cfg(feature = "router")]
 use wz_router_core::gossip::GossipDial;
 use wz_router_core::gossip::GossipPolicy;
@@ -73,12 +75,11 @@ impl GossipFace {
     }
 }
 
-/// The gossip of one session: its table, where it owes what it decides, and the nodes a dial of
-/// the session's gossip is under way to.
+/// The gossip of one session: its table with the room it owes in, which the session's turn holds
+/// while it dials what the table named, a hold no other sees, and the nodes a dial of the session's
+/// gossip is under way to.
 pub(crate) struct SessionGossip {
-    table: GossipTable<Store>,
-    /// `None` while the session's turn dials what it owes, which no other hold sees.
-    owed: Option<OwedSpace>,
+    table: OwingTable<Store, OwedSpace>,
     /// The node each dial still under way reaches, with the face it was dialled as: a node the
     /// table names again while its face has not come up is not dialled a second time. As many as
     /// can be under way at once: a dial is a face, and the session admits each one `MAX_FACES`
@@ -103,8 +104,10 @@ impl SessionGossip {
             return None;
         }
         Some(Self {
-            table: GossipTable::with_policy(store, zid, whatami, policy?)?,
-            owed: Some(owed),
+            table: OwingTable::over(
+                GossipTable::with_policy(store, zid, whatami, policy?)?,
+                owed,
+            ),
             dialling: BoundedVec::new_static(),
         })
     }
@@ -118,17 +121,18 @@ impl SessionGossip {
         who: &GossipFace,
         locators: impl IntoIterator<Item = D>,
     ) {
-        self.table.set_self_locators(locators);
+        let table = self.table.table_mut();
+        table.set_self_locators(locators);
         // The node the face reached is held now: a dial still under way to it is not waited on.
         if let Some(zid) = who.zid() {
             self.dialling.retain(|(dialled, _)| dialled != zid);
         }
-        self.table.face_up(face, who.seen());
+        table.face_up(face, who.seen());
     }
 
     /// The face `face` went down, and with it the node at its far end and a dial it was.
     pub(super) fn face_down(&mut self, face: FaceId) {
-        self.table.face_down(face);
+        self.table.table_mut().face_down(face);
         self.dialling.retain(|(_, dialled)| *dialled != face);
     }
 
@@ -137,16 +141,13 @@ impl SessionGossip {
     /// table holds no link for, is none of gossip's.
     pub(super) fn heard(&mut self, face: FaceId, record: &InPlaceRecord<'_, '_>) {
         if let Some(oam) = record.oam() {
-            let table = &mut self.table;
-            if let Some(space) = self.owed.as_mut() {
-                space.with(|owed| table.inbound(face, oam, owed));
-            }
+            self.table.inbound(face, oam);
         }
     }
 
     /// Whether any node the table named is still to be dialled.
     pub(super) fn owes_dials(&self) -> bool {
-        self.owed.as_ref().is_some_and(OwedSpace::owes)
+        self.table.owes_dials()
     }
 
     /// Whether each node the table named was dialled, or is not to be.
@@ -158,50 +159,45 @@ impl SessionGossip {
     /// Whether the far end of the face `face` told this session a list since the face came up.
     #[cfg(feature = "open-plan")]
     pub(super) fn told_by(&self, face: FaceId) -> bool {
-        self.table.told_by(face)
+        self.table.table().told_by(face)
     }
 
     /// Whether any face is still to be told a list.
     pub(super) fn owes_lists(&self) -> bool {
-        self.table.owes_lists()
+        self.table.table().owes_lists()
     }
 
     /// Whether the face `face` is still to be told a list.
     #[cfg(any(test, not(wz_told_at_once)))]
     pub(super) fn owes_list(&self, face: FaceId) -> bool {
-        self.table.owes_list(face)
+        self.table.table().owes_list(face)
     }
 
     /// The faces still to be told a list.
     pub(super) fn owing_faces(&self) -> impl Iterator<Item = FaceId> + '_ {
-        self.table.owing_faces()
+        self.table.table().owing_faces()
     }
 
     /// Tell the face `face` what it is owed, as one list handed to `send`, which answers whether the
     /// face is owed it no longer. Whether the face is owed anything after.
     pub(super) fn tell(&mut self, face: FaceId, send: impl FnOnce(&[u8]) -> bool) -> bool {
-        let table = &mut self.table;
-        match self.owed.as_mut() {
-            Some(space) => space.with(|room| table.tell(face, room, send)),
-            None => table.owes_list(face),
-        }
+        self.table.tell(face, send)
     }
 
     /// No face is told a list: the router speaks for the session on them.
     pub(super) fn forget_lists(&mut self) {
-        self.table.forget_lists();
+        self.table.table_mut().forget_lists();
     }
 
     /// The dials owed, taken for the session's turn to begin each, under the hold it gives their
     /// place back in ([`Self::dials_begun`]): `None` when none is owed.
     fn take_dials(&mut self) -> Option<OwedSpace> {
-        self.owed.take_if(|space| space.owes())
+        self.table.take_dials()
     }
 
     /// Each dial of `space` was begun, or needed none.
-    fn dials_begun(&mut self, mut space: OwedSpace) {
-        space.clear();
-        self.owed = Some(space);
+    fn dials_begun(&mut self, space: OwedSpace) {
+        self.table.dials_begun(space);
     }
 
     /// Whether the node `zid` is to be dialled now: not while a dial of this gossip to it is under
@@ -226,13 +222,13 @@ impl SessionGossip {
     /// The graph this session holds, as the text an admin space answers a `linkstate` query with.
     pub(crate) fn graph_text(&self) -> String {
         let mut text = String::new();
-        self.table.write_graph(&mut text);
+        self.table.table().write_graph(&mut text);
         text
     }
 
     /// What the table's bounds refused so far.
     pub(crate) fn counts(&self) -> GossipCounts {
-        self.table.counts()
+        self.table.table().counts()
     }
 }
 
@@ -592,9 +588,7 @@ mod tests {
     /// `list` read on the face `face` of `g` where its bytes lie, as a record's OAM hands it.
     fn hear(g: &mut SessionGossip, face: u64, list: &[u8]) {
         let view = LinkstateListView::decode(&mut SceCursor::new(list)).expect("a list");
-        let table = &mut g.table;
-        let space = g.owed.as_mut().expect("no turn is dialling");
-        space.with(|owed| table.received(face, &view, owed));
+        g.table.received(face, &view);
     }
 
     /// Sessions' gossip and the faces between them, each list a face is owed carried to the other
