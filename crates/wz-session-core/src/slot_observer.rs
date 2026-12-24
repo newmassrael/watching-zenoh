@@ -1947,7 +1947,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// A Declare lent where its frame lies, for a caller that matched the record's kind once and
     /// hands each kind to its own entry (a Push's sample handed out one subscriber at a time,
     /// `SubscriberPeer::lend_in_place_apart`): the subscribers' side binds the aliases it declares
-    /// (`SubscriberPeer::take_declare`), which the declaration planes after it resolve
+    /// (`SubscriberPeer::take_key_declare`), which the declaration planes after it resolve
     /// through (`Self::planes_of_record`'s Declare arm), and no sample reaches `cx`, so a
     /// delivery that holds no sample is enough for it. What else the caller took itself it says
     /// with `taken`, as [`Self::dispatch_record_among`] does. Whether the record moved what the
@@ -1969,13 +1969,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         // A key's own record is the aliases' alone: a row keeps the text its key resolved to as it
         // was declared, so an alias bound or unbound after it moves no row. What it says beside
         // its body, that the peer answers Interests, is read of it as of any Declare.
-        let mut frame = Default::default();
-        if peers
-            .subscribers
-            .take_declare(&peers.keys, &mut self.tables, declare, || {
-                self.room.buffer(&mut frame)
-            })
-        {
+        if declare.of_key() {
+            let mut frame = Default::default();
+            peers.subscribers.take_key_declare(
+                &peers.keys,
+                &mut self.tables,
+                declare,
+                self.room.buffer(&mut frame),
+            );
             let interest_id = declare.view().interest_id.as_option().copied();
             return peers.remote.interest_named(interest_id);
         }
@@ -3902,7 +3903,7 @@ mod tests {
     /// A Declare's own entry, which a caller that matched the record's kind once hands it, still
     /// takes its subscribers' side: the alias a lent `DeclKexpr` binds there resolves a later Push
     /// the whole fan delivers, and the context is handed no sample of the record. Turned red by an
-    /// entry that leaves the subscribers' side out (`SubscriberPeer::take_declare`),
+    /// entry that leaves the subscribers' side out (`SubscriberPeer::take_key_declare`),
     /// which leaves the later Push unresolved.
     #[cfg(feature = "rx-control")]
     #[test]

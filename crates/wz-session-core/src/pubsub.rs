@@ -2152,9 +2152,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// One record of the sending peer lent where its frame lies, taken by its kind alone, as
     /// zenoh-pico's dispatch switches on the record's tag once
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): a Push delivered to `subs`
-    /// through `cx`, a Declare or an Interest taken as `Self::take_declare` and
-    /// [`Self::take_interest_of_record`] take each,
-    /// and a record of any other kind left to its own plane. Returns one when the record is a Push
+    /// through `cx`, a key's Declare or an Interest taken as `Self::take_key_declare` and
+    /// [`Self::take_interest_of_record`] take each, and a record of any other kind left to its own
+    /// plane. Returns one when the record is a Push
     /// no subscription took (one that matched none, one the key gate refused, or one dropped
     /// before any match: a key that does not resolve, a body this build does not deliver, the
     /// session's own sample echoed back), else none; nothing else says that a peer's put reached
@@ -2195,8 +2195,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
             }
             crate::driver_loop::RecordKind::Declare => {
                 #[cfg(feature = "codec-declare")]
-                if let Some(declare) = record.lent_declare() {
-                    let _ = self.take_declare(keys, subs, declare, || out);
+                if let Some(declare) = record.lent_declare().filter(|declare| declare.of_key()) {
+                    self.take_key_declare(keys, subs, declare, out);
                 }
                 0
             }
@@ -2208,40 +2208,37 @@ impl<Q: Storage> SubscriberPeer<Q> {
         }
     }
 
-    /// A Declare of the sending peer lent where its frame lies, as this registry takes it: its
-    /// `DeclKexpr` / `UndeclKexpr` bind and unbind the peer's keyexpr aliases, the owned form's
-    /// rule over the borrowed view (`SubscriberPeer::absorb_declare_view`), which the planes after
-    /// it resolve through. Any other declaration binds nothing here, and the session's own key
-    /// space is lent for a key declared under an id alone. The buffer a key is composed in is asked of
-    /// `out` for a key's record alone. Whether the Declare was a key's, which no plane after it reads.
+    /// A key's Declare of the sending peer lent where its frame lies (`LentDeclare::of_key`), as
+    /// this registry takes it: its `DeclKexpr` / `UndeclKexpr` binds or unbinds the peer's keyexpr
+    /// alias, the owned form's rule over the borrowed view
+    /// (`SubscriberPeer::absorb_declare_view`), which the planes of the records after it resolve
+    /// through. Any other declaration binds nothing. The session's own key space is lent for a key
+    /// declared under an id alone, and `out` is where a key that has to be composed is.
     #[cfg(all(
         feature = "codec-declare",
         feature = "storage-profile",
         wz_lent_records
     ))]
     #[inline(always)]
-    pub(crate) fn take_declare<'o, L: LocalSubscribers>(
+    pub(crate) fn take_key_declare<L: LocalSubscribers>(
         &mut self,
         keys: &Q::Keys,
         subs: &mut L,
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
-        out: impl FnOnce() -> crate::wireexpr_resolve::KeyexprOut<'o>,
-    ) -> bool {
-        use wz_codecs::declare::DeclareViewVariant as V;
-        let body = &declare.view().body;
-        let of_key = matches!(
-            body,
-            V::CodecZenohDeclKexpr(_) | V::CodecZenohUndeclKexpr(_)
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
+    ) {
+        let own = if declare.declares_under_an_id() {
+            subs.own_space()
+        } else {
+            None
+        };
+        self.absorb_declare_view(
+            keys,
+            &declare.view().body,
+            own.as_ref(),
+            declare.sender(),
+            out,
         );
-        if of_key {
-            let own = if declare.declares_under_an_id() {
-                subs.own_space()
-            } else {
-                None
-            };
-            self.absorb_declare_view(keys, body, own.as_ref(), declare.sender(), out());
-        }
-        of_key
     }
 
     /// An Interest of the sending peer lent where its frame lies, as this registry takes it: a

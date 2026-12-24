@@ -2377,6 +2377,17 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
         matches!(keyexpr.body, WireexprViewVariant::WireexprNonlocal(_))
     }
 
+    /// Whether it declares or undeclares a key: what binds the sender's aliases, and no plane of
+    /// the declarations made on keys reads.
+    #[inline(always)]
+    pub fn of_key(self) -> bool {
+        use wz_codecs::declare::DeclareViewVariant as V;
+        matches!(
+            self.declare.body,
+            V::CodecZenohDeclKexpr(_) | V::CodecZenohUndeclKexpr(_)
+        )
+    }
+
     /// Whether it declares a key under an id, of whichever space: the wire says no space for a
     /// declared key's scope, so a dispatch lends the reader's own for one that has a scope. A key
     /// spelt out and an undeclaration have none.
