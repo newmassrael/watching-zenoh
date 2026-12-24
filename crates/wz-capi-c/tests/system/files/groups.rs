@@ -4,19 +4,19 @@
 //! The multicast groups a session reaches on the host: the one it scouts and answers on, and one it
 //! listens on. A scouting group here is a test's own, on a port the kernel picked and the test
 //! holds, joined on the loopback interface alone, so no node of the host or of another test is met;
-//! a session names no interface of a group it listens on, so that one is of a network of its own.
+//! a session names no interface of a group it listens on, so that one is of a network of its own. The
+//! scouting tests are Linux's: a loopback that carries no group answers no look, and none of them ends.
 
-#[cfg(any(
-    feature = "peer-scouting",
-    feature = "multicast-transport",
-    target_os = "linux"
-))]
+#[cfg(any(feature = "multicast-transport", target_os = "linux"))]
 use crate::session::a_put_crosses;
-#[cfg(any(feature = "peer-scouting", feature = "multicast-transport"))]
+#[cfg(any(
+    feature = "multicast-transport",
+    all(feature = "peer-scouting", target_os = "linux")
+))]
 use crate::session::open;
 
 /// A group of a test's own: on a port no other test is given while this holds it.
-#[cfg(feature = "peer-scouting")]
+#[cfg(all(feature = "peer-scouting", target_os = "linux"))]
 struct Group {
     /// The port on the address of the interface, which a member of the group binds none of.
     _held: std::net::UdpSocket,
@@ -24,7 +24,7 @@ struct Group {
     at: std::net::SocketAddrV4,
 }
 
-#[cfg(feature = "peer-scouting")]
+#[cfg(all(feature = "peer-scouting", target_os = "linux"))]
 impl Group {
     /// The address of the interface every group here is joined on.
     const ON: std::net::Ipv4Addr = std::net::Ipv4Addr::LOCALHOST;
@@ -39,7 +39,6 @@ impl Group {
     }
 
     /// The entries of a session that scouts this group, stating `more` besides.
-    #[cfg(feature = "peer-scouting")]
     fn scouted<'a>(&self, mode: &str, more: &[(&'a str, &str)]) -> Vec<(&'a str, String)> {
         let mut entries = vec![
             ("mode", format!("{mode:?}")),
@@ -53,14 +52,14 @@ impl Group {
 }
 
 /// So long that an open that waits it out is seen by nobody: one that returns did for its event.
-#[cfg(feature = "peer-scouting")]
+#[cfg(all(feature = "peer-scouting", target_os = "linux"))]
 const FOR_AN_EVENT: &str = "3600000";
 
 /// A client with no endpoint to dial finds the peer that answers on its scouting group, opens to it
 /// at the listener its Hello names, and hears what it puts: a listener the peer states, and the one
 /// a peer that states none binds, as zenoh's does. Turned red by a peer that leaves its group
 /// unanswered or names no listener, or a client that looks for nobody: the look then never ends.
-#[cfg(feature = "peer-scouting")]
+#[cfg(all(feature = "peer-scouting", target_os = "linux"))]
 #[test]
 fn a_client_finds_a_peer_that_answers_its_scouting_group() {
     use wz_capi_c::result::Z_OK;
@@ -81,9 +80,8 @@ fn a_client_finds_a_peer_that_answers_its_scouting_group() {
 /// A peer that scouts connects to the peer that answers it, and its open, which states nothing to
 /// dial, returns once that node is reached and not after `scouting/delay`. The answering peer scouts
 /// for nobody, so the link is the finding one's dial. Turned red by a peer that connects to nothing
-/// it finds, whose open is held the whole delay, or by one told to connect to nobody
-/// (`scouting/multicast/autoconnect`) that scouts all the same: its open is held as long.
-#[cfg(feature = "peer-scouting")]
+/// it finds, whose open is held the whole delay.
+#[cfg(all(feature = "peer-scouting", target_os = "linux"))]
 #[test]
 fn a_peer_that_scouts_connects_to_the_peer_that_answers() {
     use wz_capi_c::result::Z_OK;
@@ -91,9 +89,11 @@ fn a_peer_that_scouts_connects_to_the_peer_that_answers() {
     let group = Group::new();
     let listens = ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]");
     let nobody = ("scouting/multicast/autoconnect", "[]");
-    let waits = ("scouting/delay", FOR_AN_EVENT);
-    let (code, found) = open(&group.scouted("peer", &[listens, nobody, waits]));
+    // Whoever a peer connects to, its open waits out this delay for one that connects to it.
+    let at_once = ("scouting/delay", "0");
+    let (code, found) = open(&group.scouted("peer", &[listens, nobody, at_once]));
     assert_eq!(code, Z_OK, "the answering peer opens");
+    let waits = ("scouting/delay", FOR_AN_EVENT);
     let (code, finding) = open(&group.scouted("peer", &[listens, waits]));
     assert_eq!(code, Z_OK, "the finding peer opens");
     a_put_crosses(&found, &finding, "wz/groups/scouted", 9);
@@ -102,7 +102,7 @@ fn a_peer_that_scouts_connects_to_the_peer_that_answers() {
 /// `z_scout` hears the node that answers on the group its config names. Each window is a short one,
 /// asked again until a Hello came: how long a host takes to answer is no part of it. Turned red by a
 /// scout that asks on another group than its config's.
-#[cfg(feature = "peer-scouting")]
+#[cfg(all(feature = "peer-scouting", target_os = "linux"))]
 #[test]
 fn z_scout_finds_the_node_answering_on_the_group_its_config_names() {
     use std::ffi::{c_void, CString};
