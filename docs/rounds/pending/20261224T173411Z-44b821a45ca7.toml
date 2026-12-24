@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Four tests of a multicast group over the cooperative engine read an order their host made for them, so a nightly leg lost a different one each night. None was a defect of the engine.
+
+Two held a full socket for 100 ms on another thread and read the put's time on their own clock, which they began to read after that thread's sleep had begun: the put "returned after 98 ms" of 100. They run in the simulated world now, where the group's room comes back at a time of the world's clock and the put returns at exactly that time. The full group's other tests moved with them.
+
+One made a put while a read of another thread waited, and the read could end, as a read may, on a step that found the put still holding the group's send place; no later read was left to write the frame, and the test timed out. Under load it lost 1,935 runs of 24,000, and the next read wrote the frame in every one that was printed. The put is made inside the read's wait now.
+
+The fourth, a member that joins its group again and asks for the keyexprs, had been moved to stepped members before this landing; it read the position it searched from after the answer had already left.
+'''
+changes = '''
+- wz-capi-coop src/tests/group_congested.rs: a full group's tests join over the world's sockets; a put and a fragment chain on a full socket with the hold off wait to the time the world gives the room back
+- wz-capi-coop src/tests/sim.rs, src/tests/world_group.rs: a group's sockets are full until a time of the world's clock, refuse or hold their sender as the hold says, and name the room a held session waits on
+- wz-capi-coop src/tests/group.rs: puts beside a waiting read are made inside its wait, one test for both values of group-tx-coalesce where three stood; the two chain and put tests of the program's stack that read their own clock are gone, held by group_congested
+- wz-capi-coop src/engine.rs, src/engine/direct.rs, src/engine/group.rs: test-only readers follow their tests' forms, and one with no reader left is gone
+'''
+verification = '''
+- wz-capi-coop at 44b821a45ca, tests::group in the form of leg 5925a59e: 128 passed; tests::quiet_read:: 11 passed
+- before main was merged: tests::group:: in the forms of legs f5af590a 105 and 7d3386d5 111 passed; tests::group_congested:: in the forms of cdabcb8c 9, 44fe9c7e 3, a2b75760 12, std with group alone 2, 572ab824 3; owed 1 in 0a42eddb
+- clippy, all targets and warnings denied, exit 0 on 44b821a45ca: all features, the forms of legs 3e3eb178 and 572ab824
+- each test was seen red once: a hold told on under the policy off (put, chain, replies), coalescing told off and told on (the puts beside a read), a group's send that waits for no room (the droppable, the blocking and the pico profile's put), a row left at its beacon by a tell and by a step, a group's room not registered (the held session), a retry that leaves the group out
+- the static gates and the ported gates a lane may run: exit 0, but for the entity-holders census, which exits 1 as before
+- not run: the whole suites, the other forms the change reaches, sizes (every changed line of the engine is compiled for tests alone)
+'''
+carry = '''
+- The remaining tests of src/tests/group.rs still step members by threads of the host.
+'''
