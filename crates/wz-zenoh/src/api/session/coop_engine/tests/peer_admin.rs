@@ -33,7 +33,7 @@ use crate::api::sim_world::{Node, World};
 
 /// A peer listening on the world's first locator whose document states the admin space `enabled`
 /// under the permissions `read` and `write`, and a name in its metadata.
-fn admin_peer(world: &Arc<World>, enabled: bool, read: bool, write: bool) -> Node {
+pub(super) fn admin_peer(world: &Arc<World>, enabled: bool, read: bool, write: bool) -> Node {
     world.opened(
         &format!(
             r#"{{ mode: "peer", listen: {{ endpoints: ["{}"] }}, metadata: {{ name: "before" }},
@@ -59,7 +59,7 @@ fn dialling(world: &Arc<World>) -> Node {
 }
 
 /// The JSON `peer`'s configuration holds at `key`.
-fn held(peer: &Node, key: &str) -> Option<String> {
+pub(super) fn held(peer: &Node, key: &str) -> Option<String> {
     peer.0.config.lock().get_json(key).ok()
 }
 
@@ -189,7 +189,7 @@ fn the_read_permission_of_a_node_is_not_written_through_its_admin_space() {
         let config = format!("@/{}/peer/config", admin.zid());
         for (key, value) in [
             ("adminspace/permissions/read", "true"),
-            ("plugins/after", "1"),
+            ("plugins/after/value", "1"),
         ] {
             admin
                 .put(format!("{config}/{key}"), value)
@@ -197,7 +197,7 @@ fn the_read_permission_of_a_node_is_not_written_through_its_admin_space() {
                 .expect("puts");
         }
         world.turns_to_rest();
-        assert_eq!(held(&admin, "plugins/after").as_deref(), Some("1"));
+        assert_eq!(held(&admin, "plugins/after/value").as_deref(), Some("1"));
         assert_eq!(
             held(&admin, "adminspace/permissions/read").as_deref(),
             Some("false")

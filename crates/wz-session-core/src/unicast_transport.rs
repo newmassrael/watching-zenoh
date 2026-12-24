@@ -220,6 +220,13 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
         self.transport.rx.resumes_datagram()
     }
 
+    /// Whether that stop was at the end of the datagram, `len` bytes long, which is then not
+    /// resumed ([`UnicastRx::ends_datagram`]).
+    #[cfg(feature = "rx-in-place")]
+    pub fn ends_datagram(&mut self, len: usize) -> bool {
+        self.transport.rx.ends_datagram(len)
+    }
+
     /// The link is gone (`cause`): the session is told, and `on_event` the outcome, after
     /// everything the link held before its end was read. The turn ends here: a session told its
     /// link is lost is not handed the time in the same turn.

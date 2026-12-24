@@ -215,6 +215,18 @@ def family_derived(paths: list[str]) -> set[str]:
     return out
 
 
+def family_gone(ever: list[str], tracked: list[str]) -> set[str]:
+    """The files the family's crates had and have no longer, indexed as `family_derived` indexes the
+    ones they have: a citation of upstream's file by the end of its path does not turn into one of
+    wz's the day the family's file of that name goes. Whether such a file was derived is not read:
+    the clone this runs on may hold no blob of the past."""
+    now = set(tracked)
+    return {
+        path for path in ever
+        if path.startswith("crates/wz-zenoh") and path.endswith(".rs") and path not in now
+    }
+
+
 def git_paths(args: list[str]) -> list[str]:
     return subprocess.run(
         ["git", *args], capture_output=True, text=True, check=True
@@ -319,15 +331,13 @@ def audit(root: Path = Path(".")) -> tuple[list[str], dict[str, int]]:
     # blobs, and the hosted job's clone carries no blob of the past (`gate-provenance`
     # checks out with `filter: blob:none`): with renames found, this one read would
     # fetch blobs of the whole history, one batch per commit.
-    ever = suffix_index(
-        wz_paths(
-            git_paths([
-                "log", "HEAD", "--pretty=format:", "--name-only", "--no-renames",
-                "--diff-filter=AD",
-            ])
-        ),
-        derived,
+    past = wz_paths(
+        git_paths([
+            "log", "HEAD", "--pretty=format:", "--name-only", "--no-renames",
+            "--diff-filter=AD",
+        ])
     )
+    ever = suffix_index(past, derived | family_gone(past, tracked))
 
     findings, graded = source_findings(rows, tracked, ever)
     findings = refused + findings
@@ -518,6 +528,20 @@ SELFTEST: tuple[tuple[str, list[dict], int, str | None], ...] = (
         [{"id": "fam-own", "reason": "see crates/wz-zenoh/src/api/session.rs:999999"}],
         1,
         "points past the end of",
+    ),
+    # `crates/wz-zenoh-ext/tests/querying_subscriber.rs` is a real deletion in this history, of a
+    # name upstream's `src/` has too.
+    (
+        "a citation of upstream's file whose name a family file HAD is FOREIGN",
+        [{"id": "gone-up", "reason": "see querying_subscriber" ".rs:465"}],
+        0,
+        None,
+    ),
+    (
+        "a citation by the full path of a family file that is gone is a finding",
+        [{"id": "gone-own", "reason": "see crates/wz-zenoh-ext/tests/querying_subscriber.rs:1"}],
+        1,
+        "no longer has",
     ),
     (
         "no citation anywhere is a FAILURE, not a pass",
