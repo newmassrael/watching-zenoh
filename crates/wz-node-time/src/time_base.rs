@@ -876,10 +876,11 @@ impl TimeBaseWatch {
         };
         drop(replaced);
     }
-}
 
-impl Drop for TimeBaseWatch {
-    fn drop(&mut self) {
+    /// Wake nothing from now on: the waker this was given is let go of, and no thread holds or
+    /// wakes a clone of it once this returns. The hold of the time base stands, and a later waker
+    /// is watched as the first was.
+    pub fn stop(&self) {
         let base = self.hold.base;
         // Inside the section, as `Self::watch` replaces a waker.
         let unlinked = {
@@ -889,6 +890,12 @@ impl Drop for TimeBaseWatch {
             unsafe { unlink(&raw mut (*base.watches.get()).first, &self.link) }
         };
         drop(unlinked);
+    }
+}
+
+impl Drop for TimeBaseWatch {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -1289,6 +1296,26 @@ mod tests {
         let watch = Box::pin(TimeBaseWatch::new(hold));
         watch.as_ref().watch(waker);
         watch
+    }
+
+    /// A watch stopped lets go of its waker and is woken by no word, stopped again it is as it was,
+    /// and given a waker once more it is woken again. Turned red by a stop that leaves the waker
+    /// held or linked, or by one after which the watch takes no waker.
+    #[test]
+    fn a_watch_stopped_lets_go_of_its_waker_and_can_watch_again() {
+        let (_now, hold) = time_at(0);
+        let (woken, waker) = wakes();
+        let watch = watching(&hold, waker);
+        assert_eq!(Arc::strong_count(&woken), 2, "CONTROL: the watch holds it");
+        watch.stop();
+        watch.stop();
+        assert_eq!(Arc::strong_count(&woken), 1, "the waker is let go of");
+        hold.advanced();
+        assert_eq!(woken.0.load(Ordering::SeqCst), 0, "a word wakes nothing");
+        let (again, waker) = wakes();
+        watch.as_ref().watch(waker);
+        hold.advanced();
+        assert_eq!(again.0.load(Ordering::SeqCst), 1, "watched again");
     }
 
     /// A watch is woken at each word whatever the time, until it is dropped. CONTROL: before any

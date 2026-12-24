@@ -1642,7 +1642,6 @@
 "feature wz-session-core query-timeout" = "unclassified"
 "feature wz-session-core query-value" = "unclassified"
 "feature wz-session-core reassembly" = "unclassified"
-"feature wz-session-core replay-cache" = "unclassified"
 "feature wz-session-core reply-egress-gate" = "unclassified"
 "feature wz-session-core reply-source-info" = "unclassified"
 "feature wz-session-core request-put-del" = "unclassified"

@@ -1120,7 +1120,7 @@ pub unsafe extern "C" fn z_publisher_put(
             return match crate::put::publish_promoted(
                 state.engine.as_ref(),
                 key,
-                loan.own,
+                &crate::bytes::wire_key(loan.own),
                 handle,
                 &publish,
             ) {
@@ -1161,7 +1161,7 @@ pub unsafe extern "C" fn z_publisher_put(
                 Some(key) => crate::bytes::publish_outbound(
                     state.engine.as_ref(),
                     key,
-                    loan.own,
+                    &crate::bytes::wire_key(loan.own),
                     chunk,
                     &publish,
                 ),

@@ -649,8 +649,8 @@ unsafe fn let_go_cache_answer(context: *mut c_void) {
 /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
 /// `_Z_CLEAN_RETURN_IF_ERR(z_timestamp_new(timestamp, &sess_rc), _z_session_rc_drop(&sess_rc));`):
 /// a session with no time left, and the `trusted-only` policy withholding an untrusted clock's
-/// stamp, which pico has no policy for and whose sample is as unmade. A sample whose cache cannot
-/// hold in the session's cache memory answers `Z_ERR_SYSTEM_OUT_OF_MEMORY`, as every fixed room
+/// stamp, which pico has no policy for and whose sample is as unmade. A sample a cache that
+/// refuses what it cannot keep (`Overflow::RefuseNew`) has no room for answers `Z_ERR_SYSTEM_OUT_OF_MEMORY`, as every fixed room
 /// of this ABI does when it is full: pico's cache would have copied it to the heap, and the cache
 /// has no room for it.
 fn unsent_code(refused: PublishError) -> ZResult {
@@ -961,8 +961,8 @@ impl Block {
 /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
 /// `return _z_publisher_put_impl(z_publisher_loan(&pub->_publisher), payload, &opt.put_options, pub->_cache);`).
 /// The one put body every host's advanced publisher takes ([`publish_sample`]) stamps the sample,
-/// its time ordered by the session's times, sends it through the plain publisher's `publish` and
-/// keeps it in the cache's rows.
+/// its time ordered by the session's times, keeps it in the cache's rows and sends it through the
+/// plain publisher's `publish`, so a sample whose send fails is one a subscriber can recover.
 ///
 /// Answers what the plain publisher's door answered where the sample reached it: `Z_OK` when the
 /// write filter held the sample back as well as when it went out, and a refusal by its own cause,
@@ -1018,8 +1018,12 @@ pub(crate) unsafe fn send_on_advanced(
         || block.time.history_stamp(clock),
         &mut wire,
         |options| {
+            // The put body kept the sample before this send.
+            if let Some(cache) = &block.cache {
+                cache.key_cached.store(true, Ordering::Relaxed);
+            }
             sent = publisher.publish(engine, payload, Some(options));
-            // Whatever the cause, which `sent` keeps: nothing went out, so nothing is kept.
+            // The cause is what `sent` keeps.
             if sent == Z_OK {
                 Ok(payload.len())
             } else {
@@ -1033,9 +1037,6 @@ pub(crate) unsafe fn send_on_advanced(
         } else {
             sent
         };
-    }
-    if let Some(cache) = &block.cache {
-        cache.key_cached.store(true, Ordering::Relaxed);
     }
     Z_OK
 }

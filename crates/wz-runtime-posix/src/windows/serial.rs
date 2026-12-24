@@ -460,7 +460,7 @@ mod tests {
         assert_eq!(text("COM3"), "\\\\.\\COM3");
         assert_eq!(text("\\\\.\\COM10"), "\\\\.\\COM10");
         assert!(device_name("").is_none());
-        assert!(device_name("COM\01").is_none());
+        assert!(device_name("COM\x001").is_none());
         assert!(device_name(&"C".repeat(SERIAL_PATH_LEN + 1)).is_none());
     }
 
