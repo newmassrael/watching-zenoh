@@ -322,23 +322,32 @@ impl<T, R: RawMutex> Drop for MutexGuard<'_, T, R> {
 pub type CalledGuard<'a, T, R = HostLock> = MutexGuard<'a, T, R>;
 
 #[cfg(any(unix, windows))]
-/// A condition variable waited on with a [`Mutex`]'s guard: the shape of `std::sync::Condvar`.
-pub struct Condvar {
-    raw: RawCondvar,
+/// A condition variable waited on with the guard of a [`Mutex`] over `R` (the build's [`HostLock`]
+/// unless named): the shape of `std::sync::Condvar`.
+pub struct Condvar<R: RawMutex = HostLock> {
+    raw: RawCondvar<R>,
 }
 
 #[cfg(any(unix, windows))]
 impl Condvar {
-    /// A condition variable no thread waits on.
+    /// A condition variable no thread waits on, over the build's lock, as [`Mutex::new`] is.
     pub const fn new() -> Self {
+        Self::over()
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl<R: RawMutex> Condvar<R> {
+    /// A condition variable no thread waits on, over the raw lock the caller names.
+    pub const fn over() -> Self {
         Self {
-            raw: RawCondvar::new(),
+            raw: RawCondvar::over(),
         }
     }
 
     /// Let the guard's lock go, wait until notified, and take it again. A wake may come without
     /// a notification, so the caller waits in a loop on its own condition.
-    pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
+    pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T, R>) -> MutexGuard<'a, T, R> {
         // SAFETY: the guard holds its lock, which the wait lets go and takes again before it
         // returns, so the guard still holds it after.
         unsafe { self.raw.wait(&guard.mutex.raw) };
@@ -350,9 +359,9 @@ impl Condvar {
     /// in a loop on its own condition and its own deadline.
     pub fn wait_timeout_ms<'a, T>(
         &self,
-        guard: MutexGuard<'a, T>,
+        guard: MutexGuard<'a, T, R>,
         ms: u64,
-    ) -> (MutexGuard<'a, T>, bool) {
+    ) -> (MutexGuard<'a, T, R>, bool) {
         let deadline = monotonic_ns().saturating_add(ms.saturating_mul(1_000_000));
         // SAFETY: as in `wait`.
         let notified = unsafe { self.raw.wait_until(&guard.mutex.raw, deadline) };
@@ -363,10 +372,10 @@ impl Condvar {
     /// the time ran out with the condition still holding.
     pub fn wait_timeout_while<'a, T>(
         &self,
-        mut guard: MutexGuard<'a, T>,
+        mut guard: MutexGuard<'a, T, R>,
         timeout: Duration,
         mut condition: impl FnMut(&mut T) -> bool,
-    ) -> (MutexGuard<'a, T>, bool) {
+    ) -> (MutexGuard<'a, T, R>, bool) {
         let timeout_ns = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
         let deadline = monotonic_ns().saturating_add(timeout_ns);
         while condition(&mut guard) {
@@ -395,14 +404,14 @@ impl Condvar {
 }
 
 #[cfg(any(unix, windows))]
-impl Default for Condvar {
+impl<R: RawMutex> Default for Condvar<R> {
     fn default() -> Self {
-        Self::new()
+        Self::over()
     }
 }
 
 #[cfg(any(unix, windows))]
-impl fmt::Debug for Condvar {
+impl<R: RawMutex> fmt::Debug for Condvar<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Condvar").finish_non_exhaustive()
     }
