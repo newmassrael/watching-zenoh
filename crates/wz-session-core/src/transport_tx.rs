@@ -4731,6 +4731,22 @@ impl<R: SessionRuntime> TxConduits<R> {
         crate::runtime_cell::WordCell::load(&self.window, core::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Whether a frame may stand open in a conduit: a window is open, a drain of one just closed
+    /// is under way, or a place keeps a batch its link had no room to begin. Otherwise each
+    /// message left in the call that sent it, and a walk of the conduits finds nothing.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "transport-qos",
+        wz_data_send
+    ))]
+    pub(crate) fn may_hold_open(&self) -> bool {
+        #[cfg(wz_link_keeps)]
+        let kept = self.kept();
+        #[cfg(not(wz_link_keeps))]
+        let kept = false;
+        self.windows() != 0 || kept
+    }
+
     /// Open (`open`) or close the window `bit`, the others left as they are: whether this call
     /// changed it.
     #[cfg(feature = "transport-batching")]

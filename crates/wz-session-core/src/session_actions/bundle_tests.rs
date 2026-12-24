@@ -7274,6 +7274,8 @@ mod drain_at_close {
             .expect("the heap has room");
             assert!(actions.set_qos_offer(true), "a conduit for each priority");
             actions.enter_established();
+            // A drain is made only where a conduit may hold a frame open.
+            actions.batch_start().expect("a build that batches");
             let waiting = {
                 let actions = Arc::clone(&actions);
                 spawn_fn(move || {
@@ -7298,6 +7300,46 @@ mod drain_at_close {
                 "the express message left where it was answered as sent"
             );
         });
+    }
+
+    /// The drain of an express message walks the conduits only where one may hold a frame open:
+    /// in a window of any kind, while one just closed is drained, and behind a batch its link had
+    /// no room to begin. The mark a walk of the Control conduit lowers tells a walk. Turned red by
+    /// a drain that walks with nothing open, or that skips the walk in any of those.
+    #[test]
+    fn an_express_drain_walks_the_conduits_only_where_one_may_be_open() {
+        use crate::transport_tx::{WINDOW_CALLER, WINDOW_LINK, WINDOW_REPLIES};
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(BlockedLink {
+            closed: Mutex::new(false),
+            changed: Condvar::new(),
+            slot: std::sync::Mutex::new(alloc::vec![0; 2048]),
+            sent: std::sync::Mutex::new(0),
+        });
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        assert!(actions.set_qos_offer(true), "a conduit for each priority");
+        actions.enter_established();
+        let conduits = &actions.tx.conduits;
+        let walks = || {
+            conduits.leave_control_open();
+            assert_eq!(actions.flush_express(Priority::DataHigh), Ok(()));
+            !conduits.control_left_open()
+        };
+        assert!(!walks(), "nothing is open");
+        for window in [WINDOW_CALLER, WINDOW_LINK, WINDOW_REPLIES] {
+            conduits.set_window(window, true);
+            assert!(walks(), "window {window}");
+            let mut draining = false;
+            conduits.close_and_drain(window, || draining = walks());
+            assert!(draining, "the drain of window {window}");
+            assert!(!walks(), "window {window} closed and drained");
+        }
+        #[cfg(wz_link_keeps)]
+        {
+            conduits.keeps_batch();
+            assert!(walks(), "a batch its link had no room to begin");
+        }
     }
 }
 

@@ -12172,7 +12172,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// because the ascending walk is the whole of wz's temporal priority
     /// ([`Self::flush_open_batch`]): an express Data message must not overtake a RealTime one
     /// staged before it. `priority` is the one the message was dispatched on, mapped exactly as
-    /// the dispatch maps it, so a session that negotiated no QoS drains its one conduit.
+    /// the dispatch maps it, so a session that negotiated no QoS drains its one conduit. Where no
+    /// conduit may hold a frame open (`TxConduits::may_hold_open`) the message left in its own send,
+    /// after every one before it, and no conduit is asked.
     ///
     /// Refused as the message's own send is where the link failed what left ([`Self::answer_loss`]):
     /// the express message among it, whose send left it staged for this drain.
@@ -12199,6 +12201,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(feature = "transport-qos")]
         {
+            if !self.tx.conduits.may_hold_open() {
+                return Ok(());
+            }
             let band = crate::transport_tx::TxConduits::<R>::conduit_index(
                 self.conduit_priority(priority),
             );
