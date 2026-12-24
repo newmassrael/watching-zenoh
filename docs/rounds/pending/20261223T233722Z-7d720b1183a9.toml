@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The hosted test job was red by one fixed cause in six tests of wz-host-net and wz-runtime-posix: a lane runs them in an isolated network that holds only the loopback, where a group join on no interface answers ENODEV for want of a multicast route. The tests now enter the loopback network that has one.
+'''
+changes = '''
+- crates/wz-host-net/src/multicast/tests.rs, crates/wz-runtime-posix/src/multicast.rs: eight group tests enter the multicast-loopback network themselves
+- crates/wz-host-net/src/multicast/tests.rs: the test of a chosen interface no longer returns early where it found none
+- crates/wz-host-net/Cargo.toml, Cargo.lock: the test dependency that enters the network
+'''
+verification = '''
+- at 7d720b1183a, on main 23e56125455: wz-host-net 17 tests passed; the wz-runtime-posix test passed with the host-multicast feature
+- clippy of wz-host-net with all features, and of wz-runtime-posix by default and with host-multicast: exit 0
+- the eighteen static gates: exit 0; fact_owner_gate --entities exits 1 for names it already listed, none of this change
+- not run: the hosted job itself, Windows, image sizes (no product code changed)
+'''
+carry = '''
+- the same hosted job has other failures (wz-capi-coop, wz-capi-core, zenoh, wz-session-core) this item does not repair
+'''
