@@ -1413,7 +1413,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.drops(reliable, congestion)
     }
 
-    /// Count `put`, which its write filter held back, and answer it so. Nothing else says that a
+    /// Count a put of `filter`'s entity, which that write filter held back, and answer it so. Nothing else says that a
     /// put was sent nowhere, as its caller is answered `Z_OK` as zenoh-pico's put is
     /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`), so a line is
     /// written at the first and at each doubling of the count: a filter that stays closed is seen,
@@ -1422,14 +1422,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line and cold: a put let through takes none of it.
     #[cold]
     #[inline(never)]
-    pub(in crate::engine) fn count_held_back(&self, put: &PutOn<'_>) -> FilteredPut {
+    pub(in crate::engine) fn count_held_back(&self, filter: Option<FilterId>) -> FilteredPut {
         let so_far = self
             .held_back_puts
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1);
         // Only a publisher's put is held back, so the filter is named; by its number, as the
         // log takes no `Debug` form of an absent one.
-        if let Some(filter) = put.filter().filter(|_| so_far.is_power_of_two()) {
+        if let Some(filter) = filter.filter(|_| so_far.is_power_of_two()) {
             wz_session_core::diag_info!(
                 "publish: a put of write filter {filter} was held back, as no peer declared what \
                  it counts; {so_far} held back so far"
@@ -1565,7 +1565,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // back, or a plain put not plain on this session, is answered here, and no take asks
         // again. A row the word names no more is left to the take, which finds it gone.
         match self.way_of(put) {
-            Some(PutWay::HeldBack) => return self.count_held_back(put),
+            Some(PutWay::HeldBack) => return self.count_held_back(put.filter()),
             Some(PutWay::NotPlain) => return FilteredPut::NotPlain,
             Some(PutWay::Goes) | None => {}
         }
@@ -1635,7 +1635,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // handed it.
         #[cfg(feature = "local-subscriber")]
         let keyexpr = match answer {
-            Answer::HeldBack => return self.count_held_back(put),
+            Answer::HeldBack => return self.count_held_back(put.filter()),
             Answer::NotPlain => return FilteredPut::NotPlain,
             #[cfg(not(wz_one_link))]
             Answer::Dropped => return FilteredPut::Sent(sent),
@@ -1646,7 +1646,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(feature = "local-subscriber"))]
         match answer {
-            Answer::HeldBack => return self.count_held_back(put),
+            Answer::HeldBack => return self.count_held_back(put.filter()),
             Answer::NotPlain => return FilteredPut::NotPlain,
             #[cfg(not(wz_one_link))]
             Answer::Dropped => return FilteredPut::Sent(sent),
@@ -5664,6 +5664,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = (filter, payload, facts, own);
             None
         }
+    }
+
+    /// The session's [`SessionApi::may_be_kept`]: the mark of the plan alone (`PreparedPuts::marked`).
+    #[inline(always)]
+    pub fn may_be_kept(&self, filter: FilterId) -> bool {
+        #[cfg(wz_prepared_puts)]
+        {
+            row_of(filter).is_some_and(|row| self.prepared.marked(row))
+        }
+        #[cfg(not(wz_prepared_puts))]
+        {
+            let _ = filter;
+            false
+        }
+    }
+
+    /// The session's [`SessionApi::holds_back`]: the word `Self::way_of` reads, for a write not
+    /// made yet. A closed session holds none back: its write is refused by the take.
+    pub fn holds_back(&self, filter: FilterId) -> bool {
+        let held = !self.closed.load(Ordering::Acquire)
+            && row_of(filter).and_then(|row| self.verdicts.way(row, PutBrings::Nothing))
+                == Some(PutWay::HeldBack);
+        if held {
+            self.count_held_back(Some(filter));
+        }
+        held
     }
 
     /// The session's [`SessionApi::publish_filtered`]: the put named and handed to the one body

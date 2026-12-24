@@ -2859,6 +2859,12 @@ fn a_put_its_write_filter_holds_back_is_counted() {
             FilteredPut::Suppressed
         );
         assert_eq!(engine.held_back_puts(), 4, "each held-back put is counted");
+        assert!(engine.holds_back(filter), "asked before it is made");
+        assert_eq!(engine.held_back_puts(), 5, "and counted by the answer");
+        assert!(
+            !engine.may_be_kept(filter),
+            "no plan of a filter that holds"
+        );
         router.send(Command::DeclareSubscriber(1, "demo/**"));
         sim.reads_until(&engine, "the filter to open", || {
             !engine.write_filter_active(filter)
@@ -2867,7 +2873,8 @@ fn a_put_its_write_filter_holds_back_is_counted() {
             engine.put_plain_filtered(filter, b"v", &params),
             FilteredPut::Sent(Ok(0))
         );
-        assert_eq!(engine.held_back_puts(), 4, "a put that is sent is not");
+        assert!(!engine.holds_back(filter), "a filter that is open");
+        assert_eq!(engine.held_back_puts(), 5, "a put that is sent is not");
     });
 }
 

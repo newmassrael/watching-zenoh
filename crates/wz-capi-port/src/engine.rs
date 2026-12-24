@@ -853,6 +853,26 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         None
     }
 
+    /// Whether a plan may stand for a write of write filter `filter`'s entity, read in one word with
+    /// nothing taken: what a door asks before it makes a body its entity lays something under, so
+    /// that a write no plan sends makes none for one. `true` is no promise, as the plan may be
+    /// forgotten since. The provided answer is `false`: an engine that keeps no plan.
+    #[cfg(feature = "push")]
+    fn may_be_kept(&self, filter: FilterId) -> bool {
+        let _ = filter;
+        false
+    }
+
+    /// Whether write filter `filter` holds back a bare write of its entity, which is then answered
+    /// `Suppressed` and counted as [`Self::publish_filtered`] counts one: what a door asks before it
+    /// makes a body for a write nobody receives. The provided answer is `false`, which leaves the
+    /// write to [`Self::publish_filtered`].
+    #[cfg(feature = "push")]
+    fn holds_back(&self, filter: FilterId) -> bool {
+        let _ = filter;
+        false
+    }
+
     /// Publish what an entity holding write filter `filter` writes: the one entry a declared
     /// entity's put and delete go through. The filter's record keeps the entity's key and how the
     /// wire names it, as the entity was declared with them, so the

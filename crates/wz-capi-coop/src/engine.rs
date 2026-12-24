@@ -26888,6 +26888,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "push")]
     #[inline(always)]
+    fn may_be_kept(&self, filter: FilterId) -> bool {
+        Session::may_be_kept(self, filter)
+    }
+
+    #[cfg(feature = "push")]
+    #[inline(always)]
+    fn holds_back(&self, filter: FilterId) -> bool {
+        Session::holds_back(self, filter)
+    }
+
+    #[cfg(feature = "push")]
+    #[inline(always)]
     fn publish_filtered(
         &self,
         filter: FilterId,

@@ -4218,6 +4218,88 @@ mod sessions {
         }
     }
 
+    /// A publisher whose declared encoding has a schema reads that schema from its filter's row once
+    /// for each put it sends: the first, which no plan stands for, those a take sends until one
+    /// does, and those its plan sends. Turned red by a put that is filled for a plan none is kept
+    /// of, and filled again by the family.
+    // Of a build that counts the reads (`row_reads`).
+    #[cfg(feature = "link-tcp")]
+    #[test]
+    fn a_declared_schema_is_read_once_for_each_put() {
+        use crate::encoding::{z_encoding_from_str, z_encoding_move, z_owned_encoding_t};
+        use crate::write_filter::row_reads;
+        let world = World::new();
+        let heard = Mutex::new(Vec::<Heard>::new());
+        let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
+        // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+        // and is let go before the frame ends.
+        unsafe {
+            let listener = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+            let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
+            let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+            let at = key("demo/pubopt/schema");
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&*listener),
+                    &mut subscriber,
+                    &at,
+                    z_closure_sample_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
+            let mut encoding = z_owned_encoding_t::null_value();
+            assert_eq!(
+                z_encoding_from_str(&mut encoding, c"text/plain;s".as_ptr()),
+                Z_OK
+            );
+            let mut options = core::mem::zeroed::<crate::pubsub::z_publisher_options_t>();
+            crate::pubsub::z_publisher_options_default(&mut options);
+            options.encoding = z_encoding_move(&mut encoding).cast();
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(z_session_loan(&*dialler), &mut publisher, &at, &options),
+                Z_OK
+            );
+            let loaned = z_publisher_loan(&publisher);
+            // A bare put: its answer, how many went from a plan and how many reads it made.
+            let put = || {
+                let (mut bytes, kept, reads) =
+                    (payload(), crate::pubsub::send_rows::kept(), row_reads());
+                let code = z_publisher_put(loaned, z_bytes_move(&mut bytes), core::ptr::null());
+                (
+                    code,
+                    crate::pubsub::send_rows::kept() - kept,
+                    row_reads() - reads,
+                )
+            };
+            assert_eq!(put(), (Z_OK, 0, 0), "held back, nothing heard to match");
+            let mut taken = 0;
+            world.turns_until("a put from its plan", || match put() {
+                (Z_OK, 1, 1) => true,
+                (Z_OK, 0, 0) => false,
+                (Z_OK, 0, 1) => {
+                    taken += 1;
+                    false
+                }
+                other => panic!("a put answered {other:?}"),
+            });
+            assert!(
+                taken > 0,
+                "CONTROL: a put sent by a take, which keeps the plan"
+            );
+            assert_eq!(put(), (Z_OK, 1, 1), "and by the plan again");
+            world.turns_until("the puts heard", || {
+                heard_on(&heard, "demo/pubopt/schema").len() == taken + 2
+            });
+            z_publisher_drop(z_publisher_move(&mut publisher));
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            world.end([dialler, listener]);
+        }
+    }
+
     /// A session that dialled a listening one writes through the four doors: a delete carries the
     /// attachment its statements gave it, a put and a publisher's put are heard with the priority
     /// stated for them while the next plain write is heard with its own, a put addressed to the

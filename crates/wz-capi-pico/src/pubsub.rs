@@ -2460,6 +2460,8 @@ impl WriteFilter {
     /// `facts` is its filter's row's. `None`, with `send` not asked, for a publisher that retries
     /// its writes, or whose levels may change in a build whose writes state none
     /// ([`OwnLevels::by`]), which only options state; the code where the session has no time to give.
+    /// A write of a publisher that lays something of its own under it asks `unmade` first, and is
+    /// answered by it with no body made and nothing of its row read, where it says so.
     #[inline(always)]
     fn bare_write<'a, R>(
         &'a self,
@@ -2467,11 +2469,15 @@ impl WriteFilter {
         facts: &FilterFacts,
         body: Option<&WriteBody<'a>>,
         stated: Option<&WriteStatements>,
+        unmade: impl FnOnce() -> Option<R>,
         send: impl FnOnce(&WriteOwn<'_>) -> R,
     ) -> Result<Option<R>, ZResult> {
         let bits = PublisherBits(facts.word().load(Ordering::Relaxed));
         let filled;
         let (levels, body) = if bits.fills(body.map_or(SampleKind::Put, |body| body.kind)) {
+            if let Some(answer) = unmade() {
+                return Ok(Some(answer));
+            }
             let Some(whole) = self.filled(engine, body)? else {
                 return Ok(None);
             };
@@ -2610,7 +2616,12 @@ impl WriteFilter {
                 Some(opts) => opts,
                 None => {
                     if let Some(facts) = self.facts(engine) {
-                        let put = self.bare_write(engine, facts, body, stated, |own| {
+                        let held = || {
+                            engine
+                                .holds_back(self.id())
+                                .then_some(FilteredPut::Suppressed)
+                        };
+                        let put = self.bare_write(engine, facts, body, stated, held, |own| {
                             let write = FilteredWrite::Bare(facts, *own);
                             engine.publish_filtered(self.id(), payload, write)
                         });
@@ -5540,8 +5551,9 @@ unsafe fn kept_write(
                     return None;
                 }
                 // A write the publisher cannot fill is refused by the family.
+                let unkept = || (!engine.may_be_kept(publisher.id())).then_some(None);
                 publisher
-                    .bare_write(engine, facts, body.as_ref(), stated, |own| {
+                    .bare_write(engine, facts, body.as_ref(), stated, unkept, |own| {
                         engine.publish_kept_own(publisher.id(), run, facts, own)
                     })
                     .ok()??
@@ -7874,8 +7886,11 @@ mod tests {
 
     /// A put through a publisher reads no row of its session beside the send's own take: its QoS
     /// and the packed id of its encoding are the handle's, so neither a put with options nor a bare
-    /// one asks the engine for its filter's row, and one whose declared encoding has a schema
-    /// reads the schema from the row alone. Turned red by a put that reads its facts from the row.
+    /// one asks the engine for its filter's row, nor does one whose declared encoding has a schema
+    /// where its filter holds the put back: the body is made for a put that is sent. Turned red by
+    /// a put that reads its facts from the row, or that is filled before its filter is asked. The
+    /// CONTROL, a schema read for a put that is sent, is `crate::publication`'s
+    /// `a_declared_schema_is_read_once_for_each_put`.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg_attr(
@@ -7984,8 +7999,8 @@ mod tests {
         put(&schemed);
         assert_eq!(
             crate::write_filter::row_reads(),
-            before + 1,
-            "CONTROL: the schema alone is read from the row, by the put that carries options"
+            before,
+            "a schema is not read for a put its filter holds back"
         );
         // SAFETY: the publisher declared above, let go of once here, then the session.
         unsafe {
