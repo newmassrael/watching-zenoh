@@ -536,6 +536,15 @@ plan, which zenoh-pico's heap does not bound, is an exemption, as an allocation'
 contract (section 10). The five reply-error functions stay listed: their live states need a
 session (step 6).
 
+The options structs and the configs came next: the 31 defaults doors and twelve doors of a config.
+An options struct is read as its bytes with the padding cleared, which a store of each member and a
+copy of a whole struct leave differently and no program reads; its class of members out of range is
+a struct of ones. A config is read through `zp_config_get` at every key, and a value a call may write
+is read after it. Their cells found one defect of wz: a null config, which zenoh-pico's is the
+config of no property, was refused by a clone and by an insert. What stays out of the list and in
+the old leg is `z_close_options_default`, which no header declares;
+`pico_option_defaults_twice_and_diff.rs` goes when the atom that cites it does not.
+
 ## 10. What each part would have caught, and what it still would not
 
 | Example | Caught by | How |

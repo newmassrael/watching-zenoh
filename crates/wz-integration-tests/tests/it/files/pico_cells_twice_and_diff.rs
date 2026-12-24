@@ -23,6 +23,10 @@
 //!   leaves the gravestone, as its copy of no byte is the null slice its check reads as a failed
 //!   allocation; wz answers 0 and an empty string. The header documents only "0 if creation is
 //!   successful"; zenoh-c at its pin answers -1 for a NULL text alone, and 0 otherwise.
+//! - `zp_config_insert 3 invalid-utf8`: zenoh-pico answers 0 and keeps bytes that are no text; wz
+//!   answers `Z_EINVAL` (-75) and keeps the value it held. The header says no more of the value than
+//!   "Property value to be inserted"; zenoh-c at its pin refuses the insert of one with the same
+//!   code: "Config value is not a valid utf-8 string".
 //!
 //! Run by name: `cargo test -p wz-integration-tests --test wz_integration_tests_it
 //! cells_of_the_named_functions -- --ignored --nocapture`.

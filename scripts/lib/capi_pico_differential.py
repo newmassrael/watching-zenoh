@@ -930,7 +930,8 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
         out.append(f'{_P}_say({key}, "with", "{" ".join(used)}");')
     bases = [(i, made[i].base) for i in range(1, len(params) + 1) if made[i].base]
     if ret == "void":
-        out += [f"{fn}({args});", f"int {_P}_ok = 1;"]
+        # Said, so a call that returns and leaves nothing to read has a record.
+        out += [f"{fn}({args});", f'{_P}_say({key}, "ret", "void");', f"int {_P}_ok = 1;"]
     elif ret == "z_result_t":
         out += [f"z_result_t {_P}_r = {fn}({args});", f'{_P}_int({key}, "rc", (long long){_P}_r);',
                 f"int {_P}_ok = {_P}_r == 0;"]
@@ -944,7 +945,9 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     elif ret.endswith("*"):
         out.append(f"const void *{_P}_p = (const void *){fn}({args});")
         loaned = _STEM.fullmatch(ret)
-        if loaned and loaned.group(1) == "loaned":
+        if loaned and loaned.group(1) == "loaned" and cls == "junk":
+            out.append(f'{_P}_say({key}, "ret", {_P}_p == NULL ? "null" : "non-null");')
+        elif loaned and loaned.group(1) == "loaned":
             # A loan is read through its readers and placed as null or not: where it points is
             # the library's representation, which zenoh-pico's header documents no promise of.
             out += [f'{_P}_say({key}, "ret", {_P}_p == NULL ? "null" : "non-null");',
@@ -961,8 +964,11 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
         out.append(f"int {_P}_ok = 1;")
     else:
         return [f'{_P}_say({key}, "unmade", "the return type {ret} is not read yet");']
-    for i in range(1, len(params) + 1):
-        out += made[i].after or []
+    # A function that hands back a pointer into its argument makes no value of it, so what it was
+    # given uninitialised is so still, and no reader reads it.
+    if not (cls == "junk" and ret.endswith("*")):
+        for i in range(1, len(params) + 1):
+            out += made[i].after or []
     out.append(f"(void){_P}_ok;")
     return out
 
@@ -1401,7 +1407,7 @@ def selftest() -> int:
 _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_contiguous_view",
                      "z_entity_global_id_new", "z_string_copy_from_str", "z_slice_copy_from_buf",
                      "z_reply_err_take_from_loaned", "z_string_data", "zp_config_insert", "zp_config_get",
-                     "z_put_options_default")
+                     "z_put_options_default", "z_config_drop", "z_config_loan_mut", "z_config_move")
 
 
 def _runner_selftest() -> list[str]:
@@ -1478,11 +1484,19 @@ def _runner_selftest() -> list[str]:
         ("memset(&a1, 0xff, sizeof a1);", "an options struct of members out of their range"),
         ("z_put_options_default(&a1);\n    z_put_options_default(&a1);", "an options struct holding its defaults"),
         ("__builtin_clear_padding(&a1);", "the padding of an options struct is not compared"),
+        ('z_config_drop(NULL);\n    ' + _P + '_say("z_config_drop 1 null", "ret", "void");',
+         "a call that returns nothing says it returned"),
         ("pid_t child = fork();", "each cell runs in a child"),
         (f'"{_P}\\tcells=%zu\\n"', "the program counts its cells"),
     ):
         if needle not in text:
             failures.append(f"--program: {what}: {needle!r} is not in the program")
+    for needle, what in (
+        ('_config("z_config_loan_mut 1 junk"', "the loan of an uninitialised value is read"),
+        ('"z_config_move 1 junk", "a1.check"', "an uninitialised value a function only points into is read"),
+    ):
+        if needle in text:
+            failures.append(f"--program: {what}: {needle!r} is in the program")
     first = keys[0]
     skipped = program(_with(real, cells={**real.cells, first: "exempt a reason of words"}), list(_RUNNER_FUNCTIONS))
     if f'{_P}_say("{first}", "skipped", "exempt");' not in skipped:
