@@ -20,24 +20,19 @@
 //! `scripts/build-zenohd.sh`). Run via Layer Z / `--ignored`. This file is in wz-capi-c because
 //! wz-capi-c is no dependency of `wz-integration-tests`, whose zenoh-pico has its symbols.
 
-use std::ffi::c_void;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 
-use tempfile::{NamedTempFile, TempDir};
+use tempfile::NamedTempFile;
 use wz_capi_c::abi::z_owned_session_t;
 use wz_capi_c::result::{ZResult, Z_OK};
-use wz_capi_c::session::z_session_loan;
-use wz_capi_c::zid::{
-    z_closure_zid, z_id_t, z_info_routers_zid, z_moved_closure_zid_t, z_owned_closure_zid_t,
-};
 use wz_host_test_support::dial_back::{spawn_up, UpChild};
 use wz_host_test_support::stall::until;
 
 use crate::handshake_relay::HandshakeRelay;
 use crate::opened::Opened;
-use crate::session::{dialling, listening};
+use crate::place::Place;
+use crate::session::{dialling, links_of, listening};
 use crate::zenohd::{zenohd, Written};
 
 const USER: &str = "alice";
@@ -47,26 +42,6 @@ const WRONG_PASSWORD: &str = "definitely-the-wrong-password";
 
 /// Entries of a config, each a key and its JSON5 value: a C config's, and a zenohd's `--cfg`.
 type Entries = Vec<(&'static str, String)>;
-
-/// Where a node listens: a socket in a directory of its own.
-struct Place {
-    dir: TempDir,
-}
-
-impl Place {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().expect("a directory for a socket");
-        Self { dir }
-    }
-
-    fn socket(&self) -> PathBuf {
-        self.dir.path().join("listener")
-    }
-
-    fn locator(&self) -> String {
-        format!("unixsock-stream/{}", self.socket().display())
-    }
-}
 
 /// The arguments of a zenohd that listens at `listens` and states `entries`.
 fn args(listens: &str, entries: &Entries) -> Vec<String> {
@@ -134,24 +109,10 @@ fn c_listener(at: &Place, entries: &Entries) -> Opened {
     listening(&at.locator(), &stated)
 }
 
-unsafe extern "C" fn count(_zid: *const z_id_t, context: *mut c_void) {
-    // SAFETY: the context is the counter `routers` hands the closure, which outlives its call.
-    unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
-}
-
 /// How many routers `session` holds a link to.
 fn routers(session: &z_owned_session_t) -> usize {
-    let held = AtomicUsize::new(0);
-    let context = (&raw const held).cast_mut().cast();
-    // SAFETY: the closure is a local handed on by move, called within the call alone, and the session
-    // is live for it.
-    unsafe {
-        let mut closure: z_owned_closure_zid_t = std::mem::zeroed();
-        z_closure_zid(&mut closure, Some(count), None, context);
-        let moved = (&raw mut closure).cast::<z_moved_closure_zid_t>();
-        assert_eq!(z_info_routers_zid(z_session_loan(session), moved), Z_OK);
-    }
-    held.load(Ordering::SeqCst)
+    let [routers, _] = links_of(session);
+    routers.len()
 }
 
 /// Holds `listener`, at `at`, to its answer to a zenohd that states `entries`: admitted, the zenohd

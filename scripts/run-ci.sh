@@ -25093,7 +25093,7 @@ layer_z_zenohd_interop() {
         --features config-verdict "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     # R2948 (F) — a wz-capi-c session RE-DIALS a lost link to a real zenohd. One
     # leg: two client sessions (subscriber, publisher) through a zenohd that is
-    # killed and restarted on the same port; a put arrives before AND after,
+    # killed and one started where it listened; a put arrives before AND after,
     # with no reopen by the test, so both sessions re-dialled and the
     # subscription was declared again to the fresh router. In this crate for the
     # reason the leg above gives.
@@ -25102,29 +25102,21 @@ layer_z_zenohd_interop() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     # The C ABI as a NODE (`router-node`) beside a real zenohd: a router opened by `z_open` and a
     # peer that keeps a `gateway/south` forward between a wz client and zenohd, each way. 2 legs,
-    # each with its own control (no link between the node and zenohd: a put must not cross) and
-    # each failing, MEASURED, with the node taken out (the router opened as the registry of faces,
-    # the peer's partition replaced by the preset): both on "a put of the client of the wz node
-    # never reached the client of zenohd". A third leg holds the INTEREST of a node's publisher and
-    # querier: a peer node below zenohd learns of the subscriber and the queryable of a client
-    # beyond the router, and a publisher on a key nothing subscribes to matches nothing; it fails,
-    # MEASURED, with the publisher's interest not declared ("never learned of the subscriber
-    # beyond zenohd") and, separately, with the querier's. The interest is not witnessed where the
-    # peer dials the node directly (the node then holds the peer's declarations whatever it
-    # asked), which is why this leg sits below a router. Three more legs hold the advanced
-    # publisher, the advanced subscriber and the group of a node below zenohd, each with the other
-    # end a wz client BEYOND the router and each with its own control (the node not dialing zenohd:
-    # nothing arrives). The node's cache serves the history of a subscriber of the client (it fails,
-    # MEASURED, with the cache's queryable answering nothing: 0 of the 3 cached samples); the node's
-    # subscriber is told the history of the client's publisher (it fails with the node's get doing
-    # nothing: 0 of 3); the node and the client find each other in a group (it fails with the node's
-    # member record not served: "the client never found the node"). 6 passed against zenohd 1.10.2
-    # (build machine hkl002). Built with `router-node`, `advanced` and `group`, which the lane
-    # above does not turn on. In this crate for the reason the legs above give. A seventh leg puts
-    # a stock peer (the pinned zenoh's `z_pub` example, from the same provisioning) in the south of
-    # a peer node that dials it: its put reaches a wz peer in another subregion through the node,
-    # and its own matching listener says it matches (with the node dialing the wz peer alone,
-    # nothing arrives).
+    # each reading off the sessions that its ends hold one link, so that what arrived crossed the
+    # node and zenohd. A third leg holds the INTEREST of a node's publisher and querier: a peer
+    # node below zenohd learns of the subscriber and the queryable of a client beyond the router,
+    # each of its own key and kind alone. The interest is not witnessed where the peer dials the
+    # node directly (the node then holds the peer's declarations whatever it asked), which is why
+    # this leg sits below a router. Three more legs hold the advanced publisher, the advanced
+    # subscriber and the group of a node below zenohd, each with the other end a wz client BEYOND
+    # the router: the node's cache serves the history of a subscriber of the client, the node's
+    # subscriber is told the history of the client's publisher, and the two find each other in a
+    # group. Built with `router-node`, `advanced` and `group`, the last two off in the crate's
+    # default. In this crate for the reason the legs above give. A seventh leg puts a stock peer
+    # (the pinned zenoh's `z_pub` example, from the same provisioning) in the south of a peer node
+    # that dials it: its put reaches a wz peer in another subregion through the node, and its own
+    # matching listener says it matches. No leg judges by a time: one whose event never comes waits
+    # until whoever runs it ends it, and says what it waits for.
     wz_test_args wz-capi-c router_node_zenohd_interop
     _runci_leg router-node-zenohd-interop -- _runci_guarded_test "Z router_node_zenohd_interop" env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
         --features router-node,advanced,group "${WZ_TEST_ARGS[@]}" -- --ignored \
@@ -25510,16 +25502,13 @@ layer_z_zenohd_interop() {
         # which dials the node as a client of its south. The legs above hold the demo's group; the
         # node's group runs its own transport (its announcement, event subscriber, member queryable
         # and watchdog are the node's data plane and periodic jobs). Four legs: the oracle finds a
-        # node that joined first by its keep-alive and the record its queryable serves (and fails
-        # with the node in another group); the oracle that joined first hears the node's
-        # announcement, the node's first keep-alive being 45 s away; the node folds the oracle into
-        # its view and drops it on the 3 s lease the oracle stated, the node stating a minute; a wz
-        # client and the oracle, two clients of the node, meet through it (and fail with the wz
-        # client on another node). Built with `router-node` and `group`. In wz-capi-c for the
-        # reason `router_node_zenohd_interop` gives. MEASURED: 4 passed against the 1.10.2 oracle
-        # on a build machine, and each leg fails alone when its path is taken out: the member's
-        # record not served (leg 1), the join not announced (leg 2), the watchdog evicting
-        # nothing (leg 3), a best-matching query not passed to a client face (leg 4).
+        # node that joined first by its keep-alive and the record its queryable serves, and no
+        # member of another group; the oracle that joined first hears the node's announcement, the
+        # node's first keep-alive being 45 minutes away; the node takes the oracle into its view
+        # with the 3 s lease the oracle stated and drops it once it is gone, the node stating an
+        # hour; a wz client and the oracle, two clients of the node, meet through it. Built with
+        # `router-node` and `group`. In wz-capi-c for the reason `router_node_zenohd_interop`
+        # gives.
         wz_test_args wz-capi-c router_node_zenoh_ext_group_interop
         _runci_leg znodegroup -- _runci_guarded_test Znodegroup env \
             WZ_ZENOH_EXT_EXAMPLES_DIR="$ext_examples_dir" cargo test -p wz-capi-c \

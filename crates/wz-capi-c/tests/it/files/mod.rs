@@ -9,8 +9,5 @@ mod enum_options_refused;
 mod key_form;
 mod listener_auth;
 mod open_refusals;
-mod redial_zenohd_interop;
-mod router_node_zenoh_ext_group_interop;
-mod router_node_zenohd_interop;
 mod segment_sender_roundtrip;
 mod subscriber_offload;
