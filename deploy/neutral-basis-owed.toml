@@ -15,7 +15,6 @@
 "axis_option role router" = "upstream"
 "axis_option storage fixed" = "use"
 "axis_option storage heap" = "use"
-"axis_option table-memory at-open" = "use"
 "capability accept-cookie" = "upstream"
 "capability access-acl-multicast" = "use"
 
