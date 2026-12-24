@@ -6869,9 +6869,7 @@ mod tests {
     /// writer, as it waits when the whole pool is spent: it does not poll.
     ///
     /// Turned red by a wait that asks "does ANY class have a slot to take", which the small class
-    /// always does: a frame that only the large class holds finds the wait over at once, finds no
-    /// large slot, and goes round again, so the writer's turn, which only a wait gives, never
-    /// comes and the test does not end.
+    /// always does: a frame that only the large class holds finds the wait over at once.
     #[cfg(feature = "runtime-zero-copy")]
     #[test]
     fn a_lend_for_a_spent_class_parks_instead_of_spinning() {
@@ -6889,28 +6887,38 @@ mod tests {
             tx.commit(lend, 1).expect("queued");
             held += 1;
         }
-        assert!(held > 0, "CONTROL: the large class was spent by lends");
+        assert!(held > 1, "CONTROL: the large class was spent by lends");
         assert!(
             tx.tx_class_stats(0).is_some_and(|(_, free, _)| free > 0),
             "CONTROL: the small class still has a slot, which is what fooled the wait"
         );
         assert!(waits.taken().is_empty(), "CONTROL: no lend waited yet");
 
-        // The writer takes one large frame and is done with it: the waiter lends.
-        // It outlives its turn, as its going would close the queue under the waiter.
+        // In each turn the writer takes one large frame and is done with it. The writer outlives
+        // its turns, as its going would close the queue under the waiter.
         let writer = Rc::new(RefCell::new(rx));
-        let taking = Rc::clone(&writer);
-        waits.meanwhile(move || {
-            drop(
-                taking
-                    .borrow_mut()
-                    .try_recv_wire_tagged()
-                    .expect("a queued frame"),
-            )
-        });
-        let lend = tx.lend(Priority::DEFAULT, past_small);
+        let takes_one = || {
+            let writer = Rc::clone(&writer);
+            move || {
+                drop(
+                    writer
+                        .borrow_mut()
+                        .try_recv_wire_tagged()
+                        .expect("a queued frame"),
+                )
+            }
+        };
+        // Asked of the wait alone first: a lend whose wait is over at once goes round for ever.
+        waits.meanwhile(takes_one());
+        assert!(tx.wait_for_slot(past_small));
         assert_eq!(waits.taken(), [None], "one wait, for the writer");
-        tx.abort_lend(lend.expect("it was lent a slot"));
+        let first = tx.lend(Priority::DEFAULT, past_small).expect("a slot");
+        assert!(waits.taken().is_empty(), "the slot that came home is lent");
+        waits.meanwhile(takes_one());
+        let second = tx.lend(Priority::DEFAULT, past_small).expect("a slot");
+        assert_eq!(waits.taken(), [None], "the lend made the wait");
+        tx.abort_lend(first);
+        tx.abort_lend(second);
     }
 
     /// The shape an established session gives its link, with or without QoS.
