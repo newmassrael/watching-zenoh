@@ -11,6 +11,9 @@ after = ["rxs-M", "rxs-B1"]
 # Judged on instructions, measured (note 1): 31 of a repeated Push at 8 and 64 B, 33 at 1,024 B, where 65 to
 # 75 were estimated. A receive of 8, 64 and 1,024 B stands at 3,666, 3,688 and 3,946 against 3,669, 3,669 and
 # 3,678. The replacement of the receive is finished with 60 to spare at 8 and 64 B, not at the 3 of here.
+# Misses of the first level with this step and rxs-B1 together, the mean of two linkers over twenty layouts:
+# 221.5, 222.9 and 237.5 at 8, 64 and 1,024 B against zenoh-pico's 242.6, 244.4 and 269.6 where the hand of
+# repeats takes the message, 382 where it does not. This step's own share, 2 to 3 lines, is an estimate.
 # Sizes, of this step and the marked turn under it together (23e56125455f to c8eee1037ab): nostd -112, pdef
 # +1,040, api +1,024, ship +1,100, RAM 0 in each. This step's symbols: api +64 (shared_head +125, try_clone
 # +83, write_cell +16, write_kept -21, the read's hand -139).
