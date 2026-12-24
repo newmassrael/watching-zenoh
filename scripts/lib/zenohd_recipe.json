@@ -1,0 +1,176 @@
+{
+  "schema": "wz-zenohd-recipe/1",
+  "about": [
+    "What the reference routers are made of: every command that builds one and every file it leaves.",
+    "scripts/lib/oracle_store.py runs these commands and no other (`build`), and keys the store by them",
+    "and by the toolchain, so an edit here makes the routers of the steps it changes again and an edit of",
+    "scripts/build-zenohd.sh, which picks the source and takes the lock, makes none.",
+    "of: the routers a step belongs to (target/<name>). why: read by nobody but you, and in no key.",
+    "run: the command; {toolchain} is the channel the source declares, {source} its tree, {build} cargo's",
+    "target directory. files: what is installed, by the name a consumer reads. stdout: the installed file",
+    "the command's output is. unset, set: the caller's variables no step sees, and those each is given."
+  ],
+  "unset": ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "CARGO_BUILD_TARGET"],
+  "set": {
+    "CARGO_TARGET_DIR": "{build}"
+  },
+  "steps": [
+    {
+      "of": ["zenohd"],
+      "why": ["The router every lane dials, with the features its release turns on by default."],
+      "run": [
+        "cargo", "+{toolchain}", "build", "-p", "zenohd", "--release", "--manifest-path",
+        "{source}/Cargo.toml"
+      ],
+      "files": {
+        "zenohd": "{build}/release/zenohd"
+      }
+    },
+    {
+      "of": ["zenohd-unixpipe"],
+      "why": ["zenoh's default features leave transport_unixpipe out."],
+      "run": [
+        "cargo", "+{toolchain}", "build", "-p", "zenohd", "--release", "--features",
+        "zenoh/transport_unixpipe", "--manifest-path", "{source}/Cargo.toml"
+      ],
+      "files": {
+        "zenohd": "{build}/release/zenohd"
+      }
+    },
+    {
+      "of": ["zenohd-vsock"],
+      "why": ["zenoh's default features leave transport_vsock out."],
+      "run": [
+        "cargo", "+{toolchain}", "build", "-p", "zenohd", "--release", "--features",
+        "zenoh/transport_vsock", "--manifest-path", "{source}/Cargo.toml"
+      ],
+      "files": {
+        "zenohd": "{build}/release/zenohd"
+      }
+    },
+    {
+      "of": ["zenohd-shm"],
+      "why": [
+        "Without the feature zenoh has no Shm extension in it at all, so a stock router that skips wz's shows",
+        "only that an unknown extension is skipped."
+      ],
+      "run": [
+        "cargo", "+{toolchain}", "build", "-p", "zenohd", "--release", "--features",
+        "zenoh/shared-memory", "--manifest-path", "{source}/Cargo.toml"
+      ],
+      "files": {
+        "zenohd": "{build}/release/zenohd"
+      }
+    },
+    {
+      "of": ["zenohd-stats"],
+      "why": [
+        "A router built without the feature keeps no stats registry, so a stats/filters key changes nothing",
+        "it serves."
+      ],
+      "run": [
+        "cargo", "+{toolchain}", "build", "-p", "zenohd", "--release", "--features", "zenoh/stats",
+        "--manifest-path", "{source}/Cargo.toml"
+      ],
+      "files": {
+        "zenohd": "{build}/release/zenohd"
+      }
+    },
+    {
+      "of": ["zenohd", "zenohd-unixpipe", "zenohd-vsock", "zenohd-shm", "zenohd-stats"],
+      "why": [
+        "The features the release declares, as cargo says them: the manifest does not name the feature cargo",
+        "makes of an optional dependency. The default configuration is what a key a file omits resolves to.",
+        "Both are read beside the router, so that they are of the tree it was built from."
+      ],
+      "run": [
+        "cargo", "+{toolchain}", "metadata", "--format-version=1", "--no-deps", "--manifest-path",
+        "{source}/zenoh/Cargo.toml"
+      ],
+      "stdout": "zenoh-cargo-metadata.json",
+      "files": {
+        "DEFAULT_CONFIG.json5": "{source}/DEFAULT_CONFIG.json5"
+      }
+    },
+    {
+      "of": ["zenohd-shm"],
+      "why": [
+        "A router relays a shared buffer and makes none. These write a payload, a reply and the value of a",
+        "query through upstream's own segments, and read them."
+      ],
+      "run": [
+        "cargo", "+{toolchain}", "build", "-p", "zenoh-examples", "--example", "z_pub_shm",
+        "--example", "z_sub_shm", "--example", "z_queryable_shm", "--example", "z_get_shm",
+        "--features", "shared-memory,unstable", "--release", "--manifest-path",
+        "{source}/Cargo.toml"
+      ],
+      "files": {
+        "z_pub_shm": "{build}/release/examples/z_pub_shm",
+        "z_sub_shm": "{build}/release/examples/z_sub_shm",
+        "z_queryable_shm": "{build}/release/examples/z_queryable_shm",
+        "z_get_shm": "{build}/release/examples/z_get_shm"
+      }
+    },
+    {
+      "of": ["zenohd"],
+      "why": [
+        "The storage plugin, of the router's own tree and compiler: the router refuses another build's."
+      ],
+      "run": [
+        "cargo", "+{toolchain}", "build", "-p", "zenoh-plugin-storage-manager", "--release",
+        "--manifest-path", "{source}/Cargo.toml"
+      ],
+      "files": {
+        "libzenoh_plugin_storage_manager.so": "{build}/release/libzenoh_plugin_storage_manager.so"
+      }
+    },
+    {
+      "of": ["zenohd"],
+      "why": ["The REST plugin: the router takes --rest-http-port without it and dies at its start."],
+      "run": [
+        "cargo", "+{toolchain}", "build", "-p", "zenoh-plugin-rest", "--release",
+        "--manifest-path", "{source}/Cargo.toml"
+      ],
+      "files": {
+        "libzenoh_plugin_rest.so": "{build}/release/libzenoh_plugin_rest.so"
+      }
+    },
+    {
+      "of": ["zenohd"],
+      "why": [
+        "The advanced publisher's cache is in an application of zenoh-ext and in no router. z_view_size takes",
+        "the common arguments and says whether it saw the group; z_member can only scout."
+      ],
+      "run": [
+        "cargo", "+{toolchain}", "build", "-p", "zenoh-ext-examples", "--example",
+        "z_advanced_pub", "--example", "z_advanced_sub", "--example", "z_view_size", "--release",
+        "--manifest-path", "{source}/Cargo.toml"
+      ],
+      "files": {
+        "z_advanced_pub": "{build}/release/examples/z_advanced_pub",
+        "z_advanced_sub": "{build}/release/examples/z_advanced_sub",
+        "z_view_size": "{build}/release/examples/z_view_size"
+      }
+    },
+    {
+      "of": ["zenohd"],
+      "why": [
+        "z_queryable --complete and z_get --target drive both sides of a query's target, z_pub --cfg states a",
+        "priority, and the liveliness pair watches and lists tokens: no router or zenoh-pico program does.",
+        "Installed under a prefix, since zenoh-pico's programs have the same names."
+      ],
+      "run": [
+        "cargo", "+{toolchain}", "build", "-p", "zenoh-examples", "--example", "z_queryable",
+        "--example", "z_get", "--example", "z_pub", "--example", "z_sub_liveliness", "--example",
+        "z_get_liveliness", "--release", "--manifest-path", "{source}/Cargo.toml"
+      ],
+      "files": {
+        "zenoh_z_queryable": "{build}/release/examples/z_queryable",
+        "zenoh_z_get": "{build}/release/examples/z_get",
+        "zenoh_z_pub": "{build}/release/examples/z_pub",
+        "zenoh_z_sub_liveliness": "{build}/release/examples/z_sub_liveliness",
+        "zenoh_z_get_liveliness": "{build}/release/examples/z_get_liveliness"
+      }
+    }
+  ]
+}

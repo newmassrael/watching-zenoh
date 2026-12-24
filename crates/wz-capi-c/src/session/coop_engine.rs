@@ -4120,7 +4120,15 @@ mod tests {
     }
 
     #[cfg(all(
-        feature = "transport_multilink",
+        any(
+            feature = "transport_multilink",
+            all(
+                feature = "link-admission",
+                feature = "app-transport",
+                feature = "config-drive",
+                feature = "session-step"
+            )
+        ),
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     unsafe extern "C" fn list_transport(
@@ -4138,7 +4146,15 @@ mod tests {
     }
 
     #[cfg(all(
-        feature = "transport_multilink",
+        any(
+            feature = "transport_multilink",
+            all(
+                feature = "link-admission",
+                feature = "app-transport",
+                feature = "config-drive",
+                feature = "session-step"
+            )
+        ),
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     unsafe extern "C" fn list_link(

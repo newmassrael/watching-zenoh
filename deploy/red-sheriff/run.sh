@@ -3,8 +3,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # One reading of the red sheriff (docs/design/red-lifecycle.md 5), what wz-red-sheriff.service
-# runs: the sheriff's clone moved onto origin/main, `red_life.py --forms --land` (the forms past the
-# landings' cut, compiled at main's tip), then `red_life.py --sheriff --land`, which reads
+# runs: the sheriff's clone moved onto origin/main, then `red_life.py --sheriff --land`, which reads
 # main's hosted runs and, when a row of deploy/red-lanes.json changes, commits that file alone and
 # lands it as an item (scripts/land.sh), waiting for its end. A reading that changes nothing lands
 # nothing.
@@ -49,15 +48,6 @@ done < <(git for-each-ref --format='%(refname:short)' --merged origin/main 'refs
 while IFS= read -r branch; do
     echo "red-sheriff: $branch did not land (returned by the queue); it is kept for reading"
 done < <(git for-each-ref --format='%(refname:short)' --no-merged origin/main 'refs/heads/red-sheriff-*')
-
-# The forms past a landing's cut (pre-push gate 1l compiles the first ones), compiled at main's tip;
-# a form that does not compile is a row its landing's item owns (`red_life.py`, "Forms red after
-# their landing"). Its end holds no reading of the hosted runs, which starts again from main.
-if ! python3 -I scripts/lib/red_life.py --forms --land; then
-    echo "red-sheriff: the forms past the cut were not all read or landed (above)" >&2
-fi
-git fetch -q origin main
-git switch -q --detach origin/main
 
 args=(--sheriff --land)
 if [[ -n "${WZ_SHERIFF_REPO:-}" ]]; then
