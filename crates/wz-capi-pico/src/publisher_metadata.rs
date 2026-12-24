@@ -872,12 +872,12 @@ mod sessions {
         }
     }
 
-    /// A publisher whose writes carried metadata sends its bare puts from a plan again once it
-    /// carries none: while it carries some no put is sent from one, and the first after it is let
-    /// go of plans the way. Turned red by a plan that stands past a change that gives it metadata, or
-    /// none kept once that is taken away (`WriteFilter::follow_plain`).
+    /// A publisher whose metadata is changed sends its puts from a plan again, with the metadata it
+    /// was given and without it once it carries none: the first after each change plans the way.
+    /// Turned red by a plan of puts that carry none standing past a change that gives it metadata, or
+    /// one of puts that carry some once that is taken away (`WriteFilter::follow_plain`).
     #[test]
-    fn a_publisher_that_carries_no_metadata_any_more_is_planned_again() {
+    fn a_publisher_whose_metadata_is_changed_is_planned_again() {
         use crate::pubsub::send_rows::kept;
         let world = World::new();
         let heard = List::default();
@@ -937,7 +937,7 @@ mod sessions {
                     .count();
                 (planned, carried)
             };
-            assert_eq!(two_after(&attaching(b"sealed")), ([0, 0], 2));
+            assert_eq!(two_after(&attaching(b"sealed")), ([0, 1], 2));
             assert_eq!(
                 two_after(&stating(ZEXT_METADATA_ATTACHMENT)),
                 ([0, 1], 0),

@@ -672,6 +672,138 @@ unsafe extern "C" fn keep_write(
     }
 }
 
+/// Every write of a publisher declared with an encoding is sent from the plan its first put made: a
+/// put with NULL options and one with an attachment carry the publisher's encoding, one that brings
+/// an encoding carries its own, and a delete goes too.
+/// Turned red by a plan that a put bringing nothing is sent from without the encoding
+/// (`HeldPuts::read`), by a publisher whose puts find none (`WriteFilter::bare_write`), or by an
+/// encoding laid over the put's own (`WriteFilter::fill`).
+#[test]
+fn every_put_of_a_publisher_declared_with_an_encoding_carries_it_from_its_plan() {
+    use crate::pubsub::send_rows::kept;
+    let heard = wz_host_sync::Mutex::new(Vec::<HeardWrite>::new());
+    let world = World::new();
+    let listening = world.listening();
+    let dialling = world.dialling();
+    world.turns_until("the link to come up", || {
+        faces_up(&dialling) == 1 && faces_up(&listening) == 1
+    });
+    // SAFETY: every pointer is to a live value of this frame or of a session of the world's; each
+    // moved value is moved once; the publisher is let go of before the sessions, and those before
+    // the list.
+    unsafe {
+        let encoded = |text: &core::ffi::CStr| {
+            let mut encoding: crate::encoding::z_owned_encoding_t = core::mem::zeroed();
+            assert_eq!(
+                crate::encoding::z_encoding_from_str(&mut encoding, text.as_ptr()),
+                Z_OK
+            );
+            encoding
+        };
+        let mut key: z_view_keyexpr_t = core::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut key, c"demo/a".as_ptr()), Z_OK);
+        let mut closure = crate::pubsub::z_moved_closure_sample_t {
+            _this: crate::pubsub::z_owned_closure_sample_t {
+                context: core::ptr::from_ref(&heard).cast_mut().cast(),
+                call: Some(keep_write),
+                drop: None,
+            },
+        };
+        assert_eq!(
+            crate::z_declare_background_subscriber(
+                z_session_loan(listening.place()),
+                z_view_keyexpr_loan(&key),
+                &mut closure,
+                core::ptr::null(),
+            ),
+            Z_OK
+        );
+        let mut declared: crate::pubsub::z_publisher_options_t = core::mem::zeroed();
+        crate::pubsub::z_publisher_options_default(&mut declared);
+        let mut encoding = encoded(c"text/plain;declared");
+        declared.encoding = core::ptr::from_mut(&mut encoding).cast();
+        let mut publisher: crate::pubsub::z_owned_publisher_t = core::mem::zeroed();
+        assert_eq!(
+            crate::pubsub::z_declare_publisher(
+                z_session_loan(dialling.place()),
+                &mut publisher,
+                z_view_keyexpr_loan(&key),
+                &declared,
+            ),
+            Z_OK
+        );
+        let loaned = crate::pubsub::z_publisher_loan(&publisher);
+        let bare = || {
+            let mut payload = moved(b"v");
+            let answer = crate::pubsub::z_publisher_put(loaned, &mut payload, core::ptr::null());
+            assert!(payload._this.handle.is_null(), "the payload is spent");
+            answer
+        };
+        world.turns_until("a put with NULL options from its plan", || {
+            let before = kept();
+            assert_eq!(bare(), Z_OK);
+            kept() > before
+        });
+        world.turns_until("the puts before it", || {
+            let before = heard.lock().len();
+            world.turn();
+            heard.lock().len() == before
+        });
+        assert!(
+            heard
+                .lock()
+                .iter()
+                .all(|put| put.4 == "text/plain;declared"),
+            "the first, which no plan stands for, as well"
+        );
+        heard.lock().clear();
+
+        let sent = kept();
+        assert_eq!(bare(), Z_OK);
+        let mut options = core::mem::zeroed::<crate::pubsub::z_publisher_put_options_t>();
+        crate::pubsub::z_publisher_put_options_default(&mut options);
+        let mut attachment = moved(b"attached");
+        options.attachment = &mut attachment;
+        let mut payload = moved(b"v");
+        assert_eq!(
+            crate::pubsub::z_publisher_put(loaned, &mut payload, &options),
+            Z_OK
+        );
+        let mut own = encoded(c"text/plain;own");
+        crate::pubsub::z_publisher_put_options_default(&mut options);
+        options.encoding = core::ptr::from_mut(&mut own).cast();
+        let mut payload = moved(b"v");
+        assert_eq!(
+            crate::pubsub::z_publisher_put(loaned, &mut payload, &options),
+            Z_OK
+        );
+        assert_eq!(
+            crate::pubsub::z_publisher_delete(loaned, core::ptr::null()),
+            Z_OK
+        );
+        assert_eq!(kept(), sent + 4, "each from the plan");
+        world.turns_until("every write", || heard.lock().len() >= 4);
+        world.turn();
+        let carried: Vec<(Option<usize>, String)> = heard
+            .lock()
+            .iter()
+            .take(3)
+            .map(|put| (put.3, put.4.clone()))
+            .collect();
+        assert_eq!(
+            carried,
+            [
+                (None, "text/plain;declared".into()),
+                (Some(b"attached".len()), "text/plain;declared".into()),
+                (None, "text/plain;own".into()),
+            ]
+        );
+        assert_eq!(heard.lock().len(), 4, "each heard once");
+        crate::pubsub::z_publisher_drop(crate::pubsub::z_publisher_move(&mut publisher));
+    }
+    world.end([dialling, listening]);
+}
+
 /// Every write of a publisher that brings its body alone is sent from the plan the first of them,
 /// a stamped put, made: a put with a stamp, with an attachment, with an encoding, with a payload of
 /// two pieces, with all of them, and a delete with none and with a stamp; each is heard once, in

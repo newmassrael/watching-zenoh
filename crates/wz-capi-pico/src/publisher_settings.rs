@@ -1143,9 +1143,9 @@ mod sessions {
     /// A publisher's bare puts are sent from their plan again once its settings are changed, and
     /// once they are changed back: the first put after a change plans the way with the new
     /// settings, the next is sent from it, and both are heard with the new priority. One whose
-    /// writes carry more than its levels, a time or a retry, keeps no plan until that is taken
-    /// away. Turned red by a change after which no way is stated (`WriteFilter::follow_plain`),
-    /// one stated before the row's reach moved, or one stated for writes that carry more.
+    /// writes carry a time is planned as any, and one that retries them keeps no plan until that is
+    /// taken away. Turned red by a change after which no way is stated (`WriteFilter::follow_plain`),
+    /// one stated before the row's reach moved, or one a put that retries is sent from.
     #[test]
     #[cfg_attr(
         miri,
@@ -1233,7 +1233,7 @@ mod sessions {
             }
             let mut stamped = declared;
             stamped.is_timestamped = 1;
-            assert_eq!(two_after(&stamped), [0, 0], "each put carries a time");
+            assert_eq!(two_after(&stamped), [0, 1], "each put carries a time");
             assert_eq!(two_after(&declared), [0, 1], "none of them after");
             #[cfg(feature = "publish-retry")]
             {

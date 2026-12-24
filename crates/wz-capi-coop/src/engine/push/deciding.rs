@@ -165,6 +165,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // written from, one with options among them.
             let head = row.and_then(|row| row.plain()).and_then(|way| way.head);
             let way = row.and_then(|row| row.plain_params());
+            let bodied = row
+                .and_then(|row| row.plain())
+                .is_some_and(|way| way.bodied);
             let params = match put.by {
                 PutBy::Options(opts) => {
                     #[cfg(feature = "publish-targets")]
@@ -188,7 +191,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // by: one reading of the entity's facts, which nothing judges twice. One that
                 // states levels of its own is plain where the entity's is, and rides by those.
                 PutBy::Bare(_, own) => {
-                    let Some(mut rides) = way else {
+                    // One of a payload alone is not all that an entity whose writes carry more
+                    // sends.
+                    let whole = own.body.is_some() || !bodied;
+                    let Some(mut rides) = way.filter(|_| whole) else {
                         return PutGoes::Unsent(Answer::NotPlain);
                     };
                     if let Some(levels) = own.levels.get() {

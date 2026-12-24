@@ -26,7 +26,7 @@ use core::ptr::NonNull;
 
 use wz_platform::sync::Lock;
 #[cfg(feature = "publisher-metadata")]
-use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::publish_options::WriteBody;
 #[cfg(feature = "publisher-metadata")]
 use wz_session_core::sample::EncodingRef;
 
@@ -170,18 +170,14 @@ pub(crate) struct Metadata<'a> {
 
 #[cfg(feature = "publisher-metadata")]
 impl<'a> Metadata<'a> {
-    /// Lay these under `opts`: each member it states none of.
-    pub(crate) fn lay_under(self, opts: &mut PublishOptions<'a>) {
-        if opts.encoding.is_none() {
-            if let Some(encoding) = self.encoding {
-                opts.set_encoding_ref(encoding);
-            }
-        }
-        opts.attachment = opts.attachment.or(self.attachment);
-        if opts.source_info.is_none() {
-            // SAFETY: a live local.
-            opts.source_info = self
+    /// Lay these under `body`: each member it brings none of.
+    pub(crate) fn lay_under(self, body: &mut WriteBody<'a>) {
+        body.encoding = body.encoding.or(self.encoding);
+        body.attachment = body.attachment.or(self.attachment);
+        if body.source_info.is_none() {
+            body.source_info = self
                 .source_info
+                // SAFETY: a live local.
                 .and_then(|info| unsafe { crate::pubsub::source_info_hint_of(&info) });
         }
     }

@@ -760,7 +760,7 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
             .is_some());
         assert_eq!(put(), FilteredPut::NotPlain, "CONTROL: withdrawn");
         assert!(engine
-            .change_write_filter(filter, |held| (held.state_plain(), None))
+            .change_write_filter(filter, |held| (held.state_plain(false), None))
             .is_some());
         assert_eq!(put(), FilteredPut::Sent(Ok(0)), "stated again");
         assert_eq!(
@@ -780,7 +780,7 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
         }
         let whole = filter_on(&engine, "demo/y");
         assert!(engine
-            .change_write_filter(whole, |held| (held.state_plain(), None))
+            .change_write_filter(whole, |held| (held.state_plain(false), None))
             .is_some());
         assert!(!engine.plan_state(whole).0, "a key named whole keeps none");
     });
@@ -1409,8 +1409,31 @@ fn a_write_that_brings_a_body_is_sent_from_its_plan() {
             Some(Ok(0)),
             "a put after it"
         );
+        assert!(engine
+            .change_write_filter(filter, |held| (held.state_plain(true), None))
+            .is_some());
+        let taking = |own| {
+            let bare = wz_capi_port::FilteredWrite::Bare(super::bare_facts(), own);
+            engine.publish_filtered(filter, b"v", bare)
+        };
+        assert_eq!(
+            taking(WriteOwn::NONE),
+            FilteredPut::NotPlain,
+            "a payload alone is not all such an entity sends"
+        );
+        assert_eq!(taking(super::brings(&put)), FilteredPut::Sent(Ok(0)));
+        assert_eq!(
+            engine.publish_kept(filter, b"v", super::bare_facts()),
+            None,
+            "nor is it sent from the plan"
+        );
+        assert_eq!(
+            kept(b"v".into(), super::brings(&put)),
+            Some(Ok(0)),
+            "CONTROL: which stands"
+        );
         sim.reads_until(&engine, "the router to receive every write sent", || {
-            router.seen(|s| s.pushes) == 6
+            router.seen(|s| s.pushes) == 8
         });
     });
 }

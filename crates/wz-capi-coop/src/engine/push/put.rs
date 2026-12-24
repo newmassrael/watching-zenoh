@@ -2078,7 +2078,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(params) => {
                         let mut opts = params.options();
                         if let Some(body) = put.by.body() {
-                            body.clone().lay_on(&mut opts);
+                            body.clone().lay_under(&mut opts);
                         }
                         plain = opts;
                         &plain
@@ -2439,7 +2439,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() || self.closed.load(Ordering::Acquire) {
             return None;
         }
-        let kept = self.prepared.read(filter)?;
+        let kept = self.prepared.read(filter, own.body.is_some())?;
         let reached = *kept.reached();
         let way = Self::own_way(own.levels)?;
         let droppable = self.kept_drops(&kept, way);
@@ -2530,7 +2530,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "a prepared put is read on a thread that holds its session"
         );
         // One forgotten since the mark was read lets the lock go, and a take sends the put.
-        let kept = self.prepared.read(row)?;
+        let kept = self.prepared.read(row, own.body.is_some())?;
         let reached = *kept.reached();
         // Kept since the lock was waited for or tried, by a put of other levels: a take sends this
         // one, by the levels it reads.
@@ -2583,7 +2583,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() || self.closed.load(Ordering::Acquire) {
             return None;
         }
-        let kept = self.prepared.read(filter)?;
+        let kept = self.prepared.read(filter, own.body.is_some())?;
         let (mapping_id, qos) = kept.of_groups()?;
         let way = Self::own_way(own.levels)?;
         let (qos, send) = match way {
@@ -2651,7 +2651,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the take read.
     #[cfg(wz_prepared_group_puts)]
     #[inline(always)]
-    fn keep_group_put(&self, put: &PutOn<'_>, record: &Publication<'_>) {
+    fn keep_group_put(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        put: &PutOn<'_>,
+        record: &Publication<'_>,
+    ) {
         if !<GroupPutsKept as Presence>::KEPT || !matches!(put.by, PutBy::Bare(..)) {
             return;
         }
@@ -2664,12 +2669,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let (mapping_id, rest) = record.wire.get().names_in(record.keyexpr);
         if mapping_id == 0 || rest.is_none() {
+            let bodied = Self::carries_body(core, put);
             // SAFETY: the caller is a take, which holds the session's lock.
             unsafe {
                 self.prepared
-                    .keep_group(filter, record.keyexpr, mapping_id, qos, send);
+                    .keep_group(filter, record.keyexpr, mapping_id, qos, send, bodied);
             }
         }
+    }
+
+    /// Whether each write of the entity `put` is a write of carries more than its payload, as its
+    /// filter's row says (`PlainWay::bodied`): a plan of such a one is read only by a write that
+    /// brings a body.
+    #[cfg(wz_prepared_puts)]
+    fn carries_body(core: &EngineState<L, C, Abi>, put: &PutOn<'_>) -> bool {
+        Self::filter_row(core, put.filter())
+            .and_then(|row| row.plain())
+            .is_some_and(|way| way.bodied)
     }
 
     /// How the entity `put` is a bare put of sends one that states nothing, where `put` states
@@ -2829,7 +2845,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A bare put this take sends to every group is kept for the puts after it, which send
             // it with nothing taken.
             if groups_to.is_none() {
-                self.keep_group_put(put, publication);
+                self.keep_group_put(&core.0, put, publication);
             }
             #[cfg(wz_write_reports)]
             if let Some(report) = reported.as_ref() {
@@ -3131,7 +3147,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // bare puts after it, which send it under the send lock alone (`Self::put_prepared_group`).
         #[cfg(wz_prepared_group_puts)]
         if groups.is_none() && self.puts_to_groups_alone() {
-            self.keep_group_put(put, publication);
+            self.keep_group_put(&core.0, put, publication);
         }
         drop(core);
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
@@ -4638,11 +4654,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(head) = parts.kept_head(planned) else {
                 return;
             };
+            let bodied = Self::carries_body(core, put);
             // SAFETY: this is a take, which holds the session's lock. The text is the row's own,
             // which lies in the session's key arena while the row stands.
             unsafe {
                 self.prepared
-                    .keep(filter, record.keyexpr, head, send, reached);
+                    .keep(filter, record.keyexpr, head, send, bodied, reached);
             }
         }
     }

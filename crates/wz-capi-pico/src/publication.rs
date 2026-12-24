@@ -1493,18 +1493,18 @@ impl WriteStatements {
 
     /// Whether the write is made as its options state it, or the code it answers, read once what
     /// it moved in is spent: the code its reading answered; `Z_EINVAL` for an attachment stated
-    /// both here and in `opts`, the upstream options the write folded; and for a destination,
+    /// both here and in the upstream options (`attaches`); and for a destination,
     /// `ZEXT_ERR_POLICY_OFF` while `policy`, the snapshot of the session written on, has its
     /// `targeted-publication` off, and `ZEXT_ERR_UNSUPPORTED` on a publisher's write (`None`).
     pub(crate) fn admitted(
         &self,
-        opts: Option<&PublishOptions<'_>>,
+        attaches: bool,
         policy: Option<&SessionPolicy>,
     ) -> Result<(), ZResult> {
         #[cfg(feature = "publication-options")]
         {
             let stated = self.stated.as_ref().map_err(|code| *code)?;
-            if self.attachment.is_some() && opts.is_some_and(|opts| opts.attachment.is_some()) {
+            if self.attachment.is_some() && attaches {
                 return Err(Z_EINVAL);
             }
             if let Some(node) = &stated.destination {
@@ -1519,7 +1519,7 @@ impl WriteStatements {
             not(feature = "publication-options")
         ))]
         {
-            let _ = (opts, policy);
+            let _ = (attaches, policy);
             self.refused
         }
         #[cfg(not(any(
@@ -1528,7 +1528,7 @@ impl WriteStatements {
             feature = "switch-doors"
         )))]
         {
-            let _ = (self, opts, policy);
+            let _ = (self, attaches, policy);
             Ok(())
         }
     }
@@ -1579,8 +1579,8 @@ impl WriteStatements {
                     });
                 }
             }
-            if let Some(attachment) = &self.attachment {
-                opts.set_attachment(attachment.flat().unwrap_or_default());
+            if let Some(attachment) = self.attachment() {
+                opts.set_attachment(attachment);
             }
             #[cfg(feature = "publication-fallback")]
             {
@@ -1596,18 +1596,32 @@ impl WriteStatements {
         }
     }
 
-    /// Whether the write states no more than the levels it rides by ([`Self::own_levels`]) and the
-    /// report of the whole write, and none of it refused: such a put of a publisher goes the plain
-    /// way its filter keeps, and any other builds its options.
-    pub(crate) fn states_levels_alone(&self) -> bool {
+    /// The attachment the write states, in the one piece it is sent in.
+    pub(crate) fn attachment(&self) -> Option<&[u8]> {
+        #[cfg(feature = "publication-options")]
+        {
+            let attachment = self.attachment.as_ref();
+            attachment.map(|attachment| attachment.flat().unwrap_or_default())
+        }
+        #[cfg(not(feature = "publication-options"))]
+        {
+            let _ = self;
+            None
+        }
+    }
+
+    /// Whether the write states nothing of where it goes nor a report of each link, and nothing of
+    /// it is refused: what is left is the levels it rides by ([`Self::own_levels`]), its attachment
+    /// and the report of the whole write. Such a write of a publisher goes the plain way its filter
+    /// keeps, and any other builds its options.
+    pub(crate) fn states_no_reach(&self) -> bool {
         #[cfg(feature = "publication-options")]
         {
             #[cfg(feature = "publication-fallback")]
             let reported = self.link_report.is_some();
             #[cfg(not(feature = "publication-fallback"))]
             let reported = false;
-            self.attachment.is_none()
-                && !reported
+            !reported
                 && self.stated.as_ref().is_ok_and(|stated| {
                     #[cfg(feature = "publication-targets")]
                     let targets = stated.targets.is_some();
@@ -2668,7 +2682,7 @@ mod members {
         // pointer but those the test set.
         let (_, stated) = unsafe { WriteStatements::of(at) };
         stated
-            .admitted(None, Some(&SessionPolicy::defaults()))
+            .admitted(false, Some(&SessionPolicy::defaults()))
             .map_or_else(|code| code, |()| Z_OK)
     }
 
@@ -2788,7 +2802,7 @@ mod members {
             unsafe { WriteStatements::of(core::ptr::null::<zext_put_options_t>()) };
         assert!(handed.is_none());
         assert_eq!(
-            none.admitted(None, None),
+            none.admitted(false, None),
             Ok(()),
             "NULL is the upstream twin"
         );
@@ -3102,7 +3116,7 @@ mod tests {
         // SAFETY: a live struct of its size, holding no pointer but those the caller set.
         let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(options)) };
         stated
-            .admitted(None, policy)
+            .admitted(false, policy)
             .map_or_else(|code| code, |()| Z_OK)
     }
 
@@ -3228,10 +3242,7 @@ mod tests {
             ..zext_put_options_t::default()
         };
         let stated = read(&reporting);
-        assert!(
-            !stated.states_levels_alone(),
-            "a report takes the options' way"
-        );
+        assert!(!stated.states_no_reach(), "a report takes the options' way");
         let mut opts = PublishOptions::default();
         stated.apply(&mut opts);
         assert!(opts.states_link_report());
@@ -3271,7 +3282,7 @@ mod tests {
         let policy = Some(SessionPolicy::defaults());
         let policy = policy.as_ref();
         assert_eq!(answer(&addressed_to(core::ptr::null(), 0), policy), Z_OK);
-        assert!(read(&addressed_to(core::ptr::null(), 0)).states_levels_alone());
+        assert!(read(&addressed_to(core::ptr::null(), 0)).states_no_reach());
         assert_eq!(
             answer(&addressed_to(core::ptr::null(), 2), policy),
             Z_ERR_NULL
@@ -3303,8 +3314,8 @@ mod tests {
         );
 
         let stated = read(&addressed_to(set.as_ptr(), set.len()));
-        assert!(!stated.states_levels_alone());
-        assert_eq!(stated.admitted(None, policy), Ok(()));
+        assert!(!stated.states_no_reach());
+        assert_eq!(stated.admitted(false, policy), Ok(()));
         let mut opts = PublishOptions::default();
         stated.apply(&mut opts);
         let laid = opts.target_nodes().expect("the write carries the set");
@@ -3336,7 +3347,7 @@ mod tests {
         let laid = |options: &zext_put_options_t| {
             // SAFETY: a live struct of its size whose list is null or live ids of its count.
             let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(options)) };
-            assert!(!stated.states_levels_alone(), "a list is the write's reach");
+            assert!(!stated.states_no_reach(), "a list is the write's reach");
             let mut opts = PublishOptions::default();
             stated.apply(&mut opts);
             assert!(opts.states_link_report(), "its sends are counted");
@@ -3510,7 +3521,7 @@ mod tests {
         // SAFETY: a live struct, readable past the size it declares.
         let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
         assert!(
-            stated.states_levels_alone(),
+            stated.states_no_reach(),
             "members past its size are not read"
         );
     }
@@ -3528,7 +3539,7 @@ mod tests {
         options.qos.is_express = 1;
         // SAFETY: a live struct of its size, every pointer null.
         let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
-        assert!(stated.states_levels_alone());
+        assert!(stated.states_no_reach());
         let mut opts = PublishOptions::default();
         opts.set_congestion_control(CongestionControl::Block);
         opts.set_priority(Priority::from_wire(6));
@@ -3659,15 +3670,17 @@ mod tests {
         // SAFETY: a live struct of its size whose attachment is a live moved payload.
         let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
         assert!(kept.handle.is_null(), "taken as the struct is read");
-        assert!(!stated.states_levels_alone());
+        assert!(
+            stated.states_no_reach(),
+            "an attachment is the write's body"
+        );
+        assert_eq!(stated.attachment(), Some(&b"att"[..]));
         let mut opts = PublishOptions::default();
-        assert_eq!(stated.admitted(Some(&opts), None), Ok(()));
+        assert_eq!(stated.admitted(false, None), Ok(()));
         stated.apply(&mut opts);
         assert_eq!(opts.attachment, Some(&b"att"[..]));
-        let mut carried = PublishOptions::default();
-        carried.set_attachment(b"own");
         assert_eq!(
-            stated.admitted(Some(&carried), None),
+            stated.admitted(true, None),
             Err(Z_EINVAL),
             "two attachments for one write"
         );
@@ -3750,7 +3763,7 @@ mod tests {
                 // SAFETY: a live struct of its size; the report is the check's buffer.
                 let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
                 let code = stated
-                    .admitted(None, None)
+                    .admitted(false, None)
                     .map_or_else(|code| code, |()| Z_OK);
                 stated.finish(code)
             },
@@ -4023,7 +4036,7 @@ mod sessions {
     /// options are the defaults, or bring an attachment. One that states anything else, or states what is refused, is not:
     /// it goes the write family's way, whose answer it gets. Turned red by a door that sends one
     /// by its publisher's levels, that leaves its report unwritten, or that asks the plan for what
-    /// it does not carry (`WriteStatements::states_levels_alone`).
+    /// it does not carry (`WriteStatements::states_no_reach`).
     #[test]
     fn a_publishers_put_of_its_own_levels_is_sent_from_its_plan() {
         use crate::pubsub::send_rows::kept;
@@ -4138,8 +4151,8 @@ mod sessions {
             };
             assert_eq!(
                 put(core::ptr::null(), &attached),
-                (Z_OK, 0),
-                "an attachment"
+                (Z_OK, 1),
+                "an attachment, which is the write's body"
             );
 
             world.turns_until("the puts sent", || {

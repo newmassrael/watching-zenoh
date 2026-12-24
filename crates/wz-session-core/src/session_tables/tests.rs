@@ -14367,7 +14367,7 @@ fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
         row.filter_facts()
             .word()
             .store(levels.to_bits(), Ordering::Relaxed);
-        tables.state_write_filter_plain(filter);
+        tables.state_write_filter_plain(filter, false);
         let qos = levels.plain_params().and_then(|params| params.qos);
         assert_eq!(
             head(),
@@ -14377,11 +14377,61 @@ fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
         assert_eq!(row.plain_params(), levels.plain_params());
     }
     assert_eq!(head(), Some(kept), "the way it was declared with again");
-    tables.state_write_filter_plain(whole);
+    tables.state_write_filter_plain(whole, false);
     assert!(
         tables.write_filters().get(whole).unwrap().plain().is_none(),
         "a key named whole keeps none"
     );
+}
+
+/// The plain way of an entity declared with an encoding is one of writes that carry a body, and one
+/// declared with none is not, until its way is stated again as the other; no plan of a put of a
+/// payload alone is kept for the first. Turned red by a way that does not say so
+/// (`PlainWay::bodied`), or by a plan kept all the same (`WriteFilterRow::keep_plan`).
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[test]
+fn a_plain_way_says_whether_each_write_of_its_entity_carries_a_body() {
+    let mut tables = of_build::<Calls>();
+    let levels = crate::publish_options::QosLevels::of_bits(0);
+    let mut declare = |encoding| {
+        let made = declare_in(
+            &mut tables,
+            Asked {
+                key: "demo/x",
+                stated: own_stated(own_key::OwnPrefix::Whole, None, false),
+                links: None,
+            },
+            Entity::Filter(own_key::RowAsk::WriteFilter {
+                plane: Plane::Subscribers,
+                word: FilterFacts::word_of(levels, encoding).expect("an id that fits"),
+                timeout_ms: 0,
+                node: None,
+                aggregate: false,
+                asks: own_key::Asking::Always,
+                schema: None,
+                plain: true,
+            }),
+        )
+        .expect("a filter with room");
+        let filter: WriteFilterHandle = made.entity.row.handle().unwrap();
+        filter
+    };
+    let (encoded, bare) = (declare(Some(2)), declare(None));
+    let row = |filter| tables.write_filters().get(filter).unwrap();
+    let bodied = |filter| row(filter).plain().expect("a way kept").bodied;
+    let head = row(encoded).plain().and_then(|way| way.head);
+    let named = crate::named_key::NamedKey::by_head("demo/x", &head.expect("a declared key"))
+        .expect("named by its declaration");
+    assert_eq!(
+        (bodied(encoded), bodied(bare)),
+        (true, false),
+        "as declared"
+    );
+    assert!(!row(encoded).keep_plan(named), "a put of it carries more");
+    tables.state_write_filter_plain(encoded, false);
+    tables.state_write_filter_plain(bare, true);
+    assert_eq!((bodied(encoded), bodied(bare)), (false, true), "as stated");
+    assert!(row(encoded).keep_plan(named), "CONTROL: planned as any");
 }
 
 /// A write filter's row keeps every link until its entity's ABI limits it, and the set it is

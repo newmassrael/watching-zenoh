@@ -1071,22 +1071,29 @@ impl<'a> WriteBody<'a> {
         }
     }
 
-    /// The same write stated in `opts`: its kind and each field it brings, over what they hold,
-    /// for a holder that sends it the general way.
-    pub fn lay_on(self, opts: &mut PublishOptions<'a>) {
+    /// A write of `kind` that brings nothing beside.
+    pub const fn of_kind(kind: SampleKind) -> Self {
+        Self {
+            kind,
+            timestamp: None,
+            encoding: None,
+            source_info: None,
+            attachment: None,
+        }
+    }
+
+    /// The same write stated in `opts`, for a holder that sends it the general way: its kind, and
+    /// each field it brings that they hold none of.
+    pub fn lay_under(self, opts: &mut PublishOptions<'a>) {
         opts.kind = self.kind;
-        if self.timestamp.is_some() {
-            opts.timestamp = self.timestamp;
+        opts.timestamp = opts.timestamp.take().or(self.timestamp);
+        if opts.encoding.is_none() {
+            opts.encoding = self.encoding.map(PublishEncoding::Lent);
         }
-        if let Some(encoding) = self.encoding {
-            opts.encoding = Some(PublishEncoding::Lent(encoding));
-        }
-        if self.source_info.is_some() {
+        if opts.source_info.is_none() {
             opts.source_info = self.source_info;
         }
-        if self.attachment.is_some() {
-            opts.attachment = self.attachment;
-        }
+        opts.attachment = opts.attachment.or(self.attachment);
     }
 }
 

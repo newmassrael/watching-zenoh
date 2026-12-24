@@ -2901,6 +2901,10 @@ pub struct PlainWay {
     /// names the entity's key and the QoS: `None` for a key no declaration names by an id.
     #[cfg(feature = "codec-push")]
     pub head: Option<crate::lent_push::PutHead>,
+    /// Whether the entity's writes carry more after their key than a payload: the encoding it was
+    /// declared with, or what the declaring ABI says of it. Its door hands that as the write's
+    /// body, so a write that brings none is not one of the way.
+    pub bodied: bool,
 }
 
 #[cfg(feature = "alloc")]
@@ -2912,7 +2916,7 @@ impl PlainWay {
     /// ([`QosLevels::plain_params`]). Out of line: the declaration's one body would otherwise make
     /// the way inline, beside every other kind it declares.
     #[inline(never)]
-    fn of(levels: QosLevels, named: KeyexprRef, key: &str) -> Option<Self> {
+    fn of(levels: QosLevels, named: KeyexprRef, key: &str, bodied: bool) -> Option<Self> {
         let params = levels.plain_params()?;
         // A key named by no declaration is named by its id in the build's key table on a link
         // whose peer holds the same table (`SessionLinkActions::named_by_key_table`): the head is
@@ -2935,6 +2939,7 @@ impl PlainWay {
                 named.id,
                 params.qos.unwrap_or(crate::sample::QosLevel::DEFAULT),
             ),
+            bodied,
         })
     }
 }
@@ -3195,7 +3200,10 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         if named.text() != self.key.as_str() {
             return false;
         }
-        let head = self.plain.get().and_then(|way| way.head);
+        // A plan is of a write of the payload alone, which an entity whose writes carry more makes
+        // none of.
+        let way = self.plain.get().filter(|way| !way.bodied);
+        let head = way.and_then(|way| way.head);
         let holds = head.is_some_and(|head| head.names(named.wire()));
         self.planned.set(holds);
         holds
@@ -7079,8 +7087,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // SAFETY: a filter's slot is one of the write filters' table.
         let vacant = unsafe { vacant.retyped::<kind::WriteFilter, WriteFilterRow<P::Key>>() };
         #[cfg(feature = "alloc")]
-        let plain =
-            plain.and_then(|named| PlainWay::of(QosLevels::of_bits(word), named, key.as_str()));
+        let plain = plain.and_then(|named| {
+            PlainWay::of(
+                QosLevels::of_bits(word),
+                named,
+                key.as_str(),
+                FilterFacts::encoding_in(word).is_some(),
+            )
+        });
         let (handle, row) = vacant.insert(WriteFilterRow {
             plane,
             named: match number {
@@ -7627,6 +7641,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         filter: WriteFilterHandle,
         plain: Option<(QosLevels, KeyexprRef)>,
     ) {
+        self.set_write_filter_plain(filter, plain, false);
+    }
+
+    /// [`Self::keep_write_filter_plain`] for an entity whose writes carry more than their payload
+    /// where `bodied` ([`PlainWay::bodied`]).
+    #[cfg(feature = "alloc")]
+    fn set_write_filter_plain(
+        &self,
+        filter: WriteFilterHandle,
+        plain: Option<(QosLevels, KeyexprRef)>,
+        bodied: bool,
+    ) {
         let Some(row) = self
             .kept_write_filters()
             .and_then(|filters| filters.get(filter))
@@ -7641,16 +7667,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some((levels, _)) = plain {
             row.words.facts.keep_levels(levels);
         }
-        row.plain
-            .set(plain.and_then(|(levels, named)| PlainWay::of(levels, named, row.key.as_str())));
+        row.plain.set(
+            plain.and_then(|(levels, named)| PlainWay::of(levels, named, row.key.as_str(), bodied)),
+        );
     }
 
     /// Keep the plain way of write filter `filter`'s entity again as its declaration kept it, from
     /// the levels its facts word holds now: what a change of the entity's levels ends with, so the
     /// next write that brings nothing of its own is planned with the new ones. The way is named by
     /// the declaration the row holds; a row that holds none keeps none, as one declared so.
+    /// `bodied` says whether the entity's writes carry more than their payload by now
+    /// ([`PlainWay::bodied`]).
     #[cfg(feature = "alloc")]
-    pub fn state_write_filter_plain(&self, filter: WriteFilterHandle) {
+    pub fn state_write_filter_plain(&self, filter: WriteFilterHandle, bodied: bool) {
         let Some(row) = self
             .kept_write_filters()
             .and_then(|filters| filters.get(filter))
@@ -7661,7 +7690,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .own
             .and_then(|own| self.keyexprs().declared(own))
             .map(|declared| KeyexprRef::by_id(declared.id()));
-        self.keep_write_filter_plain(filter, named.map(|named| (row.words.facts.levels(), named)));
+        let plain = named.map(|named| (row.words.facts.levels(), named));
+        self.set_write_filter_plain(filter, plain, bodied);
     }
 
     /// The next write filter at or after `cursor` that has a listener and whose status changed,

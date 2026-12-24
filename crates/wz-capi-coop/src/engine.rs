@@ -6728,9 +6728,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// (`SessionTables::state_write_filter_plain`): the next bare write is planned from them. The
     /// way is let go of where the same change answers a destination, whose reach is told after it
     /// ([`Session::change_write_filter`]), so a change of the levels states it under a hold of
-    /// its own.
-    pub fn state_plain(&self) {
-        tables(&self.core.app).state_write_filter_plain(self.handle);
+    /// its own. `bodied` says whether the entity's writes carry more than their payload by now
+    /// (`PlainWay::bodied`).
+    pub fn state_plain(&self, bodied: bool) {
+        tables(&self.core.app).state_write_filter_plain(self.handle, bodied);
         self.core.engine.republish();
     }
 }
@@ -17464,7 +17465,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// forget it.
     #[cfg(all(test, feature = "std", wz_prepared_puts))]
     pub(crate) fn prepared_stands(&self, filter: FilterId) -> bool {
-        row_of(filter).is_some_and(|row| self.prepared.read(row).is_some())
+        row_of(filter).is_some_and(|row| self.prepared.read(row, false).is_some())
     }
 
     /// A hold of the session that writes the faces' peer tables, which the plan of write filter
