@@ -1,0 +1,12 @@
+title = "step 3 of 5: the two functions that lend a program's stack the place it receives into, their header and capability"
+design = "docs/size/steps/link-reads-into-the-place.md"
+section = "3"
+status = "branch"
+branch = "ao-lend-3-1224"
+change = "I07fc22e707ec5438f740d5d4fb6407c0f6f3e699"
+families = []
+cases = ["*"]
+owner = "ao-1222"
+estimate = [0, 0]
+after = ["app-transport-lend-2"]
+deletes = []

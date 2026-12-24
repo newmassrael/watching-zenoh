@@ -389,18 +389,6 @@ pub struct SubscriberPeer<P: Storage = Profile> {
         any(feature = "pubsub-put", feature = "pubsub-delete")
     ))]
     in_place_fallbacks: InPlaceFallbacks,
-    /// Where a key the peer names by one of its ids with a suffix, or by one of ours, is composed
-    /// while one of its messages is delivered: the policy's room ([`Storage::Compose`]), a row
-    /// inline in the table, or nothing where the call composes in its frame or the session's room.
-    #[cfg(all(
-        feature = "storage-profile",
-        any(
-            feature = "pubsub-put",
-            feature = "pubsub-delete",
-            all(feature = "codec-declare", any(feature = "alloc", wz_lent_records))
-        )
-    ))]
-    compose: P::Compose,
     /// Which peer the image declares this session's peer to be, once the session knows its zid
     /// (`PeerAllowance::class_of`): the row of the
     /// allowance a message from it is asked against. `None` is a peer not declared, which a closed
@@ -784,7 +772,7 @@ mod in_place;
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-pub use in_place::{KeptNaming, LentPush, LentRoom, NotKept};
+pub use in_place::{KeptNaming, LentPush, NotKept};
 #[cfg(all(
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
@@ -1635,7 +1623,8 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
     {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
-        peer.dispatch_record(keys, self, &mut (), record, answers);
+        let mut composed = crate::wireexpr_resolve::KeyexprBuf::new();
+        peer.dispatch_record(keys, self, &mut (), record, answers, (&mut composed).into());
     }
 
     /// `SubscriberPeer::dispatch` over this table, from `peer`, the side of the registry the
@@ -1652,7 +1641,16 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
     {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
-        peer.dispatch(keys, self, &mut (), message, reliability, answers);
+        let mut composed = crate::wireexpr_resolve::KeyexprBuf::new();
+        peer.dispatch(
+            keys,
+            self,
+            &mut (),
+            message,
+            reliability,
+            answers,
+            (&mut composed).into(),
+        );
     }
 
     /// R311y530 — the answer to an inbound SUBSCRIBER `Interest`, written into `answers` as it
@@ -2150,100 +2148,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
     }
 }
 
-/// More of what its set lends of the peer's aliases and interests, to write.
-impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
-    #[inline(never)]
-    #[cfg(all(feature = "storage-profile", wz_lent_records))]
-    pub fn dispatch_record<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
-        &mut self,
-        subs: &mut L,
-        cx: &mut X,
-        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
-        answers: &dyn DeclareReplySink,
-    ) -> usize {
-        let (table, keys) = self.parts();
-        table.dispatch_record(keys, subs, cx, record, answers)
-    }
-
-    /// An Interest of the sending peer lent where its frame lies, as this registry takes it: a
-    /// subscriber `Interest` answered from this session's own subscriptions, the owned form's rule
-    /// over the borrowed view (`SubscriberPeer::respond_to_subscriber_interest_view`). A record of
-    /// another kind is answered nothing.
-    #[cfg(feature = "storage-profile")]
-    pub fn take_interest_of_record<L: LocalSubscribers>(
-        &mut self,
-        subs: &mut L,
-        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
-        answers: &dyn DeclareReplySink,
-    ) {
-        let (table, keys) = self.parts();
-        table.take_interest_of_record(keys, subs, record, answers)
-    }
-
-    /// Route a decoded `NetworkMessage` to matching subscriber
-    /// callbacks. R98 routes Push; R121d also processes
-    /// `Declare(DeclKexpr / UndeclKexpr)` to maintain the peer
-    /// mapping table so a downstream mapping-id Push can be
-    /// resolved against it. Other `Declare` sub-variants
-    /// (DeclSubscriber, DeclQueryable, DeclToken, etc.) and other
-    /// `NetworkMessage` variants are no-ops in this registry's
-    /// scope — the AP MVP path only needs Push round-trip.
-    ///
-    /// `reliability` is the link-layer classification of the frame
-    /// that carried this message; it is threaded into Push dispatch so
-    /// the resulting `Sample.reliability` reflects the actual delivery
-    /// guarantee (R226). Declare-arm dispatch ignores
-    /// `reliability` because the peer-mapping absorb is reliability-
-    /// agnostic (declarations always travel on the reliable channel).
-    ///
-    /// `subs` are the subscriptions delivered to; it returns one for a Push no subscription took,
-    /// else none, as `Self::dispatch_record` does.
-    #[cfg(feature = "alloc")]
-    pub fn dispatch<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
-        &mut self,
-        subs: &mut L,
-        cx: &mut X,
-        message: &NetworkMessage,
-        _reliability: Reliability,
-        answers: &dyn DeclareReplySink,
-    ) -> usize {
-        let (table, keys) = self.parts();
-        table.dispatch(keys, subs, cx, message, _reliability, answers)
-    }
-
-    /// The subscribers' side of `message`, an owned record that is no Push, as [`Self::dispatch`]
-    /// takes it: a `Declare`'s alias is bound or unbound, and a subscriber `Interest` is answered
-    /// from this session's own subscriptions. A record of any other kind is another plane's. No
-    /// sample is handed out, so no delivery context is read.
-    #[cfg(feature = "alloc")]
-    pub fn take_control_record<L: LocalSubscribers>(
-        &mut self,
-        subs: &mut L,
-        message: &NetworkMessage,
-        answers: &dyn DeclareReplySink,
-    ) {
-        let (table, keys) = self.parts();
-        table.take_control_record(keys, subs, message, answers)
-    }
-
-    /// The subscribers' side of `message`, one owned record of a frame, for a delivery that hands
-    /// each sample out itself, one subscriber at a time: a Push is projected into the sample its
-    /// subscribers are handed (`project_push`; `None` for one nobody is handed), and any other
-    /// record is taken as [`Self::take_control_record`] takes it, which hands nothing out and
-    /// reads no delivery context.
-    #[cfg(feature = "alloc")]
-    pub fn take_record<L: LocalSubscribers>(
-        &mut self,
-        subs: &mut L,
-        message: &NetworkMessage,
-        _reliability: Reliability,
-        answers: &dyn DeclareReplySink,
-    ) -> Option<crate::sample::Sample> {
-        let (table, keys) = self.parts();
-        table.take_record(keys, subs, message, _reliability, answers)
-    }
-}
-
 impl<Q: Storage> SubscriberPeer<Q> {
     /// One record of the sending peer lent where its frame lies, taken by its kind alone, as
     /// zenoh-pico's dispatch switches on the record's tag once
@@ -2254,7 +2158,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// no subscription took (one that matched none, one the key gate refused, or one dropped
     /// before any match: a key that does not resolve, a body this build does not deliver, the
     /// session's own sample echoed back), else none; nothing else says that a peer's put reached
-    /// no one.
+    /// no one. `out` is where a key of the record that has to be composed is.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
@@ -2266,12 +2170,15 @@ impl<Q: Storage> SubscriberPeer<Q> {
         cx: &mut X,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         answers: &dyn DeclareReplySink,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) -> usize {
         // A build that delivers no sample reads no context.
         let _ = &cx;
         match record.kind() {
             #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
-            crate::driver_loop::RecordKind::Push => self.dispatch_in_place(keys, subs, cx, record),
+            crate::driver_loop::RecordKind::Push => {
+                self.dispatch_in_place(keys, subs, cx, record, out)
+            }
             // A publication's Request is handed to the subscribers as the Push of its body; its
             // Final is the queryables' side's. It counts as no Push left untaken, taken or not:
             // the count says what of the peer's Pushes reached no one, and zenoh-pico counts no
@@ -2283,18 +2190,18 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 any(feature = "pubsub-put", feature = "pubsub-delete")
             ))]
             crate::driver_loop::RecordKind::Request => {
-                record.lend_publication(|push| self.dispatch_in_place(keys, subs, cx, push));
+                record.lend_publication(|push| self.dispatch_in_place(keys, subs, cx, push, out));
                 0
             }
             crate::driver_loop::RecordKind::Declare => {
                 #[cfg(feature = "codec-declare")]
                 if let Some(declare) = record.lent_declare() {
-                    let _ = self.take_declare(keys, subs, declare);
+                    let _ = self.take_declare(keys, subs, declare, out);
                 }
                 0
             }
             crate::driver_loop::RecordKind::Interest => {
-                self.take_interest_of_record(keys, subs, record, answers);
+                self.take_interest_of_record(keys, subs, record, answers, out);
                 0
             }
             _ => 0,
@@ -2317,6 +2224,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         keys: &Q::Keys,
         subs: &mut L,
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) -> bool {
         use wz_codecs::declare::DeclareViewVariant as V;
         let body = &declare.view().body;
@@ -2330,7 +2238,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             } else {
                 None
             };
-            self.absorb_declare_view(keys, body, own.as_ref(), declare.sender());
+            self.absorb_declare_view(keys, body, own.as_ref(), declare.sender(), out);
         }
         of_key
     }
@@ -2339,14 +2247,17 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// subscriber `Interest` answered from this session's own subscriptions, the owned form's rule
     /// over the borrowed view (`SubscriberPeer::respond_to_subscriber_interest_view`). A record of
     /// another kind is answered nothing.
-    #[cfg(feature = "storage-profile")]
+    #[cfg(all(feature = "storage-profile", wz_lent_records))]
     pub(crate) fn take_interest_of_record<L: LocalSubscribers>(
         &mut self,
         keys: &Q::Keys,
         subs: &mut L,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         answers: &dyn DeclareReplySink,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) {
+        // A build that answers no Interest composes no key of one.
+        let _ = &out;
         #[cfg(feature = "declare-subscriber")]
         if let Some(interest) = record.interest() {
             #[cfg(feature = "interest-answer")]
@@ -2356,6 +2267,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 interest,
                 record.sender(),
                 answers,
+                out,
             );
             #[cfg(not(feature = "interest-answer"))]
             Self::ignore_subscriber_interest(interest.interest_id);
@@ -2383,6 +2295,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// `subs` are the subscriptions delivered to; it returns one for a Push no subscription took,
     /// else none, as [`Self::dispatch_record`] does.
     #[cfg(feature = "alloc")]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn dispatch<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
         keys: &Q::Keys,
@@ -2391,6 +2304,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         message: &NetworkMessage,
         _reliability: Reliability,
         answers: &dyn DeclareReplySink,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) -> usize {
         #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
         let reliability = _reliability;
@@ -2427,7 +2341,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             self.dispatch_push(keys, subs, cx, &push, reliability, 0);
             return 0;
         }
-        self.take_control_record(keys, subs, message, answers);
+        self.take_control_record(keys, subs, message, answers, out);
         // `cx` is read by the Push's arm alone, which a build with no body op lacks.
         let _ = &cx;
         0
@@ -2444,11 +2358,14 @@ impl<Q: Storage> SubscriberPeer<Q> {
         subs: &mut L,
         message: &NetworkMessage,
         answers: &dyn DeclareReplySink,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) {
+        // A build that reads no record with a key here composes none.
+        let _ = &out;
         match message {
             #[cfg(feature = "codec-declare")]
             NetworkMessage::Declare(decl) => {
-                self.absorb_declare(keys, &decl.body, subs.own_space().as_ref())
+                self.absorb_declare(keys, &decl.body, subs.own_space().as_ref(), out)
             }
             // R311y530 — a remote publisher's SUBSCRIBER Interest. Answered
             // from this session's OWN subscriptions; see
@@ -2456,7 +2373,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             #[cfg(feature = "declare-subscriber")]
             NetworkMessage::Interest(interest) => {
                 #[cfg(feature = "interest-answer")]
-                self.respond_to_subscriber_interest(keys, subs, interest, answers);
+                self.respond_to_subscriber_interest(keys, subs, interest, answers, out);
                 #[cfg(not(feature = "interest-answer"))]
                 Self::ignore_subscriber_interest(interest.interest_id);
             }
@@ -2467,50 +2384,18 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let _ = (keys, &subs, answers);
     }
 
-    /// The subscribers' side of `message`, one owned record of a frame, for a delivery that hands
-    /// each sample out itself, one subscriber at a time: a Push is projected into the sample its
-    /// subscribers are handed (`project_push`; `None` for one nobody is handed), and any other
-    /// record is taken as [`Self::take_control_record`] takes it, which hands nothing out and
-    /// reads no delivery context.
-    #[cfg(feature = "alloc")]
-    pub(crate) fn take_record<L: LocalSubscribers>(
-        &mut self,
-        keys: &Q::Keys,
-        subs: &mut L,
-        message: &NetworkMessage,
-        _reliability: Reliability,
-        answers: &dyn DeclareReplySink,
-    ) -> Option<crate::sample::Sample> {
-        #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
-        if let NetworkMessage::Push(push) = message {
-            let reliability = _reliability;
-            return self.project_push(keys, &*subs, push, reliability, true, 0);
-        }
-        #[cfg(all(
-            feature = "codec-request",
-            feature = "request-put-del",
-            feature = "codec-push",
-            any(feature = "pubsub-put", feature = "pubsub-delete")
-        ))]
-        if let Some(push) = publication_of_message(message) {
-            return self.project_push(keys, &*subs, &push, _reliability, true, 0);
-        }
-        self.take_control_record(keys, subs, message, answers);
-        None
-    }
-
     /// A peer's subscriber Interest, in a build that answers none (`interest-answer` off): no row
     /// is kept for it, nothing is answered and no `Final` is owed. This is zenoh-pico's answer on a
     /// unicast transport: the session hands every Interest that is not a `Final` to the interest
     /// plane (`vendor/zenoh-pico/src/session/rx.c` @ `case _Z_N_INTEREST: {`), which returns
     /// before reading it on a unicast one (`vendor/zenoh-pico/src/session/interest.c` @
     /// `// Nothing to do on unicast`). A node that takes sessions or joins a group answers.
-    /// Called by the two record entries, `take_interest_of_record` (`storage-profile`) and
-    /// `take_control_record` (`alloc`), so a build with neither has no caller.
+    /// Called by the two record entries, `take_interest_of_record` (a build that lends its
+    /// records) and `take_control_record` (`alloc`), so a build with neither has no caller.
     #[cfg(all(
         feature = "declare-subscriber",
         not(feature = "interest-answer"),
-        any(feature = "storage-profile", feature = "alloc")
+        any(all(feature = "storage-profile", wz_lent_records), feature = "alloc")
     ))]
     fn ignore_subscriber_interest(_interest_id: u64) {}
 
@@ -2525,10 +2410,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// unresolvable wireexpr — firing on a partial keyexpr is worse than not
     /// firing).
     ///
-    /// S9a — the keyexpr is resolved into a bounded buffer
+    /// S9a — the keyexpr is resolved into `out`
     /// ([`resolve_wireexpr_into_over`]), not a `String`, so on the fixed backing the
     /// whole absorb of an interest allocates nothing; one longer than
-    /// [`crate::wireexpr_resolve::KeyexprBuf`] holds cannot be remembered and is answered with its
+    /// `out` holds cannot be remembered and is answered with its
     /// terminating `Final` alone, as an over-long one always was.
     #[cfg(all(
         feature = "alloc",
@@ -2541,12 +2426,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
         subs: &mut L,
         interest: &InterestOwned,
         answers: &dyn DeclareReplySink,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) {
         let SubscriberPeer {
-            naming,
-            interests,
-            compose,
-            ..
+            naming, interests, ..
         } = self;
         let interest_id = interest.interest_id;
         let (current, future) = (interest.c(), interest.f());
@@ -2566,13 +2449,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
             // answer those; this registry holds neither.
             return;
         }
-        let mut frame = Default::default();
         let pattern: Option<&str> = match body.keyexpr.as_option() {
             Some(w) => match resolve_wireexpr_into_over(
                 &w.body,
                 naming.spaces(keys),
                 subs.own_space().as_ref(),
-                crate::wireexpr_resolve::ComposeRoom::buffer(compose, keys, &mut frame),
+                out,
             ) {
                 Ok(Some(p)) => Some(p),
                 Ok(None) => return,
@@ -2602,6 +2484,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// ([`crate::wireexpr_resolve::resolve_wireexpr_viewed_over`]).
     #[cfg(all(
         feature = "storage-profile",
+        wz_lent_records,
         feature = "declare-subscriber",
         feature = "interest-answer"
     ))]
@@ -2612,12 +2495,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
         interest: &wz_codecs::interest::InterestView<'_>,
         sender: u64,
         answers: &dyn DeclareReplySink,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) {
         let SubscriberPeer {
-            naming,
-            interests,
-            compose,
-            ..
+            naming, interests, ..
         } = self;
         let interest_id = interest.interest_id;
         let (current, future) = (interest.c(), interest.f());
@@ -2631,13 +2512,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
         if !body.su() {
             return;
         }
-        let mut frame = Default::default();
         let pattern: Option<&str> = match body.keyexpr.as_option() {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
                 naming.spaces(keys).from_sender(sender),
                 subs.own_space().as_ref(),
-                crate::wireexpr_resolve::ComposeRoom::buffer(compose, keys, &mut frame),
+                out,
             ) {
                 Ok(Some(p)) => Some(p),
                 Ok(None) => return,
@@ -3515,15 +3395,6 @@ impl<P: Storage> Default for SubscriberPeer<P> {
                 any(feature = "pubsub-put", feature = "pubsub-delete")
             ))]
             in_place_fallbacks: InPlaceFallbacks::NONE,
-            #[cfg(all(
-                feature = "storage-profile",
-                any(
-                    feature = "pubsub-put",
-                    feature = "pubsub-delete",
-                    all(feature = "codec-declare", any(feature = "alloc", wz_lent_records))
-                )
-            ))]
-            compose: Default::default(),
             class: None,
             face: FaceLink::UNNAMED,
             _policy: core::marker::PhantomData,
@@ -3571,15 +3442,6 @@ impl SubscriberPeer<crate::bounded::Static> {
                 any(feature = "pubsub-put", feature = "pubsub-delete")
             ))]
             in_place_fallbacks: InPlaceFallbacks::NONE,
-            #[cfg(all(
-                feature = "storage-profile",
-                any(
-                    feature = "pubsub-put",
-                    feature = "pubsub-delete",
-                    all(feature = "codec-declare", any(feature = "alloc", wz_lent_records))
-                )
-            ))]
-            compose: (),
             class: None,
             face: FaceLink::UNNAMED,
             _policy: core::marker::PhantomData,
@@ -3592,8 +3454,8 @@ impl SubscriberPeer<crate::bounded::Static> {
 // states them; the own id space and the shared key ids are `ZeroOption`s of none, the own zid is
 // one of no bytes (`OwnZid::NONE`), the class is `None` (`ClassId` is a transparent `NonZeroU16`),
 // the face's link is unnamed (`FaceLink`'s zero byte);
-// the shared-memory state is `ZeroEmpty`; every count and epoch is zero; the composing row is
-// its room to compose in (`ZeroEmpty`). Nothing drops a value, every sequence holding none.
+// the shared-memory state is `ZeroEmpty`; every count and epoch is zero. Nothing drops a
+// value, every sequence holding none.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for SubscriberPeer<P> {}
 
 #[cfg(feature = "alloc")]
@@ -3802,7 +3664,9 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// Interest whose key names a declaration the peer never made is answered with nothing, as
     /// every sibling plane drops one. `answer` says whether it told the peer the declaration of
     /// the aggregated subscribers by the kept row's id, which the row then holds as told, so the
-    /// last subscriber it stood for retracts it (`ask_retracted`).
+    /// last subscriber it stood for retracts it (`ask_retracted`). `out` is where the
+    /// Interest's key is composed where it has to be, the session's one room of its own
+    /// (`SlotObserverOf::room`).
     #[cfg(all(
         feature = "storage-profile",
         feature = "interest-future",
@@ -3816,9 +3680,10 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         sender: u64,
         keeps: bool,
         answer: OnLinkInterest<'_, L>,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) {
         let (table, keys) = self.parts();
-        table.take_link_interest(keys, subs, interest, sender, keeps, answer)
+        table.take_link_interest(keys, subs, interest, sender, keeps, answer, out)
     }
 
     /// [`Self::take_link_interest`] while the answer to an earlier Interest of the peer is under
@@ -3834,6 +3699,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         sender: u64,
         keeps: bool,
         made_from: Option<crate::wire_id::EntityId>,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) {
         let (table, keys) = self.parts();
         table.read_link_interest(
@@ -3843,6 +3709,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
             sender,
             keeps,
             LinkAnswer::Owed(made_from),
+            out,
         );
     }
 
@@ -3856,6 +3723,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// it asks is kept owed nowhere. One no row could keep owed is left to the caller
     /// ([`OnceRead::NoRoom`]).
     #[cfg(wz_owes_interest)]
+    #[allow(clippy::too_many_arguments)]
     pub fn owe_link_interest_once<L: LocalSubscribers + ?Sized>(
         &mut self,
         subs: &mut L,
@@ -3864,9 +3732,12 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         keeps: bool,
         made_from: Option<crate::wire_id::EntityId>,
         under_way: Option<LinkInterest<'_>>,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) -> OnceRead {
         let (table, keys) = self.parts();
-        table.read_link_interest_once(keys, subs, interest, sender, keeps, made_from, under_way)
+        table.read_link_interest_once(
+            keys, subs, interest, sender, keeps, made_from, under_way, out,
+        )
     }
 
     /// Hand `answer` the first Interest of the peer whose CURRENT half is kept owed
@@ -5646,6 +5517,7 @@ impl<P: Storage> SubscriberPeer<P> {
         feature = "interest-future",
         feature = "declare-undeclare"
     ))]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn take_link_interest<L: LocalSubscribers + ?Sized>(
         &mut self,
         keys: &P::Keys,
@@ -5654,8 +5526,17 @@ impl<P: Storage> SubscriberPeer<P> {
         sender: u64,
         keeps: bool,
         answer: OnLinkInterest<'_, L>,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) {
-        self.read_link_interest(keys, subs, interest, sender, keeps, LinkAnswer::Now(answer));
+        self.read_link_interest(
+            keys,
+            subs,
+            interest,
+            sender,
+            keeps,
+            LinkAnswer::Now(answer),
+            out,
+        );
     }
 
     /// [`Self::take_link_interest`], its CURRENT half answered as `answer` says: now, or, while
@@ -5669,6 +5550,7 @@ impl<P: Storage> SubscriberPeer<P> {
     // Out of line: one body every caller of the read shares, whichever other read inlines the
     // same body.
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn read_link_interest<L: LocalSubscribers + ?Sized>(
         &mut self,
         keys: &P::Keys,
@@ -5677,8 +5559,9 @@ impl<P: Storage> SubscriberPeer<P> {
         sender: u64,
         keeps: bool,
         answer: LinkAnswer<'_, L>,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) {
-        self.read_link_interest_as(keys, subs, interest, sender, keeps, answer);
+        self.read_link_interest_as(keys, subs, interest, sender, keeps, answer, out);
     }
 
     /// [`Self::read_link_interest`] of a session that answers an id once while its answer is owed
@@ -5696,6 +5579,7 @@ impl<P: Storage> SubscriberPeer<P> {
         keeps: bool,
         made_from: Option<crate::wire_id::EntityId>,
         under_way: Option<LinkInterest<'_>>,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) -> OnceRead {
         self.read_link_interest_as(
             keys,
@@ -5708,6 +5592,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 under_way,
                 settled: None,
             },
+            out,
         )
     }
 
@@ -5721,6 +5606,7 @@ impl<P: Storage> SubscriberPeer<P> {
         feature = "declare-undeclare"
     ))]
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     fn read_link_interest_as<L: LocalSubscribers + ?Sized, A: CurrentAnswer<P, L>>(
         &mut self,
         keys: &P::Keys,
@@ -5729,12 +5615,10 @@ impl<P: Storage> SubscriberPeer<P> {
         sender: u64,
         keeps: bool,
         mut answer: A,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) -> A::Out {
         let SubscriberPeer {
-            naming,
-            interests,
-            compose,
-            ..
+            naming, interests, ..
         } = self;
         let id = interest.interest_id;
         let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
@@ -5745,13 +5629,12 @@ impl<P: Storage> SubscriberPeer<P> {
         if answer.forgets_first() {
             interests.forget_owed(keys, id);
         }
-        let mut frame = Default::default();
         let key = match body.keyexpr.as_option() {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
                 naming.spaces(keys).from_sender(sender),
                 subs.own_space().as_ref(),
-                crate::wireexpr_resolve::ComposeRoom::buffer(compose, keys, &mut frame),
+                out,
             ) {
                 Ok(Some(key)) => LinkKey::Key(key),
                 Ok(None) => {
@@ -6751,75 +6634,6 @@ mod tests {
         );
     }
 
-    /// A record taken alone, for a delivery that hands each sample out itself: a Push is
-    /// projected into the sample its subscribers are handed and handed to none of them by the
-    /// take, and a Push whose key names an alias the peer never declared projects nothing. The
-    /// CONTROL is the dispatch of the same Push, which hands it out. Turned red by a take that
-    /// hands the sample through its context, or projects a key that does not resolve.
-    #[test]
-    fn a_push_taken_alone_is_projected_and_handed_to_no_subscriber() {
-        let mut registry = SubscriberRegistry::new();
-        let counter = Arc::new(AtomicUsize::new(0));
-        let counted = counter.clone();
-        let _id = registry
-            .register("topic/a", move |_push| {
-                counted.fetch_add(1, Ordering::SeqCst);
-            })
-            .expect("no quota is stated on this table");
-        let push = NetworkMessage::Push(Box::new(push_with_keyexpr("topic/a")));
-        let unknown = NetworkMessage::Push(Box::new(
-            Push {
-                keyexpr: Wireexpr {
-                    body: WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
-                        id: 7,
-                        suffix_len: Default::default(),
-                        suffix: Default::default(),
-                    }),
-                },
-                ..Push::default()
-            }
-            .try_into_owned_in::<crate::wire::WireStorage>()
-            .unwrap(),
-        ));
-        {
-            let SubscriberRegistry { table, peer, keys } = &mut registry;
-            let taken = peer.take_record(
-                keys,
-                table,
-                &push,
-                Reliability::Reliable,
-                &crate::declare_reply_sink::Unanswered,
-            );
-            assert_eq!(
-                taken.map(|sample| sample.keyexpr),
-                Some("topic/a".to_string()),
-                "the Push's sample, its key resolved"
-            );
-            assert!(
-                peer.take_record(
-                    &Default::default(),
-                    table,
-                    &unknown,
-                    Reliability::Reliable,
-                    &crate::declare_reply_sink::Unanswered
-                )
-                .is_none(),
-                "a key that does not resolve projects nothing"
-            );
-        }
-        assert_eq!(
-            counter.load(Ordering::SeqCst),
-            0,
-            "the take handed the sample to a subscriber"
-        );
-        registry.dispatch(&push, Reliability::Reliable);
-        assert_eq!(
-            counter.load(Ordering::SeqCst),
-            1,
-            "CONTROL: the dispatch of the same Push hands it out"
-        );
-    }
-
     /// A peer's push reaches the session's one table set by the same receive path: the peer's
     /// side resolves the key and the table set matches it.
     #[test]
@@ -6862,6 +6676,7 @@ mod tests {
             &NetworkMessage::Push(Box::new(push_with_keyexpr("topic/a"))),
             Reliability::Reliable,
             &crate::declare_reply_sink::Unanswered,
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
         peer.dispatch(
             &Default::default(),
@@ -6870,6 +6685,7 @@ mod tests {
             &NetworkMessage::Push(Box::new(push_with_keyexpr("topic/b"))),
             Reliability::Reliable,
             &crate::declare_reply_sink::Unanswered,
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
         assert_eq!(counter.load(Ordering::SeqCst), 1, "the matching key, once");
     }
@@ -6902,6 +6718,7 @@ mod tests {
             &push(),
             Reliability::Reliable,
             &crate::declare_reply_sink::Unanswered,
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
         assert_eq!(
             counter.load(Ordering::SeqCst),
@@ -6916,6 +6733,7 @@ mod tests {
             &push(),
             Reliability::Reliable,
             &crate::declare_reply_sink::Unanswered,
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
         assert_eq!(
             counter.load(Ordering::SeqCst),
@@ -6930,6 +6748,7 @@ mod tests {
             &push(),
             Reliability::Reliable,
             &crate::declare_reply_sink::Unanswered,
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
         assert_eq!(counter.load(Ordering::SeqCst), 1, "the link the set names");
         assert_eq!(peer.face_link(), FaceLink::of(LinkSlot::new(2)));
@@ -7235,6 +7054,7 @@ mod tests {
                 &message,
                 Reliability::Reliable,
                 &crate::declare_reply_sink::Unanswered,
+                (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
             )
         };
         let request =
@@ -9003,6 +8823,7 @@ mod tests {
                 &keys,
                 &body,
                 None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
             );
             assert!(
                 registry.mapping_spaces().peer().is_empty(),

@@ -228,10 +228,9 @@ fn heard_before<Abi: EngineCallbacks>(
     known: registry::KnownTokens<'_>,
 ) -> HeardTokens {
     let mut heard = HeardTokens::default();
-    let mut cursor = HistoryCursor::default();
-    while let Some((next, token, key)) = registry::next_known_token(app, faces, known, cursor) {
-        heard.hear(key, token);
-        cursor = next;
+    let mut cursor = registry::HistoryCursor::default();
+    while let Some(key) = registry::next_known_token(app, faces, known, &mut cursor) {
+        heard.hear(key, cursor.token_id());
     }
     heard
 }
@@ -1810,7 +1809,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let reply =
             wz_session_core::declare::liveliness_get::token_reply(u64::from(interest_id), keyexpr);
-        let call = held.0.hand().admit_routed_token(get, &reply);
+        let call = held
+            .0
+            .hand()
+            .admit_token(get, registry::ROUTER_PLACE, &reply);
         drop(held);
         if let Some(call) = call {
             self.call_get(GetHand::Reply(&reply, call));
