@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests of the zenoh crate that ask a query, route through a router or read a peer's admin space on the cooperative engine are decided by content and a seed. Seventeen tests over loopback sockets, which polled until a declaration had crossed or a deadline passed, become fifteen in the simulated world under each fixed seed, each get asked once after the world rests, so an answer that never comes is told from one not yet come. Two tests that no lane builds were red on main for their own premises and not for the product: a router without a port was asked by its own session, which a session its program drives answers with nobody while it holds no transport, and a count of the tokio engine's tables was expected of the cooperative one.
+'''
+changes = '''
+- crates/wz-zenoh/src/api/session/coop_engine/tests/queries.rs: a get and a querier's get across the link, a held get ended by its querier's undeclaration, and a querier's matching with both values of its policy
+- crates/wz-zenoh/src/api/session/coop_engine/tests/router_clients.rs: a router between two clients, its own entities, and a key named by its id through it
+- crates/wz-zenoh/src/api/session/coop_engine/tests/peer_admin.rs: a peer's admin space under its role, its two permissions, and its configuration written through it
+- crates/wz-zenoh/src/api/session/coop_engine/tests/two_peers.rs: the zids two sessions see until one closes, a put sent just before a close, and key ids on a shared and a literal link
+- crates/wz-zenoh/src/api/session/coop_engine.rs: the seventeen tests those replace are gone, and the wall-clock ratchet of its test module falls from 82 lines to 60
+- crates/wz-zenoh/src/api/sim_world.rs: port 0 gives each listener a free port, as a host's stack does
+- crates/wz-zenoh/src/api/session/coop_engine/tests/node_admin.rs and crates/wz-zenoh/src/api/session/tests/admin_bytes.rs: the router listens, and the session's own admin queryables count on the tokio engine alone
+- docs/deterministic-tests/system-layer.tsv: the pending row of crates/wz-zenoh/src/api/session.rs says that T7 removes its tests
+- crates/wz-zenoh/src/api/session/port_glue.rs: a helper of a moved test is built only with the simulated world, so a build without it carries no dead code
+'''
+verification = '''
+- zenoh at da7b5a17b92, the coop_engine module, the admin bytes and the simulated world in one form with the leg's features, unstable and internal: 110 passed, 0 failed, the two tests red on main among them
+- clippy of zenoh with warnings denied, all targets, in the leg's form: exit 0, before the port 0 rule of the simulated world was added
+- the static and the ported gates at da7b5a17b92: exit 0
+- not run: a defect put in for each moved test, held back while the fleet is full; clippy by default and with unstable; the whole library tests
+- zenoh in the smallest build of the cooperative engine, its tests type-checked with warnings denied, at 62205291991: exit 0
+'''
+carry = '''
+The moved tests are not yet shown to turn red on their defects. The tests that need unstable beside the simulated world, node_admin and the admin bytes among them, still run in no lane. A get of a session its program drives asks not even its own queryables while the session holds no transport, whatever its send-without-link policy, where a session the library drives asks them; that is the written contract, and whether the zenoh API keeps it is not decided. 60 lines of coop_engine.rs tests still read the wall clock, most of them of threads that block or of the host.
+'''
