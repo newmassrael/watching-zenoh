@@ -73,6 +73,8 @@ The tests that had landed with no leg when this was first asked are named in
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import posixpath
 import re
 import shlex
@@ -836,6 +838,11 @@ def check(tree, only: frozenset[str] | None = None, added: Iterable[str] = ()) -
     return 1 if said else 0
 
 
+def landed(base, tip) -> int:
+    """`check` of the tree `tip`, of what a landing moves `base` to it by."""
+    return check(tip, moved_packages(base, tip), grown(base, tip))
+
+
 def selftest() -> int:
     cases = 0
 
@@ -1043,6 +1050,19 @@ def selftest() -> int:
     expect("a change is read of the packages whose sources it moves, and one to the legs of every package",
            (moved_packages(held, source), moved_packages(held, shrunk), moved_packages(held, held)) == (frozenset({"gate"}), None, frozenset()))
     expect("a package the change does not move is not judged", findings(held, frozenset({"base"})).unclaimed == [])
+
+    # A landing judged from its two trees. Red if a package it does not move is judged, or if a test
+    # without a leg or an owed row it adds is let past.
+    def landing(files: dict[str, str]) -> int:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return landed(stood, MemoryTree({**{p: stood.text(p) or "" for p in stood.entries}, **files}))
+
+    rows = "".join(f'"{p} {t}" = "why"\n' for p, t, _ in findings(held).unclaimed)
+    stood = MemoryTree({**{p: held.text(p) or "" for p in held.entries}, OWED: "# the header\n\n" + rows})
+    codes = [landing({"crates/gate/src/tests/reader_room.rs": '#[cfg(feature = "room")]\n#[test]\nfn b() {}\n'}),
+             landing({"crates/base/src/lib.rs": "#[test]\nfn a() {}\n"}),
+             landing({OWED: "# the header\n\n" + rows + '"gate zz" = "why"\n'})]
+    expect("a landing is refused for a test with no leg and for an owed row it adds", codes == [1, 0, 1], codes)
     print(f"leg-filter selftest: {cases} cases pass")
     return 0
 
@@ -1061,8 +1081,7 @@ def main(argv: list[str]) -> int:
         base, sep, tip = args.range.partition("..")
         if not (base and sep and tip):
             parser.error("--range takes BASE..TIP")
-        before, after = GitTree(args.root, base), GitTree(args.root, tip)
-        return check(after, moved_packages(before, after), grown(before, after))
+        return landed(GitTree(args.root, base), GitTree(args.root, tip))
     return check(WorkTree(args.root))
 
 
