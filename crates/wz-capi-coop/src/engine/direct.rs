@@ -19485,7 +19485,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         test,
         feature = "std",
         feature = "group",
-        feature = "app-transport",
         feature = "multicast-send-hold"
     ))]
     pub(crate) fn group_row_due_us(&self) -> Option<u64> {
