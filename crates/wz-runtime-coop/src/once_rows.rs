@@ -796,11 +796,12 @@ mod tests {
         // SAFETY: as above; past the rows `write` is not called.
         assert!(unsafe { table.made(3, |_| unreachable!("past the rows")) }.is_none());
         // A walk steps the rows from either end, no further than it is asked and than the table.
-        let at = |row: Option<&Marked<'_>>| row.map(core::ptr::from_ref);
-        assert!(table.rows().map(at).eq([None, Some(made), None]));
-        assert!(table.rows().rev().map(at).eq([None, Some(made), None]));
-        assert!(table.first_rows(2).map(at).eq([None, Some(made)]));
-        assert!(table.first_rows(2).rev().map(at).eq([Some(made), None]));
+        let at = |row: Option<&Marked<'_>>| row.map(|row| core::ptr::from_ref(row).cast::<u8>());
+        let made_at = Some(made.cast::<u8>());
+        assert!(table.rows().map(at).eq([None, made_at, None]));
+        assert!(table.rows().rev().map(at).eq([None, made_at, None]));
+        assert!(table.first_rows(2).map(at).eq([None, made_at]));
+        assert!(table.first_rows(2).rev().map(at).eq([made_at, None]));
         assert_eq!(table.first_rows(0).count(), 0, "no row asked");
         assert_eq!(table.first_rows(9).len(), 3, "no row past the table");
         assert!(
