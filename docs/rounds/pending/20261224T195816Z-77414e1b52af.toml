@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+S2Q-11 of the replacement S2 lands: a Query's datagram is taken once over a link that reads into a buffer of the pool its session's links share, and over a stream read in its own places. S2Q-10 left the datagram only in a buffer of the link's own, and its test counted over links that hold one, so the session measured was still asked to receive three times for a query. The link now holds what the datagram lies in until the walk's hand is done with the Query, and the walk says so.
+'''
+changes = '''
+- wz-runtime-coop: SessionDatagramLink::leave_lent, renamed from leaves_lent, asks the link to leave the datagram where it lies past the receive, and let_go_lent lets go of it; a pool's buffer and a stream's place are held between the two
+- wz-session-core: FaceRx::let_go, said by the walk once its hand of a left Query returned
+- wz-capi-coop: a face's row passes it to its link
+- size steps: the row S2Q-11, and the design note's section 9.7 with why S2Q-10's test did not see it
+'''
+verification = '''
+- the tip is 77414e1b52a; it merges main 4023e06d37b once and holds S2Q-10
+- tests by name, 0 failed: wz-capi-coop with app-transport and listen ran 694; wz-runtime-coop with all features ran 228 of its stream, datagram and program links and session drive; wz-session-core in the tx-lend-only form ran 608
+- a session over stream links of a pool of one buffer reads one unit for each query; with a link that leaves nothing the test read two, and with a walk that does not let go the other link's put was never read, each tried on a commit not kept
+- clippy, all targets, warnings denied, rc 0: wz-capi-coop with app-transport and access-acl-multicast (leg 70a0d5ca), wz-runtime-coop with placed-reads (leg d530eef8), wz-session-core with all features
+- the images at 1ed936bb6de, whose code is the tip's, with S2Q-10 under it, against main 4023e06d37b: nostd +128, pdef +416, api +416, static RAM 0 in each
+- the static gates rc 0; fact_owner_gate --entities rc 1 as at the step before; the added lines' vocabulary scan rc 0
+- not read: the instructions and the stack of the step, and the ship image
+'''
+carry = '''
+- A query's instructions are to be read at this tip against 26,435, and the L1 misses of session 1's open, which passed the reference at S2Q-10, by function.
+'''
