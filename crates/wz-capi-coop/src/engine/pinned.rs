@@ -67,7 +67,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// handed the next token and not this one. A closed session pins no row, unless `past_close`:
     /// the retractions of a link whose loss ended the session. `leg` is the place of the face the
     /// token came over, which each row is told it through (`PortLiveliness::hand_through`).
+    // Out of line: the caller that reads a token (`DirectSink::declare_token`) dispatches it before
+    // it is handed, and that chain of calls is not to carry the places of this one.
     #[cfg(feature = "liveliness")]
+    #[inline(never)]
     pub(super) fn hand_peer_token(&self, news: &TokenNews, leg: u64, past_close: bool) {
         let sample = news.sample();
         let mut fan =
