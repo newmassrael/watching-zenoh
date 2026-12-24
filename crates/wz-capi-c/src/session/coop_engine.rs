@@ -3819,7 +3819,7 @@ mod tests {
         ] {
             let plan = plan_of(&stating(&[
                 ("mode", "\"router\""),
-                ("listen/endpoints", "[\"tcp/127.0.0.1:7447\"]"),
+                ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
                 ("gateway", south),
             ]))
             .expect("the router's document plans");
