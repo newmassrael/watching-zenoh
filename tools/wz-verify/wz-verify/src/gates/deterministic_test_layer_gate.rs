@@ -3024,7 +3024,7 @@ mod tests {
         assert_eq!(help.code, 0);
         assert!(help
             .stdout
-            .contains("\n  --owed      print each module outside"));
+            .contains("\n  --owed       print each module outside"));
         assert!(help.stdout.contains("\nR4730 (no register item) -- a unit test module reaches no wall clock, no host\nsocket, no\n"));
     }
 }
