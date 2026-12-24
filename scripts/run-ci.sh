@@ -9334,19 +9334,6 @@ layer_c1v_cargo_test_ws() {
     _runci_leg ws-e2e -- _runci_guarded_test "C1v ws_e2e" cargo test -p wz-runtime-tokio --features transport-link-ws "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio session_reconnect_e2e
     _runci_leg session-reconnect-e2e -- _runci_guarded_test "C1v session_reconnect_e2e" cargo test -p wz-runtime-tokio --features transport-link-ws "${WZ_TEST_ARGS[@]}" --quiet
-    # R2355 — the MULTI-PEER ws accept, which no lane ran until now. The
-    # `transport-link-ws` registry entry carried "the multi-peer `--router ws/`
-    # path stays tcp-only" as an open residual; R311y376 generalized
-    # `accept_loop` to a scheme-keyed `BoundListener` and proved it ONLY with
-    # `wz_router_ws_acceptor_zenohd_interop`, which needs a real `zenohd` and so
-    # runs on the `--ignored` Layer Z lane. `mesh_accept_loop_holds_two_ws_peers`
-    # is the wz<->wz twin.
-    #
-    # The FEATURE PAIR is the point and was measured the hard way: `accept_loop`
-    # is gated on `routing-accept`, which `transport-link-ws` does not pull, so
-    # this same filter under the lane's own feature set reported `running 0
-    # tests ... ok` — 408 filtered out and a green lane that had run nothing.
-    _runci_leg accept-loop -- _runci_guarded_test "C1v accept_loop" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-ws --lib accept_loop --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-link-ws -- \
         _c1v_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-ws --quiet -- -D warnings
     _runci_leg clippy-runtime-tokio-nodefault.transport-link-ws -- \
@@ -10813,10 +10800,10 @@ layer_c1ak_cargo_test_transport_stats() {
     wz_test_args wz-runtime-tokio transport_stats_e2e
     _runci_leg transport-stats-e2e -- _runci_guarded_test "C1ak transport_stats_e2e" cargo test -p wz-runtime-tokio --features transport-stats "${WZ_TEST_ARGS[@]}" --quiet
     # R2844 — the NODE registry: its lifecycle (open, closed, retired after the
-    # collection delay) and the face loop recording into it. Needs the loop,
-    # so `routing-peer`, which no other leg here composes with the counters.
+    # collection delay). `routing-peer` is what compiles it with the counters, and
+    # no other leg here composes the two.
     _runci_leg node-stats -- _runci_guarded_test "C1ak node_stats::" cargo test -p wz-runtime-tokio --features transport-stats,routing-peer --lib --quiet \
-        -- node_stats:: the_face_loop_records_each_face_into_the_node_registry
+        -- node_stats::
     # R2848/R2849 — the MULTICAST transport's counts: the drive loop recording a
     # whole Frame and a reassembled chain (`multicast_glue`), and the node
     # registry holding the group and its peers (`node_stats`). None of the three
@@ -10868,12 +10855,9 @@ layer_c1ak_cargo_test_transport_stats() {
 #      is delivered byte-exact. It ALSO carries the R311y380 accept-seam
 #      discriminator (`bind_endpoint("unixpipe/..")` -> BoundListener::accept_raw
 #      -> AcceptedLink::handshake), RED before the scheme-keyed bind arm lands;
-#   3. runs the R311y392 mesh-JOIN discriminator (routing-accept +
-#      transport-link-unixpipe): TWO initiators dial ONE unixpipe listener through
-#      the multi-client invitation handshake and are BOTH held as ZID-keyed mesh
-#      faces (peak_concurrent == 2, zero AcceptError) — RED on the retired
-#      single-connection acceptor (held 0/1);
-#   4. clippy-gates that same combo `--all-targets -- -D warnings` — `accept_loop`
+#   3. that two clients of one unixpipe listener are each held over FIFOs of their own is the
+#      cooperative engine's test (`wz-capi-coop` `tests::host_unixpipe`);
+#   4. clippy-gates `routing-accept,transport-link-unixpipe` `--all-targets`: `accept_loop`
 #      is `#[cfg(feature = "routing-accept")]` (NOT in the default set), so the
 #      plain-unixpipe clippy in step 5 compiles the accept-loop change OUT and
 #      would not lint it; this step is the one that -D-warnings-gates it;
@@ -10882,19 +10866,8 @@ layer_c1ak_cargo_test_transport_stats() {
 #      transport-link-unixpipe` to prove `unixpipe_pipeline` composes standalone
 #      (it pulls transport-link-tcp's shared stream_link + libc for mkfifo).
 #
-# R311y410 (unixpipe bind-pin RUN + C1al hosted): step 3b RUNS the BIND-time pin
-# `boundlistener_unixpipe_is_mesh_capable` (right after the step-3 mesh accept unit, same
-# `routing-accept,transport-link-unixpipe` set so it reuses that test binary), closing
-# the sibling asymmetry the quic/datagram pins closed in C1w (R311y408/y409): the
-# unixpipe accept unit ran (step 3) but the bind predicate `BoundListener::Unixpipe =>
-# true` executed in NO lane, only clippy-compiled. RED+TWIN by falsification: flip that
-# arm to `false` and ONLY this new step reddens — the step-3 accept unit consults the
-# `AcceptedLink` RUNTIME twin, not the BoundListener bind predicate, so it stays green
-# (the same isolation the quic pair has). R311y410 ALSO hosts this whole C1al lane on
-# ci.yml's feature-gates job (it ran only in a local full sweep before — the "gate that
-# never runs hosted reports success by silence" hazard, the exact reason that job
-# exists), mirroring how y409 hosted C1w. The vsock twin C1ab stays local-only (out of
-# y410 scope).
+# `boundlistener_unixpipe_is_mesh_capable` pins the bind predicate `BoundListener::Unixpipe =>
+# true`, which no other lane runs: a clippy leg compiles it and asserts nothing.
 layer_c1al_cargo_test_unixpipe() {
     _c1al_cargo() {
         (cd crates && cargo "$@")
@@ -10906,7 +10879,6 @@ layer_c1al_cargo_test_unixpipe() {
         cargo test -p wz-runtime-tokio --features transport-link-unixpipe "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio link_endpoints_pairing
     _runci_leg link-endpoints-pairing -- _runci_guarded_test "C1al link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-link-unixpipe "${WZ_TEST_ARGS[@]}" --quiet
-    _runci_leg mesh-accept-loop-holds-two-unixpipe-peers -- _runci_guarded_test "C1al mesh_accept_loop_holds_two_unixpipe_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-unixpipe --lib mesh_accept_loop_holds_two_unixpipe_peers --quiet
     _runci_leg boundlistener-unixpipe-is-mesh-capable -- _runci_guarded_test "C1al boundlistener_unixpipe_is_mesh_capable" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-unixpipe --lib boundlistener_unixpipe_is_mesh_capable --quiet
     _runci_leg clippy-runtime-tokio-alltargets.routing-accept.transport-link-unixpipe -- \
         _c1al_cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept,transport-link-unixpipe --quiet -- -D warnings
@@ -11702,70 +11674,14 @@ layer_c1aw_cargo_test_ext_pubsub_group_membership() {
     _runci_legs_close
 }
 
-# ─── Layer C1w — routing-accept: multi-peer accept_loop unit + clippy ─
+# ─── Layer C1w — routing-accept: the accept loop's units + clippy ─
 #
-# R311qa: the multi-peer `accept_loop` (the `routing-router` foundation) is gated
-# on the off-default `routing-accept` feature, so the default Layer C1
-# (`cargo test --workspace`) does NOT compile it — this lane restores the unit
-# coverage, the same shape C1v uses for the off-default `transport-link-ws`:
-#   1. runs the in-crate `accept_loop_holds_three_concurrent_peers` unit
-#      (real 3-session handshake, peak == 3) under `--features routing-accept`;
-#   2. clippy-gates the `routing-accept` cfg (`--all-targets`);
-#   3. clippy-gates the LIB under `--no-default-features --features routing-accept`
-#      to prove `accept_loop` composes standalone (routing-accept pulls only
-#      transport-link-tcp + transport-unicast + futures-util, nothing else).
-# The demo-binary multi-peer e2e is Layer E3 (separate, --features routing-router).
-#
-# R311y382: step 1's `--features routing-accept` keeps DEFAULTS on, so
-# transport-link-udp (a default) is present and the udp-demux F2 discriminator
-# `mesh_accept_loop_holds_two_udp_peers` (gated all(routing-accept,
-# transport-link-udp)) already runs under `--lib accept_loop`. Step 1a re-runs it
-# under an EXPLICIT `routing-accept,transport-link-udp` (independent of the
-# default set, so a future `--no-default-features` edit to step 1 cannot silently
-# cfg it out) — the C1al precedent for the off-default arm.
-#
-# Slice B (non-IP mesh): step 1b runs the ENABLEMENT discriminator
-# `mesh_accept_loop_holds_two_unixsock_peers` (two unixsock clients held as
-# ZID-keyed faces off one listener; RED pre-Slice-B, where every NonIp accept was
-# rejected) under an EXPLICIT `routing-accept,transport-link-unixsock`.
-# transport-link-unixsock is OFF-default, so without this the test is
-# cfg-compiled-OUT (the y380 trap). The added clippy step gates `--all-targets
-# --features routing-accept,transport-link-unixsock`, which is the ONLY lane that
-# compiles the `Step::Accepted` non-IP arm + the new tests.
-#
-# R311y404 (mesh-capable quic): step 1c runs the MESH-JOIN discriminator
-# `mesh_accept_loop_holds_two_quic_peers` (two quic clients held as ZID-keyed faces off
-# one endpoint; RED pre-y404, where quic's `supports_mesh_multi_peer == false`
-# reject-throttled every accept) under an EXPLICIT
-# `routing-accept,transport-link-quic`. transport-link-quic is OFF-default, so without
-# this the test is cfg-compiled-OUT (the y380 trap); the matching clippy step gates
-# `--all-targets --features routing-accept,transport-link-quic`.
-#
-# R311y408 (mesh-capable quic-datagram): step 1d runs the MESH-JOIN discriminator
-# `mesh_accept_loop_holds_two_quic_datagram_peers` (two quic-datagram clients held as
-# ZID-keyed faces off one endpoint; RED if the QuicDatagram `supports_mesh_multi_peer`
-# arm is reverted to `false`, which reject-throttles the second accept) under an
-# EXPLICIT `routing-accept,transport-link-quic-datagram`. transport-link-quic-datagram
-# is OFF-default, so without this the test is cfg-compiled-OUT (the y380 trap); the
-# matching clippy step gates `--all-targets --features
-# routing-accept,transport-link-quic-datagram`. Step 1e RUNS the BIND-time pin
-# `boundlistener_quic_datagram_is_mesh_capable` so the once-only-compiled bind
-# predicate `BoundListener::QuicDatagram => true` actually executes its assertion in CI
-# (a wrong `false` reddens here, not just at a clippy compile).
-#
-# R311y409 (reliable-quic bind-pin RUN + C1w hosted): the quic slice gains the
-# BIND-time pin step `boundlistener_quic_is_mesh_capable` (right after the quic accept
-# unit), closing the sibling asymmetry y408 left — the datagram twin ran its bind-pin
-# (step 1e above) but the reliable-quic bind predicate `BoundListener::Quic => true`
-# executed in NO lane, only clippy-compiled. RED+TWIN by falsification: flip that arm
-# to `false` and ONLY this new step reddens (the quic accept unit consults the
-# `AcceptedLink` RUNTIME twin, not the BoundListener bind predicate, so it stays green
-# — the same isolation the datagram pair has). R311y409 ALSO hosts this whole C1w lane
-# on ci.yml's feature-gates job (it ran only in a local full sweep before — the "gate
-# that never runs hosted reports success by silence" hazard, the exact reason that job
-# exists), so both quic + datagram bind-pins and C1w's mesh accept units are now
-# continuously enforced, not decorative (the unixpipe mesh unit lives in the
-# still-local-only C1al, out of y409 scope).
+# The `accept_loop` of wz-runtime-tokio is gated on `routing-accept`, off by default, so the
+# default Layer C1 does not compile it. This lane runs its units and the bind predicates of the
+# two QUIC listeners (`boundlistener_quic_is_mesh_capable`,
+# `boundlistener_quic_datagram_is_mesh_capable`), and clippy-gates the feature alone, with each
+# link that is off by default, and without the default features. The demo-binary e2e of several
+# peers is Layer E3.
 #
 # The cooperative router (docs/design/tokio-engine-exit.md, A3 and T5) carries the lane's
 # subject on its own engine: a router node of `wz-capi-coop` holds two clients as faces off one
@@ -11778,11 +11694,7 @@ layer_c1w_cargo_test_routing_accept() {
     }
     _runci_legs_open C1w || return 1
     _runci_leg accept-loop -- _runci_guarded_test "C1w accept_loop" cargo test -p wz-runtime-tokio --features routing-accept --lib accept_loop --quiet
-    _runci_leg mesh-accept-loop-holds-two-udp-peers -- _runci_guarded_test "C1w mesh_accept_loop_holds_two_udp_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-udp --lib mesh_accept_loop_holds_two_udp_peers --quiet
-    _runci_leg mesh-accept-loop-holds-two-unixsock-peers -- _runci_guarded_test "C1w mesh_accept_loop_holds_two_unixsock_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-unixsock --lib mesh_accept_loop_holds_two_unixsock_peers --quiet
-    _runci_leg mesh-accept-loop-holds-two-quic-peers -- _runci_guarded_test "C1w mesh_accept_loop_holds_two_quic_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic --lib mesh_accept_loop_holds_two_quic_peers --quiet
     _runci_leg boundlistener-quic-is-mesh-capable -- _runci_guarded_test "C1w boundlistener_quic_is_mesh_capable" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic --lib boundlistener_quic_is_mesh_capable --quiet
-    _runci_leg mesh-accept-loop-holds-two-quic-datagram-peers -- _runci_guarded_test "C1w mesh_accept_loop_holds_two_quic_datagram_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic-datagram --lib mesh_accept_loop_holds_two_quic_datagram_peers --quiet
     _runci_leg boundlistener-quic-datagram-is-mesh-capable -- _runci_guarded_test "C1w boundlistener_quic_datagram_is_mesh_capable" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic-datagram --lib boundlistener_quic_datagram_is_mesh_capable --quiet
     _runci_leg coop-router-links -- _runci_guarded_test "C1w coop router links" \
         cargo test -p wz-capi-coop --features router --lib tests::router_links:: --quiet
@@ -25853,7 +25765,7 @@ layer_z_zenohd_interop() {
     # across it BOTH ways. The uncovered intersection the y401 one-shot quic acceptor
     # leg above does NOT reach: y401 dials the ONE-SHOT `--listen quic/` (single
     # observe face, no federation); y376 is the ws (not quic) mesh acceptor, hold-only;
-    # the y404 mesh_accept_loop_holds_two_quic_peers unit is wz<->wz only; the y406
+    # the coop router's quic links test (tests::router_links) is wz<->wz only; the y406
     # run_peer/run_router_hat quic-cert units are bind-only (no peer connects); and the
     # wz_peer/router_hat_zenohd_interop legs federate over TCP with wz as the DIALER.
     # This is the first proof a FOREIGN impl JOINS wz's MESH (peer_loop / router-hat)

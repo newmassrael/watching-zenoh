@@ -10265,10 +10265,8 @@ mod serial_caller_failfast_tests {
     /// ⛔ R2723 — the mesh router ADMITS a `--listen serial/...`, where it used to
     /// refuse one at bind.
     ///
-    /// This is the shipped-seam half of the mesh-listen clause: the loop-level
-    /// witness (`accept_loop_holds_a_face_off_a_serial_listener`) proves the loop
-    /// holds the face, and this proves the CLI path a deployment actually uses no
-    /// longer turns the listen away. Its sibling
+    /// This is the shipped-seam half of the mesh-listen clause: it proves the CLI path a
+    /// deployment actually uses no longer turns the listen away. Its sibling
     /// `run_router_accepts_a_unixpipe_listen_at_bind` is the same shape for the
     /// transport that flipped at R311y392, and this arm is deliberately written
     /// as its twin rather than as something new.

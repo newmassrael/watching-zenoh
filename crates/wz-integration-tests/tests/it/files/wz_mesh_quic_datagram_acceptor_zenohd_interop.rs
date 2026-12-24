@@ -16,9 +16,9 @@
 //!     ONE-SHOT `--listen quic-datagram/...` acceptor (a single observe-forwarder
 //!     face) and a pico Put crosses. That is the one-shot accept path, NOT the mesh
 //!     accept loop, and it emits no federation witness.
-//!   * `mesh_accept_loop_holds_two_quic_datagram_peers` (R311y408): the mesh accept
-//!     loop holds two datagram faces — but wz<->wz only, so it cannot catch a wire
-//!     divergence from the canonical impl.
+//!   * `a_node_on_quic_datagrams_holds_two_clients_and_routes_between_them`
+//!     (`wz-capi-coop`): a router node holds two datagram faces — but wz<->wz only,
+//!     so it cannot catch a wire divergence from the canonical impl.
 //!   * `boundlistener_quic_datagram_is_mesh_capable` (R311y408): the BIND-time
 //!     mesh predicate — a pure in-process pin, no peer ever connects.
 //!   * `wz_mesh_quic_acceptor_zenohd_interop` (R311y407): the full cross-impl MESH

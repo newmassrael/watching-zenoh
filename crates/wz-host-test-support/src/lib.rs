@@ -632,10 +632,9 @@ pub fn bind_unautoselected() -> (std::net::TcpListener, u16) {
 /// answers a SYN to such a socket with a reset, but XNU drops a SYN that finds a
 /// socket in the CLOSED state without one, as 4.4BSD did
 /// (`bsd/netinet/tcp_input.c` @ `if (tp->t_state == TCPS_CLOSED) {`), so on
-/// macOS a connect to it waited out the kernel's connect timeout (75 s; the
-/// hosted macOS leg of run 37915005371 measured it in
-/// `link_pipeline::tests::dial_tcp_surfaces_connect_error`). A connection's
-/// port is refused alike on both.
+/// macOS a connect to it waited out the kernel's connect timeout (75 s, measured
+/// on the hosted macOS leg of run 37915005371). A connection's port is refused
+/// alike on both.
 pub fn refusing_port() -> RefusingPort {
     let peer = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener to connect to");
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
