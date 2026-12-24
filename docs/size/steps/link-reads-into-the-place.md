@@ -1,6 +1,6 @@
 # A program's transport receives into the session's own place
 
-Status: design, nothing built. A structural replacement: the queue a stream's bytes are copied into
+Status: steps 1 and 2 of section 8 built, no public function yet. A structural replacement: the queue a stream's bytes are copied into
 and out of goes, and the bytes are parsed where the program's stack wrote them.
 
 E = estimate, M = measured.
@@ -144,7 +144,8 @@ nothing more is reserved than today: the row's block is the same C bytes.
   link whose session keeps up would else find its second place still taken at every other commit,
   and pay a commit, a `drained` and a lend for each message. A batch kept for the next receive
   (`Asked::Keep`) keeps its place taken. No payload shares a place's bytes: one kept past its
-  callback is copied, as one in a link's own buffer is.
+  callback is copied, as one in a link's own buffer is, and the link says that what a receive lent
+  does not stay until the next one (`StreamFlow::lends_until_next_receive`).
 - The row is not let go while the session parses a place of it, as it is not with a loan out: a
   callback that closes its session reads its payload to the end.
 
@@ -156,18 +157,29 @@ where it is longer than one, as nothing but unread bytes ever holds a place. A c
 is owed `drained`, and at the latest the read that empties the queue pays it.
 
 **How often a batch is cut.** A stack whose peer sends without a pause fills each place to its end,
-which cuts at most one batch: of batches of b bytes with their length, b / P are cut.
+which cuts at most one batch: of batches of b bytes with their length, b / P are cut, and a cut
+batch is copied once, whole. Today every batch is copied twice, 2b.
 
-| build | C | P | b | batches a place | cut, and so copied once |
-|---|---:|---:|---:|---:|---:|
-| the comparison build, one message of 1,024 B a batch | 65,537 | 32,768 | about 1,060 | 31 | 3.2 % |
-| the same, the longest batch | 65,537 | 32,768 | 65,537 | 0.5 | 100 % |
-| the default | 262,144 | 131,072 | 65,537 | 2 | 50 % |
-| the zenoh-pico preset | 2,050 | 1,025 | 1,060 | 0.97 | 100 % |
+| build | C | b | C in batches | P | batches a place | cut | bytes copied a batch, the mean | today |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| the comparison build, one message of 1,024 B a batch | 65,537 | about 1,060 | 61.8 | 32,768 | 30.9 | 3.2 % | 34 | 2,120 |
+| the same, the longest batch | 65,537 | 65,537 | 1 | 32,768 | 0.5 | 100 % | 65,537 | 131,074 |
+| the default | 262,144 | 1,060 | 247 | 131,072 | 124 | 0.8 % | 9 | 2,120 |
+| the same, the longest batch | 262,144 | 65,537 | 4 | 131,072 | 2 | 50 % | 32,769 | 131,074 |
+| the zenoh-pico preset | 2,050 | 1,060 | 1.9 | 1,025 | 0.97 | 100 % | 1,060 | 2,120 |
 
-A receive that holds whole batches cuts none. Places of a whole batch each would cut fewer, and
+The numbers are E but for the rule itself, which a test counts (M): 500 batches of 100 B through
+places of 512 B, each filled to its end, copy the 94 that lie over an end, 9,400 B of 50,000
+(`receives_that_fill_each_place_copy_only_the_batch_cut_at_its_end`). A receive that holds whole
+batches cuts none. Places of a whole batch each would cut fewer, and
 reserve 32,768 B more a place for every link of the comparison build, whose links share two buffers
 in all, so they are not taken.
+
+**A place shorter than a batch is lent all the same** (C / 4 under a batch, as the zenoh-pico
+preset's). `lend` refuses no build for it: such a batch is copied once into the link's buffer, which
+holds the longest batch in every build and is there with the capability off too, so the worst case
+is one copy where today has two. To refuse would take the functions from the smallest builds, whose
+program would then keep both copies and a second path for it.
 
 **Why not one ring.** A batch that crosses a ring's end is not in one piece either and is copied to
 be parsed, so the ring saves no copy; and its next place is always behind the last bytes, so a link
@@ -235,6 +247,12 @@ table's lock schedules with the reader, the stack and the close on three threads
 A stream's bytes are read by `StreamFlow::receive` alone. Four paths of it use the buffer: the
 opening of a WebSocket, a handshake read through a buffer shorter than it (`handshake-sieve`), the
 move of the unread bytes to a pool's buffer (`keep_pool`), and `input_held`, which must tell of
-bytes in the second place.
+bytes in the second place. A program's transport opens no WebSocket; a unit too long for the link's
+buffer is taken there first and read through as it is today; the buffer holds nothing unread but a
+cut batch; and what lies in a place is told by the row's mark (`StreamSocket::holds_unread`).
+
+The receive stays one body: a stream says whether it holds its input in places of its own
+(`StreamSocket::HOLDS_INPUT`, the feature `placed-reads`), and the loop asks it for the oldest
+(`hold_input`) where it would read into the buffer. A build with no such stream compiles none of it.
 
 To be read still: the block of a session whose memory the program provides: that its give-back waits for the count.
