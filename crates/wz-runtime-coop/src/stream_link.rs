@@ -5607,11 +5607,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // the link's.
         #[cfg(feature = "session-unicast-accept")]
         if self.rx.spent.get() == self.rx.held.get() {
-            if let Ok(mut buf) = self.rx.buf.try_borrow_mut() {
-                if buf.is_pooled() {
+            if let Ok(mut reading) = self.rx.reading.try_borrow_mut() {
+                if reading.buf.is_pooled() {
                     self.rx.spent.set(0);
                     self.rx.held.set(0);
-                    buf.idle();
+                    reading.buf.idle();
                 }
             }
         }
