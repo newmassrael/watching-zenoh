@@ -2835,7 +2835,7 @@ fn release_in(reserved: &impl Holder, rows: impl FnOnce() -> bool) -> bool {
 }
 
 /// A number read beside another thread of the host that holds the lock the context is held behind:
-/// the host's threads are the subject (`docs/deterministic-tests/system-layer.tsv`).
+/// the host's threads are the subject.
 #[cfg(all(test, feature = "advanced", feature = "os-host", any(unix, windows)))]
 mod lock_tests {
     use super::*;

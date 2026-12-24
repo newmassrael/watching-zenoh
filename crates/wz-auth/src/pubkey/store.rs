@@ -209,13 +209,13 @@ impl Default for PubKeyLookup {
 mod tests {
     use super::*;
     use alloc::vec;
-    use rand::rngs::OsRng;
+    use rand::{rngs::StdRng, SeedableRng};
     use rsa::RsaPrivateKey;
 
-    /// A fresh 512-bit RSA keypair — small for test speed. The PEM format is
+    /// The 512-bit RSA keypair of `seed`, small for test speed. The PEM format is
     /// key-size-agnostic; production keys are 2048+.
-    fn keypair() -> RsaPrivateKey {
-        RsaPrivateKey::new(&mut OsRng, 512).expect("512-bit test RSA key")
+    fn keypair(seed: u64) -> RsaPrivateKey {
+        RsaPrivateKey::new(&mut StdRng::seed_from_u64(seed), 512).expect("512-bit test RSA key")
     }
 
     #[test]
@@ -226,7 +226,7 @@ mod tests {
         // shape the residual described.
         let lookup = PubKeyLookup::gated(vec![]);
         let held_by_a_handshake = lookup.clone();
-        let key = RsaPublicKey::from(&keypair());
+        let key = RsaPublicKey::from(&keypair(1));
 
         assert!(!held_by_a_handshake.admits_initiator(&key));
         assert!(lookup.add_pubkey(key.clone()));
@@ -249,7 +249,7 @@ mod tests {
         // The delete half is pinned separately and for its own reason: a delete
         // must leave the key refused, and deleting twice must report nothing.
         let lookup = PubKeyLookup::gated(vec![]);
-        let key = RsaPublicKey::from(&keypair());
+        let key = RsaPublicKey::from(&keypair(2));
 
         assert!(lookup.add_pubkey(key.clone()));
         assert!(!lookup.add_pubkey(key.clone()), "a re-add is a no-op");
@@ -267,8 +267,8 @@ mod tests {
         // would silently start REJECTING every other peer -- a policy the caller
         // never asked for, and the failure would look like an unrelated outage.
         let lookup = PubKeyLookup::disabled();
-        let key = RsaPublicKey::from(&keypair());
-        let stranger = RsaPublicKey::from(&keypair());
+        let key = RsaPublicKey::from(&keypair(3));
+        let stranger = RsaPublicKey::from(&keypair(4));
 
         assert!(!lookup.add_pubkey(key.clone()));
         assert!(lookup.is_disabled());
@@ -284,8 +284,8 @@ mod tests {
     fn disable_drops_the_gate_for_both_sides() {
         // zenoh's multilink calls `disable_lookup()` on a live authenticator, so
         // the transition has to be observable on a store already gating.
-        let stranger = RsaPublicKey::from(&keypair());
-        let lookup = PubKeyLookup::gated(vec![RsaPublicKey::from(&keypair())]);
+        let stranger = RsaPublicKey::from(&keypair(5));
+        let lookup = PubKeyLookup::gated(vec![RsaPublicKey::from(&keypair(6))]);
 
         assert!(!lookup.admits_initiator(&stranger));
         lookup.disable();
@@ -300,7 +300,7 @@ mod tests {
         // dials out successfully while admitting nobody who dials it. Collapsing
         // the two rules onto one would break that direction silently.
         let lookup = PubKeyLookup::gated(vec![]);
-        let stranger = RsaPublicKey::from(&keypair());
+        let stranger = RsaPublicKey::from(&keypair(7));
 
         assert!(!lookup.admits_initiator(&stranger), "responder rejects all");
         assert!(lookup.admits_responder(&stranger), "initiator accepts any");

@@ -24,6 +24,7 @@
 //! that is no checkout's top level, such as an unpacked archive of a commit, is read from the disk
 //! (`Context::corpus`).
 
+mod base_tree;
 mod change;
 mod decl;
 mod gate;
@@ -32,6 +33,7 @@ mod parity;
 mod pylib;
 mod ssot;
 mod text;
+mod unmodeled_locks;
 
 use std::io::Write;
 use std::path::PathBuf;

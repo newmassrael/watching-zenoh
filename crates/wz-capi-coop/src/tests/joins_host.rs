@@ -8,8 +8,8 @@
 //!
 //! Two host threads are the subject: one steps the session while another joins, and the join is
 //! judged by whether it returns while the step's hand-out is held. The simulated world is bound to
-//! the one thread that made it, so these open on the host's links beside the router stand-in;
-//! their row in `docs/deterministic-tests/system-layer.tsv` says so. The tests of the same gets
+//! the one thread that made it, so these open on the host's links beside the router stand-in.
+//! The tests of the same gets
 //! and columns on one thread run in the simulated world (`tests::get`, `tests::column`).
 
 use std::sync::atomic::Ordering;
