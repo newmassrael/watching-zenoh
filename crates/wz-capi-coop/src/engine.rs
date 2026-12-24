@@ -4092,6 +4092,9 @@ pub(crate) struct Takes {
     pub(crate) served_at_us: core::sync::atomic::AtomicU64,
     /// The faces a read stepped with no look (`direct`, `Session::row_turn`).
     pub(crate) quiet_steps: core::sync::atomic::AtomicUsize,
+    /// The steps of a face's pump that read its link's session for what the row tells of it
+    /// (`direct`, `DirectFace::tell_facts`): those after which a mark says it may have moved.
+    pub(crate) sessions_read: core::sync::atomic::AtomicUsize,
     /// The rows a pass of the pump walked to turn (`direct`, `Session::turn_rows`).
     #[cfg(any(not(wz_one_face_read), feature = "listen", feature = "group"))]
     pub(crate) face_passes: core::sync::atomic::AtomicUsize,
