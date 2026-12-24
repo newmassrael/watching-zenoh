@@ -717,6 +717,46 @@ mod lazy {
             }
         }
 
+        /// Each who waits is given the one provider, and the next ask finds it there though their waits
+        /// took what the making told. Turned red by a making that tells one waiter, or one whose
+        /// outcome the next ask learns from what a waiter may have taken.
+        #[test]
+        fn each_who_waits_is_given_the_provider_and_the_next_ask_finds_it() {
+            let provider = of_pool(1 << 20);
+            let mut started = None;
+            let waiters = [(), ()].map(|()| {
+                provider.state_started_by(|making| {
+                    started = Some(making);
+                    Ok(())
+                })
+            });
+            started.expect("the first ask starts the making").run();
+            let [first, second] =
+                waiters.map(|state| state.wait().expect("a waiter is given the provider"));
+            assert!(Arc::ptr_eq(&first, &second), "one provider");
+            let found = provider.state();
+            assert!(
+                matches!(&found, ShmProviderState::Ready(held) if Arc::ptr_eq(held, &first)),
+                "{found:?}"
+            );
+        }
+
+        /// A making that ends with no provider, as one whose thread panicked, lets its waiter go with
+        /// none and is an error to the next ask.
+        #[test]
+        fn a_making_let_go_is_an_error_to_its_waiter_and_to_the_next_ask() {
+            let provider = of_pool(1 << 20);
+            let mut started = None;
+            let waiter = provider.state_started_by(|making| {
+                started = Some(making);
+                Ok(())
+            });
+            drop(started.expect("the first ask starts the making"));
+            assert!(waiter.wait().is_none());
+            let found = provider.state();
+            assert!(matches!(found, ShmProviderState::Error), "{found:?}");
+        }
+
         /// The thread an ask starts makes the provider with nothing else asked of it. Turned red by
         /// a making no thread runs, whose waiter is let go with no provider.
         #[test]
