@@ -24,6 +24,16 @@ command in that directory with those variables added, and prints one line, PASS 
 failure the build's first error lines and its tail, as `wz_build_evidence` prints a failed build. A
 shape whose target has no standard library on this machine is not built and says NO-TARGET.
 
+## A build of no commit
+
+Every shape runs with `WZ_SOURCE_COMMIT=release`, whatever the caller's environment holds: the build
+scripts that put the commit in a binary (`crates/wz-zenoh/build.rs`, `plugin_version.rs` of
+`wz-codegen-build`) then ask git nothing and watch none of its files. What a shape says is a function of
+its sources. With the commit in it, the crates that state one and all above them were built again at every
+commit whose sources are the same, and a run read refs no unit names, which bx judges again in the whole
+tree: the same form twice, twenty times on 2026-12-24. No shape runs what it builds, so no word of a
+version is lost; a unit's own `--env` stands over it.
+
 ## A target directory of a few, so that shapes run side by side
 
 Shapes that build into one target directory run one at a time, whatever cores the machine gives them: cargo
@@ -122,6 +132,8 @@ BUILD_EVIDENCE = "scripts/lib/build-evidence.sh"
 FIRST_LINES = 16
 TAIL_LINES = 30
 SAY = "preflight:"
+#: What every shape is told of the commit it is built at ("A build of no commit").
+OF_NO_COMMIT = "WZ_SOURCE_COMMIT=release"
 #: How many target directories the shapes run with `--slot` share, and the variable that says another number.
 SLOTS = 4
 SLOTS_ENV = "WZ_FORM_SLOTS"
@@ -452,7 +464,7 @@ def run_shape(root: Path, cwd: str, env: list[str], argv: list[str], inputs: str
             host = m.group(1)
         return host
 
-    env_words, argv = bound(root, env, argv, host_of)
+    env_words, argv = bound(root, [OF_NO_COMMIT, *env], argv, host_of)
     shown_cmd = f"cd {cwd} && " + (" ".join(f"{k}={shlex.quote(v)}" for k, v in env_words.items()) + " "
                                    if env_words else "") + shlex.join(argv)
     if "--target" in argv:
@@ -580,12 +592,14 @@ def _slot_cases(expect: Callable[..., None]) -> None:
         # Red if the slot does not reach the command, or the run does not say which it had.
         told = io.StringIO()
         ran: list[list[str]] = []
+        commits: list[str | None] = []
         ticks = itertools.count()
 
         def shape(env: list[str]) -> int:
             """A run of `cargo check` in a slot of "c": a cargo that passes, and a clock a second on at each reading."""
-            def run(command: list[str], **_: object) -> subprocess.CompletedProcess:
+            def run(command: list[str], env: dict[str, str], **_: object) -> subprocess.CompletedProcess:
                 ran.append(command)
+                commits.append(env.get("WZ_SOURCE_COMMIT"))
                 return subprocess.CompletedProcess(command, 0, "", "")
 
             return run_shape(Path(tmp), ".", env, ["cargo", "check"], name="c", run=run, clock=lambda: float(next(ticks)))
@@ -595,6 +609,12 @@ def _slot_cases(expect: Callable[..., None]) -> None:
         expect("a run builds into its slot and says it",
                status == 0 and ran == [["cargo", "check", "--target-dir", str(place / str(own))]]
                and f"slot {own} of 2 in {place}, after 1s" in told.getvalue(), (ran, told.getvalue()))
+        # Red if a unit is built at its commit: every commit of the same sources is another build of it.
+        expect("every unit is built as of no commit, and what it ran says so",
+               commits == ["release"] and "&& WZ_SOURCE_COMMIT=release " in told.getvalue(), (commits, told.getvalue()))
+        with contextlib.redirect_stdout(io.StringIO()):
+            shape([f"{PLACE_ENV}={place}", f"{SLOTS_ENV}=2", "WZ_SOURCE_COMMIT=0123"])
+        expect("a unit's own word of its commit stands", commits == ["release", "0123"], commits)
         # Red if a run leaves the checkout's target unmarked, whose slots each copy of it then has alone, or
         # writes over the mark that is there, or marks a place the environment named.
         expect("a place the environment names is not marked", not (Path(tmp) / "target").exists() and not (place / TAG).exists())
