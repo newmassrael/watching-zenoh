@@ -316,7 +316,13 @@ fn bytes_of(read: &Repeat<'_>) -> usize {
 }
 
 /// [`bytes_of`] the Put `push` carries, `None` for one whose header says more than a repeat reads.
-fn bytes_after_header(push: &crate::network_message::PushRead<'_>) -> Option<usize> {
+fn bytes_after_header(publication: crate::network_message::Publication<'_, '_>) -> Option<usize> {
+    let push = match publication {
+        crate::network_message::Publication::Push(push) => push,
+        // A Request's bytes are no Push's.
+        #[cfg(wz_request_publication)]
+        crate::network_message::Publication::Request(_) => return None,
+    };
     #[cfg(feature = "pubsub-put")]
     if let wz_codecs::push::PushViewVariant::CodecZenohMsgPut(put) = &push.view.body {
         use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
