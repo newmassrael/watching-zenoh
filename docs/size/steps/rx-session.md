@@ -1264,7 +1264,7 @@ instructions, all in the read (d9, `904b84d5d7c`): the walk of the extensions 30
 sixteen the target takes 18,432 instructions and this build 43,587, 2,724 a message, where the build of threads takes 469
 (d9, main `3d42cc1a496`). That distance is the kept Push's. This step is not measured yet.
 
-### 2.23 One body reads what a publication says after its key (rxs-V), V2 built
+### 2.23 One body reads what a publication says after its key (rxs-V), V2 and V1 built
 
 d9's cells of main `3d42cc1a496`, the build of threads, the program reading the attachment and the encoding it is handed.
 Sixteen messages in one batch, the target's and then ours:
@@ -1350,8 +1350,22 @@ tail, and the bodies above go. V2 goes first: d9's cells of rxs-F1 lose on an at
   longer one by the reader of any length. Estimated at 40 a message, not measured. The same step writes each part
   straight to the sample and checks the body's header once, as the Push is kept: V2 checked it at each repeat and
   copied the parts by a value of their own, 21 a message with a time and 19 with an encoding by its cells.
-- Left: a message that is no Push on a link that does keep one is still asked, and forgets it. Sixteen in one batch that
-  each say a part are still handed in a delivery each, which is V1's.
+
+**V1, as it is built** (`rxs-V1`), not measured yet:
+
+| part | what it is |
+|---|---|
+| an encoding with no time before it | one of the bytes the Push is known by. The Push is kept as one that says none behind them, so a repeat with nothing else runs the read of a payload alone, and its sample says the encoding once a stretch |
+| where there is no room | an encoding that ends past the 88 B of a kept Push, or whose packed id is wider than two bytes, stays each repeat's to read, as in V2 |
+| another encoding | another front, so another kept Push: a publisher that says a new encoding with each message is read whole each time, where V2 knew it. One that takes turns among a few is known by one kept Push each, four with threads and one in a build of one thread |
+| behind a time | read by each repeat. Comparing it with the kept one costs what reading a number of one byte costs |
+| the stretch | every message of one front in one delivery and one call. All of one front write the same parts, so nothing of one is left in the next |
+| the C sample's views | all are taken for unwritten between two messages, by one store. The encoding's view is written again where the program asks for it: telling that it need not be would ask a question of each message of every stretch |
+
+- It deletes `FrameRepeat::says_payload_alone`, `FrameRepeat::payload`, the delivery of one message they made, and the kept
+  kind of a sample, which the body's header says.
+- What a link holds is not to grow: where the encoding's schema lies and its packed id take three bytes, within the padding.
+- Left: a message that is no Push on a link that does keep one is still asked, and forgets it.
 
 ## 3. Axis 1: the read of the link
 

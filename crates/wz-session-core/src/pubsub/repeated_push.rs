@@ -2,12 +2,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A Push a link's reader was handed, kept to be known again by its bytes: the Pushes of one
-//! publisher on one link differ in their time, their encoding, their attachment and their payload
-//! alone, so one that begins with the bytes another began with, up to the header of its Put or its
-//! Del, is that one's sample with its own of those (`docs/design/one-message-paths.md`, R1). The
-//! bytes say the Push's key as its peer names it, its QoS, every extension it carries, whether it is
-//! a Put or a Del and which parts follow; what they do not say, and whoever keeps one answers for,
-//! is what the peer names by an id, which its declarations alone change, and who hears the key.
+//! publisher on one link differ in their time, their attachment and their payload alone, so one that
+//! begins with the bytes another began with, up to the header of its Put or its Del, is that one's
+//! sample with its own of those (`docs/design/one-message-paths.md`, R1). The bytes say the Push's
+//! key as its peer names it, its QoS, every extension it carries, whether it is a Put or a Del and
+//! which parts follow; what they do not say, and whoever keeps one answers for, is what the peer
+//! names by an id, which its declarations alone change, and who hears the key. An encoding lies
+//! right behind that header where no time comes before it, and is one of the bytes known by then:
+//! no repeat reads it. Behind a time, each repeat reads its own.
 
 use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::encoding::EncodingView;
@@ -26,8 +28,9 @@ use crate::sample_kind::SampleKind;
 use crate::sink::SampleRef;
 use crate::wireexpr_resolve::ViewedParts;
 
-/// The most bytes kept of a Push: those up to its body's header, and its key where those do not hold
-/// it. A Push that says more of itself is read each time.
+/// The most bytes kept of a Push: those it is known by, and its key where those do not hold it. A
+/// Push that says more of itself up to its body's header is read each time, and an encoding past
+/// that is read by each repeat.
 const KEPT_BYTES: usize = 88;
 
 /// Where the key lies in the bytes of a Push that names it whole: behind its header, the id that
@@ -44,15 +47,14 @@ const TIME: u8 = FLAG_Z_PUT_T;
 const CHAIN: u8 = FLAG_Z_PUT_Z;
 
 /// A Push one link's frame carried, kept to be known again by its bytes: the bytes up to its body's
-/// header, and what the sample it was handed as said that every Push that begins with them says
-/// the same. Kept in two steps, as its sample is made before its reader knows where its bytes end:
-/// [`Self::note`], then [`Self::keep`].
+/// header, with the encoding behind it where no time comes between, and what the sample it was
+/// handed as said that every Push that begins with them says the same. Kept in two steps, as its
+/// sample is made before its reader knows where its bytes end: [`Self::note`], then [`Self::keep`].
 pub struct RepeatedPush {
-    /// The key and the bytes up to the body's header, one room for both: the bytes behind the key,
-    /// or, of a Push that names its key whole, those bytes alone, the key among them.
+    /// The key and the bytes known by, one room for both: the bytes behind the key, or, of a Push
+    /// that names its key whole, those bytes alone, the key among them.
     room: BoundedVec<u8, KEPT_BYTES, Static>,
-    /// Where the bytes up to the body's header lie, that byte the last, and how many: none of them
-    /// where nothing is kept.
+    /// Where the bytes known by lie, and how many: none of them where nothing is kept.
     front_at: u8,
     front_len: u8,
     /// Where the key lies: whole characters of one `str`, as it was noted.
@@ -60,14 +62,19 @@ pub struct RepeatedPush {
     key_len: u8,
     /// Whether a Push is noted, whose bytes are not kept yet.
     noted: bool,
-    /// The body's header, the last of the bytes kept.
+    /// The body's header, less the flag of an encoding that is one of the bytes known by: what each
+    /// repeat says of its own behind them.
     header: u8,
+    /// Where the schema of the encoding among the bytes known by lies, which ends where they do:
+    /// zero, where the bytes' first lies or the key's, for no encoding among them.
+    schema_at: u8,
+    /// That encoding's packed id, whose lowest bit says whether it has a schema.
+    encoding: u16,
     /// The channel and the priority of the frame, which its sample says of it.
     reliable: bool,
     priority: Priority,
     /// What the Push noted said beside its key and what a repeat reads, which every Push that begins
     /// with its bytes says the same ([`says_no_more`]): the rest of its sample is empty.
-    kind: SampleKind,
     reliability: Reliability,
     qos: Option<QosLevel>,
     #[cfg(feature = "pubsub-ts-stack")]
@@ -96,9 +103,10 @@ impl RepeatedPush {
             key_len: 0,
             noted: false,
             header: PUT,
+            schema_at: 0,
+            encoding: 0,
             reliable: false,
             priority: Priority::DEFAULT,
-            kind: SampleKind::Put,
             reliability: Reliability::BestEffort,
             qos: None,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -169,7 +177,6 @@ impl RepeatedPush {
             return false;
         }
         self.key_len = key_len;
-        self.kind = sample.kind;
         self.reliability = sample.reliability;
         self.qos = sample.qos;
         #[cfg(feature = "pubsub-ts-stack")]
@@ -193,13 +200,10 @@ impl RepeatedPush {
     /// The Push noted ([`Self::note`]) is `wire`, whole: whether it is kept. One whose body says
     /// more than a repeat reads, or that begins with more bytes than are kept, is not.
     pub fn keep(&mut self, wire: &[u8]) -> bool {
-        let Some(front) = core::mem::take(&mut self.noted)
+        let Some((mut front, mut header)) = core::mem::take(&mut self.noted)
             .then(|| front_of(wire))
             .flatten()
         else {
-            return false;
-        };
-        let (Some(header), Ok(front_len)) = (front.last(), u8::try_from(front.len())) else {
             return false;
         };
         let holds_key = front
@@ -211,6 +215,17 @@ impl RepeatedPush {
         } else {
             (self.key_len, 0)
         };
+        self.schema_at = 0;
+        if let Some((with_it, schema_at, encoding)) = encoding_behind(wire, front, header, front_at)
+        {
+            front = with_it;
+            header &= !FLAG_Z_PUT_E;
+            self.schema_at = schema_at;
+            self.encoding = encoding;
+        }
+        let Ok(front_len) = u8::try_from(front.len()) else {
+            return false;
+        };
         if self.room.extend_from_slice(front).is_err() {
             // The room may hold no byte of the key now.
             self.key_len = 0;
@@ -219,7 +234,7 @@ impl RepeatedPush {
         self.front_at = front_at;
         self.front_len = front_len;
         self.key_at = key_at;
-        self.header = *header;
+        self.header = header;
         true
     }
 
@@ -241,8 +256,19 @@ impl RepeatedPush {
     /// own ([`FrameRepeat::behind`]).
     #[inline]
     pub fn sample(&self) -> SampleRef<'_> {
-        let mut sample = SampleRef::new(self.key(), &[], self.kind, self.reliability);
+        let kind = if self.header & DEL == 0 {
+            SampleKind::Put
+        } else {
+            SampleKind::Del
+        };
+        let mut sample = SampleRef::new(self.key(), &[], kind, self.reliability);
         sample.qos = self.qos;
+        if cfg!(feature = "pubsub-encoding") && self.schema_at != 0 {
+            let ends = self.front_at.saturating_add(self.front_len);
+            let schema = (self.encoding & 1 != 0)
+                .then(|| self.bytes_at(self.schema_at, ends.saturating_sub(self.schema_at)));
+            sample.encoding = Some((u32::from(self.encoding), schema));
+        }
         #[cfg(feature = "pubsub-ts-stack")]
         {
             sample.routed = self.routed;
@@ -262,19 +288,13 @@ impl RepeatedPush {
 /// A Push kept, as the records of a frame it may repeat are known by ([`RepeatedPush::on_frame`]).
 #[derive(Clone, Copy)]
 pub struct FrameRepeat<'k> {
-    /// The bytes up to the body's header, never none.
+    /// The bytes known by, never none.
     front: &'k [u8],
-    /// That header.
+    /// The body's header, less the flag of an encoding among them ([`RepeatedPush`]).
     header: u8,
 }
 
 impl FrameRepeat<'_> {
-    /// Whether the records known by this say nothing of their own but their payload.
-    #[inline(always)]
-    pub fn says_payload_alone(&self) -> bool {
-        self.header == PUT
-    }
-
     /// Whether the record at the front of `rest` is the Push kept, whatever it says of its own.
     #[inline]
     pub fn begins(&self, rest: &[u8]) -> bool {
@@ -283,8 +303,9 @@ impl FrameRepeat<'_> {
 
     /// Write what the record at the front of `rest` says of its own to `sample`, the sample of the
     /// Push kept ([`RepeatedPush::sample`]), which the record [begins](Self::begins) as: the bytes
-    /// of `rest` after the record, and `None` where what follows its body's header is no whole read
-    /// of it, `sample` then saying nothing to go by.
+    /// of `rest` after the record, and `None` where what follows those it is known by is no whole
+    /// read of it, `sample` then saying nothing to go by. Every record known by this writes the same
+    /// parts of the sample, so one written over another's leaves nothing of it.
     #[inline]
     pub fn behind<'s, 'f: 's>(
         &self,
@@ -292,7 +313,7 @@ impl FrameRepeat<'_> {
         sample: &mut SampleRef<'s>,
     ) -> Option<&'f [u8]> {
         let after = rest.get(self.front.len()..)?;
-        if self.says_payload_alone() {
+        if self.header == PUT {
             let (payload, behind) = payload_at(after)?;
             sample.payload = payload;
             return Some(behind);
@@ -300,11 +321,11 @@ impl FrameRepeat<'_> {
         read_body(self.header, after, sample)
     }
 
-    /// The payload of the record at the front of `rest` and the bytes after the record, where it
-    /// begins as the Push kept, one that [says its payload alone](Self::says_payload_alone).
+    /// [`Self::behind`] of the record at the front of `rest` where it is one more that
+    /// [begins](Self::begins) as the Push kept.
     #[inline]
-    pub fn payload<'f>(&self, rest: &'f [u8]) -> Option<(&'f [u8], &'f [u8])> {
-        payload_at(rest.strip_prefix(self.front)?)
+    pub fn next<'s, 'f: 's>(&self, rest: &'f [u8], sample: &mut SampleRef<'s>) -> Option<&'f [u8]> {
+        self.begins(rest).then(|| self.behind(rest, sample))?
     }
 }
 
@@ -403,10 +424,10 @@ fn encoding_of<'f>(said: &EncodingView<'f>) -> (u32, Option<&'f [u8]>) {
     )
 }
 
-/// The bytes of the Push `wire` up to its body's header, that byte the last: its own header, the
-/// key it names and its extensions, read past by the readers of each. `None` where what follows is
-/// not read to the end of `wire` as what a repeat says of its own.
-fn front_of(wire: &[u8]) -> Option<&[u8]> {
+/// The bytes of the Push `wire` up to its body's header, and that header, the last of them: its own
+/// header, the key it names and its extensions, read past by the readers of each. `None` where what
+/// follows is not read to the end of `wire` as what a repeat says of its own.
+fn front_of(wire: &[u8]) -> Option<(&[u8], u8)> {
     let mut cursor = SceCursor::new(wire);
     let header = cursor
         .read_frame(|reader| {
@@ -428,7 +449,38 @@ fn front_of(wire: &[u8]) -> Option<&[u8]> {
     let mut said = SampleRef::new("", &[], SampleKind::Put, Reliability::BestEffort);
     read_body(header, after, &mut said)?
         .is_empty()
-        .then_some(front)
+        .then_some((front, header))
+}
+
+/// `front`, the bytes of the Push `wire` up to its body's header `header`, with the encoding behind
+/// them, where the bytes with it, laid at `front_at`, are within [`KEPT_BYTES`]; where its schema
+/// lies then, and its packed id. `None` where the header says none, or a time before it, which each
+/// repeat says its own of.
+fn encoding_behind<'w>(
+    wire: &'w [u8],
+    front: &[u8],
+    header: u8,
+    front_at: u8,
+) -> Option<(&'w [u8], u8, u16)> {
+    if header & (TIME | FLAG_Z_PUT_E) != FLAG_Z_PUT_E {
+        return None;
+    }
+    let mut cursor = SceCursor::new(wire.get(front.len()..)?);
+    let said: EncodingView<'_> = cursor
+        .read_frame(|reader| EncodingView::read(reader))
+        .ok()?;
+    let (packed_id, schema) = encoding_of(&said);
+    let with_it = wire.get(..wire.len().checked_sub(cursor.remaining())?)?;
+    let ends = usize::from(front_at).checked_add(with_it.len())?;
+    if ends > KEPT_BYTES {
+        return None;
+    }
+    let schema_at = ends.checked_sub(schema.map_or(0, <[u8]>::len))?;
+    Some((
+        with_it,
+        u8::try_from(schema_at).ok()?,
+        u16::try_from(packed_id).ok()?,
+    ))
 }
 
 /// Whether `sample`, which `push` is handed as, says nothing beside its key, what a repeat reads
@@ -506,23 +558,15 @@ mod tests {
     }
 
     /// The sample of the record at the front of `rest` where it repeats the Push `kept` keeps as
-    /// `frame`, and the bytes after the record. A record that says its payload alone is read by both
-    /// readers, which answer the same.
+    /// `frame`, and the bytes after the record.
     fn next_of<'s, 'f: 's>(
         kept: &'s RepeatedPush,
         frame: FrameRepeat<'_>,
         rest: &'f [u8],
     ) -> Option<(SampleRef<'s>, &'f [u8])> {
         let mut sample = kept.sample();
-        let behind = frame
-            .begins(rest)
-            .then(|| frame.behind(rest, &mut sample))
-            .flatten();
-        if frame.says_payload_alone() {
-            let alone = behind.map(|behind| (sample.payload, behind));
-            assert_eq!(frame.payload(rest), alone);
-        }
-        behind.map(|behind| (sample, behind))
+        let behind = frame.next(rest, &mut sample)?;
+        Some((sample, behind))
     }
 
     /// The payload of the record at the front of `rest` where it repeats the Push `kept` keeps, on
@@ -787,12 +831,13 @@ mod tests {
         }
     }
 
-    /// A Put with a time, an encoding or both is known again by the bytes up to its Put's header,
-    /// and says of its own what the read of the whole Push says: another time, another clock's id,
-    /// another encoding with a schema or none, another payload. A Put that says another set of
-    /// parts is not, nor one cut anywhere, nor one whose clock's id is longer than an id is. Red on
-    /// a front kept past the header, on a part left out of the sample, and on a part read other
-    /// than the Push's own read reads it.
+    /// A Put with a time, an encoding or both is known again and says what the read of the whole Push
+    /// says: another time, another clock's id, another payload, and behind a time another encoding
+    /// with a schema or none. One with no time before its encoding is known by it, so another
+    /// encoding is another Push's. A Put that says another set of parts is not known, nor one cut
+    /// anywhere, nor one whose clock's id is longer than an id is. Red on a time or an encoding
+    /// behind one taken for the kept Push's, on a part left out of the sample, and on a part read
+    /// other than the Push's own read reads it.
     #[test]
     fn a_put_with_a_time_and_an_encoding_is_known_by_what_comes_before_them() {
         const TIME: &[u8] = &[0xAC, 0x02, 3, 7, 8, 9];
@@ -816,8 +861,15 @@ mod tests {
             let frame = kept
                 .on_frame(true, Priority::DataHigh)
                 .expect("the frame it was kept on");
-            assert!(!frame.says_payload_alone());
-            for (said, payload) in [(one, &b"one"[..]), (other, &[5; 200]), (other, b"")] {
+            let known_by_encoding = *flags == FLAG_Z_PUT_E;
+            assert_eq!(kept.schema_at != 0, known_by_encoding, "flags {flags:#x}");
+            let known = if known_by_encoding { one } else { other };
+            assert_eq!(
+                next_of(&kept, frame, &put_saying(*flags, other, b"one")).is_none(),
+                known_by_encoding,
+                "another encoding"
+            );
+            for (said, payload) in [(one, &b"one"[..]), (known, &[5; 200]), (known, b"")] {
                 let wire = put_saying(*flags, said, payload);
                 let rest = [wire.as_slice(), &first].concat();
                 let (sample, behind) = next_of(&kept, frame, &rest).expect("the same Push");
@@ -857,9 +909,91 @@ mod tests {
         assert!(next_of(&kept, frame, &put_saying(FLAG_Z_PUT_T, &long, b"one")).is_none());
     }
 
-    /// A Put with an attachment, and one that says all it may, is known again by the bytes up to its
-    /// header and says its own attachment, none of its bytes read as another part: empty, longer
-    /// than one byte says, and beside another time, encoding and payload. Red on an attachment left
+    /// An encoding with no time before it is one of the bytes a Push is known by where they have room
+    /// for it, and handed with each repeat, which reads none: on a key beside the bytes and on one
+    /// among them, with a schema and with none, up to the last byte of the room. One a byte past it,
+    /// or whose id is wider than is kept, is read by each repeat, so another repeats it too. Red on
+    /// a schema read from where it does not lie, on a room written past, and on an encoding cut to
+    /// fit.
+    #[test]
+    fn an_encoding_is_known_by_where_there_is_room_and_read_where_there_is_none() {
+        let whole = |key: &str| {
+            crate::push_build::build_push_literal(key, b"")
+                .expect("builds")
+                .try_as_borrowed()
+                .expect("a view")
+                .encode_to_vec()
+        };
+        let saying = |mut wire: Vec<u8>, said: &[u8], payload: &[u8]| {
+            assert_eq!(wire.split_off(wire.len() - 2), [PUT, 0], "a Put of nothing");
+            wire.push(PUT | FLAG_Z_PUT_E);
+            wire.extend_from_slice(said);
+            wire.push(u8::try_from(payload.len()).expect("a length of one byte"));
+            wire.extend_from_slice(payload);
+            wire
+        };
+        let schema = |len: usize| {
+            let mut said = Vec::from([0x0D, u8::try_from(len).expect("a length of one byte")]);
+            said.resize(len + 2, b's');
+            said
+        };
+        for bare in [put(b""), whole("demo/a")] {
+            // What is kept beside the encoding: the bytes up to the header, and the key where
+            // those do not hold it.
+            let beside = if bare.len() == put(b"").len() {
+                "demo/a".len() + bare.len() - 1
+            } else {
+                bare.len() - 1
+            };
+            let most = KEPT_BYTES - beside - 2;
+            for (said, known_by) in [
+                (Vec::from([0x0C]), true),
+                (Vec::from([0x84, 0x01]), true),
+                (Vec::from([0xFE, 0xFF, 0x03]), true),
+                (Vec::from([0x80, 0x80, 0x04]), false),
+                (schema(0), true),
+                (schema(2), true),
+                (schema(most), true),
+                (schema(most + 1), false),
+            ] {
+                let first = saying(bare.clone(), &said, b"one");
+                let kept = kept_of(&first, SampleKind::Put).expect("kept");
+                assert_eq!(kept.schema_at != 0, known_by, "{said:x?}");
+                assert_eq!(
+                    kept.room.len(),
+                    beside + if known_by { said.len() } else { 0 }
+                );
+                assert_eq!(kept.sample().keyexpr, "demo/a");
+                assert_repeats_as_read(&kept, &first);
+                assert_repeats_as_read(&kept, &saying(bare.clone(), &said, b"another"));
+                #[cfg(feature = "pubsub-encoding")]
+                assert_eq!(kept.sample().encoding.is_some(), known_by, "read by none");
+                let other = saying(bare.clone(), &[0x0E], b"one");
+                let frame = kept
+                    .on_frame(true, Priority::DataHigh)
+                    .expect("the frame it was kept on");
+                assert_eq!(next_of(&kept, frame, &other).is_none(), known_by);
+            }
+        }
+    }
+
+    /// A Push kept in the place of one known by its encoding says none of that one's. Red on an
+    /// encoding left from the Push kept before.
+    #[test]
+    fn a_push_kept_after_one_with_an_encoding_says_none_of_it() {
+        let first = put_saying(FLAG_Z_PUT_E, &[0x0D, 1, b's'], b"one");
+        let second = put(b"two");
+        let mut kept = RepeatedPush::new();
+        assert!(note(&mut kept, &first, &plain(b"one")) && kept.keep(&first));
+        assert_ne!(kept.schema_at, 0, "CONTROL");
+        assert!(note(&mut kept, &second, &plain(b"two")) && kept.keep(&second));
+        assert!(kept.sample().encoding.is_none());
+        assert_repeats_as_read(&kept, &second);
+    }
+
+    /// A Put with an attachment, and one that says all it may, is known again by what comes before
+    /// it and says its own attachment, none of its bytes read as another part: empty, longer than
+    /// one byte says, and beside another time, payload and encoding, the last behind a time. Red on an attachment left
     /// out of the sample, on a kept one handed for the record's, and on a part read out of its order.
     #[cfg(feature = "pubsub-attachment")]
     #[test]
@@ -873,7 +1007,7 @@ mod tests {
         for (flags, one, other) in [
             (0, Vec::new(), Vec::new()),
             (super::TIME, Vec::from(TIME), Vec::from(LATER)),
-            (FLAG_Z_PUT_E, Vec::from(SCHEMA), Vec::from(NO_SCHEMA)),
+            (FLAG_Z_PUT_E, Vec::from(SCHEMA), Vec::from(SCHEMA)),
             (
                 super::TIME | FLAG_Z_PUT_E,
                 [TIME, NO_SCHEMA].concat(),
@@ -893,7 +1027,6 @@ mod tests {
             let frame = kept
                 .on_frame(true, Priority::DataHigh)
                 .expect("the frame it was kept on");
-            assert!(!frame.says_payload_alone());
             assert!(next_of(&kept, frame, &put(b"one")).is_none(), "no part");
         }
     }
@@ -929,7 +1062,6 @@ mod tests {
             let frame = kept
                 .on_frame(true, Priority::DataHigh)
                 .expect("the frame it was kept on");
-            assert!(!frame.says_payload_alone());
             assert!(next_of(&kept, frame, &put(b"one")).is_none(), "a Put");
             for (others, said, _) in &parts {
                 if others != flags {
@@ -1170,9 +1302,10 @@ mod tests {
         );
     }
 
-    /// A Put with a part not written shortest is known by the same bytes as one written so, whichever
-    /// part it is: those it is known by end before its parts. Red on a front told by how many bytes
-    /// the parts take.
+    /// A Put with a part not written shortest is known by its front, and hands the part as it is
+    /// read: a time written otherwise is another repeat's, and an encoding written otherwise, one of
+    /// the bytes known by, is another Push's. Red on a front told by how many bytes the parts take
+    /// when written shortest.
     #[test]
     fn a_put_whose_parts_are_not_written_shortest_is_known_by_its_front() {
         for (flags, said) in [
@@ -1189,7 +1322,13 @@ mod tests {
             } else {
                 &[4]
             };
-            assert_repeats_as_read(&kept, &put_saying(flags, shortest, b"another"));
+            let shortest = put_saying(flags, shortest, b"another");
+            if flags == FLAG_Z_PUT_T {
+                assert_repeats_as_read(&kept, &shortest);
+            } else {
+                assert_repeats_as_read(&kept, &put_saying(flags, said, b"another"));
+                assert!(read_at(&kept, &shortest, true, Priority::DataHigh).is_none());
+            }
         }
     }
 

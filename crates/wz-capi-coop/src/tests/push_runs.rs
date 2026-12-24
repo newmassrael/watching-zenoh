@@ -10,6 +10,7 @@
 //! | a subscriber on the key declared, or undeclared | `the_pushes_of_a_run_are_heard_as_each_read_apart` |
 //! | the key the peer's id names | the same |
 //! | a Push that says more than the last, or another key's between | the same |
+//! | the time, the encoding or the attachment a Push says | `the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says` |
 //! | a row gone while a run is on it | `a_subscriber_undeclared_during_a_run_is_called_no_more` |
 //! | the session closed | `a_session_closed_hands_no_push_of_a_run` |
 //! | a let-go owed to the run's callback | `a_let_go_deferred_during_a_run_runs_before_the_next_push` |
@@ -29,7 +30,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, IpEngine, Sim};
-use super::{CatchAll, Command};
+use super::{CatchAll, Command, Said};
 use crate::EngineHandle;
 
 /// What the subscribers of a test heard, in order: the subscriber, the key and the payload.
@@ -659,6 +660,143 @@ fn the_repeats_of_a_frame_are_handed_in_one_delivery() {
             sim.reads_until(&engine, "a frame of them", || count() == 1 + 16 * frames);
             assert_eq!(repeats(&engine), 16 * frames, "CONTROL: each is a repeat");
             assert_eq!(deliveries(), frames);
+        }
+    });
+}
+
+/// The Pushes of one frame that say the same parts are handed in one delivery, each with its own
+/// time and attachment, and its own encoding behind a time: what one says is not left in the next.
+/// Of those with an encoding and no time, the ones of one encoding are a delivery, and another
+/// encoding's are another. CONTROL: each is handed as a repeat of the one read and kept before the
+/// frame. Turned red by a delivery made for each Push that says a part, and by a part of the sample
+/// before handed again.
+#[test]
+fn the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says() {
+    type Encoding = Option<(u32, Option<&'static [u8]>)>;
+    const fn said(
+        payload: &'static [u8],
+        time: Option<u64>,
+        encoding: Encoding,
+        attachment: Option<&'static [u8]>,
+    ) -> Said {
+        Said {
+            payload,
+            time,
+            encoding,
+            attachment,
+        }
+    }
+    const SCHEMA: Encoding = Some((13, Some(b"xy")));
+    const EMPTY: Encoding = Some((15, Some(b"")));
+    const BARE: Encoding = Some((12, None));
+    static FRAMES: [&[Said]; 5] = [
+        &[
+            said(b"a", Some(7), None, None),
+            said(b"bb", Some(8), None, None),
+            said(b"", Some(1 << 60), None, None),
+        ],
+        &[
+            said(b"a", None, SCHEMA, None),
+            said(b"bb", None, SCHEMA, None),
+            said(b"", None, SCHEMA, None),
+        ],
+        &[
+            said(b"a", None, None, Some(b"one")),
+            said(b"bb", None, None, Some(b"")),
+            said(b"", None, None, Some(b"three")),
+        ],
+        &[
+            said(b"a", Some(1), SCHEMA, None),
+            said(b"bb", Some(2), BARE, None),
+            said(b"c", Some(3), EMPTY, None),
+        ],
+        &[
+            said(b"a", Some(1), BARE, Some(b"one")),
+            said(b"bb", Some(2), SCHEMA, Some(b"")),
+            said(b"", Some(3), BARE, Some(b"three")),
+        ],
+    ];
+    // Encodings no frame above says, so neither is kept as they are sent.
+    #[cfg(feature = "threads")]
+    const FIRST: Encoding = Some((20, None));
+    #[cfg(feature = "threads")]
+    const SECOND: Encoding = Some((23, Some(b"z")));
+    #[cfg(feature = "threads")]
+    static TWO: [&[Said]; 3] = [
+        &[said(b"a", None, FIRST, None)],
+        &[said(b"b", None, SECOND, None)],
+        &[
+            said(b"c", None, FIRST, None),
+            said(b"d", None, FIRST, None),
+            said(b"e", None, SECOND, None),
+            said(b"f", None, SECOND, None),
+        ],
+    ];
+    /// What a sample said, its bytes copied.
+    type Copied = (
+        Vec<u8>,
+        Option<u64>,
+        Option<(u32, Option<Vec<u8>>)>,
+        Option<Vec<u8>>,
+    );
+    let copied = |said: &Said| -> Copied {
+        (
+            said.payload.to_vec(),
+            said.time,
+            said.encoding
+                .map(|(packed, schema)| (packed, schema.map(<[u8]>::to_vec))),
+            said.attachment.map(<[u8]>::to_vec),
+        )
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let heard = Arc::new(Mutex::new(Vec::<Copied>::new()));
+        let into = heard.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/x",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push((
+                            sample.payload.to_vec(),
+                            sample.timestamp.map(|(time, _)| time),
+                            sample
+                                .encoding
+                                .map(|(packed, schema)| (packed, schema.map(<[u8]>::to_vec))),
+                            sample.attachment.map(<[u8]>::to_vec),
+                        ));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        let deliveries = || engine.takes.repeat_deliveries.load(Ordering::SeqCst);
+        let mut told = Vec::new();
+        let mut send = |frame: &'static [Said]| {
+            let before = (repeats(&engine), deliveries());
+            router.send(Command::PushEach("demo/x", frame));
+            told.extend(frame.iter().map(copied));
+            sim.reads_until(&engine, "the samples", || {
+                heard.lock().unwrap().len() >= told.len()
+            });
+            assert_eq!(*heard.lock().unwrap(), told);
+            (repeats(&engine) - before.0, deliveries() - before.1)
+        };
+        for frame in FRAMES {
+            assert_eq!(send(&frame[..1]), (0, 0), "the first is read and kept");
+            assert_eq!(send(frame), (frame.len(), 1), "{frame:?}");
+        }
+        // A build of one thread keeps one Push, so it keeps one encoding's alone.
+        #[cfg(feature = "threads")]
+        {
+            let [first, second, both] = TWO;
+            assert_eq!(send(first), (0, 0), "read and kept");
+            assert_eq!(send(second), (0, 0), "another encoding's is kept beside it");
+            assert_eq!(send(both), (4, 2), "a delivery for each encoding");
         }
     });
 }

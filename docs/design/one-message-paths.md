@@ -54,7 +54,7 @@ was and waits, drops or cuts the message as it does any.
 
 | step | what | saves | receive after |
 |---|---|---|---|
-| R1 | a link's reader keeps the last four Pushes it handed on: the bytes of each up to its body's header (`RepeatedPush`), the row it reached, and the count of the rows' moves (`Session::rows_moves`); a record that begins with one's bytes at that count is that row's | 1,600 | 1,050 |
+| R1 | a link's reader keeps the last four Pushes it handed on: the bytes of each up to its body's header, and its encoding where no time comes before it (`RepeatedPush`), the row it reached, and the count of the rows' moves (`Session::rows_moves`); a record that begins with one's bytes at that count is that row's | 1,600 | 1,050 |
 | R2 | a run: the call on the row is begun once for the records that hit one after another, so the session's lock, the pin and the let-go are the run's and not the message's; an undeclaration moves the count and waits for the call as it does now, so it waits for one callback at most | 550 | 500 |
 
 The two are one piece of code (`engine/push/repeats.rs`, the cfg `wz_push_runs`): the walk of a frame's
@@ -82,10 +82,9 @@ run's call is begun in a list the read holds in place of the session.
 
 Kept is a Put or a Del that says nothing but its key, its QoS, its time, its encoding, its attachment and its
 payload, on a key its peer names, that reached exactly one subscriber. Its body's header says which parts
-follow, so a repeat reads the time and the encoding by their codecs' own readers, then the attachment and the
-payload. One with a source, or with an extension other than one attachment, is read whole. One that says a
-part beside its payload is handed in a call of its own, as a stretch is of samples that differ in their
-payload alone. A link that keeps none asks nothing of a record; nothing is kept while an interceptor, a sample's judge or the
+follow, so a repeat reads its time by its codec's own reader, then the attachment and the payload. An encoding
+is among the bytes kept where no time comes before it and they have room for it, and is read by each
+repeat otherwise. One with a source, or with an extension other than one attachment, is read whole. A link that keeps none asks nothing of a record; nothing is kept while an interceptor, a sample's judge or the
 node's clock has a say in each sample. What a Push kept stands on, and what forgets it:
 
 | stands on | moves as | forgotten by |

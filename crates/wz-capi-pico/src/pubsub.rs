@@ -541,6 +541,13 @@ impl SampleMarshal {
         unsafe { (*at).bind_views() };
     }
 
+    /// Take every view for unwritten again, the sample viewed having been written over with
+    /// another: between the calls the marshal is lent for, when no thread reads one.
+    #[inline(always)]
+    fn forget_views(&self) {
+        self.bound.store(0, Ordering::Relaxed);
+    }
+
     /// Write every view, so that the accessors only read from here on.
     fn bind_views(&self) {
         let _ = self.attachment_view();
@@ -1194,11 +1201,11 @@ pub(crate) unsafe fn marshal_sample(
     unsafe { crate::ffi::InCallback::call(call, lent_cell(&mut cell), ctx) };
 }
 
-/// [`marshal_sample`] of a stretch of samples that differ in their payload and the buffer it lies
-/// in alone (`SampleCallback::hand_each`): one marshal over `sample`, a cell of its own lent for
-/// each sample `next` writes over it, and the thread marked inside a callback once for
-/// the stretch. A view an accessor wrote of the first sample is every sample's, as nothing it
-/// reads differs.
+/// [`marshal_sample`] of a stretch of samples of one key (`SampleCallback::hand_each`): one marshal
+/// over `sample`, a cell of its own lent for each sample `next` writes over it, and the thread
+/// marked inside a callback once for the stretch. A view an accessor wrote of one sample is
+/// forgotten before the next is lent ([`SampleMarshal::forget_views`]), so each is written of the
+/// sample it is asked of.
 ///
 /// # Safety
 /// [`marshal_sample`]'s, for every sample of the stretch.
@@ -1225,6 +1232,7 @@ pub(crate) unsafe fn marshal_samples<'s>(
         if !next(unsafe { &mut *at }) {
             break;
         }
+        marshal.forget_views();
     });
 }
 
@@ -6786,6 +6794,75 @@ mod tests {
         assert_eq!(read.len(), 1, "the first sample is handed alone");
         assert_eq!(read[0].0, b"alone");
         drop(sink);
+    }
+
+    /// What a C callback read of each sample of a stretch through every accessor.
+    unsafe extern "C" fn read_each(sample: *const z_loaned_sample_t, context: *mut c_void) {
+        let mut read = ReadSample::default();
+        // SAFETY: the sample is the one lent to this call, and the context `read_sample`'s own.
+        unsafe { read_sample(sample, core::ptr::from_mut(&mut read).cast()) };
+        // SAFETY: the test's vector, which the calls of its stretch alone write.
+        unsafe { (*context.cast::<Vec<ReadSample>>()).push(read) };
+    }
+
+    /// Each sample of a stretch is read through the accessors as what it says itself, its time,
+    /// its encoding and its attachment as its payload, though every view was asked for of the one
+    /// before it. Turned red by a view written of one sample and handed for the next
+    /// ([`SampleMarshal::forget_views`]).
+    #[test]
+    fn a_stretchs_samples_are_each_read_as_what_they_say() {
+        use wz_session_core::callbacks::SampleCallback;
+        let clock = [0x42_u8; 16];
+        let another = [0x43_u8; 16];
+        type Parts<'p> = (
+            Option<(u64, &'p [u8])>,
+            Option<(u32, Option<&'p [u8]>)>,
+            Option<&'p [u8]>,
+        );
+        let each: [Parts<'_>; 4] = [
+            (Some((5, &clock)), Some((13, Some(b"one"))), Some(b"first")),
+            (
+                Some((6, &another)),
+                Some((15, Some(b"two"))),
+                Some(b"second"),
+            ),
+            (Some((7, &clock)), Some((12, None)), Some(b"")),
+            (None, None, None),
+        ];
+        let mut read: Vec<ReadSample> = Vec::new();
+        let context = core::ptr::from_mut(&mut read).cast::<c_void>();
+        let sink = subscriber_sink(CClosure::uncounted(context, Some(read_each), None), None);
+        let mut sample = SampleRef::new("demo/run", b"v", SampleKind::Put, Reliability::Reliable);
+        (sample.timestamp, sample.encoding, sample.attachment) = each[0];
+        let mut at = 1;
+        sink.hand_each(&mut sample, true, |sample| {
+            let Some(parts) = each.get(at) else {
+                return false;
+            };
+            at += 1;
+            (sample.timestamp, sample.encoding, sample.attachment) = *parts;
+            true
+        });
+        drop(sink);
+        assert_eq!(read.len(), each.len());
+        for (read, (timestamp, encoding, attachment)) in read.iter().zip(each) {
+            assert_eq!(read.key, "demo/run");
+            assert_eq!(read.payload.as_deref(), Some(&b"v"[..]));
+            assert_eq!(
+                read.timestamp.as_ref().map(|(time, id)| (*time, &id[..])),
+                timestamp
+            );
+            assert_eq!(
+                read.encoding
+                    .as_ref()
+                    .map(|(packed, schema)| (*packed, schema.as_deref())),
+                encoding
+            );
+            assert_eq!(
+                read.attachment.as_deref(),
+                Some(attachment.unwrap_or_default())
+            );
+        }
     }
 
     /// What a C callback read of the sample it was handed, through the program's accessors.

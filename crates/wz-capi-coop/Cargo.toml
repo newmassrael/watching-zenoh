@@ -1172,8 +1172,8 @@ reader-never-waits = [
 prepared-group-puts = []
 # The Pushes of one publisher on one link handed as a run (`build.rs`, `wz_push_runs`;
 # `docs/design/one-message-paths.md`, R1 and R2): a link's read knows a Push that repeats one of
-# the last it handed by the bytes up to its Put's header, and hands it, with its own time, encoding
-# and payload, to that one's subscriber with no
+# the last it handed by the bytes up to its body's header and the encoding right behind it, and
+# hands it, with its own time, attachment and payload, to that one's subscriber with no
 # key read, no row matched and no lock of the session's taken. Without it each Push is read and
 # matched, as zenoh-pico reads each, and the links' reads keep none. Named by the pico ABI's
 # capability of the same name, which the zenoh-pico preset leaves off. A build of one thread hands

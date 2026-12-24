@@ -427,10 +427,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // whenever it is asked.
         #[cfg(wz_links_lent)]
         let cell = self.rx_shares.cell_of(front);
-        // A let-go owed already waits for this delivery's end, which a second Push would put off,
-        // and the samples of one stretch differ in their payload alone (`SampleCallback::hand_each`):
-        // one that says a time of its own is a stretch.
-        let alone = self.deliveries.owes() || !frame.says_payload_alone();
+        // A let-go owed already waits for this delivery's end, which a second Push would put off.
+        let alone = self.deliveries.owes();
         #[cfg(wz_links_lent)]
         {
             sample.payload_cell = cell.filter(|_| !sample.payload.is_empty());
@@ -469,14 +467,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !each_alone && row.column().is_some() {
                     return false;
                 }
-                let Some((payload, behind)) = frame.payload(after) else {
+                let Some(behind) = frame.next(after, sample) else {
                     return false;
                 };
                 after = behind;
-                sample.payload = payload;
                 #[cfg(wz_links_lent)]
                 {
-                    sample.payload_cell = cell.filter(|_| !payload.is_empty());
+                    sample.payload_cell = cell.filter(|_| !sample.payload.is_empty());
                 }
                 #[cfg(test)]
                 counted();
