@@ -264,7 +264,7 @@ pub(super) type DialEngine = Session<DialLinks, SetClock>;
 pub(super) struct SetClock(pub(super) Arc<AtomicU64>);
 
 impl SetClock {
-    fn advance_ms(&self, ms: u64) {
+    pub(super) fn advance_ms(&self, ms: u64) {
         self.advance_us(ms.saturating_mul(1000));
     }
 

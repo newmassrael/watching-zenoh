@@ -91,8 +91,9 @@ impl LinkedBody {
         limit: ValueLimit,
     ) -> Result<Vec<PayloadField>, PayloadFormatError> {
         let Some(max) = limit.max() else {
-            let whole = body.whole().ok_or(PayloadFormatError::NotHeld)?;
-            return self.read(&whole, limit);
+            return body
+                .with_whole(|whole| self.read(whole, limit))
+                .ok_or(PayloadFormatError::NotHeld)?;
         };
         let decoded = self
             .set
