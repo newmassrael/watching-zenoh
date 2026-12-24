@@ -88,6 +88,16 @@ A comment of a crate judges nothing: one that says wz and zenoh-pico differ name
 `cell \x60<row key>\x60`. `--check` refuses a name no row has. A paragraph of comments that speaks of
 a difference and names no cell is counted, and `--added` refuses a range that raises the count.
 
+## The tests that hold two answers
+
+A test that holds the two libraries to answers of their own names the cell that says so, as a literal
+where it holds them: `JudgedCell::named("<row key>")`, which the door of
+`crates/wz-integration-tests/src/two_libraries.rs` asks for. `--check` refuses a name that is no
+literal, one no row has and one whose row does not judge two answers (`stronger`, `pico-defect`), and
+a scene whose row judges two answers where its evidence holds them under no such name. A test that
+runs the two libraries and judges them through neither those doors nor `--compare` is counted by its
+file, and `--added` refuses a range that raises the count: what such a test holds apart is not read.
+
 ## The ratchet
 
 `NOT_COMPARED`, a row table: `"<function>" = "not compared"`, one row a function wz exports that no
@@ -182,6 +192,17 @@ _COMMENT = re.compile(r"\s*//[/!]?\s?(.*)")
 _CELL_NAMED = re.compile(r"\bcell \x60([A-Za-z_]\w* \d+ [a-z0-9-]+)\x60")
 #: The sources whose comments are read.
 COMMENTED = "crates"
+
+#: The verdicts that hold the two libraries to two answers.
+APART = ("stronger", "pico-defect")
+#: A test's naming of the cell in which it holds each library to its own answer.
+_HOLDS = re.compile(r'\bJudgedCell::named\(\s*(?:"([^"\\]*)"\s*,?\s*\))?')
+#: What a source that runs wz's library, one that runs zenoh-pico's and one that judges the two by the
+#: table names: a net, as the words above are. A source that reaches a library through a helper of
+#: another file is missed.
+_RUNS_WZ = re.compile(r'\bwz_capi_pico_cdylib(_of)?\(|\bwz_cdylib\(|"wz_capi_pico"')
+_RUNS_PICO = re.compile(r"\bzenoh_pico_(shared_library|library_dir)\(|\bpico_library\(")
+_JUDGES = re.compile(r'\btwo_libraries::|"--compare"')
 
 
 @dataclass(frozen=True)
@@ -294,6 +315,34 @@ def judging_comments(text: str) -> list[tuple[int, str]]:
             if _DIVERGES.search(said) and not _CELL_NAMED.search(said)]
 
 
+def cells_held(text: str) -> list[tuple[int, str | None]]:
+    """The cells in which the code of the Rust source `text` holds two answers, each with its line, and
+    None where the name is no literal. A comment holds nothing."""
+    code = "\n".join("" if _COMMENT.fullmatch(line) else line for line in text.splitlines())
+    return [(code.count("\n", 0, m.start()) + 1, m[1]) for m in _HOLDS.finditer(code)]
+
+
+def held_findings(path: str, text: str, rows: dict[str, str]) -> list[str]:
+    """What is wrong with the cells in which `text`, the source at `path`, holds two answers."""
+    out = []
+    for at, key in cells_held(text):
+        if key is None:
+            out.append(f"{path}:{at}: a test holds two answers in a cell it does not spell as a literal")
+        elif key not in rows:
+            out.append(f"{path}:{at}: a test holds two answers in the cell {key!r}, and {CELLS} has no such row")
+        elif (verdict := rows[key].split(" ", 1)[0]) not in APART:
+            out.append(f"{path}:{at}: a test holds two answers in the cell {key!r}, whose row says {verdict}")
+    return out
+
+
+def judges_by_itself(text: str) -> bool:
+    """Whether the Rust source `text` has a test that runs the two libraries and judges them by
+    neither the doors nor the table."""
+    code = "\n".join(line for line in text.splitlines() if not _COMMENT.fullmatch(line))
+    return ("#[test]" in code and _RUNS_WZ.search(code) is not None and _RUNS_PICO.search(code) is not None
+            and _JUDGES.search(code) is None)
+
+
 def named_findings(path: str, text: str, rows: dict[str, str]) -> list[str]:
     """Each cell a comment of `text`, the source at `path`, names that has no row in `rows`."""
     return [f"{path}:{at}: a comment names the cell {key!r}, and {CELLS} has no such row"
@@ -394,6 +443,9 @@ def row_findings(key: str, value: str, read: Reader) -> list[str]:
             found.append(f"{CELLS}: {key}: the evidence {m['path']} is no file of the tree")
         elif m["test"] not in text or fn not in text:
             found.append(f"{CELLS}: {key}: {m['path']} does not name both the test {m['test']} and {fn}")
+        elif verdict in APART and key.split(" ")[2].startswith(SCENE) and key not in {held for _, held in cells_held(text)}:
+            found.append(f"{CELLS}: {key}: {m['path']} holds each library to its own answer in no cell of that name "
+                         f"(JudgedCell::named)")
     if "place" in m.groupdict():
         text = read(m["place"])
         if text is None or m["text"] not in text:
@@ -593,13 +645,24 @@ def at_commit(root: pathlib.Path, rev: str) -> tuple[dict[str, str] | None, set[
     return rows, drawn, {fn for fn, _, cell in (key.partition(" ") for key in cells) if not _NAMED_SCENE.fullmatch(cell)}
 
 
-def judging_at(root: pathlib.Path, rev: str, moved: list[str]) -> dict[str, list[tuple[int, str]]]:
-    """The judging comments (`judging_comments`) of each of the sources `moved` the commit `rev` has."""
+def texts_at(root: pathlib.Path, rev: str, moved: list[str]) -> dict[str, str]:
+    """The text of each of the sources `moved` the commit `rev` has."""
     if not moved:
         return {}
     present = _git(root, "ls-tree", "-r", "--name-only", "-z", rev, "--", *moved).decode("utf-8").split("\0")
-    return {path: judging_comments(data.decode("utf-8", "replace"))
+    return {path: data.decode("utf-8", "replace")
             for path, data in _blobs(root, rev, [path for path in present if path]).items()}
+
+
+def bypass_findings(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """What a range adds to the sources whose test judges the two libraries by itself: none where
+    `after` (HEAD's texts, by path) has no more of them than `before` (BASE's)."""
+    was, now = ({path for path, text in side.items() if judges_by_itself(text)} for side in (before, after))
+    if len(now) <= len(was):
+        return []
+    return [f"{path}: a test runs wz's library and zenoh-pico's and judges the two by itself: judge them through "
+            f"crates/wz-integration-tests/src/two_libraries.rs, whose door for two answers asks for the cell"
+            for path in sorted(now - was)]
 
 
 def comment_findings(before: dict[str, list[tuple[int, str]]], after: dict[str, list[tuple[int, str]]]) -> list[str]:
@@ -623,7 +686,9 @@ def run_added(root: pathlib.Path, range_: str) -> int:
     try:
         moved = [path for path in _git(root, "diff", "--name-only", "--no-renames", "-z", base, head, "--", COMMENTED)
                  .decode("utf-8").split("\0") if path.endswith(".rs")]
-        said = comment_findings(judging_at(root, base, moved), judging_at(root, head, moved))
+        was, now = texts_at(root, base, moved), texts_at(root, head, moved)
+        said = comment_findings(*({path: judging_comments(text) for path, text in side.items()} for side in (was, now)))
+        said += bypass_findings(was, now)
         before, drawn_before, compared = at_commit(root, base)
         after, drawn_after, _ = at_commit(root, head)
     except (LookupError, ValueError) as err:
@@ -645,7 +710,7 @@ def run_added(root: pathlib.Path, range_: str) -> int:
     if findings:
         return 1
     print(f"capi-pico-differential: PASS {head[:12]} adds {len(set(after) - set(before))} line(s) to "
-          f"{NOT_COMPARED} against {base[:12]}, each for a function or value the range's drawn list gained, and no comment that judges zenoh-pico by itself")
+          f"{NOT_COMPARED} against {base[:12]}, each for a function or value the range's drawn list gained, and no comment or test that judges zenoh-pico by itself")
     return 0
 
 
@@ -666,7 +731,8 @@ def run_check(root: pathlib.Path) -> int:
         print(f"capi-pico-differential: FAIL: the tree's sources cannot be listed: {err}")
         return 1
     texts = {path: (root / path).read_text(encoding="utf-8", errors="replace") for path in sources}
-    findings += [line for path, text in texts.items() for line in named_findings(path, text, inputs.cells)]
+    findings += [line for path, text in texts.items()
+                 for line in (*named_findings(path, text, inputs.cells), *held_findings(path, text, inputs.cells))]
     for line in findings:
         print(f"capi-pico-differential: {line}")
     total, lacked = len(inputs.inventory), len(inputs.lacks)
@@ -677,7 +743,8 @@ def run_check(root: pathlib.Path) -> int:
           f"rows); {lacked} wz does not export ({exempt} exempt); {len(set(inputs.values) - rowed)} of the "
           f"{len(inputs.values)} values of the options' enums not compared; "
           f"{sum(len(judging_comments(text)) for text in texts.values())} comment(s) say wz and zenoh-pico differ and "
-          f"name no cell")
+          f"name no cell; {sum(map(judges_by_itself, texts.values()))} source(s) of tests judge the two libraries by "
+          f"themselves")
     if findings:
         print(f"capi-pico-differential: FAIL ({len(findings)} finding(s))")
         return 1
@@ -1401,6 +1468,7 @@ _FIXTURE_INVENTORY = {
 _FIXTURE_VALUES = {"Z_MODE_LATEST": "z_mode_t"}
 _FIXTURE_FILES = {
     "t/bytes.rs": "fn bytes_len_cells() { z_bytes_len Z_MODE_LATEST zp_tick }",
+    "t/held.rs": 'fn ticks() { each_its_own(&[JudgedCell::named("zp_tick 0 scene-late")], pico, wz) }',
     PICO_ROOT + "include/api" + ".h": "/* The length of the bytes. */",
     # Spelled in parts, so the citation gate does not read the fixture's file as a cited one.
     PICO_ROOT + "src/api/api" + ".c": "size_t z_bytes_len(const z_loaned_bytes_t *b) {",
@@ -1550,6 +1618,40 @@ def selftest() -> int:
         got = comment_findings(was, now)
         if (needle is None and got) or (needle is not None and not any(needle in line for line in got)):
             failures.append(f"--added, {what}: expected {needle or 'no finding'}, got {got}")
+
+    # The tests that hold two answers: under a cell spelled as a literal, whose row judges two, and back.
+    scene = "zp_tick 0 scene-late"
+    expect("a scene of two answers its test holds under its name",
+           _with(base, cells={**base.cells, scene: "stronger t/held.rs::ticks"}), None, 1)
+    expect("a scene of two answers its test holds under no name",
+           _with(base, cells={**base.cells, scene: "stronger t/bytes.rs::bytes_len_cells"}), "in no cell of that name")
+    for what, call, needle in (
+        ("a cell with its row", f'JudgedCell::named("{scene}")', None),
+        ("a cell broken over lines", f'JudgedCell::named(\n    "{scene}",\n)', None),
+        ("a cell with no row", 'JudgedCell::named("zp_tick 0 scene-soon")', "has no such row"),
+        ("a cell whose row says one answer", 'JudgedCell::named("Z_MODE_LATEST 0 scene")', "whose row says compared"),
+        ("a cell of a computed name", "JudgedCell::named(name)", "does not spell as a literal"),
+        ("a comment that writes the call", "// JudgedCell::named(name)", None),
+    ):
+        got = held_findings("t.rs", f"fn t() {{\n{call}\n}}\n", {**base.cells, scene: "stronger t/held.rs::ticks"})
+        if (needle is None and got) or (needle is not None and not (len(got) == 1 and got[0].split(":")[1] == "2" and needle in got[0])):
+            failures.append(f"a test that holds two answers in {what}: expected {needle or 'no finding'}, got {got}")
+    alone = "#[test]\nfn t() { assert_eq!(run(wz_capi_pico_cdylib()), run(zenoh_pico_shared_library())) }\n"
+    for what, text, counted in (
+        ("judges the two libraries by itself", alone, True),
+        ("judges them through the doors", "use wz_integration_tests::two_libraries::lines_agree;\n" + alone, False),
+        ("hands them to the table", alone.replace("run(wz", 'judge("--compare", wz'), False),
+        ("names the doors in a comment", "// two_libraries::lines_agree\n" + alone, True),
+        ("runs one library", alone.replace("zenoh_pico_shared_library", "wz_capi_pico_cdylib"), False),
+        ("is no test", alone.replace("#[test]\n", ""), False),
+    ):
+        if judges_by_itself(text) != counted:
+            failures.append(f"a source that {what} is {'not ' if counted else ''}counted")
+    for what, was, now, needle in (("stands", {"t.rs": alone}, {"t.rs": alone}, None), ("moves", {"t.rs": alone}, {"u.rs": alone}, None),
+                                   ("goes", {"t.rs": alone}, {}, None), ("comes", {}, {"t.rs": alone}, "t.rs: a test runs")):
+        got = bypass_findings(was, now)
+        if (needle is None and got) or (needle is not None and not any(needle in line for line in got)):
+            failures.append(f"--added, a source that judges by itself {what}: expected {needle or 'no finding'}, got {got}")
     if parameters("z_d", "void z_d(void (*)(void *, void *), void *)") != ["void (*)(void *, void *)", "void *"]:
         failures.append("a function pointer parameter is cut at its own comma")
 

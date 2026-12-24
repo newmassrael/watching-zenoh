@@ -923,6 +923,10 @@ struct Seen {
     /// in the order they arrived.
     #[cfg(feature = "push")]
     push_keys: Vec<(wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// The QoS each Push the router was sent carried, the wire's default where it left the
+    /// extension out, in the order they arrived.
+    #[cfg(feature = "push")]
+    push_qos: Vec<wz_session_core::sample::QosLevel>,
     /// The id each Push the router was sent named its key by where no declaration of that id had
     /// reached the router before it, in the order they arrived: a put that overtook the
     /// declaration it names, which the router's peer cannot resolve.
@@ -1836,6 +1840,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             seen.undeclared_pushes.push(id);
                         }
                         seen.push_keys.push((id, rest.map(str::to_owned)));
+                        seen.push_qos.push(
+                            wz_session_core::sample::extract_qos_in(
+                                wz_session_core::ext_view::walked(push.extensions.as_option()),
+                            )
+                            .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT),
+                        );
                     }
                     #[cfg(all(feature = "push", feature = "keyexpr-declare-on-use"))]
                     if let Some(push) = record.push() {
@@ -2868,7 +2878,7 @@ fn a_session_built_without_the_push_refuses_each_publish_by_name() {
 /// A test's bare write, of an entity declared with a put's default options.
 #[cfg(feature = "push")]
 fn bare() -> wz_capi_port::FilteredWrite<'static> {
-    wz_capi_port::FilteredWrite::Bare(bare_facts())
+    wz_capi_port::FilteredWrite::Bare(bare_facts(), wz_session_core::qos::OwnLevels::NONE)
 }
 
 /// The facts of an entity declared with a put's default options.
@@ -2893,8 +2903,8 @@ trait DoorPut: SessionApi {
         payload: &[u8],
         write: wz_capi_port::FilteredWrite<'_>,
     ) -> FilteredPut {
-        if let wz_capi_port::FilteredWrite::Bare(facts) = write {
-            if let Some(sent) = self.publish_kept(filter, payload, facts) {
+        if let wz_capi_port::FilteredWrite::Bare(facts, own) = write {
+            if let Some(sent) = self.publish_kept(filter, payload, facts, own) {
                 return FilteredPut::Sent(sent);
             }
         }
@@ -2925,10 +2935,19 @@ pub(crate) fn put_by_door(
     let facts = facts_of(wz_session_core::publish_options::QosLevels::of_options(
         opts,
     ));
-    if let Some(sent) = session.publish_kept(filter, payload, facts) {
+    if let Some(sent) = session.publish_kept(
+        filter,
+        payload,
+        facts,
+        wz_session_core::qos::OwnLevels::NONE,
+    ) {
         return (FilteredPut::Sent(sent), false);
     }
-    match session.put_as_door(filter, payload, FilteredWrite::Bare(facts)) {
+    match session.put_as_door(
+        filter,
+        payload,
+        FilteredWrite::Bare(facts, wz_session_core::qos::OwnLevels::NONE),
+    ) {
         FilteredPut::NotPlain => (
             session.publish_filtered(filter, payload, FilteredWrite::Options(opts)),
             true,
