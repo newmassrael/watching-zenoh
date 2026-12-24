@@ -91,6 +91,10 @@ RUN_CI = pathlib.Path("scripts/run-ci.sh")
 #: machine that has the oracle they ran and refused whatever library an earlier
 #: lane had left in the checkout ("OLDER than the wz-capi-c sources it
 #: links"): 56 tests on the 2026-11-08 fleet run.
+#:
+#: The two `zenoh_c_*` resolvers of the real zenoh-c join: its recipe fetches, the lane asks for no
+#: such fixture, and a test of the sweep runs in the isolated network, where it cannot be made. Layer
+#: C1cc provisions it and runs the tests that link it.
 UNPROVISIONED_HELPERS = (
     "zenoh_core_example_binary",
     "zenoh_ext_example_binary",
@@ -100,6 +104,8 @@ UNPROVISIONED_HELPERS = (
     "wz_capi_c_cdylib",
     "wz_capi_c_release_cdylib",
     "wz_capi_c_staticlib",
+    "zenoh_c_oracle",
+    "zenoh_c_shared_library",
 )
 
 #: The sweep line is found by the crate it runs, so a rename of the lane
@@ -366,6 +372,8 @@ def selftest() -> int:
     cases = [
         ("a selected test needing an unprovisioned oracle is an OFFENDER",
          TOK + IGN + "async fn wz_history_replies(x: u8) {\n" + CALL + "}\n", 1),
+        ("a selected test that links the real zenoh-c is an OFFENDER",
+         TOK + IGN + "async fn a_peer_dials(x: u8) {\n let l = zenoh_c_shared_library();\n}\n", 1),
         ("the same test, covered by a skip token, is not",
          TOK + IGN + "async fn a_zenoh_zget_case(x: u8) {\n" + CALL + "}\n", 0),
         ("a selected test that needs NO such oracle is not",

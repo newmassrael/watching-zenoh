@@ -4,8 +4,8 @@
 //! `scouting/multicast/autoconnect` through `z_open`: which roles a scouting node opens a session
 //! to when they answer its Scout, driven through the exported `z_*` symbols as a C program would.
 //!
-//! The runtime's sink-level rows (`scouting_autoconnect_loopback.rs`) hand the policy to the
-//! scouting loop as a value. This file starts at the key: the same peer, the same node answering
+//! The cooperative engine's rows (`tests::scout_autoconnect` of `wz-capi-coop`) hand the policy
+//! to the session as a value. This file starts at the key: the same peer, the same node answering
 //! it, and the key as the only thing that differs, so that what is measured is whether the config
 //! reaches the policy the session scouts under.
 //!

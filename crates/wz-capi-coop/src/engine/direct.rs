@@ -122,6 +122,8 @@ use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{
     kernel_params, LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RowLink,
 };
+#[cfg(feature = "liveliness")]
+use wz_session_core::declare::remote::DeclKind;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(wz_push_runs)]
 use wz_session_core::driver_loop::RepeatSink;
@@ -1944,25 +1946,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
                 false
             }
-            #[cfg(feature = "liveliness")]
-            RecordKind::Declare => match record.lent_declare() {
-                Some(declare) => {
-                    self.declare(held, declare);
-                    true
-                }
-                None => false,
-            },
             // The Declare's own entry: the peer's aliases and the declaration planes, and what
-            // they staged sent after it.
-            #[cfg(not(feature = "liveliness"))]
+            // they staged sent after it. A token's record alone is lent, in a room of its own.
             RecordKind::Declare => {
                 let Some(declare) = record.lent_declare() else {
                     return false;
                 };
                 let mut held = held;
-                self.begin_declare();
-                self.engine
-                    .dispatch_declare(&mut held, &self.records, declare);
+                #[cfg(feature = "liveliness")]
+                if DeclKind::named_by(&declare.view().body) == Some(DeclKind::Token) {
+                    let Some(kept) = self.declare_token(held, declare) else {
+                        return true;
+                    };
+                    held = kept;
+                } else {
+                    self.declare(&mut held.0, declare, None);
+                }
+                #[cfg(not(feature = "liveliness"))]
+                self.declare(&mut held.0, declare);
                 self.end_declare(held);
                 true
             }
@@ -2354,55 +2355,80 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// A Declare, under `held`: dispatched under the session's lock by the Declare's own entry.
-    /// A token's record alone is given room to be lent in as the entry reads the face
-    /// (`Session::dispatch_declare`). An alive token answering a pending liveliness get is then
-    /// handed to that get as a reply is (`replies`); any other token is handed to each liveliness
-    /// subscriber it reaches once the lock is let go of (`tokens`). A DeclFinal lends none, and the
-    /// get it ended is handed out as the lock is let go of (`Session::end_held`).
-    #[cfg(feature = "liveliness")]
-    fn declare(&mut self, mut held: LiveCore<'a, L, C, Abi>, declare: LentDeclare<'_, '_, '_>) {
-        use super::registry::{TokenLent, TokenRoom};
-        use wz_session_core::declare::remote::DeclKind;
-        let face = self.records.face;
-        let mut room;
-        let mut token = None;
-        if DeclKind::named_by(&declare.view().body) == Some(DeclKind::Token) {
-            #[cfg(test)]
-            self.engine
-                .takes
-                .token_rooms
-                .fetch_add(1, Ordering::Relaxed);
-            room = TokenRoom::default();
-            token = Some(&mut room);
-        }
+    /// Dispatch a Declare into `core`, the state of the session its caller holds and lets go of
+    /// after it (`Self::end_declare`), by the Declare's own entry (`Session::dispatch_declare`).
+    /// `token` is the room a token's record is lent in, which no other is handed
+    /// (`Self::declare_token`). A DeclFinal lends none, and the get it ended is handed out as the
+    /// lock is let go of (`Session::end_held`).
+    // Out of line where it has two callers, of which the one a token's record takes keeps a room.
+    #[cfg_attr(feature = "liveliness", inline(never))]
+    fn declare(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+        #[cfg(feature = "liveliness")] token: Option<&mut super::registry::TokenRoom>,
+    ) {
         self.begin_declare();
+        self.engine.dispatch_declare(
+            core,
+            &self.records,
+            declare,
+            #[cfg(feature = "liveliness")]
+            token,
+        );
+    }
+
+    /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and
+    /// lent in the room this keeps for it. An alive token answering a pending liveliness get is
+    /// then handed to that get as a reply is (`replies`); any other token is handed to each
+    /// liveliness subscriber it reaches once the lock is let go of (`tokens`). `None` for a token
+    /// handed, which lets go of the hold; one that lent nothing gives it back, for its caller to end
+    /// as every other Declare's (`Self::end_declare`).
+    // Out of line: the room holds a key's whole text, which would stand on the stack under every
+    // other declaration's chain of calls.
+    #[cfg(feature = "liveliness")]
+    #[inline(never)]
+    fn declare_token(
+        &mut self,
+        mut held: LiveCore<'a, L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+    ) -> Option<LiveCore<'a, L, C, Abi>> {
+        use super::registry::{TokenLent, TokenRoom};
+        #[cfg(test)]
         self.engine
-            .dispatch_declare(&mut held, &self.records, declare, token.as_deref_mut());
-        let Some(token) = token else {
-            self.end_declare(held);
-            return;
-        };
+            .takes
+            .token_rooms
+            .fetch_add(1, Ordering::Relaxed);
+        let mut room = TokenRoom::default();
+        self.declare(&mut held.0, declare, Some(&mut room));
         #[cfg(feature = "threads")]
-        if !matches!(token.lent, TokenLent::Nothing) {
+        if !matches!(room.lent, TokenLent::Nothing) {
             self.tells_run(false);
         }
-        match token.lent {
+        #[cfg(any(feature = "liveliness-get", feature = "liveliness-to-self"))]
+        let face = self.records.face;
+        match room.lent {
             #[cfg(feature = "liveliness-get")]
             TokenLent::Token(interest_id) => {
-                let key = token.news.sample().keyexpr;
+                let key = room.news.sample().keyexpr;
                 self.engine.hand_token(held, face, interest_id, key);
             }
             TokenLent::News => {
+                // Read under the hold that bound the token or let go of it, so of two faces' news
+                // on one key one alone is the first or the last.
+                #[cfg(feature = "liveliness-to-self")]
+                let holders = held.0.news_holders(&room.news, face.at());
                 drop(held);
                 self.engine.hand_peer_token(
-                    &token.news,
-                    super::registry::face_leg(face.at()),
+                    &room.news,
+                    #[cfg(feature = "liveliness-to-self")]
+                    holders,
                     false,
                 );
             }
-            TokenLent::Nothing => self.end_declare(held),
+            TokenLent::Nothing => return Some(held),
         }
+        None
     }
 }
 
@@ -15579,12 +15605,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Self::dispatch_records`] for one Declare of the face `records` reads, lent where its
-    /// frame lies: handed to the Declare's own entry under the hold `held`
+    /// frame lies: handed to the Declare's own entry into `core`, the state of the session held
     /// (`ControlParts::dispatch_declare_record`), which lends its peer token into `token`.
     #[inline(always)]
     fn dispatch_declare<X: RecordActions>(
         &self,
-        held: &mut LiveCore<'_, L, C, Abi>,
+        core: &mut EngineState<L, C, Abi>,
         records: &RecordsLent<'_, X, Abi>,
         declare: LentDeclare<'_, '_, '_>,
         #[cfg(feature = "liveliness")] token: Option<&mut super::registry::TokenRoom>,
@@ -15592,8 +15618,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.record_entries[RecordKind::Declare as usize].fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "tracing-spans")]
-        let _demux = super::routing_spans::demux(&held.0.engine.transport.wire_zid);
-        records.dispatch_record_by(&mut held.0.hand(), |hand, face| {
+        let _demux = super::routing_spans::demux(&core.engine.transport.wire_zid);
+        records.dispatch_record_by(&mut core.hand(), |hand, face| {
             hand.control().dispatch_declare_record(
                 face,
                 declare,

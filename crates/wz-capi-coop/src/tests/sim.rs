@@ -4962,7 +4962,6 @@ impl Sim {
 
     /// The bounds of the waits the session asked of its links since the last take, in order, in
     /// microseconds.
-    #[cfg(any(feature = "threads", feature = "push", feature = "query"))]
     pub(super) fn take_waits(&self) -> Vec<u64> {
         self.take_asked_waits()
             .into_iter()

@@ -402,8 +402,8 @@ impl Departed {
 
     /// The next token a face whose link was lost owes the liveliness subscribers, its row unbound
     /// and its `Delete` written into `news`, for a read that hands it to them one row at a time
-    /// with the session let go of: the leg of the face it came over ([`face_leg`]), none once no
-    /// face owes one. They go in the order of the sets `faces` walks
+    /// with the session let go of: the place of the face it came over, none once no face owes
+    /// one. They go in the order of the sets `faces` walks
     /// (`FaceSets::each_retracting`), each face's in ascending id. A face left owing none retracts
     /// no more.
     #[cfg(feature = "liveliness")]
@@ -412,12 +412,12 @@ impl Departed {
         matching: &MatchingRead,
         faces: &mut impl FaceSets,
         news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
-    ) -> Option<u64> {
+    ) -> Option<usize> {
         self.retractions_changed();
         let mut taken = None;
         faces.each_retracting(OnRetracting::new(&mut |at, set| {
             if set.peer.tokens_mut().take_lost(&mut *news) {
-                taken = Some(face_leg(at));
+                taken = Some(at);
                 false
             } else {
                 set.retracting = false;
@@ -907,7 +907,7 @@ impl Told {
     }
 
     /// Whether the face went, its place kept for what it still owes.
-    fn departed(&self) -> bool {
+    pub(super) fn departed(&self) -> bool {
         #[cfg(any(
             feature = "connectivity",
             all(feature = "liveliness", feature = "listen")
@@ -1223,7 +1223,14 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
             .map(|place| &mut *place.row)
     }
 
-    fn split_with(&mut self, face: HeldFace, mut with: SplitWith<'_>) -> bool {
+    // Written into its one caller (`ControlParts::with_face`), as the body `with` is written into it:
+    // a frame for either is one more call for every Declare read.
+    #[inline(always)]
+    fn split_with(
+        &mut self,
+        face: HeldFace,
+        with: impl FnOnce(&mut FaceRow, OtherFaces<'_>),
+    ) -> bool {
         // Read where the table answered it: the places beside are no copy a record pays for.
         let mut split = self.split_mut(face.at());
         let Some((place, beside)) = &mut split else {
@@ -1247,7 +1254,7 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
             let _ = beside;
             NoOtherPeers
         };
-        with.call(&mut place.row, others);
+        with(&mut place.row, others);
         true
     }
 
@@ -1325,13 +1332,6 @@ wz_session_core::thin_fn_mut! {
     pub(super) struct OnRetracting: FnMut(at: usize, set: &mut FaceRow) -> bool;
 }
 
-wz_session_core::thin_fn_mut! {
-    /// What [`FaceSets::split_with`] hands the set of one face, to write, and the sets beside it,
-    /// to read: a thin callback, so a closure handed to it is one body in the image and not a
-    /// second copy behind a vtable's `call_once`.
-    pub(super) struct SplitWith: FnMut(set: &mut FaceRow, others: OtherFaces<'_>);
-}
-
 /// The face table as a dispatch reaches it: each face's row at its place, found by the face's place
 /// and id ([`HeldFace`]), and the faces held beside it. A face whose place is kept for its
 /// departure untold holds no row any walk or lookup reads.
@@ -1346,7 +1346,11 @@ pub(super) trait FaceSets {
 
     /// Hand `with` the set of the face `face` names, to write, and the sets of the other faces
     /// the table holds, to read: whether that face holds its place, `with` not run where not.
-    fn split_with(&mut self, face: HeldFace, with: SplitWith<'_>) -> bool;
+    fn split_with(
+        &mut self,
+        face: HeldFace,
+        with: impl FnOnce(&mut FaceRow, OtherFaces<'_>),
+    ) -> bool;
 
     /// The key face `id` is found by while the table holds it: one that finds no set for a face it
     /// does not hold.
@@ -1489,18 +1493,15 @@ pub(super) struct HistoryCursor {
 #[cfg(feature = "liveliness-to-self")]
 pub(super) const LOCAL_FACE: FaceId = u64::MAX;
 
-/// The leg a liveliness subscriber is told a peer's token through
-/// (`wz_capi_port::PortLiveliness::hand_through`): the place of the face the token came over, so
-/// two faces' tokens under one id reach it as two. A later face takes a place again only once every
-/// token of the face before it there was told gone, so a leg never pairs two faces' tokens.
-#[cfg(feature = "liveliness")]
-pub(super) const fn face_leg(at: usize) -> u64 {
-    at as u64
-}
-
-/// The leg the session's own tokens are told through, which no face's place is.
+/// The token a piece of news tells of, as `EngineState::key_holders` passes it over.
 #[cfg(feature = "liveliness-to-self")]
-pub(super) const OWN_TOKENS_LEG: u64 = u64::MAX;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TokenAt {
+    /// The one the peer of the face at this place holds under this id.
+    Face(usize, u64),
+    /// The session's own of this id.
+    Own(u64),
+}
 
 /// What the application's tables hold on this engine: the heap profile's registrations, but for
 /// the session's own subscribers and queryables, which are rows of the session's one table set,
@@ -1688,14 +1689,14 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     /// of the faces beside it, looked up as `face_set` looks a set up: whether the face
     /// table holds the face, `with` not run where not.
     ///
-    /// Written into its caller, as the lookup is a call of the face table's and `with` the body that
-    /// call runs: a frame of its own between the two is one more call for every record dispatched.
+    /// Written into its caller, as the lookup is written into it and `with` into the lookup
+    /// (`FaceSets::split_with`): a frame between any two is one more call for every record dispatched.
     #[inline(always)]
     fn with_face(
         &mut self,
         face: HeldFace,
         written: bool,
-        mut with: impl FnMut(
+        with: impl FnOnce(
             &mut App<Abi>,
             &mut DispatchDelivery<Abi>,
             &mut FaceRow,
@@ -1711,16 +1712,13 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             self.delivery.counts.face_lookups += 1;
         }
         let (faces, app, delivery) = (&mut *self.faces, &mut *self.app, &mut *self.delivery);
-        faces.split_with(
-            face,
-            SplitWith::new(&mut |set, others| {
-                #[cfg(feature = "liveliness-get")]
-                let mut asks = SnapshotAsks::default();
-                #[cfg(not(feature = "liveliness-get"))]
-                let mut asks = NoRequesters;
-                with(app, delivery, set, &mut asks, others)
-            }),
-        )
+        faces.split_with(face, |set, others| {
+            #[cfg(feature = "liveliness-get")]
+            let mut asks = SnapshotAsks::default();
+            #[cfg(not(feature = "liveliness-get"))]
+            let mut asks = NoRequesters;
+            with(app, delivery, set, &mut asks, others)
+        })
     }
 
     /// What the declaration watches are told after a dispatch of face `face`: that its peer ended
@@ -1757,7 +1755,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         &mut self,
         face: HeldFace,
         declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
-        #[cfg(feature = "liveliness")] mut token: Option<&mut TokenRoom>,
+        #[cfg(feature = "liveliness")] token: Option<&mut TokenRoom>,
     ) {
         #[cfg(feature = "declarations-synced-event")]
         let was_final = declarations_final(&*self.faces, face);
@@ -1769,7 +1767,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             // The token is read under the lookup the planes are handed, so the Declare looks
             // its face up once.
             #[cfg(feature = "liveliness")]
-            if let Some(token) = token.as_deref_mut() {
+            if let Some(token) = token {
                 token.lent = lend_token(
                     app,
                     set,
@@ -1920,7 +1918,9 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
 /// key of `room`'s news (`TokenLent::Token`), and any other token bound or unbound is news for the
 /// liveliness subscribers, written into `room`'s news (`TokenLent::News`). Nothing for a token
 /// whose interest a pending get names. Called with a token's record alone.
+// Out of line: written into the entry, its places would stand on the stack of every declaration.
 #[cfg(feature = "liveliness")]
+#[inline(never)]
 fn lend_token<Abi: EngineCallbacks>(
     app: &App<Abi>,
     set: &mut FaceRow,
@@ -3304,7 +3304,7 @@ pub(super) fn next_history_token<'a, Abi: EngineCallbacks>(
     faces: &'a impl FaceSets,
     id: u64,
     cursor: HistoryCursor,
-) -> Option<(HistoryCursor, u64, u64, &'a str)> {
+) -> Option<(HistoryCursor, u64, &'a str)> {
     let mut face = match cursor.face {
         Some(face) => face,
         None => faces.next_id(None)?,
@@ -3335,7 +3335,7 @@ pub(super) fn next_history_token<'a, Abi: EngineCallbacks>(
                     face: Some(face),
                     after: Some(token),
                 };
-                return Some((next, face_leg(held.at()), token, key));
+                return Some((next, token, key));
             }
         }
         face = faces.next_id(Some(face))?;
@@ -3360,7 +3360,7 @@ pub(super) fn next_own_token<'a, Abi: EngineCallbacks>(
 }
 
 /// The token liveliness subscriber `id` is owed next by its history, the peers' first
-/// ([`next_history_token`]) and, `with_own`, the session's own after them ([`next_own_token`]),
+/// ([`next_history_token`]) and the session's own after them ([`next_own_token`]),
 /// those its pattern meets, read at [`LOCAL_FACE`] as no face's: what a history of a session
 /// whose own tokens are told to it is handed, as zenoh's history hands every token its session
 /// knows, its own among them (`zenoh/src/api/session.rs` @ `.remote_tokens`).
@@ -3370,14 +3370,10 @@ pub(super) fn next_history_or_own_token<'a, Abi: EngineCallbacks>(
     faces: &'a impl FaceSets,
     id: u64,
     cursor: HistoryCursor,
-    with_own: bool,
-) -> Option<(HistoryCursor, u64, u64, &'a str)> {
+) -> Option<(HistoryCursor, u64, &'a str)> {
     if cursor.face != Some(LOCAL_FACE) {
         if let Some(next) = next_history_token(app, faces, id, cursor) {
             return Some(next);
-        }
-        if !with_own {
-            return None;
         }
     }
     let after = cursor.after.filter(|_| cursor.face == Some(LOCAL_FACE));
@@ -3391,7 +3387,7 @@ pub(super) fn next_history_or_own_token<'a, Abi: EngineCallbacks>(
         face: Some(LOCAL_FACE),
         after: Some(token),
     };
-    Some((next, OWN_TOKENS_LEG, token, key))
+    Some((next, token, key))
 }
 
 /// Drop the application's tables: the one body every drop of their hold runs, whichever crate
@@ -3846,7 +3842,11 @@ pub(super) mod test_faces {
             held.then(|| unsafe { &mut **self.sets[face.at()].assume_init_mut() })
         }
 
-        fn split_with(&mut self, face: HeldFace, mut with: SplitWith<'_>) -> bool {
+        fn split_with(
+            &mut self,
+            face: HeldFace,
+            with: impl FnOnce(&mut FaceRow, OtherFaces<'_>),
+        ) -> bool {
             if self.ids.get(face.at()) != Some(&Some(face.id())) {
                 return false;
             }
@@ -3870,7 +3870,7 @@ pub(super) mod test_faces {
                 None => return false,
             };
             // SAFETY: a held place holds a whole set.
-            with.call(unsafe { set.assume_init_mut() }, others);
+            with(unsafe { set.assume_init_mut() }, others);
             true
         }
 
