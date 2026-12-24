@@ -11037,11 +11037,107 @@ fn leg_goes_to(reached: &DroppedOn, at: usize, up: impl FnOnce() -> bool) -> boo
     reached.contains(at) && (!reached.is_every() || up())
 }
 
-/// Where an open's block is reserved, and the rows it is reserved and its tables are lent by, or
-/// what they were refused under (`Session::assemble_unpublished`).
-struct OpenGround<'p> {
+/// Where an open's block is reserved, and the rows it is reserved and its tables are lent by
+/// (`Session::assemble_unpublished`), which asks the rows in its own frame: a region the build
+/// names by a constant is then read there as one.
+trait OpenGround {
+    /// The memory the block is reserved in.
+    fn memory(&self) -> &'static dyn ArenaMemory;
+
+    /// The rows, or what they were refused under.
+    fn rows<'r>(
+        self,
+        #[cfg(not(feature = "runtime-plan"))] asks: RegionAsks<'r, '_>,
+    ) -> Result<LaidOpen<'r>, ArenaRefused>
+    where
+        Self: 'r;
+}
+
+/// The ground of an open whose rows its caller holds.
+#[cfg(any(feature = "runtime-plan", test))]
+struct LaidGround<'p> {
     memory: &'static dyn ArenaMemory,
     rows: Result<LaidOpen<'p>, ArenaRefused>,
+}
+
+#[cfg(any(feature = "runtime-plan", test))]
+impl OpenGround for LaidGround<'_> {
+    #[inline(always)]
+    fn memory(&self) -> &'static dyn ArenaMemory {
+        self.memory
+    }
+
+    #[inline(always)]
+    fn rows<'r>(
+        self,
+        #[cfg(not(feature = "runtime-plan"))] _: RegionAsks<'r, '_>,
+    ) -> Result<LaidOpen<'r>, ArenaRefused>
+    where
+        Self: 'r,
+    {
+        self.rows
+    }
+}
+
+/// What an open by a region reads of itself beside the region ([`RegionGround`]).
+#[cfg(not(feature = "runtime-plan"))]
+struct RegionAsks<'r, 'a> {
+    config: &'a CoopConfig,
+    groups: &'a [wz_capi_port::group::GroupJoin<&'a str>],
+    limits: &'a SessionLimits,
+    /// The shape of the links the open is handed.
+    #[cfg(not(wz_on_use))]
+    links: wz_runtime_coop::session_drive::LinksShape,
+    /// Where what the limits count of the session's declarations is written, where they may be
+    /// other than the build's.
+    counts: &'r mut core::mem::MaybeUninit<Result<CountedRows, ArenaRefused>>,
+}
+
+/// The ground of an open by the region at `at` of `regions`.
+#[cfg(not(feature = "runtime-plan"))]
+struct RegionGround<S: ?Sized + 'static> {
+    memory: &'static dyn ArenaMemory,
+    regions: &'static S,
+    at: usize,
+}
+
+#[cfg(not(feature = "runtime-plan"))]
+impl<S: RegionSet + ?Sized> OpenGround for RegionGround<S> {
+    #[inline(always)]
+    fn memory(&self) -> &'static dyn ArenaMemory {
+        self.memory
+    }
+
+    /// The rows of the region the build named for the open's kind of session, laid out with the
+    /// places of its engine over the links its maker named (`Session::open_region_over`): those
+    /// this open is handed. The shape the build laid it out for is the config's, which the build's
+    /// own code makes beside the name, so it is not counted again; a config whose links hold more
+    /// handles than the region's is that code's defect, which a debug build stops at.
+    #[inline(always)]
+    fn rows<'r>(self, asks: RegionAsks<'r, '_>) -> Result<LaidOpen<'r>, ArenaRefused>
+    where
+        Self: 'r,
+    {
+        let region = self.regions.region_at(self.at)?;
+        #[cfg(not(wz_on_use))]
+        debug_assert_eq!(
+            region.cell_bytes(),
+            region.cells_for(asks.links.cell_bytes, !asks.links.take_cells)
+        );
+        debug_assert!(
+            PlanShape::of(asks.config, asks.groups)
+                .handles()
+                .is_some_and(|asked| asked <= region.handles()),
+            "the build names a region that holds the config's links"
+        );
+        #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+        region.admit_credentials(asks.config)?;
+        Ok(LaidOpen {
+            plan: region.plan(),
+            handles: region.handles(),
+            counts: CountedRows::by_region(asks.limits, asks.counts)?,
+        })
+    }
 }
 
 /// Where an open that lays its rows out reserves its block, and what it lays them out from
@@ -14885,41 +14981,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The rows of the region the build named for the open's kind of session, laid out with the
-    /// places of this engine over the links its maker named (`Self::open_region_over`): those
-    /// this open is handed. The shape the build laid it out for is the config's, which the build's
-    /// own code makes beside the name, so it is not counted again; a config whose links hold more
-    /// handles than the region's is that code's defect, which a debug build stops at. What the
-    /// session's limits count of its declarations is counted into `counts` where they may be
-    /// other than the build's.
-    #[cfg(not(feature = "runtime-plan"))]
-    #[inline(always)]
-    fn by_region<'r>(
-        region: &'r ShapeRegion,
-        input: &OpenInput<'_>,
-        #[cfg(not(wz_on_use))] shape: wz_runtime_coop::session_drive::LinksShape,
-        counts: &'r mut core::mem::MaybeUninit<Result<CountedRows, ArenaRefused>>,
-    ) -> Result<LaidOpen<'r>, ArenaRefused> {
-        #[cfg(not(wz_on_use))]
-        debug_assert_eq!(
-            region.cell_bytes(),
-            region.cells_for(shape.cell_bytes, !shape.take_cells)
-        );
-        debug_assert!(
-            crate::arena::PlanShape::of(&input.config, input.endpoints.groups)
-                .handles()
-                .is_some_and(|asked| asked <= region.handles()),
-            "the build names a region that holds the config's links"
-        );
-        #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
-        region.admit_credentials(&input.config)?;
-        Ok(LaidOpen {
-            plan: region.plan(),
-            handles: region.handles(),
-            counts: CountedRows::by_region(input.limits, counts)?,
-        })
-    }
-
     /// What the session of `input` is laid out from over links of the shape `links`: its config's
     /// numbers under the open's own policy, over the links it opens on, as a stack of datagrams
     /// alone opens no stream its config names.
@@ -14980,7 +15041,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(LaidOpen {
             plan,
             handles,
-            counts: counts.as_ref().map_err(|refused| *refused)?,
+            counts: CountedRows::lent(counts)?,
         })
     }
 
@@ -15197,18 +15258,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let OpenStorage { memory, plan } = storage;
         match plan {
             PlanFrom::Regions { regions, at } => {
-                let mut counts = core::mem::MaybeUninit::uninit();
-                let rows = match regions.region_at(at) {
-                    Ok(region) => Self::by_region(
-                        region,
-                        &input,
-                        #[cfg(not(wz_on_use))]
-                        links.shape(),
-                        &mut counts,
-                    ),
-                    Err(refused) => Err(refused),
+                let ground = RegionGround {
+                    memory,
+                    regions,
+                    at,
                 };
-                let ground = OpenGround { memory, rows };
                 Self::assemble_unpublished(links, clock, entropy, input, policy, key_ids, ground)
             }
             #[cfg(test)]
@@ -15251,9 +15305,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         match plan.region_from(&asked) {
             Some(region) => {
-                let ground = OpenGround {
+                let ground = LaidGround {
                     memory,
-                    rows: region.rows(),
+                    rows: Ok(region.rows()),
                 };
                 Self::assemble_unpublished(links, clock, entropy, input, policy, key_ids, ground)
             }
@@ -15283,15 +15337,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let limits = input.limits;
         let counts = CountedRows::of(LaidLimits::of(limits));
         let mut laid_out = core::mem::MaybeUninit::uninit();
-        let ground = OpenGround {
+        let ground = LaidGround {
             memory: walk.memory,
             rows: Self::from_config(&mut laid_out, walk.asked, limits, &counts),
         };
         Self::assemble_unpublished(links, clock, entropy, input, policy, key_ids, ground)
     }
 
-    /// [`Self::assemble_at`]'s engine, its tables' rows not yet told to its lists, over the rows
-    /// `ground` holds; a refusal of them is answered after every refusal of the config. Never
+    /// [`Self::assemble_at`]'s engine, its tables' rows not yet told to its lists, over the rows of
+    /// `ground`; a refusal of them is answered after every refusal of the config. Never
     /// inlined, for the stack: the frame has returned before the rows are told and the first link is
     /// opened.
     #[inline(never)]
@@ -15302,9 +15356,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         input: ValueWritten<'_, OpenInput<'_>>,
         policy: &SessionPolicy,
         key_ids: OpenKeyIds,
-        ground: OpenGround<'_>,
+        ground: impl OpenGround,
     ) -> Result<EngineHold<Self>, OpenError> {
-        let OpenGround { memory, rows } = ground;
+        let memory = ground.memory();
         // Read where the caller holds it to the end: the config and the statements are moved once,
         // from there to the engine's place, and an open refused before that drops them there.
         let mut input = input;
@@ -15435,11 +15489,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let links_shape = links.shape();
         #[cfg(feature = "time-base")]
         let links_word = links.word();
+        #[cfg(not(feature = "runtime-plan"))]
+        let mut counted = core::mem::MaybeUninit::uninit();
         let LaidOpen {
             plan,
             handles,
             counts,
-        } = rows?;
+        } = ground.rows(
+            #[cfg(not(feature = "runtime-plan"))]
+            RegionAsks {
+                config,
+                groups: endpoints.groups,
+                limits,
+                #[cfg(not(wz_on_use))]
+                links: links_shape,
+                counts: &mut counted,
+            },
+        )?;
         // What the open asks of its config and of the heap that reads nothing of its image, asked
         // before the image is taken: a refusal here has taken nothing to let go of. The zid is
         // the first, as zenoh-pico's `z_open` decides and checks its zid before it allocates its

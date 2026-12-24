@@ -264,7 +264,7 @@ pub(in crate::engine) fn lend_session<
                 opened: Session::<L, C, Abi>::ABI_PLACES_AT.cells,
                 kept: plan.places().kept_places_at(),
             },
-            &counts.kinds,
+            counts.kinds,
         ));
     }
     // The rows of the groups, the plan's count, none made: the lend makes each where it lies once
@@ -308,7 +308,10 @@ pub(in crate::engine) fn lend_session<
                     )))
                 })
         },
-        entropy_at: plan.places().entropy_from(&laid),
+        entropy_at: laid.span(
+            plan.places().entropy_at(),
+            super::super::entropy_cell_bytes::<L>(),
+        ),
         runtime,
         local,
     };
@@ -434,7 +437,7 @@ pub(in crate::engine) fn lend_session<
         RegistryRegion::bind(
             StateRegion::registry_at(state.as_ptr()),
             limits,
-            &counts.tables,
+            counts.tables,
         )
     };
     // The gossip's rows, each filled before the table is made over them.

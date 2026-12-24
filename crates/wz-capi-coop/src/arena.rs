@@ -1252,7 +1252,7 @@ pub(crate) struct LaidOpen<'p> {
     /// The handles the session's links hold at once ([`PlanShape::handles`]).
     pub(crate) handles: usize,
     /// What the session's limits count of its own declarations.
-    pub(crate) counts: &'p CountedRows,
+    pub(crate) counts: LentCounts<'p>,
 }
 
 impl ShapeRegion {
@@ -1295,13 +1295,12 @@ impl ShapeRegion {
     /// What an open that takes the region reserves and lends by: the session's limits are the
     /// build's ([`LaidFrom::is`]), and so is what they count.
     #[cfg(feature = "runtime-plan")]
-    pub(crate) fn rows(&'static self) -> Result<LaidOpen<'static>, ArenaRefused> {
-        const COUNTS: &Result<CountedRows, ArenaRefused> = &CountedRows::BUILD;
-        Ok(LaidOpen {
+    pub(crate) fn rows(&'static self) -> LaidOpen<'static> {
+        LaidOpen {
             plan: self.plan(),
             handles: self.handles(),
-            counts: COUNTS.as_ref().map_err(|refused| *refused)?,
-        })
+            counts: LentCounts::BUILD,
+        }
     }
 
     /// The region's plan, its places among its rows, which an open by the region reads where the
@@ -2574,9 +2573,9 @@ pub struct PlaceRows {
     /// Where it laid the places of the faces' claims out, [`claim_rows`] of them.
     #[cfg(all(wz_leaders, not(wz_on_use)))]
     claims_at: At,
-    /// Where it laid the entropy source's cell out, and its bytes.
+    /// Where it laid the entropy source's cell out.
     #[cfg(not(wz_on_use))]
-    entropy: (At, usize),
+    entropy_at: At,
     /// Where it laid the links' wake out, and its bytes: none for links that make no wake.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     links_wake: (At, usize),
@@ -2601,7 +2600,7 @@ impl PlaceRows {
         #[cfg(all(wz_leaders, not(wz_on_use)))]
         claims_at: At::START,
         #[cfg(not(wz_on_use))]
-        entropy: (At::START, 0),
+        entropy_at: At::START,
         #[cfg(all(feature = "app-transport", not(wz_on_use)))]
         links_wake: (At::START, 0),
     };
@@ -2654,12 +2653,11 @@ impl PlaceRows {
         self.claims_at
     }
 
-    /// The cell of the session's entropy source, in `laid` where the plan laid it out: a place of
-    /// the bytes the plan laid out for it, on an arena's alignment, which the session's image
-    /// holds for the session's life.
+    /// Where the plan laid the cell of the session's entropy source out, of the bytes the engine
+    /// states of it.
     #[cfg(not(wz_on_use))]
-    pub(crate) fn entropy_from(&self, laid: &Laid) -> core::ptr::NonNull<u8> {
-        laid.span(self.entropy.0, self.entropy.1)
+    pub(crate) const fn entropy_at(&self) -> At {
+        self.entropy_at
     }
 
     /// The place of the links' wake, in `laid` where the plan laid it out: the bytes the plan laid
@@ -3910,7 +3908,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[cfg(not(wz_on_use))]
     pub(crate) const fn lay_entropy(&mut self, bytes: usize) {
         if bytes > 0 {
-            self.places.entropy = (self.put(ArenaPart::EntropyCell, 1, bytes), bytes);
+            self.places.entropy_at = self.put(ArenaPart::EntropyCell, 1, bytes);
         }
     }
 
@@ -4419,15 +4417,58 @@ impl CountedRows {
     pub(crate) fn by_region<'p>(
         limits: &SessionLimits,
         place: &'p mut core::mem::MaybeUninit<Result<Self, ArenaRefused>>,
-    ) -> Result<&'p Self, ArenaRefused> {
-        const BUILD: &Result<CountedRows, ArenaRefused> = &CountedRows::BUILD;
-        let counted = if SessionLimits::OF_BUILD {
-            BUILD
-        } else {
-            &*place.write(Self::of(LaidLimits::of(limits)))
-        };
-        counted.as_ref().map_err(|refused| *refused)
+    ) -> Result<LentCounts<'p>, ArenaRefused> {
+        if SessionLimits::OF_BUILD {
+            return Ok(LentCounts::BUILD);
+        }
+        Self::lent(place.write(Self::of(LaidLimits::of(limits))))
     }
+
+    /// What an open lends its tables by of the rows it `counted`, or what they were refused under.
+    pub(crate) fn lent(
+        counted: &Result<Self, ArenaRefused>,
+    ) -> Result<LentCounts<'_>, ArenaRefused> {
+        match counted {
+            Ok(rows) => Ok(LentCounts {
+                tables: &rows.tables,
+                kinds: &rows.kinds,
+                #[cfg(feature = "queryable")]
+                held_queries: rows.held_queries,
+            }),
+            Err(refused) => Err(*refused),
+        }
+    }
+}
+
+/// The [`CountedRows`] an open lends its tables by, each part by itself: of the build's, constants,
+/// an image holds the parts a lend keeps the address of and no other.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LentCounts<'p> {
+    /// [`CountedRows::tables`].
+    pub(crate) tables: &'p TableRows,
+    /// [`CountedRows::kinds`].
+    pub(crate) kinds: &'p KindRows,
+    /// [`CountedRows::held_queries`].
+    #[cfg(feature = "queryable")]
+    pub(crate) held_queries: usize,
+}
+
+impl LentCounts<'static> {
+    /// The rows of a session of the build's limits, which no limit of the build refuses.
+    pub(crate) const BUILD: Self = {
+        const ROWS: CountedRows = match CountedRows::BUILD {
+            Ok(rows) => rows,
+            Err(_) => panic!("the build's limits are under the build's own bounds"),
+        };
+        const TABLES: TableRows = ROWS.tables;
+        const KINDS: KindRows = ROWS.kinds;
+        Self {
+            tables: &TABLES,
+            kinds: &KINDS,
+            #[cfg(feature = "queryable")]
+            held_queries: ROWS.held_queries,
+        }
+    };
 }
 
 /// The rows of the one table set of a session of `limits` ([`CountedRows::tables`]).

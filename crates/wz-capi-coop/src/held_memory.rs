@@ -255,7 +255,7 @@ mod placed {
 #[cfg(wz_on_use)]
 mod taken_on_use {
     use super::*;
-    use crate::arena::{ArenaPart, ArenaRefused, CountedRows, RegionPlan, TransportRows};
+    use crate::arena::{ArenaPart, ArenaRefused, LentCounts, RegionPlan, TransportRows};
     use crate::engine::{watcher_row_bytes, CoopTables};
     use wz_capi_port::{AbiPlaces, KindRows};
     use wz_session_core::bounded::RowCounts;
@@ -278,16 +278,16 @@ mod taken_on_use {
         pub(crate) fn of<Abi: EngineCallbacks>(
             block: usize,
             plan: &RegionPlan,
-            counts: &CountedRows,
+            counts: LentCounts<'_>,
             limits: &SessionLimits,
             watchers: usize,
             face_bytes: usize,
         ) -> Result<Self, ArenaRefused> {
             Ok(Self {
                 block,
-                tables: CoopTables::<Abi>::row_counts(&counts.tables)
+                tables: CoopTables::<Abi>::row_counts(counts.tables)
                     .with(RowCount::DeclWatchers, watchers),
-                kinds: counts.kinds,
+                kinds: *counts.kinds,
                 key_bytes: crate::arena::key_bytes(limits)?,
                 transport: *plan.transport(),
                 faces: (plan.face_sets(), face_bytes),

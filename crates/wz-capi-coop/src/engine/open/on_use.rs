@@ -231,12 +231,12 @@ pub(in crate::engine) fn lend_session<
         AppHold::count_at(
             NonNull::new_unchecked(addr_of_mut!((*core).app)),
             keys,
-            counts.tables,
+            *counts.tables,
             limits,
         )?;
     }
     // The ABI's tables are counted and take each place of their own as the ABI fills them.
-    let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::counted(&counts.kinds);
+    let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::counted(counts.kinds);
     let crate::arena::TransportTables {
         links: source,
         #[cfg(feature = "group")]
