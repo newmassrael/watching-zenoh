@@ -220,21 +220,26 @@ fn a_values_memory_answers_a_larger_limit_from_what_it_kept_under_a_smaller() {
     }
 }
 
-/// A payload let go of after its first bytes were taken says so, where the rest
-/// of it was needed or not.
+/// The first bytes a walk took are said after the row's body is let go of; a
+/// larger limit asks the row for the rest, and says it is gone.
 #[test]
-fn a_payload_let_go_of_since_the_walk_took_its_front_is_retired() {
+fn a_payload_let_go_of_answers_within_what_was_kept_and_no_further() {
     let mut wire = Wire::new(LINKS[0], true);
     let large = alloc::vec![b'a'; 9000];
     wire.put(true, None, "demo/a", &large);
     let mut memory = ValuesMemory::new();
-    let doc = values(&wire.d, &mut memory, "demo/**=text", "$", 3);
-    assert!(doc.contains("\"typed_value\":\"aaa\""), "{doc}");
+    let kept = values(&wire.d, &mut memory, "demo/a=text", "$", 3);
+    assert!(kept.contains("\"typed_value\":\"aaa\""), "{kept}");
     wire.d.limits.stream_bytes_total = Some(1);
     for _ in 0..4 {
         wire.put(true, None, "demo/b", b"later");
     }
-    let doc = values(&wire.d, &mut memory, "demo/**=text", "$", 3);
-    assert!(doc.contains("\"state\":\"retired\""), "{doc}");
-    assert!(!doc.contains("aaa"), "{doc}");
+    let again = values(&wire.d, &mut memory, "demo/a=text", "$", 3);
+    assert!(again.contains("\"typed_value\":\"aaa\""), "{again}");
+    assert!(again.contains("\"whole_bytes\":9000"), "{again}");
+    let more = values(&wire.d, &mut memory, "demo/a=text", "$", 40);
+    assert!(more.contains("\"state\":\"retired\""), "{more}");
+    assert!(!more.contains("aaa"), "{more}");
+    let fewer = values(&wire.d, &mut memory, "demo/a=text", "$", 2);
+    assert!(fewer.contains("\"typed_value\":\"aa\""), "{fewer}");
 }
