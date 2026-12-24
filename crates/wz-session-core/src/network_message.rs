@@ -3111,6 +3111,15 @@ impl BatchParse {
         self.spans.get(i).copied()
     }
 
+    /// Say that the last record goes on for `unread` bytes past the payload
+    /// this batch was parsed from.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn ends_later(&mut self, unread: usize) {
+        if let Some((_, len)) = self.spans.last_mut() {
+            *len = len.saturating_add(unread);
+        }
+    }
+
     /// Every record with the bytes it came from, in wire order.
     pub fn records(&self) -> impl Iterator<Item = (&NetworkMessage, Option<(usize, usize)>)> {
         self.messages

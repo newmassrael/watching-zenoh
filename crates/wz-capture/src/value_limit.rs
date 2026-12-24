@@ -93,8 +93,25 @@ impl ValueLimit {
     ///
     /// The offset of the first byte that is not UTF-8, among the bytes read.
     pub(crate) fn of_utf8(self, whole: &[u8]) -> Result<(&str, Option<ValueSize>), usize> {
-        let kept = utf8_prefix(whole, self.max().unwrap_or(usize::MAX))?;
-        Ok((kept, self.size(whole.len(), kept.len())))
+        self.of_utf8_front(whole, whole.len())
+    }
+
+    /// [`Self::of_utf8`] of a string of `whole` bytes that begins with `first`,
+    /// at least the [`Self::reads`] first of them.
+    pub(crate) fn of_utf8_front(
+        self,
+        first: &[u8],
+        whole: usize,
+    ) -> Result<(&str, Option<ValueSize>), usize> {
+        let kept = utf8_prefix(first, self.max().unwrap_or(usize::MAX))?;
+        Ok((kept, self.size(whole, kept.len())))
+    }
+
+    /// How many first bytes of a value say what is kept of it: the limit and one
+    /// more, by which a value that goes on past the limit is told from one that
+    /// ends there.
+    pub(crate) fn reads(self) -> usize {
+        self.max().map_or(usize::MAX, |max| max.saturating_add(1))
     }
 
     /// The characters kept of a string already known to be one, and its size.
@@ -136,6 +153,19 @@ mod tests {
         assert_eq!(three.of_utf8(b"abcd"), Ok(("abc", size(4, true))));
         assert_eq!(three.of_text("abcd"), ("abc", size(4, true)));
         assert_eq!(three.of_text(""), ("", size(0, false)));
+    }
+
+    #[test]
+    fn the_first_bytes_read_say_what_the_whole_says() {
+        let text = "ab\u{e9}\u{20ac}cd".as_bytes();
+        for max in 0..=text.len() as u64 + 2 {
+            let limit = ValueLimit::at_most(max);
+            for len in 0..=text.len() {
+                let whole = &text[..len];
+                let first = &whole[..limit.reads().min(len)];
+                assert_eq!(limit.of_utf8_front(first, len), limit.of_utf8(whole));
+            }
+        }
     }
 
     #[test]

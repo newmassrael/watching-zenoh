@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A bounded read of a large message costs what it writes and not what the message holds. Under a value limit a row is read by its front: the headers, the key and the extensions stand before the payload, a large message ends its framing unit, and the payload's own length steps over the rest. The rows of a message joined from fragments are read the same way, from the first fragments, and the payload is read on where the fragments lie, with no join. Each fold and document states how much of a payload it reads, so a selector that asks for content still reads it whole and one that asks for a key or a length reads none. The values fold keeps the first bytes the limit asked for and reads on from the row under a larger one; where the body was let go of in between, the record says retired. What cannot be stepped over (a payload in slices, an extension longer than the front, a record that is not the last, an lz4 unit) is read whole, and every document of every fixture capture is held to say what it says read whole. The judgment is the allocator's count at the C doors: over messages of 2 MB and of 200 KB in as many fragments each door asks for the same bytes. This holds for a text rule; a protobuf, CDR, CBOR, JSON or described payload is still put together once for its decoder, which is the next step.
+'''
+changes = '''
+- wz-session-core unit_front and passive_messages: a row read by the front of its last payload, how much was left unread, and that payload read in pieces where it stands
+- wz-capture payload_run: a payload as a decoder is handed it, its first bytes and where the rest is; a format reads it whole unless it says otherwise, and text reads its first bytes
+- wz-capture ordered_fold: every fold states how many bytes of a payload it reads
+- wz-capture field_values: the fold keeps the first bytes of a payload and not a copy of it
+- wz-capture fields_json and selection_json: rows, trees and the exchange walk read no further than what is written
+- wz-capi-dissect: the header says what a handle keeps under a limit; no symbol, struct or document revision changes
+'''
+verification = '''
+- by the allocator's count at the C doors, 3 messages of 2 MB in 34 fragments, limit 64 (tests/value_copies.rs, 1 passed): the values door 53,373,016 bytes before and 723,898 now, again 45,231; row facts 107,092,598 before and 1,774,305 now, again 1,109,450; over messages a tenth as long 728,026, 45,225, 1,791,828 and 1,122,449
+- the same calls with no limit ask for more than they hand over, so the counter sees the copies
+- every fixture capture's census, selection, rows and values documents by fronts of 0, 26 and 80 bytes equal those read whole, and fronts cut rows among them
+- wz-capture, all features, tests:: 2196 passed, 2 ignored; wz-capi-dissect tests:: 319 passed, 6 ignored, and its memory gate 4 passed; wz-session-core with dissect, named modules, 325 passed
+- clippy with warnings denied and all targets, exit 0: wz-session-core in two forms, wz-capture in three, wz-capi-dissect, wz-analyze
+- the static gates and the four checks of wz-verify: exit 0
+- not run: the images' sizes, the C consumer linked, the fuzz targets
+'''
+carry = '''
+- Under a limit a protobuf, CDR, CBOR, JSON or described payload that came in fragments is still put together once per message and walk for its decoder; the next step has the schema readers go through it in pieces
+- The images' sizes were not measured; what changed in the session core is behind dissect or read by the passive reader alone, which no image names
+- wz-session-core with no feature at all does not compile with warnings denied (two methods of json5_lex unused); this change does not touch it
+'''
