@@ -6617,13 +6617,12 @@ pub(crate) mod open_ahead_tests {
             const { core::cell::Cell::new(None) };
     }
 
-    /// What `z_open` answers of a config of `entries`, and [`GUESSED`] of its open. The session is
-    /// closed.
-    fn opened(entries: &[(u8, &str)]) -> (ZResult, Option<bool>) {
+    /// What the first step of an open of `entries` answers, and [`GUESSED`] of it. The step opens no
+    /// link; the session it made is dropped.
+    fn placed(entries: &[(u8, &str)]) -> (Option<ZResult>, Option<bool>) {
         GUESSED.set(None);
-        // SAFETY: the config and the session are this frame's, each used as its door asks, and the
-        // session is closed where the open made one.
-        let code = unsafe {
+        // SAFETY: the config and the session are this frame's, each used as its door asks.
+        let refused = unsafe {
             let mut config = core::mem::zeroed();
             assert_eq!(crate::z_config_default(&mut config), Z_OK);
             for (key, value) in entries {
@@ -6633,45 +6632,50 @@ pub(crate) mod open_ahead_tests {
                 assert_eq!(code, Z_OK, "{value:?}");
             }
             let mut session = core::mem::zeroed();
-            let code = z_open(
+            let config = taken_config(&mut session, crate::z_config_move(&mut config));
+            let refused = place_session(
                 &mut session,
-                crate::z_config_move(&mut config),
+                OpenOf::Session(config.expect("a config")),
                 core::ptr::null(),
-            );
-            if code == Z_OK {
-                z_session_drop(z_session_move(&mut session));
-            }
-            code
+                #[cfg(feature = "open-declared")]
+                false,
+            )
+            .err();
+            z_session_drop(z_session_move(&mut session));
+            refused
         };
-        (code, GUESSED.get())
+        (refused, GUESSED.get())
     }
 
-    /// An open of each kind of session lies in the block it took before it read its config: one that
-    /// listens, one that listens and dials, one that dials a port nobody listens at, whose dial is
-    /// refused after. Turned red by a guess that names another kind than the open does, by rows
-    /// counted under other limits than the open's, or by a count of the links' queues that is not the
-    /// open's: each asks its memory twice for every session.
+    /// The session of each kind of open lies in the block taken before its config was read: one that
+    /// dials, one that listens, one that does both, over a stream and over `udp/`, a group's member and
+    /// one that looks its node up. Turned red by a guess that names another kind than the open does, by
+    /// rows counted under other limits than the open's, or by a count of the links' queues that is not
+    /// the open's: each asks its memory twice for every session.
     #[cfg(feature = "link-tcp")]
     #[test]
     fn an_open_lies_in_the_block_it_took_before_it_read_its_config() {
-        // A locator no one listens on now: this build refuses a listener's port 0.
-        let free = || {
-            let bound = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-            std::format!("tcp/{}", bound.local_addr().expect("bound"))
+        const DIALS: (u8, &str) = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
+        let lies = |entries: &[(u8, &str)]| {
+            assert_eq!(placed(entries), (None, Some(true)), "{entries:?}");
         };
-        let nobodys = free();
-        let dials = (Z_CONFIG_CONNECT_KEY, nobodys.as_str());
-        let (code, guessed) = opened(&[(Z_CONFIG_MODE_KEY, "client"), dials]);
-        assert_ne!(code, Z_OK, "nobody listens there");
-        assert_eq!(guessed, Some(true));
+        lies(&[(Z_CONFIG_MODE_KEY, "client"), DIALS]);
+        #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+        lies(&[(Z_CONFIG_MODE_KEY, "client")]);
         #[cfg(feature = "peer")]
         {
             const PEER: (u8, &str) = (Z_CONFIG_MODE_KEY, "peer");
-            let (one, two) = (free(), free());
-            let listens = (Z_CONFIG_LISTEN_KEY, one.as_str());
-            assert_eq!(opened(&[PEER, listens]), (Z_OK, Some(true)));
-            let listens = (Z_CONFIG_LISTEN_KEY, two.as_str());
-            assert_eq!(opened(&[PEER, listens, dials]).1, Some(true));
+            const LISTENS: (u8, &str) = (Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7448");
+            lies(&[PEER, LISTENS]);
+            lies(&[PEER, LISTENS, DIALS]);
+            #[cfg(feature = "udp-listen")]
+            {
+                const LISTENS: (u8, &str) = (Z_CONFIG_LISTEN_KEY, "udp/127.0.0.1:7448");
+                lies(&[PEER, LISTENS]);
+                lies(&[PEER, LISTENS, DIALS]);
+            }
+            #[cfg(feature = "multicast-transport")]
+            lies(&[PEER, (Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=lo")]);
         }
     }
 
@@ -6680,14 +6684,14 @@ pub(crate) mod open_ahead_tests {
     /// a session, or by a guess made of a mode no session opens in.
     #[test]
     fn a_config_refused_as_it_is_read_leaves_its_block_unused() {
-        let (code, guessed) = opened(&[(Z_CONFIG_CONNECT_KEY, "no locator")]);
-        assert_ne!(code, Z_OK);
+        let (refused, guessed) = placed(&[(Z_CONFIG_CONNECT_KEY, "no locator")]);
+        assert!(refused.is_some());
         assert_eq!(guessed, Some(false));
-        let (code, guessed) = opened(&[
+        let (refused, guessed) = placed(&[
             (Z_CONFIG_MODE_KEY, "neither"),
             (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
         ]);
-        assert_ne!(code, Z_OK);
+        assert!(refused.is_some());
         assert_eq!(guessed, None);
     }
 }
