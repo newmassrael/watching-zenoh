@@ -2234,3 +2234,11 @@ change = "I07fc22e707ec5438f740d5d4fb6407c0f6f3e699"
 [[landed]]
 step = "app-transport-lend-4"
 change = "I7405999b0e456303531bed71111245cb3823d4c6"
+
+[[landed]]
+step = "app-transport-lend-5"
+change = "Ic73a9d2d49b65f54146c2f071d78dd137d36ccd3"
+
+[[landed]]
+step = "RL-24"
+change = "I4719b21255fa6ec335e141b1b0f4d8686a3e39fe"

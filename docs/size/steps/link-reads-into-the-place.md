@@ -208,11 +208,27 @@ The ring stays for datagrams. A build without the capability is unchanged.
 
 ## 7. Targets
 
-| cell | now (M) | target (E) |
+Receive, Ir a message, at 377c806f10f. What this step takes is the two copies of section 1 and the
+part of `AppStreamSocket::try_read` around them: 142 a message and the bytes are M there, on an older
+main, and 216 in all is E. The targets are by this step alone.
+
+| build | payload | now (M) | target (E) |
+|---|---:|---:|---:|
+| threads | 8 B | 3,465 | 3,250 |
+| threads | 64 B | 3,487 | 3,270 |
+| threads | 1,024 B | 3,747 | 3,290 |
+| threads | 1,024 B less 64 B | 260 | at most 20 |
+| one thread | 8 B | 4,851 | 4,635 |
+| one thread | 64 B | 4,873 | 4,655 |
+| one thread | 1,024 B | 5,089 | 4,675 |
+
+The comparison build, whose figures are kept with its runs, wins one of the three with threads, 1,024 B,
+which this step is to turn. It wins all three with one thread there; what became of those since is below.
+
+Two more, read on an older main and not again since:
+
+| cell | then (M) | target (E) |
 |---|---:|---:|
-| receive 1,024 B, Ir | 3,946 | at most 3,600, with the wait's step (T) |
-| receive 1,024 B less 64 B, Ir | 258 | at most 20 |
-| receive 8 B, Ir, by this step alone | 3,666 | 3,450 |
 | undeclare against a publisher, session 2, Ir | 3,955 | 3,480, with T |
 | warm, session 2, last level | 615 | 582 by this step alone |
 
@@ -223,6 +239,77 @@ The ring stays for datagrams. A build without the capability is unchanged.
 | an MCU image, capability off | 0 | 0 |
 | an MCU image, capability on | to be measured | today's: the queue is the places |
 
+### The receive with one thread, place by place
+
+The three cells above are of a commit that holds the wait's steps and not the front's. The front's landed
+after it (rxs-F1s: a build of one thread hands a repeated Push as one, with `push-runs`), so the table is of
+what each place was, what took it and what is left. 8 B, Ir a message. A row's figures are of its own commit
+and are not to be summed over rows.
+
+| place | Ir | read at | what takes it | state | left |
+|---|---:|---|---|---|---|
+| **the wait (T)**: `seat_wait` 672, `wait_ready` 168, `to_front` 124, `pending` 106, `wait_rows` 66 | 1,136 (M) | 23e56125455 | one door for a read that waits for nothing (ST-RX1, ST-RX2, after rxs-M) | landed, within 377c806f10f | none of the five runs in a message's steps (read off `read_for_program` and `turn_marked`). The steps together took 1,115 (M, cbb475cae40 to 9e1b333940e) |
+| the turn of the row: what it asks when nothing is owed | 130 to 180 (E) | 22299b8a538, with threads | one word a row (ST-RX3-1 to ST-RX3-3) | on a branch, not measured | the same, until it lands |
+| **the front (F)**: the walk of the extensions 309, `pin_walk` 177, `MsgPutView` 146, `read_push` 136, `KeyFacts::of` 112 | 880 (M) | 904b84d5d7c | the kept Push of one thread (rxs-F1s) | landed, after 377c806f10f | none for a message that repeats the front of the last; all of it for one that does not, or without `push-runs` |
+| the rest of the whole read that a repeat does not run | 925 (M, the difference) | 43226dc9b13 | the same step | the same | the same; its bodies are not named by any count |
+| the hand-in and the link's read: the two copies of section 1 and around them | 216 (E) | 377c806f10f | this step | built, not measured | the lent place in the program |
+
+The front's step is measured: 4,850 with `push-runs` off and 3,045 with it on (M, 43226dc9b13). The first is
+the 4,851 of the table above, so the two readings are of one path. So, for a build of one thread:
+
+| payload | `push-runs` off (M) | on | on, with this step (E) |
+|---|---:|---:|---:|
+| 8 B | 4,851 | 3,045 (M) | 2,830 |
+| 64 B | 4,873 | 3,070 (E) | 2,850 |
+| 1,024 B | 5,089 | 3,285 (E) | 2,870 |
+
+The two E of the middle column add to 3,045 what the payload costs with it off, 22 and 238: the copies, which
+a repeat pays as any message does. With it on the three cells are won by the front's step alone (E for two of
+them), and this step widens it. With it off they are lost, and neither this step nor ST-RX3 turns them: what
+is left there is the whole read's, about 430 of it in the generated walk of a chain of one entry.
+
+Whether a build of one thread has the capability is its profile's to say. It is off unless named, and two of
+the profiles of one thread name it (`configs/profiles/host-peer-all-st.conf`, `host-peer-ext-admin-st.conf`).
+
+**Whose the lines are.** The hand-in, the table and the link's read (`app_link_table.rs`, `app_link.rs`,
+`StreamFlow::receive`) are this note's. The step's door, the seat, the turn of a row and what a row owes are
+the replacement ST-RX3's, with the way a wait is made left to rxs-W. The frame, the record, the key and the
+hand-out are `rx-session.md`'s (rxs-V next, and the generated read it waits for).
+
+### How the finished step is measured
+
+Both figures are of one commit, with the capability alone between the builds, over the two profiles of
+the package as they are, one with threads and one of one thread. Each bounds a link's queue at 65,537 B.
+
+**Ir, x64.** Two sessions in one process and one link between them. The program drives the session
+itself (`ZEXT_DRIVE_APPLICATION`, `zext_session_step`), so the library has no thread. One message a
+receive of the stack. Counted, of the session that receives alone, is what runs from each entry into the
+library until it is left: the call that hands the bytes in, the steps after it and the delivery. The
+stack's own receive, its clock and the body of the program's callback are left out, so the write into a
+lent place is the stack's, as the write into its own buffer is.
+
+| arm | capability | the stack calls | read for |
+|---|---|---|---|
+| A | off | `zext_transport_received` | what stands |
+| B1 | on | `zext_transport_received` | a stack that does not move pays no more than A |
+| B2 | on | `lend` once outside the count, one `commit` a message | the step: B2 less A |
+
+**B1 is held on a datagram link as on a stream.** A stack that receives for several links on one socket
+learns whose a datagram is once it has received it, so it can ask for no place ahead and calls
+`zext_transport_received` for good. A stream's B1 loses a copy and says nothing of it. So the table
+keeps the two apart: a stream's bytes leave for `Link::push_placed` at the test of the kind that
+`received_meta` makes in every build, and a datagram is taken, stored, read and its mark lowered by the
+bodies of a build without the capability. Left on a datagram's way are one test where a wait finds its
+link empty, and the tests of `in_place` in `StreamFlow::receive`, a flag of that body which the
+compiler may fold or not: the arm says how much they are.
+
+**Flash, x64 and x86.** The library of each profile built with the capability and without it
+(`scripts/lib/ship_image.py build --profile-file` builds the x64 one): the difference of the sums of
+their sections.
+
+A stream whose link ends before its receive does, where the stack gives the place back, is run beside
+the arms and counted in none.
+
 ## 8. Order
 
 1. The table: places, loan, commit, the part a cut batch leaves; unit tests.
@@ -230,7 +317,7 @@ The ring stays for datagrams. A build without the capability is unchanged.
 3. The two functions, the header, the capability and its basis line.
 4. The model: `LentPlaces` in `docs/formal/app-transport`, a module beside the table's, with a part
    taken out for each promise.
-5. The ABI record.
+5. A datagram handed in as in a build without the places (section 7, arm B1), and the ABI record.
 
 Tests, the first in the model too: no place goes free with the program told full and owed nothing;
 messages one at a time cost one commit each and no `drained`; receives that fill each place to its
