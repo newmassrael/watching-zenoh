@@ -785,31 +785,6 @@ if [[ $pushes_main -eq 1 ]]; then
     fi
 fi
 
-# ─── gate 1l — the landing's first forms compile ───
-# grades: pushed-range
-# A change is compiled before it lands in the forms its conditions reach: the feature sets of the
-# legs that build each line it changed, ranked by how many of the change's conditions each answers
-# (`scripts/lib/leg_forms.py`, "Ranked, and cut where a landing is judged"). The first
-# `leg_forms.LAND_FIRST` are compiled here, with clippy and -D warnings, one package each, in the
-# fleet (`[checks.land-forms]` of bx.toml); the rest compile right after the landing, and a red
-# there is a row of deploy/red-lanes.json its item owns (`red_life.py --forms`). Until 2026-12-19
-# no form was compiled before a landing: an item that changed the session core's rows left the
-# pipeline form of the cooperative C library uncompiled, and main stayed red on it. This is a
-# compile, not a lane run: no test runs and no lane's verdict is read.
-if [[ $pushes_main -eq 1 ]]; then
-    if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
-        echo "pre-push: [gate 1l] main has no tip on origin to judge the landing on;" >&2
-        echo "          the landing's forms were NOT compiled." >&2
-        _prepush_refuse 2
-    elif ! _prepush_judged python3 -I -B scripts/lib/nondefault_legs.py forms --judge \
-            --range "${main_base}..${main_sha}"; then
-        echo "pre-push: [gate 1l] a form the landing reaches does not compile, or the forms were" >&2
-        echo "          not all compiled (above: the form, its command and the compiler's first" >&2
-        echo "          error, or what was not measured). A form's red is fixed on the item." >&2
-        _prepush_refuse
-    fi
-fi
-
 # ─── gate 1m — each value a landing declares has a basis ───
 # grades: pushed-range
 # wz holds general mechanisms, and a value one deployment alone wants is made in a package
@@ -860,6 +835,39 @@ if ! _prepush_judged python3 -I scripts/lib/validate_once.py; then
     echo "pre-push: [gate 2] validate-workspace FAILED — fix before push." >&2
     echo "          Bypass with \`git push --no-verify\` only for genuine hotfixes." >&2
     _prepush_refuse
+fi
+
+# ─── gate 1l — the landing's first forms compile ───
+# grades: pushed-range
+# A change is compiled before it lands in the forms its conditions reach: the feature sets of the
+# legs that build each line it changed, ranked by how many of the change's conditions each answers
+# (`scripts/lib/leg_forms.py`, "Ranked, and cut where a landing is judged"). The first
+# `leg_forms.LAND_FIRST` are compiled here, with clippy and -D warnings, one package each, in the
+# fleet (`[checks.land-forms]` of bx.toml); the rest compile right after the landing, and a red
+# there is a row of deploy/red-lanes.json its item owns (`red_life.py --forms`). Until 2026-12-19
+# no form was compiled before a landing: an item that changed the session core's rows left the
+# pipeline form of the cooperative C library uncompiled, and main stayed red on it. This is a
+# compile, not a lane run: no test runs and no lane's verdict is read.
+#
+# It is the last gate and is not asked where one above refused. It takes minutes and they take
+# seconds, and the queue is held until the hook ends: on 2026-12-24 a candidate of twenty items was
+# compiled in 30 forms for 13 minutes before a gate of a few seconds refused it. Every other gate has
+# spoken by then, and a form that compiled is kept, so the next candidate asks only what it changes.
+if [[ $pushes_main -eq 1 ]]; then
+    if ((prepush_refused > 0)); then
+        echo "pre-push: [gate 1l] ${prepush_refused} gate(s) above refused this push, so its forms were" >&2
+        echo "          NOT compiled: that is asked once they pass." >&2
+    elif [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
+        echo "pre-push: [gate 1l] main has no tip on origin to judge the landing on;" >&2
+        echo "          the landing's forms were NOT compiled." >&2
+        _prepush_refuse 2
+    elif ! _prepush_judged python3 -I -B scripts/lib/nondefault_legs.py forms --judge \
+            --range "${main_base}..${main_sha}"; then
+        echo "pre-push: [gate 1l] a form the landing reaches does not compile, or the forms were" >&2
+        echo "          not all compiled (above: the form, its command and the compiler's first" >&2
+        echo "          error, or what was not measured). A form's red is fixed on the item." >&2
+        _prepush_refuse
+    fi
 fi
 
 # ─── the end of a push's checks ────────────────────────────────────
