@@ -431,6 +431,39 @@ fn a_close_lets_go_of_each_waiting_job_once_with_the_lock_free() {
     );
 }
 
+/// A session let go of unclosed lets go of every job of a full table, and of the one the table
+/// refused. Turned red by a drop of the session that leaves a row of its jobs undropped.
+#[test]
+fn a_session_let_go_of_unclosed_lets_go_of_a_full_table_of_jobs() {
+    use wz_session_core::caps::MAX_TICKERS;
+
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let held = Arc::new(());
+    let start = || {
+        let kept = held.clone();
+        engine.start_ticker(
+            10_000,
+            Tick::shared(move || {
+                let _ = &kept;
+                true
+            }),
+        )
+    };
+    for _ in 0..MAX_TICKERS {
+        assert!(start().is_ok(), "a row for each job of the build's");
+    }
+    assert!(start().is_err(), "CONTROL: the table is full");
+    assert_eq!(
+        Arc::strong_count(&held),
+        MAX_TICKERS + 1,
+        "CONTROL: each row holds its job, and the refused one is gone"
+    );
+    drop(engine);
+    assert_eq!(Arc::strong_count(&held), 1, "every job was let go of");
+}
+
 /// A job that stops itself from inside its run runs no more and is let go of once the run is over:
 /// the stop frees its row while its runner holds it, and the run's end hands it back to the runner,
 /// which lets it go with no lock held. Turned red by a run's end that puts the job back into the
