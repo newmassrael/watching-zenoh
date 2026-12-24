@@ -4681,7 +4681,8 @@ mod tests {
 
     /// A queue shaped with the batching bound `limit_us`, whose idle hook answers `answer` and
     /// keeps the time of every call since the queue was made, a frame handed to the queue on each
-    /// `Drained`.
+    /// `Drained`. A writer that keeps looking is stopped by the hook's own panic, so that its test
+    /// is judged and does not run on.
     fn shaped_with_hook(
         limit_us: u64,
         answer: impl Fn(usize) -> IdleFlush + Send + Sync + 'static,
@@ -4702,9 +4703,13 @@ mod tests {
         let hook_calls = calls.clone();
         let hook_tx = tx.clone();
         tx.set_idle_hook(Arc::new(move || {
-            let mut calls = hook_calls.lock().expect("hook calls");
-            calls.push(now().duration_since(hook_tx.shared.epoch));
-            let said = answer(calls.len());
+            let called = {
+                let mut calls = hook_calls.lock().expect("hook calls");
+                calls.push(now().duration_since(hook_tx.shared.epoch));
+                calls.len()
+            };
+            assert!(called <= 8, "the writer keeps looking");
+            let said = answer(called);
             if said == IdleFlush::Drained {
                 let _ = hook_tx.send(Priority::DEFAULT, b"flushed".to_vec());
             }
@@ -5411,11 +5416,13 @@ mod tests {
 
         let releasing = tx.clone();
         waits.meanwhile(move || releasing.block_first_release(Priority::Data));
+        let asked = now();
         assert!(
             tx.block_first_acquire(Priority::Data, 2_000_000),
-            "the release woke it and it took the slot"
+            "it took the slot"
         );
         assert_eq!(waits.taken(), [Some(Duration::from_secs(2))], "one wait");
+        assert_eq!(now(), asked, "ended by the release, not by its limit");
     }
 
     /// R3052 -- THE ORDER A HANDSHAKE MESSAGE'S LANE IS CHOSEN FOR. The `Control`
