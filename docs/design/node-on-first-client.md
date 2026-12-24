@@ -175,26 +175,38 @@ a peer, and it listens (a client never accepts, so a peer that only dials meets 
 | face rows | F | 64 | 64,064 | 704 | 128 |
 | route rows | 2 R | 16 + a word a 64 faces | 2,304 | 384 | 384 |
 | router's key arena | 1 | K | 11,984 | 11,984 | 11,984 |
-| total (target) | | | 670,864 | 225,424 | 221,392 |
+| destinations' queues | F | 128 | 128,128 | 1,408 | 256 |
+| pending queries | Q = 8 F + 16 | 16 | 128,384 | 1,664 | 512 |
+| their branches | Q | 12 | 96,288 | 1,248 | 384 |
+| total (target) | | | 1,023,664 | 229,744 | 222,544 |
 | session that cannot have a south | | | 0 | 0 | 0 |
 | build without `router` | | | 0 | 0 | 0 |
 
 K is the default 11,984 and R the default 8. In the small cases K decides the size: a build that
-states fewer key bytes reserves less in proportion. Pending queries, a destination's queue
-and a link-state region's graph are not in the total. A graph is reserved only for a config that has
-such a region. The other two are settled before step 3 is built, and a default peer whose sum passes
-1 MiB is asked about first:
+states fewer key bytes reserves less in proportion. A link-state region's graph is not in the
+total: it is reserved only for a config that has such a region. The default peer's sum is 24,912
+bytes under 1 MiB; one that passes it is asked about first. How two of the parts are held:
 
 - **A destination's queue cannot be reserved as it is.** It holds copies of messages, up to 256 KiB
   a destination and 64 MiB a node (`EgressBudget`), and gates the source once that is full. The
   form to reserve keeps no copy: a source is gated at the first destination with no room, its frame
   stays in the receive buffer the open gave its face, and what is kept is where the frame is read to
   and a bit a face still owed. Upstream parks the receive task of that link the same way. For the
-  default peer: 1,001 rows of 128 bytes, 128,128 bytes, a sum of 798,992. What a gated source can no
+  default peer: 1,001 rows of 128 bytes. What a gated source can no
   longer send past a slow destination is a cost to measure. A declaration owed to a face is not
   kept as a message either: its row says whether that face was told.
-- **Pending queries** leave 249,584 bytes under 1 MiB at the default. No limit the open reads
-  today counts the queries a node forwards; which one does is to be found, or asked.
+- **Pending queries** are counted by two limits the open reads now. `MAX_PENDING_FINALS` (8) is the
+  queries a session may owe the end of an answer, one more being refused and counted before
+  anything runs: a query forwarded for a face is one the node owes that face the end of, so it is
+  taken once a face. `MAX_PENDING_QUERIES` (16) is what the session's own gets may have waiting, and
+  is added once, so that a session asks as many as a node as it did before. The rows are one pool:
+  a face may hold more than 8 while others hold fewer.
+  A query's row is its asker's face, request id, QoS and deadline and the count of its branches; a
+  branch's is its query, the face it went out by, the id it was given there and the next of that
+  face. A query whose branches do not all find a row is refused before any is sent, its end is sent
+  to the asker and it is counted. Upstream bounds neither, so this is a difference, and the test of
+  it states the count. A build with `shared-key-ids` keeps the key a query named beside its row, and
+  that is not in the total.
 
 **An image with no pages** pays the total as RAM, and only where it turns `router` on.
 
