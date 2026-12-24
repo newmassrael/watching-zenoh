@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Nine test modules of the tokio engine that ran on the host's sockets, FIFOs, threads and clock are taken off the host, in an engine that is to leave. Each test was compared by its body with a test of the engines that stay; where one was missing it was written there, and only then was the tokio test deleted. Fifty tests are gone: the group socket configuration (20), the race of links for one node (1), the named-pipe link (7), the face pump's link (9), the lock family (4), the static deploy (6) and the router over the engine's own write queue (3). The posix group link now marks the traffic class where its sockets are laid, the coop engine turns a group's endpoint into its socket configuration in one function that opens nothing, and the race of links is searched by the model checker over every order of three links. For the router's chains the twin is new: the router core sends a chain of fragments off its own threads, and a test may now keep that send and run it, so the test and not the scheduler decides what the router wrote before it and held behind it. Four tests stay until the engine goes, two of the record its reader-writer lock keeps of a writer's wait and two of its writers' fan-out; none of them starts a thread or waits. The host's router locks get the first system test of their crate, which shows with no time that a writer that waits gets in before the readers behind it.
+'''
+changes = '''
+- wz-runtime-posix multicast: SocketConfig carries dscp under host-multicast with multicast-locator-keys, and lay_link_told marks the sending socket; three new tests
+- wz-capi-coop host_group: config_of makes a group's socket configuration from its endpoint and the session's policies; a new test holds each key
+- wz-runtime-coop: links_that_race_for_one_node_admit_exactly_one under the model checker; unixpipe_link tests of two dials of one listener, of a request FIFO that cannot be read, and of the one FIFO a listener makes
+- wz-router-core: each hold of the lock family is of its kind; egress_tests of a chain past its lane and of a message past its budget over kept_offloads, a new test module; a new target wz_router_core_system
+- wz-runtime-tokio: PlainRwLock takes a writer off its record in forget_waiting and reads its contention at a moment it is given; the fan-out's writers run when the test turns their runtime; the nine modules' 50 tests are deleted
+- scripts/run-ci.sh: the legs that ran only deleted tests are gone; deploy/test-sets/removed.toml: a row for each deleted test a record of a running label names
+- wz-verify: released_port_gate loses a deleted helper's exemption; upstream_citation_anchor_gate's budgets fall to 429 and 273
+'''
+verification = '''
+- wz-router-core: egress_tests, 37 passed; host_router, 6 passed; the system target, 1 passed
+- wz-runtime-coop: unixpipe_link, 10 passed; the race of links, 1 passed; wz-capi-coop with group-host: the configuration test, 1 passed; wz-runtime-posix: the 4 named tests, 4 passed
+- wz-runtime-tokio with routing-router-hat: fanout_io_tests and sync, 4 passed; wz-verify: the two gates' tests, 45 passed
+- every test that took a deleted one's place, and the four that stay, were red under a defect put in the code they hold, on branches that do not land; the one that stayed green is an unjudged CONTROL
+- clippy of all targets with warnings denied, exit 0, at 4027d888db2, before main at a3c5f5a8c1c was merged: wz-router-core in two feature forms, wz-runtime-coop, wz-runtime-tokio with routing-router-hat; the other crates and forms were judged on the branches merged here
+- size of nostd, api and pdef against the merge base a3c5f5a8c1c: flash and ram +0 each; the ship image was not measured
+- the static gates and the landing preflight exit 0; fact_owner_gate --entities exits 1 on its list of names held twice, to which this adds none
+'''
+carry = '''
+- the test modules of wz-runtime-tokio that are left and reach the host are taken in later items, each compared with the engines that stay before it is deleted
+- the four tests that stay go with the lock and the writers when the engine is deleted
+'''
