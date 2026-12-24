@@ -11457,7 +11457,7 @@ const OPEN_ROWS_MOST: usize = 2656;
 /// The most bytes the row of its dialled link takes beside [`OPEN_ROWS_MOST`], the head of its table
 /// with it, where the session's links are a program's: the open writes it on the pages it writes
 /// anyway (docs/size/steps/tables-at-open.md, section 6.11).
-#[cfg(all(wz_queues_parted, wz_face_spans))]
+#[cfg(all(feature = "host-pages", wz_queues_parted, wz_face_spans))]
 const PROGRAM_ROW_MOST: usize = 624;
 
 /// Lay out on `plan`, a plan of no rows, the arena of a session of `shape` under `limits`, which
