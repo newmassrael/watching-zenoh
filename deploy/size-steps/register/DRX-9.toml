@@ -1,0 +1,14 @@
+title = "a token told in one message with its key written out, and leaving no mark on what the verdicts are read off"
+design = "docs/size/steps/decl-receive.md"
+section = "10"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-8"]
+# Held: by the note's 10.3 the two received cells win (E) and the two sent ones are 363 and 2,591 over the
+# reference (E), whose own functions are not measured; and the default value of entity-key-declaration is
+# zenoh-pico's wire, which sends two. Owed from DRX-8: nostd +16 and one instruction for every Declare.
+# The bytes are not counted: the bar is the 16 paid back.
+estimate = [-16, 0]
+deletes = ["the token's arm of EntityKeyDeclaration::rule that declares its whole key", "a token's record read as a move of the peers' declarations"]
