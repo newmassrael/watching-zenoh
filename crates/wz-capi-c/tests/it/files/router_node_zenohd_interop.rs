@@ -6,8 +6,8 @@
 //!
 //! # What is being claimed
 //!
-//! `session_roles` shows that a router opened by `z_open` forwards between two wz clients and
-//! that a peer holding a `gateway/south` does the same; both ends are wz, so they agree with
+//! The engine's `roles::a_router_hands_what_one_client_puts_to_the_other` shows that a router opened
+//! by `z_open` forwards between two wz clients and that a peer holding a `gateway/south` does the same; both ends are wz, so they agree with
 //! themselves. Here the far side is a genuine zenohd router, which is what a program replacing a
 //! zenoh node meets: the node has to be a router to it (a link between two routers carries the
 //! link-state a router speaks), and a peer to it (a peer node dials its router and relays its own
@@ -549,7 +549,7 @@ fn a_peer_node_that_keeps_a_south_relays_between_its_client_and_zenohd() {
 
 /// The advanced publisher, the advanced subscriber and the group of a node, below a real zenohd.
 ///
-/// `node_advanced` and `node_group` hold a node and a wz peer that dials it: both ends are wz.
+/// The engine's `advanced` and `group` tests hold a node and a wz peer that dials it: both ends are wz.
 /// Here a peer node dials a genuine zenohd and the other end is a wz client BEYOND the router, so
 /// everything that crosses (a put, the cache's query and its replies, the `@adv` token, the group's
 /// events and its member's record) goes through zenohd's routing tables. Each leg is run once with

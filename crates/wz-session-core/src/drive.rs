@@ -3719,10 +3719,10 @@ fn paces_after_last_send<R: SessionRuntime, T: TimeSource>(
 /// `keep_alive_tracker.reset();`), the due is an interval after the last send, the line was
 /// silent since, and the tick's mark is cleared so the KeepAlive goes.
 ///
-/// A tick begins where the last one ended, not where its judge came to it: the peer's lease counts
-/// whole windows from the establishment (`LeaseExpiry::lost_at`), and the ticks of a window end
-/// within it by no more than the lease's division leaves over, which judges a millisecond late each
-/// would use up in a few ticks. A judge a whole tick late begins the next where it stands.
+/// A tick begins where the last one ended and not at its judge ([`crate::dues::tick_start`]): the
+/// peer's lease counts whole windows from the establishment (`LeaseExpiry::lost_at`), and the ticks
+/// of a window end within it by no more than the lease's division leaves over, which judges a
+/// millisecond late each would use up in a few ticks.
 #[cfg(feature = "transport-keepalive")]
 #[inline]
 fn take_keepalive_due<R: SessionRuntime, T: TimeSource>(
@@ -3731,9 +3731,9 @@ fn take_keepalive_due<R: SessionRuntime, T: TimeSource>(
     due_ms: u64,
     now_ms: u64,
 ) -> bool {
-    let Some(late_ms) = now_ms.checked_sub(due_ms) else {
+    if now_ms < due_ms {
         return false;
-    };
+    }
     #[cfg(feature = "carries-keep-alive-after-send")]
     if paces_after_last_send(actions) {
         let taken = actions.link.tx.take_sent_due(read.tick, now_ms);
@@ -3742,11 +3742,7 @@ fn take_keepalive_due<R: SessionRuntime, T: TimeSource>(
         }
         return taken;
     }
-    let began_ms = if late_ms < read.interval_ms {
-        due_ms
-    } else {
-        now_ms
-    };
+    let began_ms = crate::dues::tick_start(due_ms, now_ms, read.interval_ms);
     actions.link.end_keepalive_tick(read.tick, began_ms)
 }
 

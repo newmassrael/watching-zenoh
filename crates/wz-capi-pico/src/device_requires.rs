@@ -179,7 +179,7 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // The config read by the body `z_open` reads it by: what that reading refuses, in the order it
     // refuses it, is refused here with its code, and what it admitted is described.
     let mut stated = crate::config_limits::Stated::OPENING;
-    let reading = read_open(cfg, &mut stated).map_err(refused)?;
+    let reading = read_open(cfg, stated.at()).map_err(refused)?;
     // The material is of every endpoint the open reads, those a group leaves unopened among them.
     let read_first = ReadEndpoints::of(&reading.open, reading.policy.listen_port_zero());
     let reads_files = !tls_files_named(cfg, &reading.open, &read_first).is_empty();

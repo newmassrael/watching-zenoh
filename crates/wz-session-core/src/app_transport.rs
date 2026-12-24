@@ -829,9 +829,10 @@ impl AppTransport {
     }
 
     /// Ask the program to open `handle`, whose row holds what it says meanwhile, and keep what it
-    /// answered.
-    // Out of line: the row is taken, which may map its memory, on a frame that holds none of what
-    // the answer leaves due.
+    /// answered. What the answer leaves due, which is nothing unless the link was waited on or let
+    /// go of inside the call, is taken in a hold of its own ([`Self::perform`]), so nothing of it
+    /// lies on the frame the program's open and the link's machine stand on.
+    // Out of line: the row is taken, which may map its memory, on a frame that holds none of this.
     #[inline(never)]
     fn ask_open(&self, handle: LinkHandle, kind: AppLinkKind, locator: &str) {
         let answer = if locator.len() > kind.longest_locator() {
@@ -841,7 +842,8 @@ impl AppTransport {
         } else {
             ProgramOpen::Refused
         };
-        self.held_then_performed(|table| ((), table.opened(handle, answer)));
+        let effects = self.with(|table| table.opened(handle, answer));
+        self.perform(effects);
     }
 
     /// The session lets `link` go: a link that is not closed is closed on the program.
@@ -1076,7 +1078,11 @@ mod tests {
         drained: Mutex<Vec<LinkHandle>>,
         /// What the program does inside its next close, once.
         on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        /// What the program does inside its next open, once, handed the link.
+        on_open: Mutex<Option<OnOpen>>,
     }
+
+    type OnOpen = Box<dyn FnOnce(LinkHandle) + Send>;
 
     struct Port(Arc<Calls>);
 
@@ -1084,6 +1090,10 @@ mod tests {
         fn open(&self, link: LinkHandle, _kind: AppLinkKind, locator: &str) -> ProgramOpen {
             self.0.opens.lock().unwrap().push(link);
             self.0.locators.lock().unwrap().push(locator.into());
+            let inside = self.0.on_open.lock().unwrap().take();
+            if let Some(inside) = inside {
+                inside(link);
+            }
             ProgramOpen::Up
         }
         fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
@@ -2044,6 +2054,41 @@ mod tests {
         transport.release(link);
         assert_eq!(calls.closes.lock().unwrap().as_slice(), [link]);
         assert_eq!(transport.link_count(), 0);
+    }
+
+    /// What the program's open leaves due is done as it returns: the close of a link let go of
+    /// inside the call, and the wake of a task that waited there for the link to come up. The
+    /// CONTROL is each not done yet inside the call. Turned red by an open that drops what its
+    /// answer left due (`AppTransport::ask_open`), whose close or wake then never comes.
+    #[test]
+    fn what_a_programs_open_leaves_due_is_done_as_it_returns() {
+        struct Woken(AtomicUsize);
+        impl alloc::task::Wake for Woken {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let (calls, transport) = transport();
+        let (inside, hold) = (Arc::clone(&calls), transport.clone());
+        *calls.on_open.lock().unwrap() = Some(Box::new(move |link| {
+            hold.release(link);
+            assert!(inside.closes.lock().unwrap().is_empty(), "CONTROL");
+        }));
+        let let_go = open(&transport);
+        assert_eq!(calls.closes.lock().unwrap().as_slice(), [let_go]);
+        assert_eq!(transport.link_count(), 0);
+
+        let woken = Arc::new(Woken(AtomicUsize::new(0)));
+        let (inside, hold) = (Arc::clone(&woken), transport.clone());
+        *calls.on_open.lock().unwrap() = Some(Box::new(move |link| {
+            let waker = Waker::from(Arc::clone(&inside));
+            let progress = hold.with(|table| table.poll_open(link, Some(&waker)));
+            assert_eq!(progress, crate::app_link_table::OpenProgress::Opening);
+            assert_eq!(inside.0.load(Ordering::SeqCst), 0, "CONTROL");
+        }));
+        let _waited_on = open(&transport);
+        assert_eq!(woken.0.load(Ordering::SeqCst), 1);
     }
 
     #[test]
