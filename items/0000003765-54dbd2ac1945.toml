@@ -6,3 +6,22 @@ commit = "2528f94c94327d58e89b8904a0a68c4ac9c95689"
 base = "1edd67eafbbfda83ca2fc0921439cd25299c48ce"
 machine = "mf977c53d872e"
 at = 1798105679
+
+[return]
+reason = "violated-alone"
+detail = "judged alone on main@377c806f10f5 before any candidate held it: form:wz-capi-core.391a74e4 failed (exit 1); form:wz-fuzz-session-slot.b0509db6 failed (exit 1)"
+report = "m4ebcafa55b94:0000003765-54dbd2ac1945/alone-377c806f10f5.log"
+at = 1798111411
+spared = 6
+
+[[return.actions]]
+name = "form:wz-capi-core.391a74e4"
+state = "fail"
+exit = 1
+tail = ["Compiling serde_derive v1.0.228", "sccache: Compile terminated by signal 9", "error: could not compile `wz-codecs` (lib)", "Caused by:", "process didn't exit successfully: `sccache clippy-driver rustc --cra [...]", "warning: build failed, waiting for other jobs to finish..."]
+
+[[return.actions]]
+name = "form:wz-fuzz-session-slot.b0509db6"
+state = "fail"
+exit = 1
+tail = ["301 | pub(crate) fn consume_next(", "| ^^^^^^^^^^^^", "|", "= note: `-D dead-code` implied by `-D warnings`", "= help: to override `-D warnings` add `#[expect(dead_code)]` or `#[allow(dead_code)]`", "error: could not compile `wz-session-core` (lib) due to 1 previous error"]
