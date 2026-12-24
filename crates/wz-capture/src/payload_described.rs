@@ -53,6 +53,7 @@ use alloc::vec::Vec;
 use crate::payload::formats::{
     MessagePaths, PayloadField, PayloadFormat, PayloadFormatError, TypedValue,
 };
+use crate::payload_run::{PayloadReader, PayloadRun};
 use crate::value_limit::{ValueLimit, ValueSize};
 
 /// One field's width and how its bytes are read.
@@ -323,17 +324,19 @@ fn kind_of(spelling: &str) -> Result<Kind, LayoutError> {
 /// ([`crate::proto_decode_json`]), so a described `u16le` and a schema's
 /// `uint32` reach a consumer in one JSON form.
 ///
-/// Raw bytes are shown as far as `limit` goes, and their size is said; every
-/// other kind has a fixed width and is read whole.
+/// Raw bytes, `whole` of them that begin with `bytes`, are shown as far as
+/// `limit` goes, and their size is said; every other kind has a fixed width and
+/// is read whole.
 fn render_typed(
     kind: Kind,
     spelling: &str,
     bytes: &[u8],
+    whole: usize,
     limit: ValueLimit,
 ) -> (String, TypedValue, Option<ValueSize>) {
     use crate::proto_decode::Value;
     let (bytes, size) = match kind {
-        Kind::Bytes(_) | Kind::Rest => limit.of_bytes(bytes),
+        Kind::Bytes(_) | Kind::Rest => limit.of_bytes_front(bytes, whole),
         _ => (bytes, None),
     };
     let shown = render(kind, bytes);
@@ -441,9 +444,19 @@ impl PayloadFormat for DescribedFormat {
     fn decode_within(
         &self,
         payload: &[u8],
+        messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        self.decode_run(&PayloadRun::together(payload), messages, limit)
+    }
+
+    fn decode_run(
+        &self,
+        payload: &PayloadRun<'_>,
         _messages: &MessagePaths<'_>,
         limit: ValueLimit,
     ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        let mut reader = PayloadReader::new(*payload);
         let mut out = Vec::with_capacity(self.items.len());
         let mut at = 0usize;
         for item in &self.items {
@@ -455,8 +468,13 @@ impl PayloadFormat for DescribedFormat {
                 Some(end) if end <= payload.len() => end,
                 _ => return Err(PayloadFormatError::Truncated(at)),
             };
+            let read = match item.kind {
+                Kind::Bytes(_) | Kind::Rest => width.min(limit.reads()),
+                _ => width,
+            };
+            let first = reader.span(at, read).ok_or(PayloadFormatError::NotHeld)?;
             let (value, typed, size) =
-                render_typed(item.kind, &item.spelling, &payload[at..end], limit);
+                render_typed(item.kind, &item.spelling, &first, width, limit);
             out.push(PayloadField {
                 path: item.name.clone(),
                 name: None,
@@ -511,6 +529,17 @@ mod tests {
         assert_eq!((fields[1].start, fields[1].end), (2, 3));
         // The invariant the trait states: a decoder never invents a name.
         assert!(fields.iter().all(|f| f.name.is_none()));
+    }
+
+    #[test]
+    fn a_record_in_pieces_says_what_it_says_together() {
+        for layout in ["a:u16le,b:bytes5,c:f64be,tail:rest", "a:i32be,b:bytes6"] {
+            let f = DescribedFormat::parse("p", layout).expect("a layout");
+            let payload: Vec<u8> = (0xf0..=0xff).chain(0..10).collect();
+            crate::payload_run::in_pieces::assert_reads_alike(&payload, |run, limit| {
+                f.decode_run(run, &MessagePaths::none(), limit)
+            });
+        }
     }
 
     #[test]
