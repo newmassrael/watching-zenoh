@@ -2321,31 +2321,6 @@ mod tests {
             unsafe { lock.unlock() };
         }
 
-        /// A condition variable over the lock of threads, named in a build of one thread for a place
-        /// the program's own threads reach too, is notified there: a wait answers what another
-        /// thread told it, long before its deadline. Turned red by a wait that keys on the build in
-        /// place of the lock it is over, which sleeps its deadline out.
-        #[test]
-        fn a_condvar_over_the_threads_lock_is_notified_in_a_build_of_one_thread() {
-            let told: in_place::Mutex<bool, RawLock> =
-                in_place::Mutex::const_new(RawLock::new(), false);
-            let changed: in_place::Condvar<RawLock> = in_place::Condvar::over();
-            std::thread::scope(|threads| {
-                let guard = told.lock();
-                threads.spawn(|| {
-                    *told.lock() = true;
-                    changed.notify_all();
-                });
-                let (guard, ran_out) = changed.wait_timeout_while(
-                    guard,
-                    core::time::Duration::from_secs(60),
-                    |told| !*told,
-                );
-                assert!(!ran_out, "the notification ended the wait");
-                assert!(*guard, "what the other thread wrote is read under the lock");
-            });
-        }
-
         /// In a build of one thread no thread is started: a spawn is refused and its body dropped
         /// unrun. Turned red by a spawn that starts the thread its locks cannot keep out.
         #[test]
@@ -2363,6 +2338,39 @@ mod tests {
                 "the refused body was dropped here"
             );
         }
+    }
+}
+
+/// The locks a build of one thread keeps for the threads of the program that uses the library, under
+/// every schedule of two of them the model checker searches.
+#[cfg(all(test, any(unix, windows), feature = "model", feature = "one-thread"))]
+mod one_thread_models {
+    use super::{in_place, RawLock};
+    use crate::model::{check, scope};
+
+    /// A condition variable over the lock of threads is notified in a build of one thread: a wait
+    /// answers what another thread told it. Turned red by a wait that keys on the build in place of
+    /// the lock it is over, which no notification ends before its deadline.
+    #[test]
+    fn a_condvar_over_the_threads_lock_is_notified() {
+        check(|| {
+            let told: in_place::Mutex<bool, RawLock> =
+                in_place::Mutex::const_new(RawLock::new(), false);
+            let changed: in_place::Condvar<RawLock> = in_place::Condvar::over();
+            scope(|threads| {
+                threads.spawn(|| {
+                    *told.lock() = true;
+                    changed.notify_all();
+                });
+                let (guard, ran_out) = changed.wait_timeout_while(
+                    told.lock(),
+                    core::time::Duration::from_secs(60),
+                    |told| !*told,
+                );
+                assert!(!ran_out, "the notification ended the wait");
+                assert!(*guard, "what the other thread wrote is read under the lock");
+            });
+        });
     }
 }
 

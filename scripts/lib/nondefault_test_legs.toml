@@ -5397,22 +5397,23 @@
 
 # Bytes a program's own thread hands its transport while the one thread that calls the library waits
 # in a step (`files::hand_in_beside_a_step::`), in a build of one thread (`single-thread`), whose own
-# locks are flags. One test, so the process enters the library on one thread. Loopback only. Scope
+# locks are flags, under the schedules of the two threads the model checker searches (`model`). Scope
 # `lane`: its seconds are not measured on a build host yet.
-"wz-capi-pico:files::hand_in_beside_a_step:::731e5270" = "wz-capi-pico|lane|files::hand_in_beside_a_step::|"
-"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 -default" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 app-transport" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 config-drive" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 link-tcp" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 link-udp" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 object-pool" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 os-host" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 peer" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 query" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 queryable" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 session-step" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 single-thread" = ""
-"wz-capi-pico:files::hand_in_beside_a_step:::731e5270 time-base" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b" = "wz-capi-pico|lane|files::hand_in_beside_a_step::|"
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b -default" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b app-transport" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b config-drive" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b link-tcp" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b link-udp" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b model" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b object-pool" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b os-host" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b peer" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b query" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b queryable" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b session-step" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b single-thread" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b time-base" = ""
 
 # The puts and gets by a shared id through the C doors (`files::key_ids::`), whose file names no
 # engine: here on the default build, the library's own, with the dictionary and the
@@ -6686,6 +6687,13 @@
 # tests (`tests/model_atomics.rs`), each of whose `required-features` is this feature.
 "wz-host-sync:models:::e3927ecf" = "wz-host-sync|hook|models::|"
 "wz-host-sync:models:::e3927ecf model" = ""
+
+# The locks a build of one thread keeps for the threads of the program that uses the library
+# (`one-thread`), under every schedule of two of them (`model`): a condition variable over the lock
+# of threads is notified there (`src/lib.rs`, `one_thread_models::`).
+"wz-host-sync:one_thread_models:::85406da8" = "wz-host-sync|hook|one_thread_models::|"
+"wz-host-sync:one_thread_models:::85406da8 model" = ""
+"wz-host-sync:one_thread_models:::85406da8 one-thread" = ""
 
 # The host's pages in the form that reserves a block's addresses and commits its pages apart
 # (`wz-host-sync`'s `commit-rows`), beside the pages reserved whole.

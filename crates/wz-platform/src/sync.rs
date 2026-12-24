@@ -268,27 +268,28 @@ impl Drop for SessionHeld {
 mod tests {
     use super::*;
 
-    /// A lock the program's own threads reach keeps a thread out while another holds it, in a
-    /// build of one thread too, and hands it what the holder wrote. Turned red by a
-    /// `ThreadsLock` over the build's lock, a flag in a build of one thread, on which no thread is
-    /// ever seen to wait.
+    /// A lock the program's own threads reach keeps a thread out while another holds it, in every
+    /// schedule of the two and in a build of one thread too. Turned red by a `ThreadsLock` over the
+    /// build's lock, a flag in a build of one thread, whose take fails while another thread holds it.
     #[cfg(any(feature = "std", feature = "os-sys"))]
     #[test]
     fn a_threads_lock_keeps_a_thread_out_in_every_build() {
-        use wz_host_sync::RawMutex;
+        use wz_host_sync::model::{check, scope, switch_point};
 
-        let lock = ThreadsLock::new(0_u32);
-        std::thread::scope(|threads| {
-            let behind = lock.with(|value| {
-                let behind = threads.spawn(|| lock.with(|value| *value));
-                // SAFETY: the raw lock is asked whether a thread waits, never taken or let go of.
-                while !unsafe { lock.inner.raw() }.is_awaited() {
-                    std::thread::yield_now();
-                }
-                *value = 7;
-                behind
+        check(|| {
+            let lock = ThreadsLock::new(0_u32);
+            let count = || {
+                lock.with(|value| {
+                    let before = *value;
+                    switch_point();
+                    *value = before + 1;
+                });
+            };
+            scope(|threads| {
+                threads.spawn(count);
+                threads.spawn(count);
             });
-            assert_eq!(behind.join().expect("the thread behind"), 7);
+            assert_eq!(lock.with(|value| *value), 2);
         });
     }
 
