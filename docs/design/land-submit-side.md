@@ -222,13 +222,22 @@ judges by. Gates 1b and 1d are not asked: what they refuse (a pending ABI record
 for its round) is what the integrator files on the candidate. A gate that could not judge is said
 and refuses nothing, since the integrator asks it again.
 
+**Gate 0m judges by the landing's scripts** (`landing_checkout`). The integrator makes each merge of the
+item again on the candidate, so by main's merge drivers. Run in the item's checkout it used the drivers
+the branch left main with: two merges whose lock an older driver had written without a dependency were
+git's own merge to that driver, passed before the item was submitted, and were refused on the candidate
+nine minutes into its landing (2026-12-24). So the gate runs in a checkout of its own that holds the
+scripts and bx.toml of git's merge of the item onto main, and links to the rest; and a merge the clone
+kept as passed is kept under the drivers' programs too (`merge_keeps_parents_gate.rule_of`).
+
 **The preflight has an end** (`GATE_SECS`, `MERGE_SECS`). It predicts what the integrator decides, so
 a prediction that has not come costs an item's return at worst, and waiting for it costs every
 submission. The gates start before the queue is read and are ended, with what they started, a fixed
 time later; the merges likewise, since a merge driver may derive a file. What was ended is said in
-one line and refuses nothing. One gate is waited for (`TipGate.waited`): 1j, the capability macros a
-profile turns on with no pending record, which ends by itself in seconds and whose miss was charged
-to the next item that held a record. Only an item ahead that changes a path the item changes is merged: one
+one line and refuses nothing. Three gates end by themselves and are waited for (`TipGate.waited`): 1j, the
+capability macros a profile turns on with no pending record, whose miss was charged to the next item
+that held a record; `model`, the feature models; and 0m, the item's own merges, whose miss is found after
+the candidate is derived and returns every item of it. Only an item ahead that changes a path the item changes is merged: one
 that changes none of them decides neither a conflict nor what is left. What paths do not show, a
 directory one item renames and another adds to, is the integrator's to say. On 2026-12-11, sixteen
 items ahead took 44 of the preflight's 47 seconds; eighteen take one of six.

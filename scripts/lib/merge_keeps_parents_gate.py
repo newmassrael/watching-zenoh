@@ -70,9 +70,11 @@ the merge.
 
 A merge is a commit, so what it carries never changes, and a range does not make again a merge that
 an earlier range of this clone was held to by the same rule: the clone's `KEPT_MERGES` names each
-merge that passed, under the digest of this program, the drivers declared and the files not compared
-(`rule_of`). A driver's own program is not in that digest: what the merge was held to is git's merge
-with the driver of that day, and a driver changed since adds nothing to the merge. A refusal is
+merge that passed, under the digest of this program, the drivers declared, each one's program and the files
+not compared (`rule_of`). A driver that drops a line drops it in the merge and in the re-merge alike, so a
+pass says as much as the driver it was made with, and a later one is asked again (2026-12-24: a branch's
+older lock driver passed two merges here that main's refused on the candidate). What a driver's program
+imports is not in the digest. A refusal is
 never kept, nor a pass where a driver refused a path (`REFUSED_WORD`), since that can be a tool this
 machine lacks. --check reads every merge again.
 
@@ -144,6 +146,8 @@ CHECKED = 20
 #: The file of the clone's common git directory that names the merges a range was held to (`keep`), one
 #: `<rule_of> <sha>` a line.
 KEPT_MERGES = "wz-merges-held"
+#: A program of the checkout a merge driver's command runs.
+DRIVER_PROGRAM = re.compile(r"\bscripts/[\w./-]+")
 #: What a driver of this repository says where it refuses a path.
 REFUSED_WORD = re.compile(r"\bFAIL\b")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -654,12 +658,14 @@ def refusal_lines(v: Verdict) -> list[str]:
     return out
 
 
-def rule_of(land: LandMerges, derived: frozenset[str]) -> str:
+def rule_of(root: Path, land: LandMerges, derived: frozenset[str]) -> str:
     """The digest of what a merge is held to: this program and the git reads under it, the drivers
-    declared and the files not compared."""
+    declared, their programs in `root`'s checkout and the files not compared."""
     digest = hashlib.sha256(repr((sorted(land.items()), sorted(derived))).encode("utf-8"))
-    for source in (Path(__file__).resolve(), Path(__file__).resolve().with_name("git_tree.py")):
-        digest.update(source.read_bytes())
+    top = Path(_out(root, "rev-parse", "--show-toplevel").strip())
+    programs = sorted({top / p for _, driver in land.values() for p in DRIVER_PROGRAM.findall(driver)})
+    for source in (Path(__file__).resolve(), Path(__file__).resolve().with_name("git_tree.py"), *programs):
+        digest.update(source.read_bytes() if source.is_file() else b"")
     return digest.hexdigest()[:32]
 
 
@@ -731,7 +737,7 @@ def run_merges(root: Path, listed: Callable[[], list[str]], named: str, clock: C
         derived = _checkout_declares(root, landing_derived)
         found = listed()
         store = Path(_out(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip(), KEPT_MERGES)
-        rule = rule_of(land, derived)
+        rule = rule_of(root, land, derived)
         before = held_before(store, rule).intersection(found)
         for merge in found:
             if merge not in before:
@@ -1377,6 +1383,15 @@ def selftest() -> int:
         (root / "bx.toml").write_text('[land.merge.x]\npaths  = ["other.txt"]\ndriver = "true"\n', encoding="utf-8")
         got = told(clean)
         expect("another declaration of the merges reads it again", got == (EXIT_OK, 1, False), got)
+        (root / "scripts").mkdir()
+        (root / "bx.toml").write_text('[land.merge.x]\npaths  = ["other.txt"]\ndriver = "sh scripts/x.sh %A"\n', encoding="utf-8")
+        got = []
+        for program in ("true\n", "true\n", "false\n"):
+            (root / "scripts/x.sh").write_text(program, encoding="utf-8")
+            got.append(told(clean))
+        # Red when a merge an older program of a driver passed is not asked of the program now declared.
+        expect("a merge is read again where a declared driver's program changed, and not before",
+               got == [(EXIT_OK, 1, False), (EXIT_OK, 0, True), (EXIT_OK, 1, False)], got)
         (root / "bx.toml").unlink()
         says.write_text("fx: FAIL k.txt: a tool is missing", encoding="utf-8")
         refuses = merge_to(both, "the driver refuses")
