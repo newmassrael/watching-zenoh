@@ -3677,12 +3677,11 @@ fn a_get_on_a_held_back_key_names_it_whole() {
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 fn open_answering(config: Stated) -> EngineHold<Engine> {
     let mut policy = crate::engine::resolve_policy(&config);
@@ -3699,47 +3698,49 @@ fn open_answering(config: Stated) -> EngineHold<Engine> {
     .expect("the session opens")
 }
 
-/// A linked peer's Interest is answered under its face's send place, which a send of the
-/// program's holds while it writes its burst on the link after the session's lock: a read that
-/// comes to the Interest while another holder has the place takes it and waits for nothing, its
-/// answer kept owed from its start, and writes the answer once the place is let go of. The test's
-/// thread holds the dial role's place as such a send does, and a read on another thread reads on
-/// past the Interest. CONTROL: the `DeclareFinal` reaches the peer once the place is let go of.
-/// Turned red by a read that waits for the place (`DirectSink::answer_under_place` holding it
-/// rather than trying it), which never comes back while the place is held, or by an answer
-/// written under the session's lock alone, whose `DeclareFinal` reaches the peer while the place
-/// is held.
+/// A peer's Interest read while a send of the program's holds the face's send place.
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
-#[test]
-fn a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_go_of() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use wz_session_core::driver_loop::RecordKind;
+mod interest_past_a_held_place {
+    use super::*;
 
-    const INTEREST: u64 = 43;
-    let router =
-        Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
-    let engine = open_answering(config(&router).with(|config| CoopConfig {
-        whatami: WhatAmI::Peer,
-        ..config
-    }));
-    let engine: &Engine = &engine;
-    let entries =
-        || engine.takes.record_entries[RecordKind::Interest as usize].load(Ordering::SeqCst);
-    let answered = || router.seen(|s| s.interest_finals.contains(&INTEREST));
-    let entries_before = entries();
-    let read_on = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        engine
-            .holding_the_send_place_of(0, || {
+    /// A linked peer's Interest is answered under its face's send place, which a send of the
+    /// program's holds while it writes its burst on the link after the session's lock: a read that
+    /// comes to the Interest while another holder has the place takes it and waits for nothing, its
+    /// answer kept owed from its start, and writes the answer once the place is let go of. The test's
+    /// thread holds the dial role's place as such a send does, and a read on another thread reads on
+    /// past the Interest. CONTROL: the `DeclareFinal` reaches the peer once the place is let go of.
+    /// Turned red by a read that waits for the place (`DirectSink::answer_under_place` holding it
+    /// rather than trying it), which never comes back while the place is held, or by an answer
+    /// written under the session's lock alone, whose `DeclareFinal` reaches the peer while the place
+    /// is held.
+    #[test]
+    fn a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_go_of() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use wz_session_core::driver_loop::RecordKind;
+
+        const INTEREST: u64 = 43;
+        let router =
+            Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
+        let engine = open_answering(config(&router).with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            ..config
+        }));
+        let engine: &Engine = &engine;
+        let entries =
+            || engine.takes.record_entries[RecordKind::Interest as usize].load(Ordering::SeqCst);
+        let answered = || router.seen(|s| s.interest_finals.contains(&INTEREST));
+        let entries_before = entries();
+        let read_on = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let beside = || {
                 router.send(Command::AskSubscribers(INTEREST, "demo/**"));
                 let read_on = &read_on;
                 scope.spawn(move || {
@@ -3765,10 +3766,15 @@ fn a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_
                     !answered(),
                     "no answer reaches the peer while the place is held"
                 );
-            })
-            .expect("the dial role's face holds its link");
-    });
-    until(engine, "CONTROL: the answer to reach the peer", answered);
+            };
+            #[cfg(wz_dial_alone)]
+            let held = engine.holding_the_dial_send_place(beside);
+            #[cfg(not(wz_dial_alone))]
+            let held = engine.holding_the_send_place_of(0, beside);
+            held.expect("the dial role's face holds its link");
+        });
+        until(engine, "CONTROL: the answer to reach the peer", answered);
+    }
 }
 
 /// A peer's CURRENT Interest for its subscriber declarations on `key`, and nothing later: one a

@@ -101,20 +101,6 @@ pub trait ResponseSink {
     fn end_burst(&self, opened: bool) {
         let _ = opened;
     }
-
-    /// Hold the replies and the `Final` sent through this sink from now on in their open frames,
-    /// until [`Self::release_replies`], and say whether this call raised the hold. Unlike a burst
-    /// it opens no window: a message that is not a reply leaves at once. An answer that holds them
-    /// from its first reply to its `Final` leaves in one send where each reply was one of its own.
-    /// The provided form holds nothing, which is right for a sink that cannot coalesce.
-    fn hold_replies(&self) -> bool {
-        false
-    }
-
-    /// End the hold [`Self::hold_replies`] raised, when `raised`, and send what it held.
-    fn release_replies(&self, raised: bool) {
-        let _ = raised;
-    }
 }
 
 /// A sink handed a `Response` already built as the owned record: a reply a
@@ -178,12 +164,6 @@ impl<S: ResponseSink + ?Sized> ResponseSink for &S {
     fn end_burst(&self, opened: bool) {
         (**self).end_burst(opened)
     }
-    fn hold_replies(&self) -> bool {
-        (**self).hold_replies()
-    }
-    fn release_replies(&self, raised: bool) {
-        (**self).release_replies(raised)
-    }
 }
 
 impl<S: LivelinessGetPrune + ?Sized> LivelinessGetPrune for &S {
@@ -234,18 +214,6 @@ impl<L: ResponseSink, G: ResponseSink> ResponseSink for FaceSink<L, G> {
         match self {
             Self::Link(sink) => sink.end_burst(opened),
             Self::Group(sink) => sink.end_burst(opened),
-        }
-    }
-    fn hold_replies(&self) -> bool {
-        match self {
-            Self::Link(sink) => sink.hold_replies(),
-            Self::Group(sink) => sink.hold_replies(),
-        }
-    }
-    fn release_replies(&self, raised: bool) {
-        match self {
-            Self::Link(sink) => sink.release_replies(raised),
-            Self::Group(sink) => sink.release_replies(raised),
         }
     }
 }
@@ -364,12 +332,6 @@ impl<S: ResponseSink + ?Sized> ResponseSink for alloc::sync::Arc<S> {
     fn end_burst(&self, opened: bool) {
         (**self).end_burst(opened)
     }
-    fn hold_replies(&self) -> bool {
-        (**self).hold_replies()
-    }
-    fn release_replies(&self, raised: bool) {
-        (**self).release_replies(raised)
-    }
 }
 
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
@@ -400,29 +362,29 @@ mod tests {
         }
     }
 
-    /// The provided hold raises nothing, through the sink and through a reference to it, so the
-    /// answer of a sink that cannot coalesce releases nothing either. Turned red by a provided
-    /// form, or a forward of the reference, that answers it raised a hold.
+    /// The provided burst opens nothing, through the sink and through a reference to it, so a sink
+    /// that cannot coalesce closes nothing either. Turned red by a provided form, or a forward of
+    /// the reference, that answers it opened a window.
     #[test]
-    fn a_sink_that_cannot_coalesce_raises_no_hold() {
+    fn a_sink_that_cannot_coalesce_opens_no_burst() {
         let sink = Plain;
-        assert!(!sink.hold_replies(), "the provided form holds nothing");
+        assert!(!sink.begin_burst(), "the provided form opens nothing");
         let route: &dyn ResponseSink = &sink;
         let by_reference = &route;
         assert!(
-            !by_reference.hold_replies(),
+            !by_reference.begin_burst(),
             "the reference forwards to the sink"
         );
-        by_reference.release_replies(false);
+        by_reference.end_burst(false);
     }
 
-    /// A sink that holds what it is handed while a hold is raised, and counts the holds it let go.
+    /// A sink that opens a window for each burst, and counts the windows it closed.
     #[derive(Default)]
-    struct Holding {
-        released: core::cell::Cell<u32>,
+    struct Windowed {
+        closed: core::cell::Cell<u32>,
     }
 
-    impl ResponseSink for Holding {
+    impl ResponseSink for Windowed {
         #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
         fn send_reply_parts(&self, _parts: &crate::reply_stage::ReplyParts<'_>) {}
 
@@ -434,39 +396,31 @@ mod tests {
         ) {
         }
 
-        fn hold_replies(&self) -> bool {
+        fn begin_burst(&self) -> bool {
             true
         }
 
-        fn release_replies(&self, raised: bool) {
-            if raised {
-                self.released.set(self.released.get() + 1);
+        fn end_burst(&self, opened: bool) {
+            if opened {
+                self.closed.set(self.closed.get() + 1);
             }
         }
     }
 
     /// A face's sink answers as the sink of the kind the face is and calls no other: a link that
-    /// cannot coalesce raises no hold, a group whose sink holds raises one and lets it go there.
+    /// cannot coalesce opens no burst, a group whose sink does opens one and closes it there.
     /// Turned red by an arm that calls the other kind's sink, or answers for a kind it is not.
     #[test]
     fn a_faces_sink_is_the_sink_of_its_kind() {
-        let holding = Holding::default();
-        let link: FaceSink<&Plain, &Holding> = FaceSink::Link(&Plain);
-        assert!(!link.hold_replies(), "a link's sink holds nothing");
-        link.release_replies(true);
-        assert_eq!(
-            holding.released.get(),
-            0,
-            "a link's release reaches no group"
-        );
-        let group: FaceSink<&Plain, &Holding> = FaceSink::Group(&holding);
-        let raised = group.hold_replies();
-        assert!(raised, "a group's sink raises its hold");
-        group.release_replies(raised);
-        assert_eq!(
-            holding.released.get(),
-            1,
-            "the group's own sink lets its hold go"
-        );
+        let windowed = Windowed::default();
+        let link: FaceSink<&Plain, &Windowed> = FaceSink::Link(&Plain);
+        assert!(!link.begin_burst(), "a link's sink opens nothing");
+        link.end_burst(true);
+        assert_eq!(windowed.closed.get(), 0, "a link's end reaches no group");
+        let group: FaceSink<&Plain, &Windowed> = FaceSink::Group(&windowed);
+        let opened = group.begin_burst();
+        assert!(opened, "a group's sink opens its burst");
+        group.end_burst(opened);
+        assert_eq!(windowed.closed.get(), 1, "the group's own sink closes it");
     }
 }
