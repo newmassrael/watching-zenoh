@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session that listens reserved 80 bytes more than the region the build holds for its shape, where its config states a limit or the build reads one. The one row between them is the wake the links park on: the region was laid out for the stack the config chose, whose links make no wake over the host's sockets, and the walk of a config for the engine's own type of links, which holds the program's transport too and so asks the wake. The step that first lent that wake in a session's image corrected the region's count alone. The shape of the chosen stack's links now names the bytes of their wake beside their cells and their queues, and both layouts read what the links ask from that one shape, so neither corrects a count the other keeps.
+'''
+changes = '''
+- crates/wz-runtime-coop/src/session_drive.rs, either_links.rs, sock_stream_link.rs, dtls_link.rs, quic_link.rs: the shape of a stack's links holds the bytes of their wake, answered by the chosen stack where a value chooses one of two, with the wake's alignment asserted there
+- crates/wz-capi-coop/src/engine.rs: a session's holds keep the links' shape whole; the wake's own count and the two corrections of it are gone, the one a build whose config may state limits kept for its regions among them
+- crates/wz-capi-coop/src/tests/arena.rs: a session lays the wake of the stack its config chose, and no row where that stack makes none
+'''
+verification = '''
+- a_listener_of_the_preset_reserves_the_arena_of_its_region, in one form of wz-capi-pico with the features and limits of a package: failed at main 98c14191105, 7,114,416 bytes against the region's 7,114,336; passed at 1ae884b83ad, the fix over that main, and at 21693d73f9c, the fix over the plan laid out by the build and main 1c4cd2d0555
+- At 21693d73f9c: 14 named tests of wz-capi-pico's regions and kinds, 129 of wz-capi-coop's arena, regions and memory report with memory-rows and runtime-plan, and 39 of wz-runtime-coop's chosen stacks, 0 failed
+- At 21693d73f9c: clippy with all targets, exit 0, of wz-capi-coop in its default form, with every feature, with query alone and in the form of the leg ef0eca03, and of wz-capi-pico in the form of a package
+- At dad3c916bb1, which adds one test file of wz-capi-pico to it: clippy with all targets, exit 0, of wz-capi-coop in the form of the leg 329fc648
+- At 1ae884b83ad: clippy with all targets, exit 0, of wz-capi-coop in five forms, one thread, tables-on-use and lookup-walk among them, and of wz-runtime-coop in its default form, with every feature and in the form of the leg aa58615d; the static gates of a lane exit 0 but fact_owner_gate --entities, which exits 1 as it did before
+- Sizes of 1ae884b83ad against main 98c14191105: nostd +0 and no byte of RAM; the other three images were not read when this was written, and no image of the merged tip was
+- Not run: the 32-bit form, whose region was 64 bytes short, a whole test suite, and a bisection: the step that parted the two counts was read off its diff
+'''
+carry = '''
+- With runtime-plan and no memory-rows three tests of wz-capi-coop's tests::arena fail at main 98c14191105 and at this fix alike: a plan's count of its rows is 0 where they ask 15, and every sum agrees. No form a leg runs was found to hold it; it is the next small step.
+'''
