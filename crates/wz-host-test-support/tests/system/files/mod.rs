@@ -2,6 +2,4 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 #[cfg(unix)]
-mod panics_off_the_test;
-#[cfg(unix)]
 mod socket_buffers;

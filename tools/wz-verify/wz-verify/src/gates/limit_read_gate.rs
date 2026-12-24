@@ -92,8 +92,8 @@ pub const ALLOWED: &[Site] = &[
     ),
     Site::new(
         "crates/wz-capi-pico/src/session.rs",
-        "REGION_DIALS",
-        "a constant that sizes the rows a region the build lays out holds the endpoints a session dials in; a session that dials more than its limits allow is refused at its open by that limit",
+        "OPEN_DIALS",
+        "a constant that sizes the rows a region the build lays out holds the endpoints a session dials in, and the list an open reads them into; a session that dials more than its limits allow is refused at its open by that limit",
     ),
     Site::new(
         "crates/wz-session-core/src/link_settings.rs",

@@ -15093,10 +15093,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// lays it out, so a row that passes them fails the build. A build whose limits admit no such
     /// session opens none.
     #[cfg(all(feature = "host-pages", wz_face_spans, not(wz_on_use)))]
-    #[allow(
-        clippy::indexing_slicing,
-        reason = "read by the compiler alone, whose refusal of the index states the bytes"
-    )]
     pub(crate) const OPEN_ROWS_HELD: () = {
         let shape = crate::arena::PlanShape::dial_only(
             1,
@@ -15113,8 +15109,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let rows = plan
                 .bytes_before_faces()
                 .saturating_sub(Self::RUNTIME_BYTES);
-            // An index, not an assertion: the build that fails it states the bytes the rows come to.
-            [(); OPEN_ROWS_MOST + 1][rows]
+            // A difference, not an assertion: the build whose rows pass the bound fails on it, and
+            // the compiler states both numbers.
+            let _left = OPEN_ROWS_MOST - rows;
         }
     };
 

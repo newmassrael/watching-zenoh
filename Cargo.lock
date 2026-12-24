@@ -5159,7 +5159,6 @@ dependencies = [
  "rcgen",
  "rustls",
  "socket2",
- "wz-test-panics",
 ]
 
 [[package]]
@@ -5833,6 +5832,9 @@ dependencies = [
 [[package]]
 name = "wz-test-panics"
 version = "0.1.0"
+dependencies = [
+ "wz-host-test-support",
+]
 
 [[package]]
 name = "wz-tls-mbedtls"
