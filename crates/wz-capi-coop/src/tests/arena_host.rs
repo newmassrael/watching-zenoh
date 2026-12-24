@@ -404,10 +404,10 @@ mod resident {
         );
         let page = pages::page_bytes();
         assert!(
-            Engine::open_holds(0, 0).arena_at + reserved <= block,
+            Engine::arena_at() + reserved <= block,
             "the arena lies in the block"
         );
-        let mut at = base + Engine::open_holds(0, 0).arena_at;
+        let mut at = base + Engine::arena_at();
         let mut read = std::vec![None; parts.len()];
         for row in plan.rows() {
             let span = row.span().expect("within the address space");
@@ -564,7 +564,7 @@ mod resident {
         let reserved = plan.reserved_bytes().expect("within the address space");
         let block = memory.block[1].load(Ordering::SeqCst);
         // The arena lies past the image, its rows lent one after another in the plan's order.
-        let mut at = Engine::open_holds(0, 0).arena_at;
+        let mut at = Engine::arena_at();
         let rows: Vec<(usize, usize)> = plan
             .rows()
             .map(|row| {
