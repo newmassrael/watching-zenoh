@@ -4652,7 +4652,7 @@ fn region_kind(
         };
     }
     #[cfg(feature = "peer")]
-    if DIALLED_PEER_SHAPES > 0 && dials > 1 && dial_set == wz_capi_coop::DialSet::Every {
+    if DIALLED_PEER_SHAPES != 0 && dials > 1 && dial_set == wz_capi_coop::DialSet::Every {
         return RegionKind::DialledPeer;
     }
     #[cfg(not(feature = "peer"))]
@@ -5992,7 +5992,7 @@ mod region_kind_tests {
         #[cfg(feature = "peer")]
         assert_eq!(
             kind(false, 0, 0, 3, DialSet::Every, false),
-            if super::DIALLED_PEER_SHAPES > 0 {
+            if super::DIALLED_PEER_SHAPES != 0 {
                 RegionKind::DialledPeer
             } else {
                 RegionKind::DialRole

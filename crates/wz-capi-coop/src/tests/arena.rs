@@ -1541,15 +1541,16 @@ fn a_count_of_the_limits_rows_is_theirs_and_not_the_builds() {
 fn limits_that_lay_another_plan_out_are_told_from_the_builds() {
     use crate::arena::{CountedRows, LaidLimits};
 
-    let mut shapes = vec![client_config().shape(), dialer_client(1).shape()];
-    #[cfg(feature = "listen")]
-    shapes.push(
+    let shapes = [
+        client_config().shape(),
+        dialer_client(1).shape(),
+        #[cfg(feature = "listen")]
         client_config()
             .listen(vec![String::from("tcp/127.0.0.1:7447")])
             .shape(),
-    );
-    #[cfg(feature = "group")]
-    shapes.push(client_config().joining(vec![group_join(2_048)]).shape());
+        #[cfg(feature = "group")]
+        client_config().joining(vec![group_join(2_048)]).shape(),
+    ];
     let laid = |limits: &SessionLimits| {
         let plans: Vec<_> = shapes
             .iter()
