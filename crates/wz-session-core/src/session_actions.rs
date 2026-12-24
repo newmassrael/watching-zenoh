@@ -715,7 +715,7 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// (`HandshakeFacts::answer_node`), as a word of the runtime's for the reason
     /// `peer_open_lease_ms` is one: a send that waits and the keep-alive's deadlines read them
     /// (`Self::lease_terms`). Written with the facts' node, in the same hold (`pace_word`).
-    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    #[cfg(wz_answers_node)]
     answered_pace: R::Word,
     /// The peer's gates where the runtime keeps no row of the peer (`SessionRuntime::KernelPeer`);
     /// nothing where it does. Every call that judges or seeds the gates is lent the peer
@@ -1290,11 +1290,7 @@ impl HandshakeFacts {
     /// answered as the link's own statement says, `caps` as they are.
     // Read where an InitSyn is recorded or a cookie restored; a build that does neither names no
     // node to answer.
-    #[cfg(all(
-        feature = "link-settings",
-        feature = "session-unicast-accept",
-        any(feature = "codec-init-body", feature = "accept-cookie")
-    ))]
+    #[cfg(wz_answers_node)]
     pub(crate) fn answer_node(&mut self, caps: PeerInitCaps) -> PeerInitCaps {
         let node = self
             .remote_peer_zid
@@ -1870,20 +1866,20 @@ const NO_STAMP: u64 = u64::MAX;
 
 /// The bits of the word of a node's pace (`SessionLinkActions::answered_pace`) that hold its
 /// lease; the keep-alives lie above them.
-#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+#[cfg(wz_answers_node)]
 const PACE_LEASE_BITS: u32 = 40;
 
 /// The bits of the word of a node's pace that hold its lease, and those above them that hold its
 /// keep-alives (`PACE_LEASE_BITS`).
-#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+#[cfg(wz_answers_node)]
 const PACE_LEASE: u64 = (1 << PACE_LEASE_BITS) - 1;
-#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+#[cfg(wz_answers_node)]
 const PACE_KEEP_ALIVE: u64 = u64::MAX >> PACE_LEASE_BITS;
 
 /// The word of the pace `node` states: its lease in milliseconds, one more, in the low
 /// `PACE_LEASE_BITS`, and its keep-alives in one lease, one more, above them; each 0 where the
 /// node states none, as for no node, and each held at the most its bits hold.
-#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+#[cfg(wz_answers_node)]
 fn pace_word(node: Option<&crate::link_settings::LinkSettings>) -> u64 {
     let Some(node) = node else {
         return 0;
@@ -1898,14 +1894,14 @@ fn pace_word(node: Option<&crate::link_settings::LinkSettings>) -> u64 {
 }
 
 /// The lease a word of a node's pace holds (`pace_word`), `None` where it states none.
-#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+#[cfg(wz_answers_node)]
 fn pace_lease_ms(word: u64) -> Option<u64> {
     (word & PACE_LEASE).checked_sub(1)
 }
 
 /// The keep-alives in one lease a word of a node's pace holds (`pace_word`), `None` where it
 /// states none.
-#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+#[cfg(wz_answers_node)]
 fn pace_keep_alive(word: u64) -> Option<u32> {
     (word >> PACE_LEASE_BITS)
         .checked_sub(1)
@@ -4344,7 +4340,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "routing-namespace")]
                 namespace_egress: namespace_egress,
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
-                #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                #[cfg(wz_answers_node)]
                 answered_pace: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 // No Open admitted, no rule: the gates' seed writes it.
                 kernel_peer: <R::KernelPeer as crate::peer_row::KernelPeer<R::Word>>::of_ring(
@@ -16773,7 +16769,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn lease_terms(&self) -> LeaseTerms {
         // The keep-alives and the lease of the node this link answers, where its statement states
         // them, divide as the session's do.
-        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+        #[cfg(wz_answers_node)]
         {
             let pace = crate::runtime_cell::WordCell::load(
                 &self.answered_pace,
@@ -16787,7 +16783,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
             }
         }
-        #[cfg(not(all(feature = "link-settings", feature = "session-unicast-accept")))]
+        #[cfg(not(wz_answers_node))]
         LeaseTerms {
             own_ms: self.params.lease_ms,
             keep_alive: self.params.keep_alive,
@@ -16796,7 +16792,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Tell the word of the node's pace the node this link answers now, `None` for none: by
     /// every writer of the facts' node, in the same hold.
-    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    #[cfg(wz_answers_node)]
     fn tell_answered_pace(&self, node: Option<&crate::link_settings::LinkSettings>) {
         crate::runtime_cell::WordCell::store(
             &self.answered_pace,
@@ -19279,6 +19275,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
                 {
                     f.handshake.answered_node = None;
+                    #[cfg(wz_answers_node)]
                     self.tell_answered_pace(None);
                 }
                 // R2774 — the peer's region is the PEER's, as `peer_whatami` is:

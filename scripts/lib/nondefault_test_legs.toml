@@ -192,6 +192,14 @@
 "wz-app-frame:*:53dd6c90" = "wz-app-frame|hook||"
 "wz-app-frame:*:53dd6c90 replay" = ""
 
+# The paths `benches/message_ir.rs` counts run to their ends.
+"wz-app-frame:--test=message_ir:2f7aeb62" = "wz-app-frame|hook|--test=message_ir|"
+"wz-app-frame:--test=message_ir:2f7aeb62 instance-key" = ""
+"wz-app-frame:--test=message_ir:2f7aeb62 message-payload" = ""
+"wz-app-frame:--test=message_ir:2f7aeb62 proto-text" = ""
+"wz-app-frame:--test=message_ir:2f7aeb62 replay" = ""
+"wz-app-frame:--test=message_ir:2f7aeb62 transfer-endpoint" = ""
+
 # Parts of the message cell a caller states expected of one frame (`Receiver::receive_expecting`,
 # behind `e2e-cell-expect`): its model tests on a synthetic profile, what a stated part replaces
 # and the parts it refuses.
@@ -6203,6 +6211,12 @@
 "wz-capi-pico:session_memory_door::a_document:e2fb2680 session-step" = ""
 "wz-capi-pico:session_memory_door::a_document:e2fb2680 time-base" = ""
 
+# The places of a session whose tables take their memory on use (`tables-on-use`), counted by the
+# rows of the advanced plane's objects (`advanced`).
+"wz-capi-pico:session_places:::17010cfa" = "wz-capi-pico|hook|session_places::|"
+"wz-capi-pico:session_places:::17010cfa advanced" = ""
+"wz-capi-pico:session_places:::17010cfa tables-on-use" = ""
+
 # A session's region of the process pool (`object-pool-region`).
 "wz-capi-pico:session_region::tests:::d3759313" = "wz-capi-pico|hook|session_region::tests::|"
 "wz-capi-pico:session_region::tests:::d3759313 object-pool-region" = ""
@@ -6499,6 +6513,26 @@
 "wz-ext-pubsub:group::aggregate::tests:::0a118d86" = "wz-ext-pubsub|hook|group::aggregate::tests::|"
 "wz-ext-pubsub:group::aggregate::tests:::0a118d86 group-membership" = ""
 
+# The advanced plane of an image with zenoh's contract alone (`contract-zenoh`), its number read
+# after the time and its periodic jobs one a source: each refuses the form the image lacks.
+"wz-ext-pubsub:tests:::062771fc" = "wz-ext-pubsub|hook|tests::|"
+"wz-ext-pubsub:tests:::062771fc advanced-history" = ""
+"wz-ext-pubsub:tests:::062771fc advanced-publisher" = ""
+"wz-ext-pubsub:tests:::062771fc advanced-subscriber" = ""
+"wz-ext-pubsub:tests:::062771fc contract-zenoh" = ""
+"wz-ext-pubsub:tests:::062771fc number-after-time" = ""
+"wz-ext-pubsub:tests:::062771fc periodic-jobs-per-source" = ""
+
+# The same plane of an image with zenoh-pico's contract alone (`contract-zenoh-pico`), its number
+# read before the time and its periodic jobs one a declaration.
+"wz-ext-pubsub:tests:::799bd889" = "wz-ext-pubsub|hook|tests::|"
+"wz-ext-pubsub:tests:::799bd889 advanced-history" = ""
+"wz-ext-pubsub:tests:::799bd889 advanced-publisher" = ""
+"wz-ext-pubsub:tests:::799bd889 advanced-subscriber" = ""
+"wz-ext-pubsub:tests:::799bd889 contract-zenoh-pico" = ""
+"wz-ext-pubsub:tests:::799bd889 number-before-time" = ""
+"wz-ext-pubsub:tests:::799bd889 periodic-jobs-at-declare" = ""
+
 # The tables of chunks and the late commits of a reserved block, moved here from the session core:
 # the commit of a table's chunks as a take first reaches them, and the account they commit by.
 "wz-heap:*:0e9d155a" = "wz-heap|hook||"
@@ -6507,6 +6541,11 @@
 # The build of no heap, which answers no block whatever is asked.
 "wz-heap:*:43253f51" = "wz-heap|hook||"
 "wz-heap:*:43253f51 -default" = ""
+
+# The chunks threads share under the model checker (`model`): two takes, two gives of one chunk and
+# a give beside a take, over every schedule and every value the memory model lets a load read.
+"wz-heap:chunks::shared::tests::searches:::e3927ecf" = "wz-heap|hook|chunks::shared::tests::searches::|"
+"wz-heap:chunks::shared::tests::searches:::e3927ecf model" = ""
 
 # What a hosted OS tells a node about its network, and the multicast sockets built from it,
 # which the tokio runtime and the cooperative host both open. The `#iface=` honor (the v4 and
@@ -6543,6 +6582,15 @@
 "wz-host-sync:pages:::0e9d155a" = "wz-host-sync|hook|pages::|"
 "wz-host-sync:pages:::0e9d155a commit-rows" = ""
 
+# The crate's tests in the build that names its threads: the names of a thread of the library and of
+# `std` (`thread-names`, `std-thread`), a thread's attributes (`thread-attributes`), and a hold told
+# to the counter of takes (`count-takes`).
+"wz-host-sync:tests:::357b3d3c" = "wz-host-sync|hook|tests::|"
+"wz-host-sync:tests:::357b3d3c count-takes" = ""
+"wz-host-sync:tests:::357b3d3c std-thread" = ""
+"wz-host-sync:tests:::357b3d3c thread-attributes" = ""
+"wz-host-sync:tests:::357b3d3c thread-names" = ""
+
 # The host's locks in their form of one thread (`wz-host-sync`'s `one-thread`): a lock a flag, a
 # second take on its holder failing a debug build, a condition variable no notification
 # reaches and whose timed wait sleeps out its deadline, and a spawn refused: the module that
@@ -6561,6 +6609,10 @@
 "wz-link-cause:*:2d3220c0" = "wz-link-cause|hook||"
 "wz-link-cause:*:2d3220c0 std" = ""
 
+# A socket whose state the heap has no room for (`test-support`, without `static-link-storage`).
+"wz-link-lwip:--test=heap_refused_sockets:0b7f5cf9" = "wz-link-lwip|hook|--test=heap_refused_sockets|"
+"wz-link-lwip:--test=heap_refused_sockets:0b7f5cf9 test-support" = ""
+
 # The link tier's own witness (`link_storage_allocations`, which needs the
 # lwIP init-once harness `test-support`), once on each profile: the default
 # profile is the instrument's control (the heap shape allocates and the count
@@ -6570,6 +6622,25 @@
 "wz-link-lwip:--test=link_storage_allocations:b85b4a29" = "wz-link-lwip|hook|--test=link_storage_allocations|"
 "wz-link-lwip:--test=link_storage_allocations:b85b4a29 static-link-storage" = ""
 "wz-link-lwip:--test=link_storage_allocations:b85b4a29 test-support" = ""
+
+# lwIP's sockets as the cooperative engine's links (`coop`), with the link of the heap (`alloc`) and
+# the frame lent where its MAC wrote it (`rx-hold`).
+"wz-link-lwip:datagram::tests:::909e2e19" = "wz-link-lwip|hook|datagram::tests::|"
+"wz-link-lwip:datagram::tests:::909e2e19 alloc" = ""
+"wz-link-lwip:datagram::tests:::909e2e19 coop" = ""
+"wz-link-lwip:datagram::tests:::909e2e19 rx-hold" = ""
+
+# The group link over lwIP, in the build of the row of `datagram::tests::`.
+"wz-link-lwip:group::tests:::909e2e19" = "wz-link-lwip|hook|group::tests::|"
+"wz-link-lwip:group::tests:::909e2e19 alloc" = ""
+"wz-link-lwip:group::tests:::909e2e19 coop" = ""
+"wz-link-lwip:group::tests:::909e2e19 rx-hold" = ""
+
+# The opener of the links over lwIP, in the same build.
+"wz-link-lwip:links::tests:::909e2e19" = "wz-link-lwip|hook|links::tests::|"
+"wz-link-lwip:links::tests:::909e2e19 alloc" = ""
+"wz-link-lwip:links::tests:::909e2e19 coop" = ""
+"wz-link-lwip:links::tests:::909e2e19 rx-hold" = ""
 
 # The engine's TCP stream over lwIP (`coop` in its heap form `alloc`, with `tcp`): a dial, a
 # refused dial, a peer that closes, and the stream link framing a batch over a dialled and an
@@ -7347,6 +7418,32 @@
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd session-unicast" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd std" = ""
 
+# The same links in the slots of the fixed profile (`session-slot`): a DTLS dial and an accept that
+# hold their socket in the slot beside the stack's own, and the UDP port's lanes.
+"wz-runtime-coop:tests:::17401bcd" = "wz-runtime-coop|hook|tests::|"
+"wz-runtime-coop:tests:::17401bcd dtls" = ""
+"wz-runtime-coop:tests:::17401bcd link-settings" = ""
+"wz-runtime-coop:tests:::17401bcd quic" = ""
+"wz-runtime-coop:tests:::17401bcd session-slot" = ""
+"wz-runtime-coop:tests:::17401bcd session-unicast" = ""
+
+# The cooperative engine's links and faces over the heap, with DTLS, QUIC and the Unix sockets
+# (`dtls`, `quic`, `unixsock-stream`), a link's own settings and the pipeline of its send
+# (`link-settings`, `link-pipeline`), and the program's wake lent to a link (`app-link`). They need
+# `session-slot` off, so no build with every feature on has them.
+"wz-runtime-coop:tests:::aa58615d" = "wz-runtime-coop|hook|tests::|"
+"wz-runtime-coop:tests:::aa58615d alloc" = ""
+"wz-runtime-coop:tests:::aa58615d app-link" = ""
+"wz-runtime-coop:tests:::aa58615d dtls" = ""
+"wz-runtime-coop:tests:::aa58615d held-sessions" = ""
+"wz-runtime-coop:tests:::aa58615d lifetime-counts" = ""
+"wz-runtime-coop:tests:::aa58615d link-pipeline" = ""
+"wz-runtime-coop:tests:::aa58615d link-settings" = ""
+"wz-runtime-coop:tests:::aa58615d listen" = ""
+"wz-runtime-coop:tests:::aa58615d quic" = ""
+"wz-runtime-coop:tests:::aa58615d session-unicast" = ""
+"wz-runtime-coop:tests:::aa58615d unixsock-stream" = ""
+
 # The datagram link of the slot profile with its fragments paced, built without the allocator:
 # the one form whose kept frames read their header and last byte out of the ring, which no other
 # leg compiles.
@@ -7423,12 +7520,29 @@
 "wz-runtime-posix:*:d866f4e4" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:d866f4e4 host-multicast" = ""
 
+# The host's interfaces read off netlink into a buffer of the caller (`interface-list-no-heap`).
+"wz-runtime-posix:interfaces::netlink::tests:::dad002a1" = "wz-runtime-posix|hook|interfaces::netlink::tests::|"
+"wz-runtime-posix:interfaces::netlink::tests:::dad002a1 group-own-source-filter" = ""
+"wz-runtime-posix:interfaces::netlink::tests:::dad002a1 host-multicast" = ""
+"wz-runtime-posix:interfaces::netlink::tests:::dad002a1 interface-by-address" = ""
+"wz-runtime-posix:interfaces::netlink::tests:::dad002a1 interface-list-no-heap" = ""
+"wz-runtime-posix:interfaces::netlink::tests:::dad002a1 multicast-locator-keys" = ""
+
 # The host's interface walk read from Linux's routing socket (`interface-list-no-heap`): the
 # walk and the `getifaddrs` table read the same entries in the same order, and each question
 # of the host's list answers as the table's, so the two readings are held to each other.
 "wz-runtime-posix:interfaces::tests::posix:::5290b278" = "wz-runtime-posix|hook|interfaces::tests::posix::|"
 "wz-runtime-posix:interfaces::tests::posix:::5290b278 host-multicast" = ""
 "wz-runtime-posix:interfaces::tests::posix:::5290b278 interface-list-no-heap" = ""
+
+# A group's sockets with the keys of its locator (`multicast-locator-keys`) and an interface named by
+# an address (`interface-by-address`), in the build of the row of `interfaces::netlink::tests::`.
+"wz-runtime-posix:multicast::tests:::dad002a1" = "wz-runtime-posix|hook|multicast::tests::|"
+"wz-runtime-posix:multicast::tests:::dad002a1 group-own-source-filter" = ""
+"wz-runtime-posix:multicast::tests:::dad002a1 host-multicast" = ""
+"wz-runtime-posix:multicast::tests:::dad002a1 interface-by-address" = ""
+"wz-runtime-posix:multicast::tests:::dad002a1 interface-list-no-heap" = ""
+"wz-runtime-posix:multicast::tests:::dad002a1 multicast-locator-keys" = ""
 
 # The burst of a group's reads with destinations read (`group-destinations`), whose burst is
 # `wz-dgram-dest`'s: the half's burst and its wait (`multicast::tests::a_`).
@@ -7447,6 +7561,14 @@
 "wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3" = "wz-runtime-posix|hook|multicast::tests::two_group_links_|"
 "wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 group-destinations" = ""
 "wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 host-multicast" = ""
+
+# The kernel's filter of a member's own datagrams (`group-own-source-filter`), in the same build.
+"wz-runtime-posix:net::tests:::dad002a1" = "wz-runtime-posix|hook|net::tests::|"
+"wz-runtime-posix:net::tests:::dad002a1 group-own-source-filter" = ""
+"wz-runtime-posix:net::tests:::dad002a1 host-multicast" = ""
+"wz-runtime-posix:net::tests:::dad002a1 interface-by-address" = ""
+"wz-runtime-posix:net::tests:::dad002a1 interface-list-no-heap" = ""
+"wz-runtime-posix:net::tests:::dad002a1 multicast-locator-keys" = ""
 
 # The host's TCP dial and listener size each socket as its endpoint states
 # (`stream-socket-buffers`), read back from the kernel against a socket set directly.
@@ -7813,6 +7935,12 @@
 "wz-runtime-tokio:session::tests::each_listener_is_told_once_when_the_peers_initial_declarations_are_final:bf7e82aa remote-declaration-watch" = ""
 "wz-runtime-tokio:session::tests::each_listener_is_told_once_when_the_peers_initial_declarations_are_final:bf7e82aa session-reconnect" = ""
 
+# The routing spans of a half that several faces share (`tracing-spans`), opened once.
+"wz-runtime-tokio:session::tests::the_faces_over_one_half_open_its_routing_spans_once:263e6a7e" = "wz-runtime-tokio|hook|session::tests::the_faces_over_one_half_open_its_routing_spans_once|"
+"wz-runtime-tokio:session::tests::the_faces_over_one_half_open_its_routing_spans_once:263e6a7e declare-subscriber" = ""
+"wz-runtime-tokio:session::tests::the_faces_over_one_half_open_its_routing_spans_once:263e6a7e tracing-spans" = ""
+"wz-runtime-tokio:session::tests::the_faces_over_one_half_open_its_routing_spans_once:263e6a7e transport-multicast" = ""
+
 # R2721 — the AP binding for the same grammar's `open` verb. A SECOND row
 # rather than a widening of the one above, because the two do not share a
 # build: `--test=` names an integration target and these are LIB unit tests,
@@ -7874,6 +8002,10 @@
 # workspace's unified features and every other row adds one, so its owed work without `group`,
 # `interest-answer`, `key-wire-forms` and `liveliness` ran in no lane.
 "wz-session-control:*:ffffffff" = "wz-session-control|lane||"
+
+# A retraction's key in its wire form (`key-wire-forms`), carried whole where no group reads it.
+"wz-session-control:change::tests:::643275c1" = "wz-session-control|hook|change::tests::|"
+"wz-session-control:change::tests:::643275c1 key-wire-forms" = ""
 
 # The group plane's reads of a change (`group`): a filter's ask of the groups and a retraction's
 # rest, read off their keys.
@@ -9225,6 +9357,17 @@
 "wz-session-core:session_actions::bundle_tests::expiry_without_a_run:::c2f259c3 transport-fragmentation" = ""
 "wz-session-core:session_actions::bundle_tests::expiry_without_a_run:::c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::expiry_without_a_run:::c2f259c3 tx-lend-only" = ""
+
+# A link of a shared dictionary (`shared-key-ids`) declares no key of it, in a build that also
+# copies its sends (without `tx-lend-only`).
+"wz-session-core:session_actions::bundle_tests::facts_lock:::8efeb821" = "wz-session-core|hook|session_actions::bundle_tests::facts_lock::|"
+"wz-session-core:session_actions::bundle_tests::facts_lock:::8efeb821 action-trace" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock:::8efeb821 alloc" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock:::8efeb821 declare-keyexpr" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock:::8efeb821 declare-undeclare" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock:::8efeb821 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock:::8efeb821 shared-key-ids" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock:::8efeb821 storage-profile" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10" = "wz-session-core|hook|session_actions::bundle_tests::facts_lock::|"
 "wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 link-loss-count" = ""
@@ -9805,6 +9948,65 @@
 "wz-session-core:slot_observer::tests::the_record_fan:61e5cc76 rx-control" = ""
 "wz-session-core:slot_observer::tests::the_record_fan:61e5cc76 session-unicast" = ""
 "wz-session-core:slot_observer::tests::the_record_fan:61e5cc76 storage-profile" = ""
+
+# The core in the heap build of a cooperative node that lends every send (`tx-lend-only`) and reads
+# its receive in place, with the endpoint's own times and settings (`link-times`,
+# `link-settings`), the group's session and the model checker (`model`). The session's tests of
+# that form (`session_actions::bundle_tests::`) need `session-slot` off, so no build with every
+# feature on has them and only a row of the table can name their build.
+"wz-session-core:tests:::6836c700" = "wz-session-core|hook|tests::|"
+"wz-session-core:tests:::6836c700 action-trace" = ""
+"wz-session-core:tests:::6836c700 alloc" = ""
+"wz-session-core:tests:::6836c700 app-link" = ""
+"wz-session-core:tests:::6836c700 carries-connect-holds-endpoint" = ""
+"wz-session-core:tests:::6836c700 carries-link-takeover" = ""
+"wz-session-core:tests:::6836c700 carries-local-queryable" = ""
+"wz-session-core:tests:::6836c700 carries-tls-material-at-link" = ""
+"wz-session-core:tests:::6836c700 carries-zenoh-session-rules" = ""
+"wz-session-core:tests:::6836c700 codec-close" = ""
+"wz-session-core:tests:::6836c700 codec-frame" = ""
+"wz-session-core:tests:::6836c700 codec-init-body" = ""
+"wz-session-core:tests:::6836c700 codec-join" = ""
+"wz-session-core:tests:::6836c700 codec-open-body" = ""
+"wz-session-core:tests:::6836c700 codec-push" = ""
+"wz-session-core:tests:::6836c700 codec-request" = ""
+"wz-session-core:tests:::6836c700 declare-keyexpr" = ""
+"wz-session-core:tests:::6836c700 declare-subscriber" = ""
+"wz-session-core:tests:::6836c700 declare-undeclare" = ""
+"wz-session-core:tests:::6836c700 entity-link-rules" = ""
+"wz-session-core:tests:::6836c700 keyexpr-declare-on-use" = ""
+"wz-session-core:tests:::6836c700 link-settings" = ""
+"wz-session-core:tests:::6836c700 link-times" = ""
+"wz-session-core:tests:::6836c700 model" = ""
+"wz-session-core:tests:::6836c700 paced-window" = ""
+"wz-session-core:tests:::6836c700 peer-row-pools" = ""
+"wz-session-core:tests:::6836c700 pubsub-put" = ""
+"wz-session-core:tests:::6836c700 pubsub-ts-stack" = ""
+"wz-session-core:tests:::6836c700 query-attachment" = ""
+"wz-session-core:tests:::6836c700 query-get" = ""
+"wz-session-core:tests:::6836c700 query-queryable" = ""
+"wz-session-core:tests:::6836c700 query-reply-err" = ""
+"wz-session-core:tests:::6836c700 query-selector-parameters" = ""
+"wz-session-core:tests:::6836c700 query-source-info" = ""
+"wz-session-core:tests:::6836c700 query-value" = ""
+"wz-session-core:tests:::6836c700 reassembly" = ""
+"wz-session-core:tests:::6836c700 reply-egress-gate" = ""
+"wz-session-core:tests:::6836c700 request-query" = ""
+"wz-session-core:tests:::6836c700 rx-in-place" = ""
+"wz-session-core:tests:::6836c700 rx-push" = ""
+"wz-session-core:tests:::6836c700 rx-request" = ""
+"wz-session-core:tests:::6836c700 session-multicast" = ""
+"wz-session-core:tests:::6836c700 session-reconnect" = ""
+"wz-session-core:tests:::6836c700 session-unicast" = ""
+"wz-session-core:tests:::6836c700 session-unicast-accept" = ""
+"wz-session-core:tests:::6836c700 shared-application-half" = ""
+"wz-session-core:tests:::6836c700 storage-profile" = ""
+"wz-session-core:tests:::6836c700 transport-batching" = ""
+"wz-session-core:tests:::6836c700 transport-fragmentation" = ""
+"wz-session-core:tests:::6836c700 transport-keepalive" = ""
+"wz-session-core:tests:::6836c700 transport-qos" = ""
+"wz-session-core:tests:::6836c700 tx-fragment-credit" = ""
+"wz-session-core:tests:::6836c700 tx-lend-only" = ""
 "wz-session-core:text_out::tests:::912fb12d" = "wz-session-core|hook|text_out::tests::|"
 "wz-session-core:text_out::tests:::912fb12d host-address-text" = ""
 
@@ -10389,9 +10591,10 @@
 
 # DTLS as the datagram socket of the cooperative runtime (`dtls`): a dial and an accept over two
 # sockets carry one datagram for each the link sends, a datagram past the MTU is lost alone, another
-# source never reaches the link, and a dial no peer answers is refused (`datagram::tests::`). The
-# hold of a sender that waits for its paced fragments (`fragment-pacing`) rides it.
-"wz-tls-mbedtls:datagram::tests:::75d8c82e" = "wz-tls-mbedtls|hook|datagram::tests::|"
+# source never reaches the link, and a dial no peer answers is refused (`datagram::tests::`), and the
+# turns of one session between threads of the host (`datagram::turn_tests::`). The hold of a
+# sender that waits for its paced fragments (`fragment-pacing`) rides it.
+"wz-tls-mbedtls:datagram::tests:::75d8c82e" = "wz-tls-mbedtls|hook|datagram::|"
 "wz-tls-mbedtls:datagram::tests:::75d8c82e dtls" = ""
 "wz-tls-mbedtls:datagram::tests:::75d8c82e fragment-pacing" = ""
 "wz-tls-mbedtls:datagram::tests:::75d8c82e host-lock" = ""
@@ -10449,6 +10652,16 @@
 # runtime: an identity, the roots and a chain's expiry. No filter, so a test added there is claimed.
 "wz-tls-rustls:*:43253f51" = "wz-tls-rustls|hook||"
 "wz-tls-rustls:*:43253f51 -default" = ""
+
+# The facade's catalog of autoconnect policies is the cooperative engine's.
+"wz:coop_autoconnect_tests:::61f2a843" = "wz|hook|coop_autoconnect_tests::|"
+"wz:coop_autoconnect_tests:::61f2a843 runtime-coop-host" = ""
+"wz:coop_autoconnect_tests:::61f2a843 scouting-autoconnect" = ""
+
+# The facade's redeclare door over the tokio runtime.
+"wz:ext::tests:::f65a4ea8" = "wz|hook|ext::tests::|"
+"wz:ext::tests:::f65a4ea8 runtime-tokio" = ""
+"wz:ext::tests:::f65a4ea8 transport-unicast" = ""
 
 # The wire format where there is no `std`, the build of a node with an allocator alone: its integers
 # at each length of their encoding, which every other field is written with.
@@ -10744,6 +10957,16 @@
 "zenoh:api::session::coop_engine::tests::a_close_inside_a_read_teams_callback_returns_and_closes_the_session:d7d4e010 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::a_close_inside_a_read_teams_callback_returns_and_closes_the_session:d7d4e010 transport_udp" = ""
 
+# A document's plugin section passed over by the cooperative engine's open, in the build of the row
+# of `api::plugins::`.
+"zenoh:api::session::coop_engine::tests::a_document_that_configures_a_plugin_opens_on_this_engine:5b69e0e8" = "zenoh|hook|api::session::coop_engine::tests::a_document_that_configures_a_plugin_opens_on_this_engine|"
+"zenoh:api::session::coop_engine::tests::a_document_that_configures_a_plugin_opens_on_this_engine:5b69e0e8 -default" = ""
+"zenoh:api::session::coop_engine::tests::a_document_that_configures_a_plugin_opens_on_this_engine:5b69e0e8 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::a_document_that_configures_a_plugin_opens_on_this_engine:5b69e0e8 internal" = ""
+"zenoh:api::session::coop_engine::tests::a_document_that_configures_a_plugin_opens_on_this_engine:5b69e0e8 plugins" = ""
+"zenoh:api::session::coop_engine::tests::a_document_that_configures_a_plugin_opens_on_this_engine:5b69e0e8 transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::a_document_that_configures_a_plugin_opens_on_this_engine:5b69e0e8 unstable" = ""
+
 # A watch of the faces on the cooperative engine, a door of `unstable`.
 "zenoh:api::session::coop_engine::tests::a_face_:be04c196" = "zenoh|hook|api::session::coop_engine::tests::a_face_|"
 "zenoh:api::session::coop_engine::tests::a_face_:be04c196 -default" = ""
@@ -10905,6 +11128,11 @@
 "zenoh:api::session::tests::admin_bytes:::3057e504 time-base" = ""
 "zenoh:api::session::tests::admin_bytes:::3057e504 transport_tcp" = ""
 "zenoh:api::session::tests::admin_bytes:::3057e504 unstable" = ""
+
+# Both engines in one build: a session of the tokio engine refuses the cooperative one's doors.
+"zenoh:api::session::tests::the_cooperative_engines_link_doors_are_refused_by_name_on_the_tokio_engine:335d7ebd" = "zenoh|hook|api::session::tests::the_cooperative_engines_link_doors_are_refused_by_name_on_the_tokio_engine|"
+"zenoh:api::session::tests::the_cooperative_engines_link_doors_are_refused_by_name_on_the_tokio_engine:335d7ebd engine-coop" = ""
+"zenoh:api::session::tests::the_cooperative_engines_link_doors_are_refused_by_name_on_the_tokio_engine:335d7ebd internal" = ""
 
 # The faces of a session opened in a span run in it on the tokio engine with `tracing-instrument`
 # on, beside the span witness's leg.
