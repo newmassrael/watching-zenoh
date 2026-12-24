@@ -11,6 +11,10 @@ owner = "ao-1222"
 # table for a dial role that dials nothing, made its row and kept a set of no rows for it. The first
 # face it takes lies there now, and what the dial role keeps goes by the kind of its place. The
 # estimate is the images'; the pages are the listener's two, read from the map of section 8.17.
+# The images at 5fa37e90e71 against main c1f7a59a090, with the four steps under it that main does not
+# hold (AO-engine-owed, app-transport-lend-7, AO-face-front, AO-session-tells): nostd -32, pdef -112,
+# api +32 and no byte of RAM. ship was not measured. By symbol this step takes 63 of nostd and 144 of
+# pdef and api off `open_links`. The finished replacement repays api's 32.
 estimate = [-512, 64]
 deletes = ["the dial role's place, row and rowless set of a session that dials nobody", "the count that told the two sessions' places apart (`FacePeers::sets`)", "the tests of a place's number for its face's role"]
 after = ["AO-session-tells"]
