@@ -5148,6 +5148,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5158,6 +5159,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "socket2",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5827,6 +5829,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "wz-test-panics"
+version = "0.1.0"
 
 [[package]]
 name = "wz-tls-mbedtls"

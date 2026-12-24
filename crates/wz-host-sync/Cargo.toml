@@ -131,6 +131,10 @@ features = [
     "Win32_System_Threading",
 ]
 
+# A thread of the host's that a test has panic says so (`expected`).
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 # The models of this crate's locks, condition variables, parkers, clock and threads, each run under
 # every schedule of its threads up to the model checker's bound (`model`).
 [[test]]
