@@ -74,6 +74,12 @@
 # of its git directory), the branch still carries the item's commit and no other item of this
 # worktree's that has not reached main's tip, and says why it did not otherwise.
 #
+# Once the item is submitted, the forms of the queue's open items are compiled at the queue's tip,
+# apart from this call (`scripts/lib/queue_forms.py`): items that merge without a conflict may not
+# compile together, and the integrator would say so only when the item's turn comes. A red takes no
+# item out of the queue. A wait for the item it is charged to ends with it, once, in 5; `--status` shows
+# what is known of every item.
+#
 # It never pushes `main`, and it passes nothing that turns a hook off.
 #
 # It runs no verification lane, and neither does the queue: admission is the
@@ -107,7 +113,8 @@
 #                                                 # a round of the ledger with no change beside
 #                                                 # it, from a branch at origin/main
 #   bash scripts/land.sh --wait <item>            # its end; once landed, the branch moves
-#   bash scripts/land.sh --status                 # the queue (`bx --land-queue`)
+#   bash scripts/land.sh --status                 # the queue (`bx --land-queue`), and what its tip's
+#                                                 # compile said of its items
 #   bash scripts/land.sh --commit <sha> --land-after <item>   # never before that open item (repeatable): a
 #                                                 # branch that merged its commit to resolve a
 #                                                 # conflict with it
@@ -126,7 +133,8 @@
 # `--commit` among it), a dirty tree or no bx; 3 the queue did not take the item.
 # Waiting: 0 landed; 1 the queue returned the item; 2 usage; 3 it was cancelled, is not in
 # the queue or its end is not known; 4 it landed, and the branch was not moved onto
-# main's tip because that conflicted (aborted) or the tree had uncommitted changes.
+# main's tip because that conflicted (aborted) or the tree had uncommitted changes; 5 a form does not
+# compile at the queue's tip since this item: it is still in the queue, and this is said once.
 
 set -euo pipefail
 
@@ -199,7 +207,8 @@ if [[ -z "$bx_bin" ]]; then
     exit 2
 fi
 if [[ $status -eq 1 ]]; then
-    exec "$bx_bin" --land-queue
+    "$bx_bin" --land-queue
+    exec python3 -I -B scripts/lib/queue_forms.py --show
 fi
 if [[ -n "$wait_item" && ( ${#ledger_args[@]} -gt 0 || ${#after_args[@]} -gt 0 || -n "$commit_arg" || $ledger_only -eq 1 ) ]]; then
     echo "land: --wait waits for an item already submitted; it takes no --commit, --ledger-only, --land-after or round" >&2
@@ -289,8 +298,27 @@ forget() {
 
 if [[ -n "$wait_item" ]]; then
     rc=0
+    ended=""
     step_begin
-    "$bx_bin" --land-wait "$wait_item" || rc=$?
+    "$bx_bin" --land-wait "$wait_item" &
+    waited=$!
+    python3 -I -B scripts/lib/queue_forms.py --watch "$wait_item" &
+    watched=$!
+    # Neither is in the foreground, so an interrupt of this call would leave them.
+    trap 'kill "$waited" "$watched" 2>/dev/null || true' EXIT
+    wait -n -p ended "$waited" "$watched" || rc=$?
+    if [[ "$ended" == "$watched" && $rc -eq 5 ]]; then
+        step_end wait 5
+        echo "land: the item does not compile at the queue's tip (the lines above say which form); it is still in the queue, and waiting for it again waits for its end" >&2
+        exit 5
+    fi
+    if [[ "$ended" == "$watched" ]]; then
+        rc=0
+        wait "$waited" || rc=$?
+    else
+        kill "$watched" 2>/dev/null || true
+    fi
+    trap - EXIT
     step_end wait "$rc"
     # The item's line, by its id or its number.
     mine=""
@@ -533,3 +561,5 @@ printf '%s %s %s\n' "$id" "$seq" "$submitted" >>"$submitted_file" \
     || echo "land: item $seq could not be kept in $submitted_file; --wait will not move this branch" >&2
 echo "LAND_ITEM=$id"
 echo "land: submitted as item $seq; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto main's tip"
+python3 -I -B scripts/lib/queue_forms.py --start \
+    || echo "land: the compile of the queue's tip was not started (above); the item is submitted all the same" >&2

@@ -1065,17 +1065,31 @@ def failed(chosen: list[tuple[int, Form, int]], ran: Ran) -> list[tuple[int, For
     return out
 
 
+class Judged(NamedTuple):
+    """What the compile of a span's first forms said: the status of `land_judge`, the forms asked, those
+    that failed (`failed`), and those the run said nothing of."""
+    status: int
+    chosen: list[tuple[int, Form, int]] = []
+    broke: list[tuple[int, Form, str]] = []
+    unmeasured: list[Form] = []
+
+
 def land_judge(root: Path, span: str, first: int, run=bx_run) -> int:
     """Pre-push gate 1l: the first `first` forms of the landing `span` (`<main's tip>..<the commit
     for main>`) compiled at the commit for main. 0 every one compiled (or none is asked), 1 one did
     not, each said with its rank, its command and the compiler's first error, 2 no verdict (the
     forms could not be read, or the set measured nothing it was asked)."""
+    return judged_span(root, span, first, run).status
+
+
+def judged_span(root: Path, span: str, first: int, run=bx_run) -> Judged:
+    """`land_judge`, with the forms it judged: queue_forms.py asks whose a red one is."""
     try:
         tip, base, changed = of_range(root, span)
         report = forms(tip, base, changed, tip.text(row_table.LEGS_TABLE) or "")
     except (GitError, Unread, ValueError) as err:
         print(f"land-forms: the forms of {span} could not be read: {err}", file=sys.stderr)
-        return 2
+        return Judged(2)
     chosen = report.part(first=first)
     later = len(report.part(after=first))
     for line in report.lines(first=first):
@@ -1085,23 +1099,25 @@ def land_judge(root: Path, span: str, first: int, run=bx_run) -> int:
               f"(red_life.py --forms); a red there is a row of deploy/red-lanes.json owned by this item")
     if not chosen:
         print(f"land-forms: {span} asks for no form: it changes no Rust source a package builds")
-        return 0
+        return Judged(0)
     ran = run(root, tip.commit, [unit(form, tip) for _, form, _ in chosen])
     broke = failed(chosen, ran)
+    red = {form.unit_id() for _, form, _ in broke}
+    unmeasured = [form for _, form, _ in chosen
+                  if form.unit_id() not in red and ran.results.get(form.unit_id(), {}).get("exit") != 0]
+    got = Judged(1 if broke else 2 if ran.status != 0 else 0, chosen, broke, unmeasured)
     for rank, form, error in broke:
         print(f"land-forms: FAIL form {rank} of {len(report.forms)}, {form.unit_id()} ({held_by(form)})",
               file=sys.stderr)
         print(f"  command: {form.command()}", file=sys.stderr)
         print(f"  first error: {error or 'none printed; the unit whole output is in the run above'}",
               file=sys.stderr)
-    if broke:
-        return 1
-    if ran.status != 0:
+    if got.status == 2:
         print(f"land-forms: the set ended {ran.status} with no form failed: not every form was measured, "
               f"so the landing is not judged", file=sys.stderr)
-        return 2
-    print(f"land-forms: the {len(chosen)} form(s) up to rank {chosen[-1][0]} compile at {tip.commit[:12]}")
-    return 0
+    if got.status == 0:
+        print(f"land-forms: the {len(chosen)} form(s) up to rank {chosen[-1][0]} compile at {tip.commit[:12]}")
+    return got
 
 
 # -- the selftest ----------------------------------------------------------------------------------------

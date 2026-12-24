@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two items that merge without a conflict may not compile together: one takes a method away while the other adds a call of it, or each adds the same import at a place of its own. Neither author's build shows it, and the integrator says so only when the second item is at the front, after the whole of its wait. Submitting an item now starts a compile of the queue's open items at the queue's tip, judged by gate 1l's own judge. A red is charged to the item the form starts failing at, is told once to who waits for that item, and takes nothing out of the queue; no landing waits for it.
+'''
+changes = '''
+- scripts/lib/queue_forms.py: --start, --ask, --watch and --show; one judgment runs at a time in a clone, over the items submitted since the last, in the lowest band of the fleet
+- scripts/land.sh: starts it once an item is submitted; --wait ends once with 5 when the item is red; --status shows what is known
+- scripts/lib/leg_forms.py: judged_span, the judge of gate 1l without its printing
+- scripts/lib/land_preflight.py: merging, the merges of the queue as the integrator makes them
+'''
+verification = '''
+- queue_forms --selftest 18 cases over a fixture repository: a method taken away under a call, an import given twice and a dependency given twice, each charged to the later item; a form red without the new items is charged to none
+- land_preflight --selftest: the land.sh arms submit, wait and end with 5 against a stand-in of the judge
+- leg_forms --selftest
+'''
+carry = '''
+- no real queue was compiled before this landed; the first submission after it is the first run
+'''
