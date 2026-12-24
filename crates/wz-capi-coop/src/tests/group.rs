@@ -5422,11 +5422,10 @@ mod cut {
 
     /// A member's stack whose group socket can be made full: while it is, the socket takes nothing
     /// and answers would-block; otherwise it is the member's stack. It keeps each datagram it
-    /// takes, and each it refused, in order.
+    /// takes, in order.
     struct Gated {
         stack: MemberStack,
         full: Arc<AtomicBool>,
-        refused: Arc<Mutex<Vec<Vec<u8>>>>,
         wire: Arc<Mutex<Vec<Vec<u8>>>>,
         link: Arc<Mutex<Option<LinkHandle>>>,
     }
@@ -5442,7 +5441,6 @@ mod cut {
 
         fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
             if self.full.load(Ordering::SeqCst) {
-                self.refused.lock().unwrap().push(bytes.to_vec());
                 return ProgramSend::WouldBlock;
             }
             self.wire.lock().unwrap().push(bytes.to_vec());
@@ -5455,32 +5453,28 @@ mod cut {
     }
 
     /// A member over a [`Gated`] stack, whose lanes hold two batches each, one for a
-    /// chain and one for its stop, and whose group holds what its full socket refuses as its
-    /// `multicast-send-hold` says.
+    /// chain and one for its stop, and whose group holds what its full socket refuses.
     struct GatedMember {
         engine: EngineHold<Engine>,
         transport: TransportHold,
         full: Arc<AtomicBool>,
-        refused: Arc<Mutex<Vec<Vec<u8>>>>,
         wire: Arc<Mutex<Vec<Vec<u8>>>>,
         link: Arc<Mutex<Option<LinkHandle>>>,
     }
 
     impl GatedMember {
-        fn open(network: &Arc<Network>, member: u8, hold: MulticastSendHold) -> Self {
-            Self::open_with(network, member, hold, |_| {})
+        fn open(network: &Arc<Network>, member: u8) -> Self {
+            Self::open_with(network, member, |_| {})
         }
 
         /// [`Self::open`], its config changed by `change` before the open.
         fn open_with(
             network: &Arc<Network>,
             member: u8,
-            hold: MulticastSendHold,
             change: impl FnOnce(&mut crate::tests::Stated),
         ) -> Self {
             let own = Arc::new(Mutex::new(None));
             let full = Arc::new(AtomicBool::new(false));
-            let refused = Arc::new(Mutex::new(Vec::new()));
             let wire = Arc::new(Mutex::new(Vec::new()));
             let link = Arc::new(Mutex::new(None));
             let transport = AppTransport::over_port(
@@ -5492,7 +5486,6 @@ mod cut {
                         transport: Arc::clone(&own),
                     },
                     full: Arc::clone(&full),
-                    refused: Arc::clone(&refused),
                     wire: Arc::clone(&wire),
                     link: Arc::clone(&link),
                 },
@@ -5515,7 +5508,7 @@ mod cut {
             let mut policy = crate::engine::resolve_policy(&config);
             // Both values are in the domain of a build that carries the hold, as this module's.
             policy
-                .select_multicast_send_hold(hold)
+                .select_multicast_send_hold(MulticastSendHold::On)
                 .expect("the build carries the hold");
             let engine = Engine::open_stated_under(
                 app_links(SessionTransport::new(transport.clone(), &config.limits)),
@@ -5529,7 +5522,6 @@ mod cut {
                 engine,
                 transport,
                 full,
-                refused,
                 wire,
                 link,
             }
@@ -5570,7 +5562,7 @@ mod cut {
         let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
         // The datagram its full socket refuses is held for it, so a reply answered `Ok` leaves.
-        let second = GatedMember::open(&network, 2, MulticastSendHold::On);
+        let second = GatedMember::open(&network, 2);
         SessionDrive::start_read_task(&*second.engine).expect("the second's read task starts");
         let answers: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
         let into = Arc::clone(&answers);
@@ -5690,7 +5682,7 @@ mod cut {
         let network = Arc::new(Network::default());
         let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = GatedMember::open_with(&network, 2, MulticastSendHold::On, |config| {
+        let second = GatedMember::open_with(&network, 2, |config| {
             config.limits = super::super::entity_tables::lowered(|l| {
                 l.select_max_pending_finals(Quota::at_most(2))
             });
@@ -5782,8 +5774,7 @@ mod cut {
         assert_eq!(
             second.engine.group_drops(),
             before + 1,
-            "one refused Final the row had no place for, of {asked} refused, the socket refusing {}",
-            second.refused.lock().unwrap().len()
+            "one refused Final the row had no place for, of {asked} refused"
         );
         assert!(asked >= 2, "the first refused Final is never dropped");
 
@@ -5813,7 +5804,7 @@ mod cut {
     #[test]
     fn a_put_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
         let network = Arc::new(Network::default());
-        let first = GatedMember::open_with(&network, 1, MulticastSendHold::On, |config| {
+        let first = GatedMember::open_with(&network, 1, |config| {
             config.groups[0].profile.lease_ms = 180_000;
             config.groups[0].profile.join_interval_ms = 60_000;
         });
@@ -5861,7 +5852,7 @@ mod cut {
     #[test]
     fn a_declaration_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
         let network = Arc::new(Network::default());
-        let first = GatedMember::open_with(&network, 1, MulticastSendHold::On, |config| {
+        let first = GatedMember::open_with(&network, 1, |config| {
             config.groups[0].profile.lease_ms = 180_000;
             config.groups[0].profile.join_interval_ms = 60_000;
         });
@@ -5895,7 +5886,7 @@ mod cut {
         use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_JOIN};
 
         let network = Arc::new(Network::default());
-        let first = GatedMember::open(&network, 1, MulticastSendHold::On);
+        let first = GatedMember::open(&network, 1);
         let engine: &Engine = &first.engine;
         // Where the first datagram `of` names left, in the order the socket took them.
         let at = |from: usize, of: &dyn Fn(&[u8]) -> bool| {
@@ -6061,7 +6052,7 @@ mod cut {
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         let heard = subscribe(&second, "demo/group/**");
         // The first's JOIN at its open admits it at the second, which reads its frames from then.
-        let first = GatedMember::open(&network, 1, MulticastSendHold::On);
+        let first = GatedMember::open(&network, 1);
         eventually("the second to list the first", || {
             second.group_member_zids() == [vec![1u8; 4]]
         });
