@@ -158,9 +158,9 @@ fn opened_ahead(
     };
     let rows = IpEngine::ahead_rows(&guessed.limits).expect("a build that takes blocks ahead");
     let own = region(&config());
-    let ahead = IpEngine::take_ahead(&over(region(guessed)), rows);
+    let mut ahead = IpEngine::take_ahead(&over(region(guessed)), rows);
     assert!(ahead.is_some(), "a memory of pages gives one");
-    let engine = crate::open_ahead::read_into(ahead, |places| {
+    let engine = crate::open_ahead::read_into(&mut ahead, |places| {
         config().open_read_to(places, |input| {
             IpEngine::assemble(
                 sim.ip_links(SESSION_HOST),
