@@ -1,0 +1,16 @@
+title = "where a session's rows lie, answered when the build is compiled"
+design = "docs/size/steps/tables-at-open.md"
+section = "6.10"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# A step of ALLOC-open for the instructions of an open. Read at 673a74dc849, the second session's
+# open in the form of one thread: 4,729 instructions ask how many bytes a row takes and where it
+# lies, where the reference asks nothing. An open whose limits, shape and links are those a region
+# was laid out for takes the region; any other calls the one function the region is the answer of.
+# Target: the 4,729 come near 0 (4,459 of them; the rest writes the pools' heads), no byte of
+# RAM, and 0 of the four images, which open by a region already.
+estimate = [0, 0]
+deletes = ["the walk of a session's rows at an open whose config states no limit the rows are counted by", "the second and the third count of the entities' rows at an open"]
+after = ["AO-link-page"]

@@ -755,6 +755,95 @@ margin comes from two places and no other:
 The finished replacement is judged on the first session at 64 and 72 with this margin read or its
 absence stated.
 
+### 6.10 The plan laid out when the build is compiled
+
+Read at 673a74dc849, the second session's open in the form of one thread: laying the pools out is
+17,576 instructions of the call, and 4,729 of them ask how many bytes a row takes and where it lies.
+The reference asks nothing there: its rows have their places when it is compiled, and all its laying
+is 9,611.
+
+| what asks | instructions |
+|---|---:|
+| `Session::from_config`: the plan's walk (`lay_out_judged` 1,803, `put` 722, `put_table` 565, `entity_rows` 313) | 3,731 |
+| `table_rows`, the entities' rows counted a second time, for the tables' lend | 378 |
+| `abi_rows`, counted a third time, for the places' lend | 350 |
+| `lay_peer_pools`, which also writes the pools' heads | 270 |
+
+**The one function.** Where every row lies is one const function's answer, `lay_out_open`, of three
+inputs: what the engine's types take (`OpenHolds`, the shape of the links' stack among them), the
+numbers of the session's config (`PlanShape`) and the limits the session opens under. A region is
+its answer at inputs the build knows, kept as a constant. That form exists and every open of the
+four images takes it; a build whose config may state a limit has walked at every open instead,
+though most configs state none that a row is counted by. So the step adds no layout. It gives such a
+build the regions too, and an open takes one where all three of its inputs are the region's;
+otherwise it calls the same function as before. Nothing keeps the answer of the comparison.
+
+**The limits the layout reads.** All of them, by what they count:
+
+| what is counted | limits |
+|---|---|
+| the links' buffers and the batch they hold | `PICO_UNICAST_BATCH_BYTES`, `RX_POOL_BUFFERS`, `APP_LINK_QUEUE_BYTES`, `UDP_PORT_SLOTS` |
+| the messages rejoined, the publishes kept | `PICO_FRAG_MAX_BYTES`, `REASSEMBLY_CHAINS`, `HANDED_LEG_BYTES` |
+| the faces and the links in their handshake | `MAX_FACES`, `MAX_ACCEPT_PENDING` |
+| the session's own rows | `MAX_SUBSCRIPTIONS`, `MAX_QUERYABLES`, `MAX_HISTORY_QUERYABLES`, `MAX_LOCAL_TOKENS`, `MAX_LIVELINESS_SUBSCRIPTIONS`, `MAX_DECLARED_KEYEXPRS`, `MAX_PUBLISHERS`, `MAX_QUERIERS`, `MAX_MATCHING_LISTENERS`, `MAX_PENDING_QUERIES`, `MAX_PENDING_LIVELINESS_GETS`, `MAX_PENDING_REPLIES`, `MAX_PENDING_FINALS`, `MAX_DECL_WATCHES`, `MAX_TRANSPORT_EVENTS_LISTENERS`, `MAX_LINK_EVENTS_LISTENERS`, `MAX_ADVANCED_PUBLISHERS`, `MAX_ADVANCED_SUBSCRIBERS` |
+| what the peers write | `MAX_PEER_KEYEXPR_ALIASES`, `MAX_REMOTE_DECLS`, `MAX_INBOUND_SUB_INTERESTS`, and the session's bound of each, `SESSION_MAX_` before the name |
+| the keys' blocks, past the arena | `KEY_ARENA_BYTES` |
+| no row, held to the build's value | `MAX_DECL_OBSERVERS`, `MAX_REPLY_PAYLOAD_BYTES` |
+
+`PICO_MULTICAST_BATCH_BYTES` is not among them: it reaches the layout as a number of the config's
+shape, the largest batch of a group it joins.
+
+*Which fold.* In a build whose config states no limit (no `limit-selection`) every one of them is a
+constant, the snapshot holds no byte and the comparison is a constant too: the four images are such.
+In a build whose config may state limits every one of them is a session's value. No limit is in
+between, so the step needs no list of the folded ones beside the one above.
+
+*What a session varies beside the limits*: its shape, by its kind (dials, listens on a stream or on
+`udp/`, joins a group, gossips), and the links' stack its config chose. The build holds a region for
+each kind and each stack, and the open names the one of its kind.
+
+**The list is held by a type and not by a table.** The layout is handed no snapshot of the limits.
+It is handed `LaidLimits`, a view that has one reader for each limit of the list and none for any
+other, and whose comparison with the build's values is made of the same readers by the same macro.
+A layout that comes to read a further limit does not compile until the limit is in the list, and one
+in the list is compared. So the two ways cannot give two answers: a session is given the region only
+where every number its walk would read is the number the region was walked with.
+
+**The counts are made once.** The counts the lends read (`table_rows`, `abi_rows`, the held queries)
+become one value, `RowCounts`: the build's constant beside a region, and otherwise made once, by the
+open that walks, before the walk that reads it. Two of today's three makings go.
+
+**The tests.**
+
+- Each limit a session may state is lowered in turn: where the plan of a shape moves, the session is
+  given no region. The build's own values are given one.
+- Each region of the pico library is what its shape's walk lays out, over each stack, and the config
+  the library makes for each kind of session is given the region of its kind: a client's, a peer's,
+  a listener's on a stream and on `udp/`, one that dials beside, a group's member.
+- A config that states a limit of the list walks, and one that states another limit takes the region.
+  Both open, and hold the arena their limits lay out.
+- A config no region is of (two endpoints dialled, a second group) walks and opens as before.
+
+**What it takes.** Nothing of a session's memory: the region of a session is the plan its walk would
+have made, byte for byte, so no row moves. The regions are the library's constants, in a build whose
+config may state limits and on a host with pages alone: an image that reserves its arena of a heap
+keeps the walk and holds no region. The four images take the path they took, so 0 is asked of each.
+
+**What it leaves of the 17,576.** The difference to the reference is 7,965.
+
+| by | what of it | instructions |
+|---|---|---:|
+| the plan's sums (`open-put-b`) | `put` and `put_table`, read on the second session in the form of several threads | 1,511 |
+| `AO-link-page` | none apart: its own rows are sums of the walk (`lay_link_buffers` 294), which go with it below; it takes pages | 0 |
+| this step, `AO-const-plan` | the rest of the walk and the two further counts, 4,459 less the 1,511, less some 130 for the comparison (an estimate) | 2,820 |
+| all | | 4,330 |
+
+3,635 are left. Of them `read_open`, which fixes the config, is 4,669 and the open's lane's
+(`RL-10`). What stays of this replacement's is what the lends compute where the plan already knows
+the answer: `PicoPlaces::laid` 632, `lay_peer_pools` 270, `TransportRows::laid` 221 and
+`laid_runtime` 177, 1,300 together. Which part of them writes and which asks is not read yet; that
+reading is the first task of the next step, `AO-const-lends`.
+
 ## 7. The steps
 
 1. **ALLOC-1**: the axis's default and the three originals to `at-open`, the pico crate's default
@@ -766,7 +855,8 @@ absence stated.
 3. **AO-link-page**: a face's row and its link's buffers in one block (6.4, 6.5).
 4. **AO-engine-tail**, **AO-image-hot** and **AO-face-head** (6.8), the first two steps of `docs/size/steps/listener-face-at-open.md`,
    stand on step 3 and keep to 6.7.
-5. **ALLOC-2**: section 4, after the reading of the release form.
+5. **AO-const-plan** and then **AO-const-lends** (6.10), on step 3 and apart from step 4.
+6. **ALLOC-2**: section 4, after the reading of the release form.
 
 Each step's tests are green on its own. `docs/size/steps/heap-native.md` stays as the record of how
 the on-use form was built; it describes no form of the tree once step 2 has landed.
