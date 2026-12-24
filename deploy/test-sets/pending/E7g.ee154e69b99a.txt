@@ -1,0 +1,11 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"E7g capacity report :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_its_capacity_report::wz_router_hat_answers_no_capacity_report_when_admin_read_is_denied" = ""
+"E7g capacity report :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_its_capacity_report::wz_router_hat_serves_its_capacity_report_beside_upstreams_admin_space" = ""
+"E7g read-deny-to-pico-zget :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_adminspace_read_deny_to_pico_zget::wz_router_adminspace_read_deny_seen_by_pico_z_get" = ""
+"E7g resource snapshot :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_its_resource_snapshot::wz_router_hat_answers_no_snapshot_when_admin_read_is_denied" = ""
+"E7g resource snapshot :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_its_resource_snapshot::wz_router_hat_serves_its_resource_snapshot_beside_upstreams_admin_space" = ""
