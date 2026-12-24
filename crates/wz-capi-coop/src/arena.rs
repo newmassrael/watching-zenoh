@@ -877,6 +877,13 @@ const LINKS_WAKE_ROWS: usize = cfg!(all(feature = "app-transport", not(wz_on_use
 /// on one a table. Only where the block's untouched pages are the system's to keep: a table shorter
 /// than the longest beside it leaves its places past its own bound unused.
 #[cfg(any(test, not(wz_on_use)))]
+#[cfg_attr(
+    wz_on_use,
+    allow(
+        dead_code,
+        reason = "only a test reads it where no table is laid out, and not in every such build"
+    )
+)]
 pub(crate) const ROWS_BESIDE: bool = cfg!(all(feature = "host-pages", not(wz_on_use)));
 use wz_capi_port::{KindRows, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
 
