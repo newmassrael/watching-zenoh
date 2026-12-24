@@ -698,6 +698,17 @@ bodies and are estimates **E**.
 | `issue_order` and a group's `ask`, which S2 does not write: the compiler lays them out another way | 0 | +177 | +92 | no |
 | `look` against the bodies of its effects (S2Q-4) | +16 | -46 | +265 | no: AO's division of the look writes it again |
 
+Read with the first two in **M**: `0dc9544924d`, which holds S2Q-3 also, against main `9abbb284680`:
+nostd -144, pdef -504, api -104, ship -168, static RAM 0 in each. S2Q-3 alone read +16, -328, -24 and
++24 over an earlier main, so the two give about -160, -176, -80 and -192 **E**; `lend_view` reads -128,
+-92, -92, -90 of it **M**. By that S2 has left about +16 in nostd, +232 in the api and +176 in the ship
+**E**, of which `issue_order` holds 177 of the api's and `look` 265 of the ship's. The third step is
+therefore taken, as S2Q-6b: with those two apart, nostd and the api are still over.
+
+`issue_order` read in the assembly of the api: the closure that asks a leg, a body of its own that
+held `ask` inlined (204 B), is inlined in `issue_order` (+183) and `ask` stands out of line (+198). The
+frame is the same 0x1e8. No line of either is written by S2.
+
 Withdrawn: a group's join and the open of its session as one body, which gives at most 265 B back in
 the ship alone and puts under the look the frame S2Q-4 took off it (opening -2,432, recovering -2,392);
 and the key's room (S2Q-2b), which is stack and not code. S2Q-2b goes on as a step of the stack, after

@@ -16,7 +16,9 @@ owner = "s2stack-1222"
 # leave the receive).
 # Left to others: the look's division (+265 of the ship, AO's), and issue_order's other layout (+177
 # of the api), which S2 does not write.
-# The four images are not measured yet.
+# Read at 0dc9544924d with S2Q-3 in it, against main 9abbb284680: nostd -144, pdef -504, api -104, ship
+# -168, static RAM 0 in each. S2Q-3 alone read +16, -328, -24, +24 over an earlier main, so this step is
+# near nostd -160, pdef -176, api -80, ship -192. walk_lending_requests' third share is S2Q-6b.
 estimate = [-320, -190]
 deletes = [
     "the read of a Request as a kept one in a build that keeps none: the kept key's write into the view and the second hand in lend_view",
