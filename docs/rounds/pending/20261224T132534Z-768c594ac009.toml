@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The flow of a read that took nothing is asked where it is answered. zp_read alone tells an empty single read of a stream from one of a link of datagrams (Session::read_took), and the read's end asked it for every read of a one-thread build: a program's step and its zp_spin_once took each row's slot for an answer they drop. read_took asks it once the read is over, sitting in the reader's seat again for it. A read told to wait for nothing, which ended before the place that asked, is asked it too. A read made inside a callback is refused as before and asks no link. This is a defect fix.
+'''
+changes = '''
+- wz-capi-coop engine.rs: Session::read_took asks the flow of the faces' links once its read is over
+- wz-capi-coop engine/direct.rs: Session::with_unstepped_flows sits in the reader's seat itself; Session::pump no longer calls it
+- wz-capi-coop tests/direct_receive.rs: a_read_that_found_nothing_answers_by_its_links_flow, over a link of datagrams with a read wait of 100 ms and of none, and over a stream
+'''
+verification = '''
+- at 768c594ac00, passed: 104 tests of wz-capi-coop with std, push, push-runs, listen, query and queryable and no default feature, a_step_that_found_nothing_ends_at_its_wait among them, which was reported red in the one-thread form at f0f6288960b
+- at 768c594ac00, passed: 100 tests of wz-capi-coop with std, push, group, advanced, query and queryable and no default feature
+- at 768c594ac00, passed: 4 tests of wz-capi-pico's wz_capi_pico_it in a one-thread form, the empty single read of a datagram link and of a stream among them
+- at 768c594ac00, exit 0: clippy of wz-capi-coop in the default form and in the first of the two one-thread forms, and of wz-capi-pico in a one-thread form
+- not run: clippy with --all-features at this commit, the full suites, the cross builds
+- not run: the new test on the engine before the fix, so that a read told to wait for nothing answered the stream's code is read from the source
+- not measured: the size of the images and the instructions of a step; the body that moved is built only without threads and with listen or group
+'''
+carry = '''
+- The instructions of an empty step and of an empty zp_spin_once in the one-thread form are to be measured after the landing.
+'''
