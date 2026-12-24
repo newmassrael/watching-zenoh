@@ -1,0 +1,26 @@
+title = "an application link's row is taken off the frame of its open's answer"
+design = "docs/size/steps/session2-stack.md"
+section = "9.3"
+status = "branch"
+branch = "s2q8-open-1224"
+change = "I261f63d69ef7bacbb54de7dd92e25f0cdd2a2e38"
+families = ["open-close", "links"]
+cases = ["pico-peer-coop"]
+owner = "s2stack-1222"
+# Session 2's open reads 5,824 B on one thread at 78e6abb20fb, 168 over S2's 5,656, and its deepest
+# chain is the dial over the program's transport: begin_on_side 720 and begin_open 448 of it are this
+# step's; answer_dial and begin_next are OE-2b's. begin_open held what the program's answer leaves
+# due while the link's row, which may map its memory, was taken under it. begin_on_side was handed
+# the link in parts and made the dial of them, then the side's dial of that.
+# The stack is not read yet, and by how much each frame falls is not known.
+# Read at ece50d03909 against main 4551322e15f: 0 in each of the four images, flash and RAM. None of
+# them holds the program's transport, so they say nothing of this step's own bytes.
+estimate = [0, 0]
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
+deletes = [
+    "the answer of an application link's open in the frame its row is taken under",
+    "the link, its buffers and its address handed apart to begin_initiator_for, and the dial made there",
+]
+adds = [
+    "AppTransport::ask_open, out of line: the program asked, and its answer kept",
+]
