@@ -127,18 +127,6 @@ impl StartWindow {
         (self.window, self.declares)
     }
 
-    /// A router's window of `hold`, which a test holds an open for without a plan; its one reader is
-    /// among the tests of a session's scouting clock.
-    #[cfg(all(test, feature = "std", feature = "scout-autoconnect"))]
-    pub(crate) fn router_held_for(hold: Duration) -> Self {
-        Self {
-            window: None,
-            behind: Vec::new(),
-            declares: false,
-            router_hold: Some(hold),
-        }
-    }
-
     /// Whether the start conditions of a peer's open are met: zenoh's are told only as a node's
     /// face comes up, a connector of an endpoint behind the open ending with it
     /// (`zenoh/src/net/runtime/orchestrator.rs` @

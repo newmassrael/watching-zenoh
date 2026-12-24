@@ -293,8 +293,9 @@ pub enum FaceEntry {
     /// The link holds input it already took from its stack: the read waits for nothing.
     Holds,
     /// Its input waits in its stack until another link gives a receive buffer back, which that
-    /// link's own input wakes the read for: no entry, and a wait the reader gathers again, since
-    /// one made once more on the same entries would not find this face's input.
+    /// link's own input wakes the read for, or until the holder of the face's place lets it go,
+    /// which wakes the read: no entry, and a wait the reader gathers again, since one made once
+    /// more on the same entries would not find this face's input.
     Unnamed,
     /// The link waits in its own loop: no entry, and the wait is a look.
     OwnLoop,
@@ -343,7 +344,9 @@ impl FaceEntry {
     /// what its input is waited on by (none for a link that waits in its own loop), in the order
     /// the wait takes them. A link that owes its stack a write, or whose reader answers it had no
     /// room for, is waited on for its room as well as its input: its read goes on, so its peer's
-    /// stream drains and the peer finds room for what it owes in turn. A link whose reader stopped
+    /// stream drains and the peer finds room for what it owes in turn. One whose reader waits for
+    /// the holder of the face's place is waited on for its input alone: that holder wakes the read,
+    /// and the link may have room all along. A link whose reader stopped
     /// reading it is woken by its room alone: the input it holds stays unread until the room lets
     /// the reader send what it owes, and a wait on that input would end at once.
     pub fn of(

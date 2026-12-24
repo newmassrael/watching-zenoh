@@ -1023,6 +1023,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."leg_tree.py"]
+mem_mb = 64
+where = "local"
+
+[tool."leg_tree.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."lock_form_gate.py"]
 mem_mb = 512
 where = "local"

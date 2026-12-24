@@ -43,6 +43,8 @@ path = "src/lib.rs"
 # the crate (and the differential tests that drive both crates alike) can reach them.
 [features]
 test = []
+# `watchdog::stand_still`, for a test of a crate above that turns its sessions in a simulated world.
+test-support = []
 
 [dependencies]
 async-trait = "0.1.89"
@@ -74,3 +76,7 @@ winapi = { version = "0.3.9", features = ["iphlpapi", "memoryapi", "winerror"] }
 
 [lints]
 workspace = true
+
+# Why wz has a feature upstream does not, one line a feature.
+[package.metadata.wz.basis]
+test-support = "use: A test whose sessions run in a simulated world sends buffers of shared memory that no wait of the host's clock takes back."
