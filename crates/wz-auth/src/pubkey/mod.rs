@@ -855,6 +855,27 @@ mod tests {
         );
     }
 
+    /// An InitSyn body that names a modulus five bytes long and carries none of them is no key: a
+    /// responder with lookup off, as a link of several is opened with, refuses it as unreadable
+    /// and holds none. CONTROL: a key it reads is held.
+    #[test]
+    fn a_responder_refuses_a_key_it_cannot_read() {
+        let mut responder = PubKeyMethod::responder(keypair(), None);
+        assert_eq!(
+            responder.accept_recv_init_syn(Some(AuthSubExt::Zbuf(&[0x05][..]))),
+            Err(AuthError::Decode)
+        );
+        assert_eq!(responder.captured_peer_key_bytes(), None);
+        let offered = RsaPublicKey::from(&keypair());
+        responder
+            .accept_recv_init_syn(Some(AuthSubExt::Zbuf(encode_init_syn(&offered).as_slice())))
+            .expect("CONTROL: a key it reads");
+        assert_eq!(
+            responder.captured_peer_key_bytes(),
+            Some(encode_pubkey(&offered))
+        );
+    }
+
     #[test]
     fn a_mismatched_challenge_response_is_rejected() {
         // The responder issues a challenge for 0xAAAA but is handed an OpenSyn
