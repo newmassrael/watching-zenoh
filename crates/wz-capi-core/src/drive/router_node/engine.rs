@@ -1397,8 +1397,6 @@ fn lent_whole(key: &str) -> Box<wz_session_core::session_tables::KeyLoan> {
 mod tests {
     use super::*;
 
-    use std::sync::atomic::AtomicUsize;
-
     /// The node's entity ids are `u32`: it hands out `u32::MAX` and then refuses, and stays
     /// refusing, while the ids of what it never names to a peer go on.
     #[test]
