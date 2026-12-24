@@ -233,7 +233,7 @@ pub enum NodeSlot<L, K> {
 /// A face the table holds: its id, the zid of its far end where the handshake gave a usable one,
 /// whether that far end is a node the table links to, its role, whether it announced itself
 /// south of this node, its numbers for the nodes, and what it is still to be told.
-pub struct FaceRow<M, D> {
+pub struct GossipFaceRow<M, D> {
     face: u64,
     zid: Option<Zid>,
     linked: bool,
@@ -260,9 +260,9 @@ pub trait GossipStore {
     /// The node rows, to change.
     fn nodes_mut(&mut self) -> &mut [NodeSlot<Self::Locators, Self::Links>];
     /// The face rows.
-    fn faces(&self) -> &[Option<FaceRow<Self::Numbers, Self::Debt>>];
+    fn faces(&self) -> &[Option<GossipFaceRow<Self::Numbers, Self::Debt>>];
     /// The face rows, to change.
-    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers, Self::Debt>>];
+    fn faces_mut(&mut self) -> &mut [Option<GossipFaceRow<Self::Numbers, Self::Debt>>];
     /// One more node row, never used, after the rows held, where the store grows with what the
     /// peers add: whether it added one. A store of a fixed number of rows adds none.
     fn grow_nodes(&mut self) -> bool {
@@ -281,7 +281,8 @@ pub type NodeSlotOf<const NODES: usize, const LOCATORS: usize> =
 
 /// A face row of the shape [`FixedGossipStore`] and [`HeldGossipStore`] hold: numbers for up to
 /// `NODES` nodes.
-pub type FaceSlotOf<const NODES: usize> = Option<FaceRow<FixedNumbers<NODES>, FixedDebt<NODES>>>;
+pub type FaceSlotOf<const NODES: usize> =
+    Option<GossipFaceRow<FixedNumbers<NODES>, FixedDebt<NODES>>>;
 
 /// The locators of a node row of [`FixedGossipStore`]: `N` rows of a locator each.
 pub struct FixedLocators<const N: usize> {
@@ -536,11 +537,11 @@ impl<const NODES: usize, const LOCATORS: usize, const FACES: usize> GossipStore
         &mut self.nodes
     }
 
-    fn faces(&self) -> &[Option<FaceRow<Self::Numbers, Self::Debt>>] {
+    fn faces(&self) -> &[Option<GossipFaceRow<Self::Numbers, Self::Debt>>] {
         &self.faces
     }
 
-    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers, Self::Debt>>] {
+    fn faces_mut(&mut self) -> &mut [Option<GossipFaceRow<Self::Numbers, Self::Debt>>] {
         &mut self.faces
     }
 }
@@ -589,11 +590,11 @@ where
         self.nodes.get_mut(..len).unwrap_or_default()
     }
 
-    fn faces(&self) -> &[Option<FaceRow<Self::Numbers, Self::Debt>>] {
+    fn faces(&self) -> &[Option<GossipFaceRow<Self::Numbers, Self::Debt>>] {
         &self.faces
     }
 
-    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers, Self::Debt>>] {
+    fn faces_mut(&mut self) -> &mut [Option<GossipFaceRow<Self::Numbers, Self::Debt>>] {
         &mut self.faces
     }
 }
@@ -602,7 +603,7 @@ where
 pub type GrownNodeSlot = NodeSlot<GrownLocators, GrownLinks>;
 
 /// A face row of [`GrowingGossipStore`].
-pub type GrownFaceSlot = Option<FaceRow<GrownNumbers, GrownDebt>>;
+pub type GrownFaceSlot = Option<GossipFaceRow<GrownNumbers, GrownDebt>>;
 
 /// The locators of a node row of [`GrowingGossipStore`]: as many as the node states, each held to
 /// the length a locator row of the fixed stores holds, so a node keeps the same locators in either.
@@ -768,11 +769,11 @@ impl GossipStore for GrowingGossipStore {
         &mut self.nodes
     }
 
-    fn faces(&self) -> &[Option<FaceRow<Self::Numbers, Self::Debt>>] {
+    fn faces(&self) -> &[Option<GossipFaceRow<Self::Numbers, Self::Debt>>] {
         &self.faces
     }
 
-    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers, Self::Debt>>] {
+    fn faces_mut(&mut self) -> &mut [Option<GossipFaceRow<Self::Numbers, Self::Debt>>] {
         &mut self.faces
     }
 
@@ -1529,7 +1530,7 @@ impl<S: GossipStore> GossipTable<S> {
         }
     }
 
-    fn face_row(&self, at: usize) -> Option<&FaceRow<S::Numbers, S::Debt>> {
+    fn face_row(&self, at: usize) -> Option<&GossipFaceRow<S::Numbers, S::Debt>> {
         self.store.faces().get(at).and_then(Option::as_ref)
     }
 
@@ -1540,7 +1541,7 @@ impl<S: GossipStore> GossipTable<S> {
             .position(|slot| slot.as_ref().is_some_and(|row| row.face == face))
     }
 
-    fn put_face(&mut self, slot: usize, row: FaceRow<S::Numbers, S::Debt>) {
+    fn put_face(&mut self, slot: usize, row: GossipFaceRow<S::Numbers, S::Debt>) {
         if let Some(place) = self.store.faces_mut().get_mut(slot) {
             let before = place.replace(row);
             if before.is_some_and(|before| before.owes) {
@@ -1594,7 +1595,7 @@ impl<S: GossipStore> GossipTable<S> {
             bump(&mut self.counts.neighbours_refused);
             return;
         };
-        let mut row = FaceRow {
+        let mut row = GossipFaceRow {
             face,
             zid: neighbour,
             linked: false,

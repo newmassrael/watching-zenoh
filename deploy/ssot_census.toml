@@ -37,8 +37,8 @@
 # ---- type_twin ----
 
 [totals.type_twin]
-items = 411
-bytes = 242165
+items = 410
+bytes = 241784
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -407,21 +407,6 @@ sites = [
 ]
 source = ""
 register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:FaceRow"
-count = 2
-bytes = 381
-linked = { api = 188, client = 30, peer = 188 }
-images = ["api", "client", "peer"]
-folds = ["query"]
-sites = [
-  "crates/wz-router-core/src/gossip/rows.rs:221",
-  "crates/wz-session-core/src/face_row.rs:33",
-]
-source = "crates/wz-session-core/src/face_row.rs"
-register = ["ONE-link"]
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
