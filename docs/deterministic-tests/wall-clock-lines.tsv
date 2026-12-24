@@ -101,8 +101,6 @@ crates/wz-integration-tests/src/lib.rs::tests	10
 crates/wz-keyexpr-match/src/tests/cost_tests.rs	2
 crates/wz-link-quic/src/wire/tests.rs	9
 crates/wz-packet-socket/src/live_capture.rs::tests	1
-crates/wz-platform/src/os.rs::sys::tests	1
-crates/wz-platform/src/os.rs::tests	2
 crates/wz-router-core/src/router_forward.rs::tests	4
 crates/wz-router-core/src/router_forward/egress_tests.rs	5
 crates/wz-router-core/src/router_forward/table_sharing_tests.rs	15
