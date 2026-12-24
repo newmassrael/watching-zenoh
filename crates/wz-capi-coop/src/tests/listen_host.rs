@@ -3517,20 +3517,10 @@ fn holding_an_ended_place_beside<'s>(
     until("every face to be told what the session holds", || {
         listener.no_replay_under_way()
     });
-    let (ended, ends) = std::sync::mpsc::channel();
-    let (look, looks) = std::sync::mpsc::channel::<()>();
-    listener.takes.before_ended_look.set(Box::new(move || {
-        let _ = ended.send(());
-        let _ = looks.recv();
-    }));
+    let look = super::ended_look::hold_the_ended_look(&listener.takes);
     end();
-    ends.recv_timeout(STALL)
-        .expect("the read steps the end of the face's link");
-    holding_place_beside(scope, listener, at, || {
-        beside(&|| {
-            let _ = look.send(());
-        });
-    })
+    look.ended();
+    holding_place_beside(scope, listener, at, || beside(&|| look.goes_on()))
 }
 
 /// A declaration's leg to one face is written while another face's send place is held: the

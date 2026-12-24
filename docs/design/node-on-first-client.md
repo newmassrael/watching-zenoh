@@ -343,8 +343,9 @@ first client, as memory is taken at the open alone.
    | c. what the mesh was told in the key index, its region the member | 2.5 | 344 |
 
    Part c takes 51 bytes more than part a: what was told stands on a node of its own beside the
-   declaration's, on the same key. The one index of section 4, whose row a key has once for every
-   plane, gives them back. What part c leaves in the maps of before: the aliases.
+   declaration's, on the same key. Part d, the one index of section 4, whose row a key has once for
+   every plane, gives them back: the replacement is not finished while a token takes more than the
+   293 bytes of part a. What part c leaves in the maps of before: the aliases.
 3. Routes, pending queries and the destinations' queues in rows, their sum settled first. Routes
    name faces by place, so this step deletes `FaceRuntime`, `FaceMarks` and `AliasRoutes` as blocks
    of their own. Finished is no block of the heap a face.

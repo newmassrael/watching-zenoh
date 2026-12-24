@@ -1133,8 +1133,8 @@ Next: the D2 capability rows, F8b, T3c with the gate widening of 17.1.
   behind it waiting its `wait_before_close`, dropped, the group still joined, and the next put
   offering the held frame before its own (`a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing`);
   the held session's room and the pico profile's told drop, each behind a held frame. Without the
-  hold: a put on a full socket returns only once the socket took its frame, which another thread
-  frees after 100 ms (`without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it`,
+  hold: a put on a full socket returns only once the socket took its frame, which has room
+  again once the world's clock passed five of the put's own waits (`without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it`,
   red if the put returns first or its frame is dropped). In both, with `transport-stats`: replies
   are sent at once and each the full socket has no room for is the transport's drop, less the one
   whose frame the driver holds (`replies_the_full_socket_has_no_room_for_are_the_transports_drops`,

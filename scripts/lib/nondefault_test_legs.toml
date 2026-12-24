@@ -1872,6 +1872,13 @@
 "wz-capi-coop:tests::arena:747397d5 link-pipeline" = ""
 "wz-capi-coop:tests::arena:747397d5 listen" = ""
 
+# A build whose config may state its limits (`runtime-plan`) and whose sessions report no memory,
+# the form the C libraries build for it: an open's plan lists no row there, and a region's plan is
+# compared with it (`tests::arena::`). The other legs of `runtime-plan` take the memory on use,
+# or run other tests.
+"wz-capi-coop:tests::arena:::06b6484d" = "wz-capi-coop|hook|tests::arena::|"
+"wz-capi-coop:tests::arena:::06b6484d runtime-plan" = ""
+
 # The same tables on use in the form that keeps the round (`WZ_COOP_VALUE_LOCKS=off`, rows
 # below): the one build of a session that listens and keeps the publishes a held session
 # dropped for its other faces, whose table is then its own, counted at the open and taken as
@@ -2288,6 +2295,24 @@
 "wz-capi-coop:tests::get_target:::81d94584 local-queryable" = ""
 "wz-capi-coop:tests::get_target:::81d94584 query" = ""
 "wz-capi-coop:tests::get_target:::81d94584 queryable" = ""
+
+# The gossip's tests the leg of `gossip` alone does not compile, in the build of the start
+# conditions: a router made while a list is owed, and a put on a thread of its own that meets a new
+# face, in every schedule the model checker searches (`model`), 102 s of the 103 the module took.
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb" = "wz-capi-coop|hook|tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends|"
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb gossip" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb liveliness" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb model" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb open-plan" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb router" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb std" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb" = "wz-capi-coop|lane|tests::gossip::searches::|"
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb gossip" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb liveliness" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb model" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb open-plan" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb router" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb std" = ""
 
 # The multicast groups a session joins with their batches compressed (`transport-compression`):
 # a put crosses a compressing group only compressed, and a member hears another's Close behind

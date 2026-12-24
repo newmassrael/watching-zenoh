@@ -19,6 +19,8 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::runtime_cell::FlagCell;
+#[cfg(feature = "codec-linkstate")]
+use crate::runtime_cell::WordCell;
 
 /// Whether a link takes data sends: open while it is established, closed from the moment the
 /// session lets the link go (or tears it down for a re-dial) until it is established again.
@@ -95,6 +97,76 @@ impl<F: FlagCell> Latch<F> {
     }
 }
 
+/// A [`Latch`] whose word also holds a session's data sends back behind a first message its owner
+/// owes the peer: a topology list, by which the peer judges what this session forwards, so nothing
+/// decided after the list may reach the peer before it. One word for both, so a send that asks
+/// whether it may go reads what it read for the latch alone.
+///
+/// Every write is one step on the word, so a hold let go of as the latch is raised loses neither.
+#[cfg(feature = "codec-linkstate")]
+#[derive(Debug)]
+pub struct HoldingLatch<W: WordCell>(W);
+
+/// What a [`HoldingLatch`] said when it was read.
+#[cfg(feature = "codec-linkstate")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holding {
+    /// Whether the latch was ever raised.
+    pub raised: bool,
+    /// Whether the sends are held back.
+    pub held: bool,
+}
+
+#[cfg(feature = "codec-linkstate")]
+impl<W: WordCell> Default for HoldingLatch<W> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "codec-linkstate")]
+impl<W: WordCell> HoldingLatch<W> {
+    const RAISED: u64 = 1;
+    const HELD: u64 = 2;
+
+    /// Not raised, and nothing held back.
+    pub fn new() -> Self {
+        Self(W::new(0))
+    }
+
+    /// Raise the latch, as [`Latch::raise`] does.
+    pub fn raise(&self) {
+        self.0.fetch_or(Self::RAISED, Ordering::Release);
+    }
+
+    /// Whether the latch was ever raised.
+    pub fn is_raised(&self) -> bool {
+        self.read().raised
+    }
+
+    /// Hold the sends back, or let them go; a word that says so already is not written.
+    pub fn hold(&self, held: bool) {
+        if self.read().held == held {
+            return;
+        }
+        if held {
+            self.0.fetch_or(Self::HELD, Ordering::Release);
+        } else {
+            self.0.fetch_and(!Self::HELD, Ordering::Release);
+        }
+    }
+
+    /// Both, read once.
+    #[inline]
+    pub fn read(&self) -> Holding {
+        let word = self.0.load(Ordering::Acquire);
+        Holding {
+            raised: word & Self::RAISED != 0,
+            held: word & Self::HELD != 0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +202,32 @@ mod tests {
     #[test]
     fn a_latch_once_raised_stays_raised() {
         latch_round::<AtomicBool>();
+    }
+
+    /// Turned red by a hold that raises the latch or lets go of a raised one, a raise that lets a
+    /// hold go, or a let-go that leaves one.
+    #[cfg(feature = "codec-linkstate")]
+    #[test]
+    fn a_hold_and_the_latch_of_one_word_keep_apart() {
+        fn round<W: WordCell>() {
+            let says = |latch: &HoldingLatch<W>| (latch.read().raised, latch.read().held);
+            let latch = HoldingLatch::<W>::default();
+            assert_eq!(says(&latch), (false, false), "new");
+            latch.hold(true);
+            latch.hold(true);
+            assert_eq!(says(&latch), (false, true), "held");
+            latch.hold(false);
+            latch.hold(false);
+            assert_eq!(says(&latch), (false, false), "let go");
+            latch.hold(true);
+            latch.raise();
+            assert_eq!(says(&latch), (true, true), "raised while held");
+            latch.hold(false);
+            assert_eq!(says(&latch), (true, false), "raised for good");
+            assert!(latch.is_raised());
+        }
+        round::<core::cell::Cell<u64>>();
+        round::<<AtomicBool as crate::runtime_cell::CellFlag>::Word>();
     }
 
     /// The form a runtime of one task binds behaves as the atomic one.
