@@ -289,6 +289,11 @@ not win it: they bring it to 42,825 **E**. In the multi-threaded form the call i
   the open's phase and the reference reads its own table there too: single-threaded 76,219 is 10,972
   and 65,247, multi-threaded 40,130 is 7,074 and 33,056, the returning open's 42,825 is 10,972 and
   31,853 **E**. The document is read by a door the program calls, not by `z_open`.
+- **Two rests, never one.** The *whole call's* rest is what the open that waits reads **M**: 65,247 at
+  673a74dc849; 63,471 beside a config of 7,989, together 71,460, with the document's steps on it.
+  The *returning open's* rest is that less the 33,394 which moves out of the call, a count **E**:
+  31,853 of the first, 30,077 of the second if what moves is unchanged. Section 7.2 and the budget
+  under it are of the returning open's rest alone, at 673a74dc849.
 - The document's 9,511 holds one line only the single-threaded profile states, a limit, for 3,911:
   `LimitEntry::id` is asked 67 times a session, each name compared from its start.
 

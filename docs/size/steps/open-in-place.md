@@ -546,6 +546,11 @@ open's own body 3,168, `read_open` 912 and `resolve_session_tls` 1,312, which a 
 states nothing of TLS passes through too. A stage shortened in the table lessens the peak only down
 to the reading's chain, so ST-8j takes that one first.
 
+**ST-8j1.** The TLS material is read only where a session states any: a key of the twelve, or an
+endpoint of a link that reads one. Any other session is answered the material no key gives, and its
+deepest chain is the assembly's, 5,408 by the count of the same build's frames: the open's own body
+3,104 under the paint, the assembly 1,664, `Session::from_config` and what it calls 640.
+
 | frame | 10b58cbeeeb **M** | ST-8c **E** | ST-8a1, ST-8a2 **E** | ST-8j **E** | ST-8f **E** |
 |---|---:|---:|---:|---:|---:|
 | the open's own body | 3,136 | 3,136 | 3,136 | 1,900 | 1,040 |
