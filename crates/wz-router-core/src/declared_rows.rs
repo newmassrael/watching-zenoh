@@ -210,9 +210,14 @@ impl<'s, V> Declared<'s, V> {
 
     /// The key and the value of each declaration of `face`, a key it declares under two ids twice.
     pub fn of_face(self, face: FaceId) -> impl Iterator<Item = (&'s HeldKey, &'s V)> + 's {
+        self.ids_of(face).map(|(_, key, value)| (key, value))
+    }
+
+    /// Each declaration of `face`: its id, its key and its value.
+    pub fn ids_of(self, face: FaceId) -> impl Iterator<Item = (u64, &'s HeldKey, &'s V)> + 's {
         self.rows_of(face).map(move |at| {
             let held = &self.rows.declarations[at];
-            (self.keys.key(held.node), &held.value)
+            (held.id, self.keys.key(held.node), &held.value)
         })
     }
 

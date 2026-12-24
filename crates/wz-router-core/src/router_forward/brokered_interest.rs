@@ -93,7 +93,8 @@ struct FinalizedResources {
 /// One FUTURE interest a face south of this node holds, which is what the node re-sends to a
 /// gateway that comes up after the interest was made: the pin's `RemoteInterest` of the south
 /// hat, read by `repropagate_interests` on a new north face
-/// (`zenoh/src/net/routing/hat/client/interests.rs` @ `fn repropagate_interests`).
+/// (`zenoh/src/net/routing/hat/client/interests.rs` @ `fn repropagate_interests`). Read from the
+/// tables' stores of future interests, and kept here only where they keep none.
 #[derive(Clone, Debug)]
 struct HeldInterest {
     kinds: InterestKinds,
@@ -108,9 +109,10 @@ pub(super) struct InterestBroker<L: RouterLocks> {
     pending: L::Lock<PendingCurrentInterests>,
     timeout: LockCell<L, Duration>,
     future: L::Lock<HashMap<(FaceId, u64), Vec<BrokeredCopy>>>,
-    /// The future interests of the faces this node brokers for, by face and the id the face gave
-    /// them, whether or not a gateway was there to be sent a copy.
-    held: L::Lock<HashMap<(FaceId, u64), HeldInterest>>,
+    /// The future interests of the faces this node brokers for that no store of the tables keeps,
+    /// by face and the id the face gave them: one that names no key, and one for tokens in a build
+    /// without their tables.
+    beside_the_stores: L::Lock<HashMap<(FaceId, u64), HeldInterest>>,
     /// Lives as long as the gateway's face, as the pin's face context does.
     finalized: L::Lock<HashMap<FaceId, FinalizedResources>>,
 }
@@ -122,7 +124,7 @@ impl<L: RouterLocks> InterestBroker<L> {
             pending: L::mutex(PendingCurrentInterests::new(keys)),
             timeout: LockCell::new(DEFAULT_INTEREST_TIMEOUT),
             future: L::mutex(HashMap::new()),
-            held: L::mutex(HashMap::new()),
+            beside_the_stores: L::mutex(HashMap::new()),
             finalized: L::mutex(HashMap::new()),
         }
     }
@@ -374,6 +376,15 @@ impl<
         )
     }
 
+    /// Whether the interests of `face` are brokered. A client's are. So are those of a face south
+    /// of a node that is a client of its north: the node it is attached to tells it only what it
+    /// asked for, and a south peer that asks the node has no other way to reach it. The node's own
+    /// face is neither: what it asks is asked again on its own (`OwnInterest`).
+    fn brokers_for(&self, face: FaceId) -> bool {
+        self.is_client_face(face)
+            || (self.tables.north_is_client() && self.asks_for_declarations(face))
+    }
+
     /// Brokering as `respond_to_interest` reaches it: the upstreams for a CURRENT interest from a
     /// client of a peer node, and the copies sent. `0` when this is not that case.
     pub(super) fn broker_current_interest(
@@ -388,25 +399,12 @@ impl<
         if !self.tables.routes_interest_north() {
             return 0;
         }
-        // A client's interest is brokered. So is the interest of a face south of a node that is a
-        // client of its north: the node it is attached to tells it only what it asked for, and a
-        // south peer that asks the node has no other way to reach it.
-        let south_asking = self.tables.north_is_client() && self.asks_for_declarations(inbound);
-        if !self.is_client_face(inbound) && !south_asking {
+        if !self.brokers_for(inbound) {
             return 0;
         }
         if future {
             if let Some(kinds) = interest_kinds_of(options) {
-                L::with(&self.broker.held, |held| {
-                    held.insert(
-                        (inbound, src_interest_id),
-                        HeldInterest {
-                            kinds,
-                            aggregate,
-                            target: target.map(str::to_owned),
-                        },
-                    )
-                });
+                self.hold_beside_the_stores(inbound, src_interest_id, kinds, aggregate, target);
             }
         }
         let upstreams = self.interest_upstreams(inbound, future);
@@ -441,23 +439,13 @@ impl<
         if !self.tables.routes_interest_north() {
             return 0;
         }
-        let south_asking = self.tables.north_is_client() && self.asks_for_declarations(inbound);
-        if !self.is_client_face(inbound) && !south_asking {
+        if !self.brokers_for(inbound) {
             return 0;
         }
         let Some(kinds) = interest_kinds_of(options) else {
             return 0;
         };
-        L::with(&self.broker.held, |held| {
-            held.insert(
-                (inbound, src_interest_id),
-                HeldInterest {
-                    kinds,
-                    aggregate,
-                    target: target.map(str::to_owned),
-                },
-            )
-        });
+        self.hold_beside_the_stores(inbound, src_interest_id, kinds, aggregate, target);
         let mut sent = 0usize;
         for up in self.interest_upstreams(inbound, true) {
             let up_id = self.mint_interest_id();
@@ -499,7 +487,7 @@ impl<
     /// Final under the id the gateway was given (`zenoh/src/net/routing/hat/peer/interests.rs` @
     /// `mode: InterestMode::Final,`), which is the minted one, not the client's.
     pub(super) fn finalize_brokered_future(&self, client: FaceId, client_id: Option<u64>) {
-        L::with(&self.broker.held, |held| {
+        L::with(&self.broker.beside_the_stores, |held| {
             held.retain(|(face, id), _| *face != client || client_id.is_some_and(|c| c != *id))
         });
         let copies: Vec<BrokeredCopy> = L::with(&self.broker.future, |table| {
@@ -522,6 +510,84 @@ impl<
         }
     }
 
+    /// Hold a future interest of `face` if no store of the tables does, in place of what the face
+    /// asked for under the same id before.
+    fn hold_beside_the_stores(
+        &self,
+        face: FaceId,
+        id: u64,
+        kinds: InterestKinds,
+        aggregate: bool,
+        target: Option<&str>,
+    ) {
+        let asks = |kind: InterestKinds| kinds.bits() & kind.bits() != 0;
+        let stored = target.is_some()
+            && (cfg!(feature = "routing-token-tables") || !asks(InterestKinds::TOKENS));
+        L::with(&self.broker.beside_the_stores, |held| {
+            if stored {
+                held.remove(&(face, id));
+            } else {
+                let interest = HeldInterest {
+                    kinds,
+                    aggregate,
+                    target: target.map(str::to_owned),
+                };
+                held.insert((face, id), interest);
+            }
+        });
+    }
+
+    /// The future interests of the faces this node brokers for, each once and whole, by face and
+    /// id: what the stores of the planes hold under one id for one key is one interest.
+    fn brokered_future_interests(&self) -> Vec<((FaceId, u64), HeldInterest)> {
+        let mut held: Vec<((FaceId, u64), HeldInterest)> =
+            L::with(&self.broker.beside_the_stores, |held| {
+                held.iter()
+                    .map(|(key, interest)| (*key, interest.clone()))
+                    .collect()
+            });
+        held.sort_unstable_by_key(|(key, _)| *key);
+        let beside = held.len();
+        let tables = &self.tables;
+        let subscribers = tables.future_subs.asked(&tables.keys);
+        let queryables = tables.future_qabls.asked(&tables.keys);
+        let asked = subscribers
+            .map(|asked| (InterestKinds::SUBSCRIBERS, asked))
+            .chain(queryables.map(|asked| (InterestKinds::QUERYABLES, asked)));
+        #[cfg(feature = "routing-token-tables")]
+        let asked = asked.chain(
+            tables
+                .future_tokens
+                .asked(&tables.keys)
+                .map(|asked| (InterestKinds::TOKENS, asked)),
+        );
+        for (kinds, (face, id, target, aggregate)) in asked {
+            let key = (face, id);
+            let told_beside = held[..beside].binary_search_by_key(&key, |(key, _)| *key);
+            if self.brokers_for(face) && told_beside.is_err() {
+                let target = Some(target.to_owned());
+                held.push((
+                    key,
+                    HeldInterest {
+                        kinds,
+                        aggregate,
+                        target,
+                    },
+                ));
+            }
+        }
+        held.sort_unstable_by(|(a, one), (b, other)| (a, &one.target).cmp(&(b, &other.target)));
+        held.dedup_by(|(again, plane), (key, interest)| {
+            let same = again == key && plane.target == interest.target;
+            if same {
+                interest.kinds = interest.kinds | plane.kinds;
+                interest.aggregate |= plane.aggregate;
+            }
+            same
+        });
+        held
+    }
+
     /// A gateway has come up: send it the future interests the faces south of this node already
     /// hold, as the pin's hat does on a new north face
     /// (`zenoh/src/net/routing/hat/client/interests.rs` @ `fn repropagate_interests`, and the
@@ -529,14 +595,10 @@ impl<
     /// face that made the interest was answered when it asked, and what the gateway holds reaches
     /// it as declarations, which the ordinary ingest pushes to the faces whose interest matches.
     pub(super) fn repropagate_brokered_interests(&self, gateway: FaceId) {
-        let mut held: Vec<((FaceId, u64), HeldInterest)> = L::with(&self.broker.held, |held| {
-            held.iter()
-                .filter(|((face, _), _)| *face != gateway)
-                .map(|(key, interest)| (*key, interest.clone()))
-                .collect()
-        });
-        held.sort_unstable_by_key(|(key, _)| *key);
-        for ((face, id), interest) in held {
+        for ((face, id), interest) in self.brokered_future_interests() {
+            if face == gateway {
+                continue;
+            }
             let up_id = self.mint_interest_id();
             let Ok(msg) = build_interest_propagated(
                 up_id,

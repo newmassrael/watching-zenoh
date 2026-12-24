@@ -22434,6 +22434,86 @@ mod tests {
         );
     }
 
+    /// A gateway that comes up is asked each interest a client holds once and whole: one that
+    /// asks for two planes under one id, one for tokens, one that names no key, and one asked
+    /// again for another key, in place of what it asked first. Turned red by a gateway asked once
+    /// for each plane, by one not asked what names no key, and by one still asked for that after
+    /// its id asks for a key.
+    #[cfg(feature = "routing-interest-pending-gc")]
+    #[test]
+    fn a_gateway_that_comes_up_later_is_asked_each_interest_once_and_whole() {
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::interest_build::{
+            build_interest_propagated, interest_body, InterestKinds,
+        };
+        use wz_session_core::network_message::parse_frame_payload;
+
+        let fwd = RouterForwarder::peer(zid(0x05));
+        let (client, _sink_client) = face(zid(0xCC), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        let ask = |id, kinds, aggregate, target: Option<&str>| {
+            let target = target.map(|target| (0, Some(target)));
+            let interest = build_interest_propagated(id, kinds, aggregate, true, target)
+                .expect("build a client's interest");
+            forward_one(&fwd, FaceId(0), NetworkMessage::Interest(interest));
+        };
+        // What a gateway that comes up as `id` is asked: the kinds, the aggregate option and the
+        // key of each interest, in order.
+        let asked_of = |id: u64, zid: Zid| -> Vec<(u8, bool, Option<String>)> {
+            let (gateway, sink) = face(zid, WIRE_ROUTER);
+            fwd.register(FaceId(id), &gateway);
+            (0..sink.frame_count())
+                .filter_map(|i| match parse_inbound(&sink.frame_bytes(i)) {
+                    Ok(InboundFrame::Frame { payload, .. }) => parse_frame_payload(&payload).ok(),
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(|message| match message {
+                    NetworkMessage::Interest(interest) => Some(interest),
+                    _ => None,
+                })
+                .map(|interest| {
+                    let body = interest_body(&interest.header_c_or_f).expect("it asks");
+                    let kinds = [
+                        (body.su(), InterestKinds::SUBSCRIBERS),
+                        (body.qu(), InterestKinds::QUERYABLES),
+                        (body.to(), InterestKinds::TOKENS),
+                    ];
+                    let kinds = kinds.iter().filter(|(asked, _)| *asked);
+                    let key = body
+                        .keyexpr
+                        .as_option()
+                        .and_then(|key| resolve_wireexpr(&key.body, &hashbrown::HashMap::new()));
+                    (
+                        kinds.fold(0, |all, (_, kind)| all | kind.bits()),
+                        body.ag(),
+                        key,
+                    )
+                })
+                .collect()
+        };
+        let both = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+        ask(4, both, true, Some("demo/**"));
+        ask(6, InterestKinds::TOKENS, false, Some("live/**"));
+        ask(7, InterestKinds::SUBSCRIBERS, false, None);
+        let four = (both.bits(), true, Some("demo/**".to_owned()));
+        let six = (
+            InterestKinds::TOKENS.bits(),
+            false,
+            Some("live/**".to_owned()),
+        );
+        let any = (InterestKinds::SUBSCRIBERS.bits(), false, None);
+        assert_eq!(asked_of(1, zid(0xAA)), [four.clone(), six.clone(), any]);
+
+        ask(7, InterestKinds::QUERYABLES, false, Some("other"));
+        let seven = (
+            InterestKinds::QUERYABLES.bits(),
+            false,
+            Some("other".to_owned()),
+        );
+        assert_eq!(asked_of(2, zid(0xAB)), [four, six, seven]);
+    }
+
     /// A `Current` interest is brokered to ONE gateway, so that a stateless answer is not
     /// duplicated; a `CurrentFuture` one to ALL of them. A peer beside the gateways is the
     /// control: it floods its declarations to this node already, so the pin does not ask it and

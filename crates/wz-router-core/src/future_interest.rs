@@ -819,6 +819,20 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         })
     }
 
+    /// Every interest a face holds, as it was asked: the face, the id the face gave it, its target
+    /// and whether it is aggregate.
+    pub fn asked<'s>(
+        &'s self,
+        keys: &'s KeyTree,
+    ) -> impl Iterator<Item = (FaceId, u64, &'s str, bool)> + 's {
+        self.faces.iter().flat_map(move |(face, _)| {
+            self.interests
+                .on(keys)
+                .ids_of(*face)
+                .map(move |(id, target, asked)| (*face, id, &**target, asked.aggregate))
+        })
+    }
+
     /// Test-only: number of faces holding any future state.
     ///
     /// `pub(crate)` rather than module-private because the forwarder's admin
