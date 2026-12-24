@@ -3612,6 +3612,8 @@ pub(crate) struct KeepaliveDeadlines {
     /// ends it finds unchanged: a second judge of the same tick finds it ended. Under
     /// `after-last-send`, the word of the line's last send ([`take_keepalive_due`]).
     tick: u64,
+    /// The interval the link's ticks last.
+    interval_ms: u64,
 }
 
 #[cfg(feature = "transport-keepalive")]
@@ -3709,6 +3711,7 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
         #[cfg(feature = "link-wire-reports")]
         companion,
         tick,
+        interval_ms: interval,
     })
 }
 
@@ -3772,11 +3775,12 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     if !actions.link.tx.transport_available.is_open() || deadlines.earliest().is_none() {
         return K::Inactive;
     }
-    let due = |deadline: Option<u64>| deadline.is_some_and(|at| now_ms >= at);
     let mut emitted = false;
     // The tick ends once: only if it is still the tick the deadlines were read in, in one
     // compare-and-swap of its stamp, so the tokio pacer beside the loop cannot answer it twice.
-    let tick_ended = due(deadlines.link) && take_keepalive_due(actions, deadlines.tick, now_ms);
+    let tick_ended = deadlines
+        .link
+        .is_some_and(|due_ms| take_keepalive_due(actions, &deadlines, due_ms, now_ms));
     if tick_ended {
         let mut refused = None;
         let silent = actions
@@ -3804,7 +3808,7 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     // Each line by its own clock: the companion's keepalive goes when its own
     // deadline passes, whether or not the link's did.
     #[cfg(feature = "link-wire-reports")]
-    if due(deadlines.companion) {
+    if deadlines.companion.is_some_and(|due_ms| now_ms >= due_ms) {
         // Tried, as the link's own is: a companion's that found the link held is due still.
         sink.sends(
             false,
@@ -3835,8 +3839,8 @@ fn paces_after_last_send<R: SessionRuntime, T: TimeSource>(
     )
 }
 
-/// Take the keep-alive due of `actions`' link a judge at `now_ms` found passed, by the word
-/// `read` its deadlines were read at ([`KeepaliveDeadlines`]): `false` where another judge took
+/// Take the keep-alive of `actions`' link due at `due_ms`, by the deadlines `read` it was
+/// found in: `false` before `now_ms` reaches it, and where another judge took
 /// it first. The one place the session's `keep-alive-pace` decides when a KeepAlive is owed:
 /// under `tick`, as zenoh-pico's keep-alive task, the tick ends here and the KeepAlive goes only if
 /// the line was silent in it (`Transmitted::end_tick`), so a line that spoke just after a tick
@@ -3844,22 +3848,36 @@ fn paces_after_last_send<R: SessionRuntime, T: TimeSource>(
 /// restarts its keep-alive at each batch (`io/zenoh-transport/src/unicast/universal/link.rs` @
 /// `keep_alive_tracker.reset();`), the due is an interval after the last send, the line was
 /// silent since, and the tick's mark is cleared so the KeepAlive goes.
+///
+/// A tick begins where the last one ended, not where its judge came to it: the peer's lease counts
+/// whole windows from the establishment (`LeaseExpiry::lost_at`), and the ticks of a window end
+/// within it by no more than the lease's division leaves over, which judges a millisecond late each
+/// would use up in a few ticks. A judge a whole tick late begins the next where it stands.
 #[cfg(feature = "transport-keepalive")]
 #[inline]
 fn take_keepalive_due<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
-    read: u64,
+    read: &KeepaliveDeadlines,
+    due_ms: u64,
     now_ms: u64,
 ) -> bool {
+    let Some(late_ms) = now_ms.checked_sub(due_ms) else {
+        return false;
+    };
     #[cfg(feature = "carries-keep-alive-after-send")]
     if paces_after_last_send(actions) {
-        let taken = actions.link.tx.take_sent_due(read, now_ms);
+        let taken = actions.link.tx.take_sent_due(read.tick, now_ms);
         if taken {
             actions.link.tx.transmitted.clear();
         }
         return taken;
     }
-    actions.link.end_keepalive_tick(read, now_ms)
+    let began_ms = if late_ms < read.interval_ms {
+        due_ms
+    } else {
+        now_ms
+    };
+    actions.link.end_keepalive_tick(read.tick, began_ms)
 }
 
 /// The FSM engine [`new_session_engine`] yields, named once here.
@@ -4283,11 +4301,6 @@ mod mandatory_extension_seam_tests {
                 self.0 += 1;
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -4386,11 +4399,6 @@ mod walk_admission_tests {
 
         fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
             self.handed += 1;
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}
@@ -4611,11 +4619,6 @@ mod walk_frame_tests {
                     .frame()
                     .is_some_and(|held| core::ptr::eq(held, self.frame)),
             );
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}

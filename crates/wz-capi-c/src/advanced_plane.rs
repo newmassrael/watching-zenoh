@@ -386,43 +386,35 @@ mod tests {
     }
 
     /// A subscriber hears a publisher of its own session only where the build carries local
-    /// delivery (`local-subscriber`); without it the same session's puts reach none of these.
-    #[cfg(feature = "local-subscriber")]
+    /// delivery (`local-subscriber`); without it the same session's puts reach none of these. The
+    /// session is the simulated world's (`crate::sim_world`): its beacon and its periodic query run
+    /// on the world's time, by the test's turns.
+    #[cfg(all(
+        feature = "local-subscriber",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step",
+        feature = "time-base"
+    ))]
     mod same_session {
         use super::*;
 
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
-        use std::time::Instant;
 
         use wz_ext_pubsub::advanced_subscriber::{
             AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig, RecoveryConfig,
         };
 
-        use crate::session::quiet_peer::engine_of;
+        use crate::sim_world::World;
 
-        /// `seen` once it has stood unchanged for two looks in a row, with a bound so a plane that
-        /// never settles fails the count and not the run: the session's own deliveries and the jobs of
-        /// its engine (a beacon, a periodic query) run beside the calling thread.
-        fn settled(seen: &AtomicUsize) -> usize {
-            let deadline = Instant::now() + Duration::from_secs(3);
-            let mut last = seen.load(Ordering::SeqCst);
-            let mut steady = 0;
-            while steady < 2 && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(100));
-                let now = seen.load(Ordering::SeqCst);
-                if now == last {
-                    steady += 1;
-                } else {
-                    (last, steady) = (now, 0);
-                }
-            }
-            last
-        }
+        /// The world's time a session is run for before its callback's count is read: past two of
+        /// the longest period of these tests, the periodic query's.
+        const SETTLED_MS: u64 = 1_100;
 
         /// A publisher with a cache and miss detection on a session that holds a clock, and a
         /// subscriber of the SAME session built with `subscriber`, and three puts. Returns how many
-        /// the subscriber's callback ran for once the session has settled.
+        /// the subscriber's callback ran for once the session has settled ([`SETTLED_MS`]).
         ///
         /// The session settles once the subscriber is declared, so its startup get, which nothing
         /// answers yet, is over before the publisher puts, as it is on the library this was measured
@@ -432,17 +424,25 @@ mod tests {
         fn same_session_received(subscriber: AdvancedSubscriberOptions) -> usize {
             let seen = Arc::new(AtomicUsize::new(0));
             let counter = seen.clone();
-            // SAFETY: a session this test opens and closes, the subscriber and the publisher dropped
-            // first.
+            let world = World::new();
+            let session = world.opened(
+                &[
+                    ("mode", "\"peer\"".to_owned()),
+                    ("listen/endpoints", format!("[\"{}\"]", World::locator(0))),
+                    ("timestamping/enabled", "true".to_owned()),
+                ],
+                "the peer opens",
+            );
+            // SAFETY: a session this test opens and lets go of, the engine, the subscriber and the
+            // publisher dropped first.
             unsafe {
-                let session = session(true);
                 let engine = engine_of(&session);
                 let subscriber =
                     EngineSubscriber::declare(&engine, "wz/adv/same", subscriber, move |_sample| {
                         counter.fetch_add(1, Ordering::SeqCst);
                     })
                     .expect("the subscriber declares on the session's engine");
-                settled(&seen);
+                world.run_ms(SETTLED_MS);
                 let mut options = AdvancedPublisherOptions::default();
                 options.sequencing = Sequencing::SequenceNumber;
                 options.cache = Some(CacheConfig::default());
@@ -451,25 +451,19 @@ mod tests {
                 let publisher = declare(&session, "wz/adv/same", options)
                     .unwrap_or_else(|_| panic!("a clocked session accepts it"));
                 for _ in 0..3 {
-                    let _ = publisher.put(b"x");
+                    publisher.put(b"x").expect("the put is accepted");
                 }
-                let received = settled(&seen);
+                world.run_ms(SETTLED_MS);
                 drop(publisher);
                 drop(subscriber);
-                drop(engine);
-                close(session);
-                received
             }
+            world.end([session]);
+            seen.load(Ordering::SeqCst)
         }
 
         /// THE SUBSCRIBER'S OPTIONS DO NOT DECIDE WHETHER A SAME-SESSION PUBLISHER IS HEARD. MEASURED
         /// against the real library, all of these hear all three puts.
         #[test]
-        #[cfg_attr(
-            miri,
-            ignore = "the test opens a session on the host's network, a free port and its \
-                      sockets, which the interpreter does not have"
-        )]
         fn a_history_subscriber_of_the_publishers_own_session_hears_it() {
             let history = AdvancedSubscriberOptions::default().with_history(HistoryConfig::new());
             assert_eq!(same_session_received(history), 3);
@@ -478,11 +472,6 @@ mod tests {
         /// A subscriber with PERIODIC recovery: the job is the engine's, and not a task of a runtime the
         /// calling thread would have to be inside.
         #[test]
-        #[cfg_attr(
-            miri,
-            ignore = "the test opens a session on the host's network, a free port and its \
-                      sockets, which the interpreter does not have"
-        )]
         fn a_periodic_recovery_subscriber_of_the_publishers_own_session_hears_it() {
             let periodic = AdvancedSubscriberOptions::default().with_recovery(
                 RecoveryConfig::new().with_periodic_queries(Duration::from_millis(500)),
@@ -492,11 +481,6 @@ mod tests {
 
         /// Recovery driven by the publisher's HEARTBEAT, and recovery with history together.
         #[test]
-        #[cfg_attr(
-            miri,
-            ignore = "the test opens a session on the host's network, a free port and its \
-                      sockets, which the interpreter does not have"
-        )]
         fn heartbeat_recovery_and_recovery_with_history_hear_the_publishers_own_session() {
             let heartbeat = AdvancedSubscriberOptions::default()
                 .with_recovery(RecoveryConfig::new().with_heartbeat());

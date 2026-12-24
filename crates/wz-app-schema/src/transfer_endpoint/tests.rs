@@ -173,9 +173,14 @@ fn node(number: u64) -> Node {
 fn receivers(numbers: &[u64]) -> Vec<Receiver> {
     let receiver = |number: &u64| Receiver {
         number: *number,
-        node: node(*number),
+        node: Some(node(*number)),
     };
     numbers.iter().map(receiver).collect()
+}
+
+/// The receiver known by `number`, whose node the program does not know.
+fn unknown(number: u64) -> [Receiver; 1] {
+    [Receiver { number, node: None }]
 }
 
 /// A node of a net.
@@ -3053,4 +3058,277 @@ fn an_answer_to_a_receivers_abort_says_who_the_abort_said() {
             while sender.next_event().is_some() {}
         }
     }
+}
+
+/// Control messages of numbered fields on one key, told apart by the value of one field, whose id
+/// is the sender's own in its upper half and counts in its lower; pieces with a fixed header, put
+/// to one node.
+const NUMBERED: &str = r#"{"name":"numbered","transfer":{
+    "layouts":{
+        "control":{"protobuf":[
+            {"name":"kind","number":1},{"name":"id","number":2},{"name":"by","number":3},
+            {"name":"for","number":4},{"name":"about","number":5},{"name":"bytes","number":6},
+            {"name":"chunk","number":7},{"name":"word","number":8}]},
+        "chunk":{"record":[
+            {"name":"id","bytes":8},{"name":"at","bytes":4},
+            {"name":"bits","bytes":1,"split":[{"name":"end","lsb":7,"width":1}]}]}},
+    "channels":{
+        "control":{"layout":"control","classes":{
+            "offer":{"when":{"kind":1},"roles":{"id":"id","sender":"by","receiver":"for",
+                "target":"about","total":"bytes","piece_bytes":"chunk"}},
+            "answer":{"when":{"kind":2},"roles":{"id":"id","sender":"by","receiver":"for",
+                "result":"word","piece_bytes":"chunk"}},
+            "end":{"when":{"kind":3},"roles":{"id":"id","sender":"by","receiver":"for",
+                "moved":"bytes"}},
+            "end_answer":{"when":{"kind":4},"roles":{"id":"id","sender":"by","receiver":"for",
+                "result":"word","moved":"bytes"}},
+            "abort":{"when":{"kind":5},"roles":{"id":"id","sender":"by","receiver":"for",
+                "reason":"word"}}}},
+        "pieces":{"layout":"chunk","to":"node","classes":{
+            "piece":{"roles":{"id":"id","index":"at","last":"bits.end"}}}}},
+    "pieces":{"size":"first","order":"strict"},
+    "id":{"lsb":0,"width":32},
+    "results":{"accepted":1,"busy":2,"no_room":3,"not_held":9},
+    "reasons":{"broken":7,"lease":8},
+    "target":{"keys":"keys-a"},
+    "total_max":65536}}"#;
+
+/// The upper half of the ids a sender of [`NUMBERED`] gives its transfers.
+const OWN: u64 = 7 << 32;
+
+/// A sender of [`NUMBERED`], known by 1, of pieces of 1380 bytes.
+fn numbered() -> Endpoint<'static, 'static> {
+    let sender = Options {
+        id: OWN,
+        first: u64::from(u32::MAX),
+        piece_bytes: 1380,
+        ..options(1)
+    };
+    endpoint(plan(NUMBERED), sender, 2, (0, 0))
+}
+
+/// What the receiver known by 2 says to a sender of [`NUMBERED`]'s first transfer.
+fn word(class: Class, says: u64, piece_bytes: u64) -> Vec<u8> {
+    let given = [
+        (Role::Id, OWN | u64::from(u32::MAX)),
+        (Role::Sender, 1),
+        (Role::Receiver, 2),
+        (Role::Result, says),
+        (Role::Reason, says),
+        (Role::PieceBytes, piece_bytes),
+    ];
+    said(&plan(NUMBERED), class, &given, &[])
+}
+
+/// The next put of `sender`, sent at `now`: its class, the node it is put to and its length.
+fn put_by(sender: &mut Endpoint<'_, '_>, now: u64) -> Option<(Class, Option<Node>, usize)> {
+    let mut out = [0; 1400];
+    let put = sender.pending(&mut out)?;
+    let put = (put.class, put.node, put.bytes.len());
+    sender.settle(Outcome::Sent, now);
+    Some(put)
+}
+
+/// A message goes to a receiver whose node its sender does not know: the offer on the key reaches
+/// whoever is known by the number, and its answer says where the pieces go. The ids count in their
+/// lower half alone, past its end too, and an offer and an answer of one key are told apart by a
+/// value. Turned red by a sender that does not learn the node (every piece is let go, the message
+/// cancelled), by a count that carries into the sender's own bits, or by a `when` not read.
+#[test]
+fn a_receiver_whose_node_is_not_known_is_at_the_node_that_answers() {
+    let receiver = endpoint(plan(NUMBERED), options(2), 0, (1, 4000));
+    let other = endpoint(plan(NUMBERED), options(3), 0, (1, 4000));
+    let mut net = Net::new(vec![numbered(), receiver, other]);
+    for _ in 0..2 {
+        let sent = net.members[0]
+            .endpoint
+            .send(whole(3000), 5, None, &unknown(2));
+        assert!(sent.is_ok());
+        net.settle();
+        net.run(60_000);
+    }
+    assert_eq!(net.member(2).received, [whole(3000), whole(3000)]);
+    assert!(net.member(3).events.is_empty(), "none was for it");
+    let released = (2, End::Released, Some(1));
+    assert_eq!(net.ends(), [released, released]);
+    assert_eq!(
+        net.ids(Class::Offer),
+        [OWN | u64::from(u32::MAX), OWN],
+        "the lower half counts, the upper stays"
+    );
+    assert_eq!(net.members[0].endpoint.other_answers(), 0);
+}
+
+/// A piece has the smaller of the size its receiver answered and the sender's own: an answer of
+/// more than was offered changes nothing, and one of less is followed. Turned red by
+/// `begin_pieces` taking the answer as it is, or the sender's own size.
+#[test]
+fn a_piece_is_no_longer_than_the_answer_nor_than_the_sender_s_own() {
+    let header = 8 + 4 + 1;
+    for (answered, sent) in [(1384, 1380), (1380, 1380), (1000, 1000), (0, 1380)] {
+        let mut sender = numbered();
+        sender.poll(0);
+        let whole = whole(3000);
+        assert_eq!(sender.send(whole, 5, None, &unknown(2)), Ok(0));
+        let offer = put_by(&mut sender, 0).expect("the offer");
+        assert_eq!((offer.0, offer.1), (Class::Offer, None));
+        let answer = word(Class::Answer, 1, answered);
+        assert_eq!(sender.receive(0, &answer, Some(node(2)), 0), Ok(()));
+        assert_eq!(
+            put_by(&mut sender, 0),
+            Some((Class::Piece, Some(node(2)), header + sent)),
+            "answered {answered}"
+        );
+    }
+}
+
+/// The first node to answer is the receiver's until the message is over, whatever it answers: what
+/// another says under the number after is not taken, is told nothing and is counted. Turned red by
+/// a word of another node that moves the transfer, or by a refusal that leaves the node open.
+#[test]
+fn the_first_node_to_answer_holds_the_receiver() {
+    const BUSY: u64 = 2;
+    const NO_ROOM: u64 = 3;
+    for first in [1, BUSY, NO_ROOM] {
+        let mut sender = numbered();
+        sender.poll(0);
+        assert_eq!(sender.send(whole(3000), 5, None, &unknown(2)), Ok(0));
+        assert_eq!(put_by(&mut sender, 0).map(|put| put.0), Some(Class::Offer));
+        let answer = word(Class::Answer, first, 0);
+        assert_eq!(sender.receive(0, &answer, Some(node(2)), 0), Ok(()));
+        for (n, class) in [Class::Answer, Class::EndAnswer, Class::Abort]
+            .into_iter()
+            .enumerate()
+        {
+            let other = word(class, 1, 0);
+            assert_eq!(sender.receive(0, &other, Some(node(3)), 0), Ok(()));
+            assert_eq!(sender.other_answers(), n as u64 + 1, "{first} {class:?}");
+        }
+        if first == NO_ROOM {
+            assert_eq!(put_by(&mut sender, 0), None);
+            let Some(Event::ReceiverEnded { end, result, .. }) = sender.next_event() else {
+                panic!("an end");
+            };
+            assert_eq!((end, result), (End::Refused, Some(NO_ROOM)));
+            continue;
+        }
+        if first == BUSY {
+            assert_eq!(put_by(&mut sender, 0), None, "it is asked again later");
+            let due = sender.next_due_ms().expect("asked again");
+            sender.poll(due);
+            let again = put_by(&mut sender, due).map(|put| put.0);
+            assert_eq!(again, Some(Class::Offer));
+            let other = word(Class::Answer, 1, 0);
+            assert_eq!(sender.receive(0, &other, Some(node(3)), due), Ok(()));
+            assert_eq!(put_by(&mut sender, due), None, "still another's");
+            let answer = word(Class::Answer, 1, 0);
+            assert_eq!(sender.receive(0, &answer, Some(node(2)), due), Ok(()));
+        }
+        let piece = put_by(&mut sender, 0).map(|put| (put.0, put.1));
+        assert_eq!(piece, Some((Class::Piece, Some(node(2)))));
+    }
+}
+
+/// A receiver whose node the program gave is taken at its word whatever node the word came from,
+/// as one heard through a router does. Turned red by the first answer holding such a receiver.
+#[test]
+fn a_receiver_whose_node_is_given_is_not_learnt() {
+    let mut sender = numbered();
+    sender.poll(0);
+    assert_eq!(sender.send(whole(3000), 5, None, &receivers(&[2])), Ok(0));
+    assert!(put_by(&mut sender, 0).is_some());
+    let answer = word(Class::Answer, 1, 0);
+    assert_eq!(sender.receive(0, &answer, Some(node(9)), 0), Ok(()));
+    let piece = put_by(&mut sender, 0).map(|put| (put.0, put.1));
+    assert_eq!(piece, Some((Class::Piece, Some(node(2)))));
+    assert_eq!(sender.other_answers(), 0);
+}
+
+/// An answer that takes the transfer and comes from no node known leaves nowhere to put the
+/// pieces, so the receiver is gone; a link lost is a receiver's only once an answer said its node.
+/// Turned red by an answer from nowhere that takes the transfer, or by `node_gone` ending a
+/// receiver whose node is not known.
+#[test]
+fn a_receiver_whose_node_no_answer_says_is_gone() {
+    let mut sender = numbered();
+    sender.poll(0);
+    assert_eq!(sender.send(whole(3000), 5, None, &unknown(2)), Ok(0));
+    assert!(put_by(&mut sender, 0).is_some());
+    assert!(!sender.node_gone(node(2), 0), "nothing says it is there");
+    let answer = word(Class::Answer, 1, 0);
+    assert_eq!(sender.receive(0, &answer, None, 0), Ok(()));
+    let gone = |sender: &mut Endpoint<'_, '_>| match sender.next_event() {
+        Some(Event::ReceiverEnded { end, .. }) => end == End::Gone,
+        _ => false,
+    };
+    assert!(gone(&mut sender));
+
+    let mut sender = numbered();
+    sender.poll(0);
+    assert_eq!(sender.send(whole(3000), 5, None, &unknown(2)), Ok(0));
+    assert!(put_by(&mut sender, 0).is_some());
+    assert_eq!(sender.receive(0, &answer, Some(node(2)), 0), Ok(()));
+    assert!(sender.node_gone(node(2), 0), "its answer says it is");
+    assert!(gone(&mut sender));
+}
+
+/// A receiver whose node is not known is refused by a protocol that puts to one before an answer
+/// could say which: its offer goes to a node, or nothing answers it. One that puts all to keys
+/// needs no node. Turned red by either half of `learns_nodes` left out, or by a refusal that does
+/// not ask whether anything is put to a node.
+#[test]
+fn a_receiver_with_no_node_is_refused_where_none_would_be_learnt() {
+    let offered = edited(
+        ASKED,
+        &[(
+            r#""control":{"layout":"control","classes""#,
+            r#""control":{"layout":"control","to":"node","classes""#,
+        )],
+    );
+    let told = edited(
+        TOLD,
+        &[(
+            r#""pieces":{"layout":"chunk","classes""#,
+            r#""pieces":{"layout":"chunk","to":"node","classes""#,
+        )],
+    );
+    for (text, sent) in [
+        (offered, Err(SendRefused::Node)),
+        (told, Err(SendRefused::Node)),
+        (TOLD, Ok(0)),
+        (ASKED, Ok(0)),
+    ] {
+        let mut sender = endpoint(plan(text), options(1), 1, (0, 0));
+        assert_eq!(sender.send(whole(30), 5, None, &unknown(2)), sent, "{text}");
+        let puts = sender.pending(&mut [0; 1400]).is_some();
+        assert_eq!(puts, sent.is_ok(), "{text}");
+    }
+    let mut sender = endpoint(plan(offered), options(1), 1, (0, 0));
+    assert_eq!(sender.send(whole(30), 5, None, &receivers(&[2])), Ok(0));
+}
+
+/// A message given up before its receiver's node is known has no node to tell so, where the
+/// protocol puts that word to one: it is let go and the message is over. Turned red by a word put
+/// to no node, or one that is owed for ever.
+#[test]
+fn a_message_given_up_before_an_answer_tells_no_node() {
+    let apart = edited(
+        ASKED,
+        &[(
+            "\"moved\":\"bytes\"}},\n            \"abort\"",
+            "\"moved\":\"bytes\"}}}},\n        \"words\":{\"layout\":\"control\",\
+             \"to\":\"node\",\"classes\":{\n            \"abort\"",
+        )],
+    );
+    let mut sender = endpoint(plan(apart), options(1), 1, (0, 0));
+    assert_eq!(sender.send(whole(30), 5, None, &unknown(2)), Ok(0));
+    let offer = put_by(&mut sender, 0).map(|put| (put.0, put.1));
+    assert_eq!(offer, Some((Class::Offer, None)));
+    assert!(sender.cancel(0, 7));
+    assert_eq!(put_by(&mut sender, 0), None);
+    let Some(Event::ReceiverEnded { end, .. }) = sender.next_event() else {
+        panic!("an end");
+    };
+    assert_eq!(end, End::Cancelled);
+    assert!(matches!(sender.next_event(), Some(Event::Over { .. })));
 }
