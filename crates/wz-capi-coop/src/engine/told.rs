@@ -140,6 +140,19 @@ pub(super) enum RowAt {
 }
 
 impl RowAt {
+    /// The place of the face the row is of, `None` of a group's member, whose place its group's
+    /// face stands at.
+    #[cfg(all(feature = "link-facts", feature = "link-dispatch"))]
+    pub(super) fn face(self) -> Option<usize> {
+        match self {
+            Self::Face(at) => Some(at),
+            #[cfg(wz_face_joins)]
+            Self::Link(at) => Some(at),
+            #[cfg(feature = "group")]
+            Self::Member(..) => None,
+        }
+    }
+
     /// The seat of the cell the row lies in, which the plane's queue names its changes by.
     pub(super) fn seat(self) -> Seat {
         // Each number fits its bits (the assertions beside the marks); a place is below the count
@@ -329,13 +342,19 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// asked, and the frames and messages the link did not carry. A group's member is a member by
     /// its row, no exchange of the group's marks its declarations synced, and the group's link
     /// counts no member's frames: a member reports the messages its group's link lost in the
-    /// join's life.
+    /// join's life. Where the row lies comes first: the cursor counts rows, not places.
     #[cfg(feature = "link-facts")]
     fn face_link_facts_at(
         &mut self,
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
-    ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts, SyncSide)>;
+    ) -> Option<(
+        RowAt,
+        FaceLinkRow,
+        LinkTexts,
+        wz_capi_port::LinkFacts,
+        SyncSide,
+    )>;
 
     /// The faces of a link that stand at place `from` and past it, each with how many links it has
     /// and what it says of them, for the session to count
@@ -565,12 +584,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &mut self,
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
-    ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts, SyncSide)> {
+    ) -> Option<(
+        RowAt,
+        FaceLinkRow,
+        LinkTexts,
+        wz_capi_port::LinkFacts,
+        SyncSide,
+    )> {
         let ReadRow {
-            at,
+            at: lies,
             change: (_, told),
         } = self.read_row(AskedRow::Standing(at), direct)?;
-        let (said, side) = match at {
+        let (said, side) = match lies {
             RowAt::Face(at) => {
                 let face = self.faces.face(at)?;
                 #[cfg(wz_face_joins)]
@@ -600,7 +625,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         };
-        Some((told.row, told.texts, said, side))
+        Some((lies, told.row, told.texts, said, side))
     }
 
     #[cfg(feature = "link-facts")]

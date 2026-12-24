@@ -3020,9 +3020,11 @@
 
 # A path's dispatch task (`link-dispatch`): its callbacks run on a thread of its own, in order,
 # and the path's read waits while samples wait outside its lane, over loopback, in the receive
-# task's form with the dispatch task on.
+# task's form with the dispatch task on. The facts of the path's link (`link-facts`) say what the
+# lane lost.
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb" = "wz-capi-coop|hook|tests::listen_host::path_task_dispatch|"
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb link-dispatch" = ""
+"wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb link-facts" = ""
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb listen" = ""
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb query" = ""
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb queryable" = ""

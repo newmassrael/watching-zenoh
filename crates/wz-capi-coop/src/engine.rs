@@ -26194,9 +26194,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         at: usize,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)> {
-        let (row, texts, facts, side) = self
-            .live()
-            .and_then(|mut core| core.0.face_link_facts_at(at, &self.direct))?;
+        let ((_, row, texts, facts, side), path) = {
+            let mut core = self.live()?;
+            let read = core.0.face_link_facts_at(at, &self.direct)?;
+            // The path of the face's place while its face stands there: once the session is let
+            // go of, another link may take the place.
+            #[cfg(feature = "link-dispatch")]
+            let path = read.0.face().and_then(|place| self.paths.of_row(place));
+            #[cfg(not(feature = "link-dispatch"))]
+            let path = ();
+            (read, path)
+        };
         // The peer's side of the sync of a face the router holds is the router's to read, with
         // the session let go of.
         #[cfg(feature = "router")]
@@ -26207,9 +26215,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // engine's lock as every task of the path is.
         #[cfg(feature = "link-dispatch")]
         let facts = wz_capi_port::LinkFacts {
-            dispatch_lost: self.dispatch_lost_at(at),
+            dispatch_lost: path.and_then(|path| self.dispatch_lost_of(path)),
             ..facts
         };
+        #[cfg(not(feature = "link-dispatch"))]
+        let () = path;
         Some((row, texts, facts))
     }
 
