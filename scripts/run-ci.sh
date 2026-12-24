@@ -15010,16 +15010,12 @@ layer_c1i_cargo_test_scouting() {
 #
 # R311if: scouting-static is off by default (the static-mode toggle, the
 # alternative to scouting-active per deploy.scouting.mode), so Layer C1's
-# `cargo test --workspace` builds neither the wz-session-core `scout_static`
-# synth module nor the wz-runtime-tokio `open_session_static` consumer. This
-# lane builds + runs both under `--features scouting-static`:
-#   - the synth unit tests (ScoutingMode parse, synth_static_locators
-#     trim/dedup/order) in wz-session-core, plus the `listen=` resolution
-#     (resolve_static_config: the four arms of pico's
-#     `_z_locators_by_config`, vendor/zenoh-pico/src/net/session.c:87-118);
-#   - the multi-peer arm in wz-runtime-tokio (`scouting_static`).
-# `--features X` adds to (does not replace) the default feature set, so the
-# transport-link-tcp/udp + transport-unicast the open path needs stay on.
+# `cargo test --workspace` does not build the wz-session-core `scout_static`
+# synth module. This lane builds + runs it under `--features scouting-static`:
+# the synth unit tests (ScoutingMode parse, synth_static_locators
+# trim/dedup/order), plus the `listen=` resolution (resolve_static_config: the
+# four arms of pico's `_z_locators_by_config`,
+# vendor/zenoh-pico/src/net/session.c:87-118).
 # R311ih: also build-gates the no-alloc backing (scout_static on the
 # bounded seam composes without alloc) and the MCU runtime edge
 # (wz-runtime-coop scouting-static = the facade -> runtime -> core funnel,
