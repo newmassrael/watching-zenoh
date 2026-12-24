@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A router built with the plugin interface answers its admin space in other bytes than one built without, and the reference the tests read held only the second. The nightly leg of the zenoh crate that turns `storage-placement` on, and with it `plugins`, was red on it. The reference now names each value a feature of the build decides, and one table of the tests states them: with `plugins` the root lists the plugins started, the surface lists their three legs, no field is silent, and a write of the configuration may name a storage or a volume; without it the root is null, and the surface says the field is silent because the feature is off.
+'''
+changes = '''
+- `admin_bytes.expected`: five more names, `<plugins>`, `<plugin legs>`, `<unspoken>`, `<plugins null>` and `<storage actions>`, in place of the bytes `plugins` decides
+- `admin_bytes`: one table, `decided`, gives each name its value in this build, and `expected` states them all
+- The test of the reference asks that each name stands in it once and is stated, and that the build says what its `plugins` decides and not the other
+'''
+verification = '''
+- zenoh, tokio engine, the features of the red leg (`storage-placement`, so `plugins` on): the router answers the expected bytes; 2 tests pass
+- zenoh, cooperative engine without `plugins`: 3 tests of the admin bytes pass; with `plugins`, `internal` and `unstable`: 3 pass
+- Clippy of all targets passes in the first two forms
+- The static gates pass; the entity-holders verdict exits 1, as it did before this step
+- Not run: the whole of the red leg, and the size of the images, as only tests changed
+'''
+carry = '''
+- The bytes stated for a build with `plugins` are of a node that started no plugin; no reference holds the answer of one that did
+'''
