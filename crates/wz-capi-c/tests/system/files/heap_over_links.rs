@@ -298,12 +298,14 @@ fn read(wide: bool) {
             ("transport/link/tls/listen_private_key", key),
         ];
         let client = [("transport/link/tls/root_ca_certificate", cert)];
-        for (name, at) in [
+        // A build with neither link reads none.
+        let secured: &[(&str, &str)] = &[
             #[cfg(feature = "transport_tls")]
             ("link-tls", "tls/localhost:0"),
             #[cfg(feature = "transport_quic")]
             ("link-quic", "quic/localhost:0"),
-        ] {
+        ];
+        for (name, at) in secured {
             links.dialled(false, name, at, &hub, &client);
         }
         #[cfg(feature = "multicast-transport")]
