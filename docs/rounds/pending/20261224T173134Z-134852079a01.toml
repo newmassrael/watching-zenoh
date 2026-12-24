@@ -1,0 +1,30 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A linked peer's Interest is answered under the send place of its face in every form whose places are locks, the place tried and never waited for; before, a form whose faces share the session's send lock, and one of the dial role's face alone, wrote the answer under the session's lock while a put writes the same conduit under the face's place. The read's own handle on a link's actions is a sink of messages only for a LinkWriter, which the try of that place makes and which lives no longer than it: a place held by another send gives no sink, so the answer is kept owed and nothing of it can be written.
+
+A read whose answer waits for its face's place goes on waiting on its link's input as well. Before, the read's facts said only that it waited for a buffer, so what the peer sent while another send held the place was read when the next poll came, 100 ms later; now the facts say it waits for a place, and both events end the wait.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/direct.rs, registry.rs, replay.rs: DirectSink::answer_under_place and what it calls are built for wz_place_waits, where they were built for wz_plans with wz_face_places; the held_off flag is an absent sink
+- crates/wz-capi-coop/src/engine/link_writer.rs (new): LinkWriter, asked for by RecordActions::sink
+- tests: a second thread's puts on both sides of a link's Interest; the Interest met past a held place, now asked in every form whose places are locks, in a module of its own; the leave a held and an empty place give; the wake search runs in the send-lock form
+- scripts/lib/nondefault_test_legs.toml: three legs, the send-lock form's Interest tests, its search, and the held place in the dial-only form
+- docs/design/put-link-choice.md: each way to a conduit with the hold it is made under; docs/zenoh-logic-as-sce-kinds and docs/deterministic-tests: the rows of the new file and of the threaded test
+- crates/wz-capi-coop, crates/wz-runtime-coop: ReadFacts::waits_for_place, which a read says when its answer waits for the place another send holds, and which leaves the link's input among what it waits for
+- tests: link_interest's threaded test is a search of the thread orders, which meets the answer first and the put first; owed_interests asks the wait in the send-lock and the dial-only form, with a leg for each
+'''
+verification = '''
+- the defect: at 6b458e6aea4, the new test before the fix, in the send-lock form (std, threads, push, listen, query, queryable, interest-answer, no defaults): link_interest 10 passed and 1 failed by the lockset check on BatchTx (rc 101). In the dial-only form the hole is read from the source and was not run red
+- on 1d5f399e0b9: the send-lock form, filter interest, 20 passed; the dial-only form, interest_past_a_held_place 1 passed; the default features with listen, interest-answer, query and queryable, filter interest, 28 passed
+- on 1d5f399e0b9: link_interest::searches 1 passed in the send-lock form and 1 passed in the form of its standing leg
+- clippy rc 0 on 1d5f399e0b9, all targets: wz-capi-coop default, --all-features, the send-lock form, the dial-only form, a form without threads, and the one-lock form (WZ_COOP_VALUE_LOCKS=off)
+- 8ef68e63cbd adds documents and tables alone: logic_census_coverage_gate and deterministic_test_layer_gate were red on 1d5f399e0b9 for the two rows it adds and are rc 0 with them; the other 12 static gates and 3 wz-verify gates rc 0 on 1d5f399e0b9; fact_owner_gate --entities rc 1, naming nothing of this change
+- on 134852079a0, which joins the two repairs with main 1c4cd2d0555: the send-lock form 70 passed, the dial-only form 52 passed, their searches 2 passed (send-lock, read-team), wz-runtime-coop faces 173 passed; the wide form's 282 passed on b50c65c4327, before main was merged
+- the wait without its repair was run red in the wide form alone; a LinkWriter given for a held place was red by the lockset check
+- clippy rc 0 on 134852079a0: wz-capi-coop default, --all-features, group with interest-answer, and the dial-only form; wz-runtime-coop default and --all-features; the static gates rc 0 but fact_owner_gate --entities, rc 1 as before
+- the image sizes of the join are not measured
+'''
+carry = '''
+- The ways to a conduit other than the read's own sink are held by a lend of the face's parts or by the sink around the step, not by a token each call names.
+- The write during a read has no test in the dial-only form, where a put writes under the session's lock and no read runs beside it.
+'''
