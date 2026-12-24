@@ -2227,7 +2227,7 @@ fn report_asked<S: EventSink + ?Sized>(
     #[cfg(feature = "alloc")]
     record.set_effective_qos(ask.qos());
     #[cfg(feature = "session-unicast")]
-    if place.kept.is_some() {
+    if sink.keeps_requests() && place.kept.is_some() {
         sink.kept_request(record);
         return;
     }
