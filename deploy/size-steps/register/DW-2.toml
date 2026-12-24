@@ -7,8 +7,10 @@ change = "I02a7d0133d27a005e0d09c0a799d75f292e697d2"
 families = ["keyexpr"]
 cases = ["*"]
 owner = "relocation"
-# A diet step.
+# A diet step. Counted on the nostd image, a checked view of a text of 29 bytes: 771 instructions before
+# the step and 580 after it.
 deletes = [
     "the reading of a checked view's text as UTF-8 before its form",
     "the split of a key's text into chunks apart from the reading of their bytes",
+    "the jump table of the grammar's bytes in each body that judges one",
 ]

@@ -6149,9 +6149,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Admit a row counted under `quota`, of which the open left `bound`, with `key` named as
     /// `form` asks: the one admission of an entity and of a write filter. Its bound and its table's
-    /// rows are read first, the rows counted only where the table's slots taken reach the bound, then its slot is taken, then its key, its id where it `spends` one, and
-    /// its hold ([`admit_key`]), past which nothing refuses it. The slot is one of the write
-    /// filters' table for a filter's quota and one of the table of entities for every other.
+    /// rows are read first, the rows counted only where the table's slots taken reach the bound, then
+    /// its slot is taken, then its key, its id where it `spends` one, and its hold ([`admit_key`]),
+    /// past which nothing refuses it. The slot is one of the write filters' table for a filter's
+    /// quota and one of the table of entities for every other.
     // Out of line: each row's declaration carried the count, the take and the key's admission.
     #[inline(never)]
     fn admit(

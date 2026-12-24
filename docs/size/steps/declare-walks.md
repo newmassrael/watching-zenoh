@@ -24,9 +24,16 @@ rows. The two walks cost 425 instructions in the two declarations of the cell.
 ## 2. DW-2: a checked view's text read once
 
 `z_view_keyexpr_from_str` read its text three times: as UTF-8, for each chunk's end, and for each byte's
-place in the key grammar. The walk that finds a chunk's end now judges its bytes, and joins their bits:
-a text with no byte past ASCII is UTF-8 and is not read again. One that has such a byte is read a second
-time as UTF-8, as before.
+place in the key grammar. The walk that finds a chunk's end now judges its bytes, and answers whether
+one was past ASCII: a text with none is UTF-8 and is not read again. One that has such a byte is read a
+second time as UTF-8, as before.
+
+A byte's place in the grammar was looked up in a table of jumps, one in each body that judges a byte. The
+bytes the grammar names lie at and below `*`, but for `/` and `?`, so one comparison tells a letter
+from them first and no table is made.
+
+Counted with callgrind on the nostd image, a view of a text of 29 bytes: 771 instructions before the step
+and 580 after it.
 
 The status of the walk is zenoh-pico's, stopped at the first chunk that needs a rewrite or is refused, and
 a test holds it to the chunks judged apart over every text of up to five bytes of an alphabet of eight.
