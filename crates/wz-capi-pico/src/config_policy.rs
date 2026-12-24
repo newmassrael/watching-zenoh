@@ -1128,9 +1128,9 @@ impl DocumentRows {
                 if lex.peek() != Some(b'{') {
                     return Err(Refused);
                 }
-                let start = lex.pos();
+                let start = lex.clone();
                 lex.skip_value(Self::E2E_CATALOG_DEPTH)?;
-                catalog = Some(lex.since(start));
+                catalog = Some(lex.since(&start));
             } else {
                 return Err(Refused);
             }
