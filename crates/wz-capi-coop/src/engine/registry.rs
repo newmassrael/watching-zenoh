@@ -2929,7 +2929,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, 'f>,
         room: &'k mut wz_session_core::wireexpr_resolve::KeyexprBuf,
     ) -> Option<&'k str> {
-        let request = record.request()?;
+        let (_, key) = record.request_key()?;
         let looked = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -2942,13 +2942,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             .subscribers()
             .mapping_spaces_over(own)
             .from_sender(record.sender());
-        wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
-            &request.keyexpr.body,
-            spaces,
-            room.into(),
-        )
-        .ok()
-        .flatten()
+        key.resolve(spaces, room.into()).ok().flatten()
     }
 
     /// The key the record of face `face` whose facts are `facts` names, read over the aliases of

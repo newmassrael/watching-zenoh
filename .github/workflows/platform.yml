@@ -830,6 +830,39 @@ jobs:
           fi
           [ "$overall" = PASS ]
 
+      # The tests of the pico C ABI that put a stock router between two clients
+      # (crates/wz-capi-pico/tests/it/files/zenohd_relays_fragments.rs). Their fixture makes the router
+      # on Linux alone, so they are `#[ignore]`d elsewhere and the merged executable the step above runs
+      # leaves them out; on Windows they run here, by name, on the router the runs of zenoh-pico's own
+      # programs play against. After the crates' step and not before it, so a router that cannot be had
+      # hides no crate's verdict; a GATE, as they were in that step while Windows ran them there. The
+      # second of the two states a policy of its sessions, so the build carries the policy doors too.
+      - name: The router at its pin (an earlier run's build, or one made here)
+        id: router
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os == 'Windows' }}
+        timeout-minutes: 12
+        uses: ./.github/actions/pinned-zenohd
+        with:
+          reader: capi-probe on Windows
+          save: ${{ !inputs.sha }}
+
+      - name: two clients of the pico C ABI through the pinned router (gated)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os == 'Windows' && steps.router.outcome == 'success' }}
+        timeout-minutes: 12
+        shell: bash
+        env:
+          WZ_ZENOHD_BIN: ${{ steps.router.outputs.binary }}
+        run: |
+          source scripts/lib/guarded-test.sh
+          relayed=FAIL
+          _runci_guarded_test "capi-probe wz-capi-pico through zenohd" \
+            cargo test -p wz-capi-pico --features object-pool,config-policy --test wz_capi_pico_it files::zenohd_relays_fragments:: \
+            -- --ignored --nocapture && relayed=PASS
+          line="capi-probe on ${RUNNER_OS}: wz-capi-pico through the pinned zenohd: $relayed"
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          [ "$relayed" = PASS ]
+
       # The Windows layouts, measured by a C compiler on this host. A GATE since two
       # consecutive hosted runs read it green (Platform runs 37132181187 and
       # 37147312977, from the job logs): clang found the Windows SDK headers without the
@@ -2258,11 +2291,12 @@ jobs:
   #
   # The router is the build an earlier main run saved (`.github/cache-classes.json`,
   # `pico-upstream-router`), or on a miss is built in the observed step with `cargo install` on its
-  # own release's channel, as the interop job builds it; the router and the run are the action
-  # `.github/actions/pico-upstream-programs`, which ci.yml's `pico-dll-windows` runs too. The step is an observation while it is
-  # new (deploy/soft_jobs.json): it becomes a gate once two consecutive main runs read every verdict
-  # line of both widths PASS. `scripts/pico-upstream-programs.sh` makes the same run of the same
-  # profile's library without `std` on a Linux host.
+  # own release's channel, as the interop job builds it (`.github/actions/pinned-zenohd`, which the
+  # C ABI job takes it by too); the run is the action `.github/actions/pico-upstream-programs`, which
+  # ci.yml's `pico-dll-windows` runs too. The step is an observation while it is new
+  # (deploy/soft_jobs.json): it becomes a gate once two consecutive main runs read every verdict line
+  # of both widths PASS. `scripts/pico-upstream-programs.sh` makes the same run of the same profile's
+  # library without `std` on a Linux host.
   pico-upstream-windows:
     name: zenoh-pico's programs on the all-doors DLL ${{ matrix.arch }} (windows-latest)
     needs: [plan, package-windows]
