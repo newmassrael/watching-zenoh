@@ -125,6 +125,57 @@ fn a_port_whose_host_resolves_later_is_bound_by_the_opens_retry() {
     SessionDrive::close(&*engine);
 }
 
+/// Under the session's `listen-in-background` policy the open does not wait for a port whose host
+/// the resolver does not answer: it goes on with nothing listening, and the session listens on the
+/// port behind it once the first wait of its retry is over and the host is answered. The CONTROL
+/// is the step a millisecond before. Turned red by a host of no address refused as a text that
+/// names none, whose port is let go of (`LinkPlan::port_refused`).
+#[cfg(feature = "listen-in-background")]
+#[test]
+fn a_port_whose_host_resolves_later_is_bound_behind_the_open() {
+    use wz_session_core::policy::ListenInBackground;
+    let sim = Sim::new(1);
+    sim.name_host_after(1, "node.lab", &[SESSION_HOST]);
+    let config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            persistence: OpenPersistence {
+                listen: OpenRetry::For { ms: 1_000 },
+                listen_required: false,
+                ..OpenPersistence::default()
+            },
+            ..config
+        })
+        .listen(vec![NAMED.to_owned()]);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_listen_in_background(ListenInBackground::On)
+        .expect("a build carrying listen-in-background admits both values");
+    let engine = sim
+        .open_over(
+            sim.named_links(SESSION_HOST),
+            SESSION_HOST,
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+        )
+        .expect("the open does not wait for the port");
+    assert!(crate::tests::listened(&engine).is_empty());
+    sim.advance_ms(99);
+    assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+    assert!(
+        crate::tests::listened(&engine).is_empty(),
+        "CONTROL: not before the first wait is over"
+    );
+    sim.advance_ms(1);
+    assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+    assert_eq!(
+        crate::tests::listened(&engine),
+        [format!("tcp/{SESSION_HOST}:7447")]
+    );
+    SessionDrive::close(&*engine);
+}
+
 /// An endpoint to dial whose host the resolver does not answer at first is dialled again under the
 /// open's retry, and the session opens on it once it does. The CONTROL is an open that tries
 /// once. Turned red by a refused dial that ends the open's retry (`UnicastLink::end_retry`).
