@@ -93,8 +93,8 @@
 # (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, 7).
 # Step 2 is no lane: it reads git's objects for seconds, the merges the integrator will make and
 # the hook's gates that judge a commit, and builds and tests nothing. A gate or a merge that has
-# not ended in the seconds it is given (`GATE_SECS`, `MERGE_GATE_SECS` for each merge of the item,
-# `MERGE_SECS`) is said and refuses nothing. The round's check reads the store and the
+# not ended in the seconds it is given (`GATE_SECS`, `MERGE_SECS`) is said and refuses nothing, but
+# one that ends by itself and is waited for (`TipGate.waited`; gate 0m is one). The round's check reads the store and the
 # upstream checkout of the author's tree and is the one judgment made twice; the integrator's, on
 # the candidate, decides (docs/design/land-submit-side.md, 3). It builds nothing here: a gate binary
 # this machine has not kept is made by bx, and the check waits for it.

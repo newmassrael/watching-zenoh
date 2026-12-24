@@ -99,7 +99,9 @@ the merge carries that, not git's text merge of it. A file every landing derives
 from other files (`docs/size/README.md`) is not compared: what a merge left in it does
 not land. Pre-push gate 0m (`scripts/lib/merge_keeps_parents_gate.py`)
 refuses a pushed merge that differs from the re-merge outside its conflict regions, and
-names the file, the lines and the commits that brought them. To repair one, merge
+names the file, the lines and the commits that brought them. The commit hook asks the
+same of a merge as it is committed, and prints the steps that commit the resolution
+alone and the rest after it. To repair one that is committed, merge
 again with `git merge`, resolve only the conflicts and commit; then bring the old
 merge's adaptation over (`git checkout <old merge> -- <file>`) and commit it on top,
 with a subject of its own. `git reset --soft` keeps the refused tree and repairs nothing.
