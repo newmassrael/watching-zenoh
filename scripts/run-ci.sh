@@ -6764,8 +6764,13 @@ layer_c1mq_model_checked_doors() {
 # thread) and the session's time given to threads at once (`src/last_timestamp.rs`, `src/pubsub.rs`)
 # run under it too, as unit tests of the library behind the same feature.
 #
+# `hub-close` is the engine's own: the close of a routing hub beside a step that sends on its face
+# and its own read, in every schedule of one preemption, most of an hour in one test and the bound of
+# the nightly job that runs this lane. The landing's legs run the drawn sample of the same scenario
+# (`tests::router_role::searches::` of wz-capi-coop).
+#
 # Each leg is a part of its own (`runci_plan.LEG_PARTED`): a test, or the few that take seconds,
-# whose run is a process of its own, so the lane's quarter of an hour is spread over parts. No leg
+# whose run is a process of its own, so the lane's time is spread over parts. No leg
 # reads what another wrote: each scenario opens its own sessions over its own streams, and the
 # warm-up run a search makes first is made in the process that searches.
 layer_c1mc_model_checked_sessions() {
@@ -6809,6 +6814,8 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features,clock-source,event-ring,supervision,resource-snapshot" --test observation_links -- --test-threads=1
     _runci_leg stream-task -- _runci_guarded_test "C1mc stream-task" \
         cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test wz_capi_pico_it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped --exact --test-threads=1
+    _runci_leg hub-close -- _runci_guarded_test "C1mc hub-close" \
+        cargo test -p wz-capi-coop --features router,model --lib -- tests::router_role::searches::a_hubs_close_ends_in_every_schedule_of_one_preemption --exact --ignored --test-threads=1
     _runci_legs_close
 }
 

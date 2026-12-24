@@ -106,7 +106,6 @@ default = [
     "tx-fragment-credit",
     "tx-held-wait",
     "tx-kept-chain",
-    "tx-conduit-lock",
     "multicast-locator-keys",
     "link-wire-reports",
     "tcp-mss-batch",
@@ -1977,12 +1976,6 @@ tx-held-wait = []
 # build of that form leaves it out: a named sender is then held by no place and keeps nothing, and
 # a sender that may not wait has a chain its link cannot take whole sent as one that waits.
 tx-kept-chain = ["alloc"]
-# `tx-conduit-lock`: a transmit conduit keeps a lock of its own (`transport_tx::HeldConduit`), for a
-# session whose read writes on its link without waiting for the send that holds it. Without it the
-# session makes every send, its read's own among them, under one transmit lock, as zenoh-pico does,
-# and the conduit is a value of that lock's; a debug build of the cooperative engine checks it.
-# Named by the pico ABI's capability `reader-never-waits`.
-tx-conduit-lock = []
 # `query-replies-with-final`: the replies a queryable's callbacks make wait in their conduits'
 # open frames while the face's read holds them (`SessionLinkActions::hold_replies`), and leave
 # with the query's Final in one send. A behaviour of the query plane that zenoh-pico does not have,

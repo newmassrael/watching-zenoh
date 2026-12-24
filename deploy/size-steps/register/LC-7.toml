@@ -77,9 +77,110 @@ owner = "link-pick-1221"
 #   closure 64). 7a deletes none of these lines: dispatch's head is 7b's; push_within, LinksLent,
 #   TxRegion::lend and tx_slot_send 7c's, the last three one layer, so the send layers number
 #   under four as the compared stack's do.
+# 7c-3/4 (7fd590fc19b): the send place's body compiled for its one place: PushIo, PlaceIo,
+#   Io, as_body and the wz_place_one_body cfg with its five inline(never) deleted; IoOf the
+#   plain pair of a call's lender and wire. The group's place of the MCU shells is the residue.
+#   Checks: session-core (default, all features) pending in the fleet's queue. Ir, stores,
+#   RMW and SQ stalls: pending (d9), the DLL's beside them.
+# 7c-6 (design, section 12.6): the conduit a value of its face's place; the read's writes
+#   under it through EventSink::sends; audit of the conduit's takers in two forms.
+# 7c-8 (design, section 12.6): the prepared puts read under one sequence word; prepared_lock
+#   deleted, RAM -8 B +4 B.
+# 7c-3w (c8391a7f23e): a leg's send answers its failure alone (LegSent's Option<FanoutError>,
+#   a register, where a publish's outcome is two words); leg_outcome deleted, its one body
+#   leg_failure; a pass reads its UnheldLegs by reference; send_alone writes a failure in place.
+#   legs_unheld's push of six stays (one body for the kept and the taken leg already), judged
+#   by cycles after 7c-8. Ir, stores, RMW: pending (d9).
+# 7c-6 step 1 (069b9075922a): a refused link's Close written under the driver's hold.
+# 7c-6 step 2 (1148999c75d): DirectSink::sends holds the face's place where each face keeps
+#   one, waited for where the step waits and tried elsewhere; a group's untouched. Deleted:
+#   none (the read's writes beside the place). Test a_keep_alive_is_not_written_beside_a_hold_
+#   of_its_faces_send_place.
+# 7c-6 step 3a (5422a031991): a look of a row with a joined link holds that face's send place
+#   before the session's lock (Session::lock_parting), read again under the lock, so a link
+#   leaves its face's links (del_link) under the place its batches are written under; a debug
+#   build asserts it at the three callers. Deleted: none, the order alone. The locks grow at
+#   each look of a row with a joined link (joined, or joined to), not at an ending walk alone:
+#   a loss comes of six events read under the lock and the close's ask is written by any
+#   thread. Single-link faces and the put path take nothing more. Test a_look_that_read_no_
+#   join_before_the_lock_takes_the_place_before_it_again. Ir of a multilink look: after landing.
+# 7c-6 step 3b (5ab745d1180, 625173ea79f and the deletion after them): every writer of a
+#   conduit holds its face's place, so the conduit is a value of that place in every form. The
+#   read's own sends take the place in one body (EventSink::sends, wz_place_waits), after the
+#   session's send lock where the faces share one and every send ends in its call; the send lock
+#   has a rank of its own before the places (HoldRank::SendLock), a wait the other way failed at
+#   once by a debug build (the_send_lock_waited_for_under_a_faces_place_fails_the_order_check).
+#   The dial role's one face (wz_dial_alone) takes its place the same way, pulled in from 3c, as
+#   no additive feature names that form. A link leaving a joined row goes under the place where
+#   sends wait with nothing held (lock_parting, wz_joins_apart without wz_in_place); where every
+#   send ends in its call the conduit never had a lock of its own.
+#   Deleted: the feature tx-conduit-lock and its edge from reader-never-waits; HeldConduit's
+#   OwnLock branch and the second bodies of new/hold/try/take_conduit; SessionRuntime::
+#   try_with_own_lock and take_own_lock (trait and four impls); LockKind and Holders'
+#   try_with_own and take_own (17 bodies); OwnLocked for BatchTx; the tests of the conduit's try.
+#   The read's wait for the place: in the send-lock form the send lock is held, so no send holds
+#   the place and the wait is at most one Close a holder of the session's lock carries out;
+#   elsewhere a send holds the place for one write and waits for room with nothing held. A
+#   KeepAlive and the companion's try the place and go to the next read when it is held; a step
+#   of the handshake, a Close, a kept offer and a pace wait. Consistency, not a reproduced defect:
+#   a_close_on_another_thread_waits_for_the_send_lock_a_reads_step_holds passes before 3b, as
+#   the program's close holds the send lock and a rival link's end is the reader's own; 3b sets
+#   the place as the one lock every writer holds. Measured after landing: the face form's 8 B put
+#   locked RMW (2 -> 0 expected) and Ir, a multilink look's Ir; the DLL's put unchanged, its
+#   read/keepalive cells of the pico matrix with no new losing cell; TxConduits::sending stores.
+#   Defect fix, apart from the consistency above: where every send ends in its call and links
+#   join a face (wz_joins_apart with wz_in_place; the DLL has no transport-multilink, so not the
+#   shipped image), a link left its face's links (del_link) under the session's lock alone, while
+#   a put and the read's writes hold {send lock, place}, the program's close {send lock, session,
+#   place}, a rival link's end by the reader {session, place}: no lock common to all, before 3b
+#   too. Commit 5 has the look of a joined row take the send lock, then the place, then the
+#   session (Session::hold_parting, the one condition of the joined row for both), so the place
+#   is common to every writer; the place under the send lock waits for no send, and the wait for
+#   the send lock is the one a read's step that waits makes. A place let go for a room wait was
+#   not chosen: such a send ends in its call. Shown by the taker table, not by a test run on the
+#   tip before; test a_joined_link_leaves_under_the_send_lock_and_its_faces_place_where_sends_
+#   end_in_their_call holds the fixed order, the debug rank check (SendLock < SendPlace <
+#   Session) and the place assert at del_link's callers on its path.
+#   The tests that held a place across the end of its link now take it between the step of that
+#   end and the look (Takes::before_ended_look), or between a joined link's leaving and the
+#   payment of its parts (Takes::before_joined_payment), the windows a send may still take it in:
+#   the step's writes and the parting look wait for a send that held it before. So the owed parts
+#   (Left::JoinedOwed, FaceMarks::owes_parts, pay_owed_parts, l3-W1-L7a) are reached in that last
+#   window alone; paying them before the parting look lets the place go would leave them none.
+# Images of the part landed first (fe1e5bcba4b, 7a to 7c-5, against 7d37a7fe347): nostd -384,
+#   pdef +16, api +96, ship -76 B of flash, RAM 0 in each. The api's +96 is all .rodata (14,986 to
+#   15,082, .text +0), as is the pdef's (+96 beside .text -80) and the DLL's unnamed .rdata
+#   (+96). By the symbol diff no named .rodata symbol came, went or changed size in the api: the
+#   96 B are jump tables, which no symbol names, 48 B each. The put's Leg::send_on reads four in
+#   the api and the pdef of cd00a9bd7de, and is the function that part grew (+516 text, with
+#   KeptLeg::send_as and a copy of LinkLeg::send_as gone into it). That two of the four are that
+#   part's is read from the sizes; the image before it was not disassembled.
+# Images of 7c-3/4, 7c-3w and 7c-6 (bae12dd7039 against cd00a9bd7de): nostd -112, pdef -184, api
+#   -184, ship -712 B of flash, RAM 0 in each. The api's and the pdef's .rodata grows 96 again
+#   beside .text -280: Leg::send_on reads eight such tables where it read four, LinkLeg::send_as
+#   (-328) inlined in it at each of its calls. The push's one body: push_within, chain_from and
+#   the dyn copies of write_span, write_message and send_batch gone.
+# With the owed Finals judged on their row's own words, no session lock taken for one (e5dd9a96ad9
+#   against 28cedd45878): nostd -112, pdef -296, api +152, ship -616, RAM 0 in each. The api's
+#   growth is SessionState::look, +234 there and -97 in the pdef from one source.
+# On the main it lands over (fb88eedcfc1 against 4b5e47a8740): nostd -112, pdef -280, api +136, ship
+#   -584, RAM 0 in each. The api's +136 is +40 of text and +96 of .rodata. By symbol its text is
+#   SessionState::look, +233 there and -102 in the pdef, over what the push's one body gave back;
+#   its .rodata is two jump tables of 48 B, which no symbol names: Leg::send_on reads eight where it
+#   read four, and the two of LinkLeg::send_as went with that body, laid in Leg::send_on now. The
+#   pdef's +96 is the same two. Owed: the replacement is not finished while they stand.
+# What the 7c-6 tip reaches of the 8 B cells (rate 0.73, processor a message 1.20; the sending
+#   thread's 573 cycles against 306, 361 stores against 193, 10.8 locked RMW against 6.0, counted
+#   on fc4d44604c0): not met, by the bodies it holds. Locked RMW: the conduit's pair goes (3b), so
+#   d9's later 9.03 is expected at about 7; prepared_lock's pair (7c-8) and the sender's name
+#   minted for every put (7c-7) stand, and take it to about 4. Stores: the push's arguments
+#   (7c-3/4) and a leg's two-word answer (7c-3w) are in the tip, their count not taken; nothing
+#   here says 193 is reached. Cycles, stores, RMW and both cells: d9's, on this tip.
+# The steps left of 7c, 7c-7 and 7c-8, the finish at 8 B and the put's 880 Ir, which no step here
+#   reached (1,494.8 at 7c-5b, 7c-6 not measured), are LC-8's.
 # Finished only when send_prepared's `reached.only()` branch is gone (by 7c's end): the walk of
 #   a set costs in the faces it reaches (one face, one turn and done), and held_past_first is
 #   read inside that walk, so no put has a fast path of its own.
 estimate = [800, 2400]
-deletes = ["Session::face_leg", "unheld_pass's leg closure", "Session::send_alone", "Leg::send_to as a layer", "legs_unheld's hot part on a plan of one face", "SendWait of a put that waits for nothing", "KeptLeg::send_as", "SessionLinkActions::put_written as a frame", "dispatch_network_message_in's head made per put", "FrameEmit on the stack", "TxRoute::push and PlaceState::push_within as two layers", "LinksLent, TxRegion::lend and tx_slot_send as three layers", "send_prepared's one-face branch (leg_unheld_at, leg_at_place)"]
+deletes = ["Session::face_leg", "unheld_pass's leg closure", "Session::send_alone", "Leg::send_to as a layer", "legs_unheld's hot part on a plan of one face", "SendWait of a put that waits for nothing", "KeptLeg::send_as", "SessionLinkActions::put_written as a frame", "dispatch_network_message_in's head made per put", "FrameEmit on the stack", "TxRoute::push and PlaceState::push_within as two layers", "LinksLent, TxRegion::lend and tx_slot_send as three layers", "send_prepared's one-face branch (leg_unheld_at, leg_at_place)", "PushIo, PlaceIo, Io, as_body and wz_place_one_body", "leg_outcome", "the conduit's own lock (tx-conduit-lock's OwnLock<BatchTx>)", "SessionRuntime::try_with_own_lock and take_own_lock", "LockKind and Holders' try_with_own and take_own"]
 after = ["LC-6"]

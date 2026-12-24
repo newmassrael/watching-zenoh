@@ -1162,11 +1162,10 @@ face-send-places = ["reader-never-waits"]
 # (`wz-session-core/tx-kept-chain`).
 # The rest of a frame a link's stream did not take is the link's to keep and write on
 # (`wz-runtime-coop/keeps-rest`), as no send waits for the stream to take it.
-# The read writes on its link beside a send that holds it, so the link's conduits keep a lock of
-# their own (`wz-session-core/tx-conduit-lock`).
+# The read writes on its link under the face's place, as every send on the face does, so the
+# link's conduits keep no lock of their own.
 reader-never-waits = [
     "wz-session-core/tx-kept-chain",
-    "wz-session-core/tx-conduit-lock",
     "wz-runtime-coop/keeps-rest",
 ]
 # A bare put a take sent to every group kept for the bare puts after it, which send it with nothing

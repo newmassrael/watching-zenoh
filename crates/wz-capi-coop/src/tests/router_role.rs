@@ -5843,3 +5843,290 @@ mod spans {
         });
     }
 }
+
+/// What the world's turns make of a session's step inside another session's call
+/// (`sim::step_turned`): the marks of the locks the call holds are set aside for a step of another
+/// session, and for no other.
+#[cfg(debug_assertions)]
+mod steps_inside_a_call {
+    use std::rc::Rc;
+
+    use wz_host_test_support::seeds::SEEDS;
+
+    use super::super::sim::{each_seed, turn_beside, IpEngine, Sim};
+    use super::{client, client_config, config_zid, host, hub, hub_config, hub_host, CoopConfig};
+    use crate::EngineHold;
+
+    /// The locks a hub's close holds as it waits for its links to drain, while the world steps the
+    /// clients inside that wait, are the hub's own, and none is of the session stepped: read off
+    /// where each lock lies. That steps are made inside the close is the control: C's link has no
+    /// room, so the close waits. Turned red by a close that steps a session holding a lock of
+    /// that session.
+    #[test]
+    fn the_locks_held_around_a_step_inside_a_hubs_close_are_the_hubs() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let _b = client(&sim, 3, 0xb2, &hub_at);
+            let _c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            sim.turns_to_rest();
+            let hub_addr = hub_at
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("the hub's endpoint names its address");
+            let to_c = sim
+                .dialled_from(host(4), hub_addr)
+                .expect("CONTROL: C dialled the hub");
+            sim.withhold_room(to_c);
+            let closed = hub.holder().clone();
+            sim.note_steps_inside();
+            drop(hub);
+            let steps = sim.steps_inside();
+            assert!(
+                !steps.is_empty(),
+                "CONTROL: a client was stepped inside the hub's close"
+            );
+            for (stepped_owns, lock) in steps {
+                assert!(closed.owns_lock(lock), "a lock held is the hub's");
+                assert!(!stepped_owns(lock), "a lock held is the stepped session's");
+            }
+        });
+    }
+
+    /// The hub and a client it holds a face to, neither handed to the world.
+    fn hub_and_client(sim: &Sim) -> [EngineHold<IpEngine>; 2] {
+        let hub = sim.open_ip_on(hub_host(), hub_config());
+        let at = crate::tests::listened(&hub)
+            .pop()
+            .expect("one port is bound");
+        let _hub_turned = sim.beside(&hub);
+        let client = sim.open_ip_on(
+            host(3),
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xb2),
+                    ..config
+                })
+                .dial(vec![at]),
+        );
+        let _client_turned = sim.beside(&client);
+        sim.turns_until("the hub to hold the client", || hub.faces_up() == 1);
+        sim.turns_to_rest();
+        [hub, client]
+    }
+
+    /// Wait for the send place of `session`'s face to the peer `zid`.
+    fn wait_for_the_place(session: &IpEngine, zid: &[u8]) {
+        assert!(
+            session.with_place_of_peer(zid, || ()),
+            "CONTROL: the session has a face to that peer"
+        );
+    }
+
+    /// Turn the world once under the hub's lock, the one session it steps `stepped` of
+    /// `sessions`, whose step is `step`, handed the session and its peer's zid.
+    fn turn_under_the_hubs_lock(
+        sim: &Sim,
+        sessions: &[EngineHold<IpEngine>; 2],
+        stepped: usize,
+        step: fn(&IpEngine, &[u8]),
+    ) {
+        let session = sessions[stepped].clone();
+        let peer = wz_capi_port::SessionApi::zid(&*sessions[1 - stepped]);
+        let _turned = sim.beside_stepping(
+            &sessions[stepped],
+            Rc::new(move || step(&session, &peer[..])),
+        );
+        sessions[0].under_the_lock(turn_beside);
+    }
+
+    /// A client stepped inside a call of the hub's that holds the hub's lock waits for its own
+    /// face's send place, as it does on a thread of its own. Turned red by a turn that leaves the
+    /// hub's marks for the step.
+    #[test]
+    fn a_session_stepped_inside_anothers_call_waits_for_its_own_place() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let sessions = hub_and_client(&sim);
+            turn_under_the_hubs_lock(&sim, &sessions, 1, wait_for_the_place);
+        });
+    }
+
+    /// A client stepped inside a call of the hub's that waits for its face's send place under its
+    /// own lock is failed, as on a thread of its own. Turned red by a turn whose step is not
+    /// checked by its own marks.
+    #[test]
+    #[should_panic(expected = "a lock is waited on under a lock of a later rank: SendPlace")]
+    fn a_session_stepped_inside_anothers_call_is_failed_for_its_own_order() {
+        let sim = Sim::new(SEEDS[0]);
+        let sessions = hub_and_client(&sim);
+        turn_under_the_hubs_lock(&sim, &sessions, 1, |session, peer| {
+            session.under_the_lock(|| wait_for_the_place(session, peer));
+        });
+    }
+
+    /// The hub itself stepped inside its own call that holds its lock is failed as it waits for
+    /// its face's send place: the marks of a session's own locks are never set aside for it.
+    /// Turned red by a turn that sets every caller's marks aside.
+    #[test]
+    #[should_panic(expected = "a lock is waited on under a lock of a later rank: SendPlace")]
+    fn a_session_stepped_inside_its_own_call_is_failed_for_that_calls_locks() {
+        let sim = Sim::new(SEEDS[0]);
+        let sessions = hub_and_client(&sim);
+        turn_under_the_hubs_lock(&sim, &sessions, 0, wait_for_the_place);
+    }
+}
+
+/// What the checker searches of the hub's close (`wz_host_sync::model`), every schedule of its
+/// threads within the search's bound.
+#[cfg(all(feature = "threads", feature = "model"))]
+mod searches {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
+    use wz_host_sync::spawn_fn;
+    use wz_session_core::locality::Locality;
+
+    use super::super::sim::{drawn_schedules, every_schedule, Sim};
+    use super::{client, hearing, host, hub, put_blocking, KEY};
+
+    /// The key B puts on for C, which the hub routes on its own read.
+    const KEY_TO_C: &str = "demo/to-c";
+
+    /// The hub's close beside a step of B and a read of the hub, each on a thread of its own.
+    ///
+    /// The search opens where the close first waits: its link to C has no room, and the close
+    /// drains it under the hub's lock. All before that has one order, since the two other threads
+    /// start inside that wait (`Sim::beside_withheld_room`), and the world is held still, so no
+    /// session is stepped on the close's own thread. B's step hears a put whose callback sends on
+    /// the hub's face to C, taking that face's send place, and counts in `sent` the sends made
+    /// before the close returned; the hub's read has a put of B's to route to C.
+    ///
+    /// With `crossed`, a wait each way is planted: the close waits for C's send place under the
+    /// hub's lock, its marks set aside so that no rank check ends the run first, and B's callback
+    /// waits for the hub's lock under that place.
+    fn close_beside_a_step_and_a_read(sim: &Sim, sent: &'static AtomicUsize, crossed: bool) {
+        static CLOSING: AtomicUsize = AtomicUsize::new(0);
+        CLOSING.store(0, Ordering::Relaxed);
+        let (hub, hub_at) = hub(sim);
+        let b = client(sim, 3, 0xb2, &hub_at);
+        let c = client(sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        let _at_c = hearing(&c, KEY_TO_C);
+        let c_zid = wz_capi_port::SessionApi::zid(&*c);
+        let into = hub.holder().clone();
+        b.declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_| {
+                    let tried = into.router_try_send_to_peer(&c_zid[..], KEY, b"leg", true);
+                    if tried.is_some() {
+                        sent.fetch_add(CLOSING.load(Ordering::Relaxed), Ordering::Relaxed);
+                    }
+                    #[cfg(debug_assertions)]
+                    if crossed {
+                        let _ = into.with_place_of_peer(&c_zid[..], || into.under_the_lock(|| ()));
+                    }
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+        sim.turns_to_rest();
+        let hub_addr = hub_at
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("the hub's endpoint names its address");
+        sim.withhold_room(
+            sim.dialled_from(host(4), hub_addr)
+                .expect("CONTROL: C dialled the hub"),
+        );
+        put_blocking(&hub, KEY, b"to-b");
+        put_blocking(&b, KEY_TO_C, b"to-c");
+        let started = Rc::new(RefCell::new(Vec::new()));
+        let threads = Rc::clone(&started);
+        let (stepped, read) = (b.holder().clone(), hub.holder().clone());
+        #[cfg(debug_assertions)]
+        let closed = hub.holder().clone();
+        sim.beside_withheld_room(move || {
+            CLOSING.store(1, Ordering::Relaxed);
+            for session in [stepped, read] {
+                let step = spawn_fn(move || {
+                    let _ = SessionDrive::step_once(&*session, 0);
+                });
+                threads
+                    .borrow_mut()
+                    .push(step.expect("the run starts a thread"));
+            }
+            #[cfg(debug_assertions)]
+            if crossed {
+                wz_runtime_coop::sync::RankHeld::on_another_thread(|| {
+                    let _ = closed.with_place_of_peer(&c_zid[..], || ());
+                });
+            }
+        });
+        sim.held_still(|| SessionDrive::close(&*hub));
+        CLOSING.store(0, Ordering::Relaxed);
+        let started = started.take();
+        assert_eq!(started.len(), 2, "CONTROL: the close waited for C's room");
+        for thread in started {
+            thread.join();
+        }
+        assert_eq!(hub.links_held(), 0, "the links went with the close");
+    }
+
+    /// The hub's close ends whatever a step of another session and a read of the hub do beside it,
+    /// from its first wait on: no schedule `search` makes has the three wait on each other, and
+    /// the close leaves no link held. That B's callback sent on the hub's face before the close
+    /// returned, in some schedule, is the control.
+    fn the_close_ends(
+        sent: &'static AtomicUsize,
+        search: impl FnOnce(Box<dyn Fn(&Sim) + Sync + Send>),
+    ) {
+        sent.store(0, Ordering::Relaxed);
+        search(Box::new(move |sim| {
+            close_beside_a_step_and_a_read(sim, sent, false);
+        }));
+        assert!(
+            sent.load(Ordering::Relaxed) > 0,
+            "CONTROL: B's step sent on the hub's face to C before the close returned"
+        );
+    }
+
+    /// The close ends (`the_close_ends`) in a drawn sample of the schedules, whose reach
+    /// `a_wait_each_way_between_the_close_and_a_step_is_found` shows. Turned red by a drain that
+    /// waits for a send place another thread holds (`FaceLinks::drain_closes`) where that thread
+    /// waits for the hub's lock, as that test plants it.
+    #[test]
+    fn a_hubs_close_ends_beside_its_own_read_and_a_step_that_sends_on_its_face() {
+        static SENT: AtomicUsize = AtomicUsize::new(0);
+        the_close_ends(&SENT, |test| drawn_schedules(test));
+    }
+
+    /// The close ends (`the_close_ends`) in every schedule of one preemption. A search of minutes,
+    /// which Layer C1mc runs by name.
+    #[ignore = "minutes long, run by name in Layer C1mc"]
+    #[test]
+    fn a_hubs_close_ends_in_every_schedule_of_one_preemption() {
+        static SENT: AtomicUsize = AtomicUsize::new(0);
+        the_close_ends(&SENT, |test| every_schedule(test));
+    }
+
+    /// The same three threads with a wait planted each way between the close and B's step are found
+    /// to deadlock by the drawn sample, so the searches above reach the schedules a cycle would
+    /// show in.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "deadlock: every thread of the run sleeps")]
+    fn a_wait_each_way_between_the_close_and_a_step_is_found() {
+        static SENT: AtomicUsize = AtomicUsize::new(0);
+        drawn_schedules(|sim| close_beside_a_step_and_a_read(sim, &SENT, true));
+    }
+}
