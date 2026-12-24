@@ -99,18 +99,19 @@ impl crate::ClockSource for ToldClock {
 /// Route the faces of a session `config` opens on [`ToldClock`].
 fn route_on_a_told_clock(sim: &Sim, config: crate::tests::Stated) {
     let policy = crate::engine::resolve_policy(&config);
-    let session = crate::Session::open_made_in(
-        sim.ip_links(hub_host()),
-        ToldClock(sim.clock()),
-        sim.entropy_on(hub_host()),
-        config,
-        policy,
-        crate::OpenKeyIds::none(),
-        crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
-            plan: crate::arena::PlanFrom::config(),
-        },
-    );
+    let session: Result<crate::EngineHold<crate::Session<_, ToldClock>>, _> =
+        crate::Session::open_made_in(
+            sim.ip_links(hub_host()),
+            ToldClock(sim.clock()),
+            sim.entropy_on(hub_host()),
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: &crate::arena::AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
+        );
     session.expect("the session opens").route_faces();
 }
 
@@ -123,10 +124,11 @@ fn route_on_a_told_clock(sim: &Sim, config: crate::tests::Stated) {
     expected = "a router of a session that states no node stamps by the host's wall clock"
 )]
 fn a_router_of_no_node_is_refused_a_session_whose_clock_tells_a_wall() {
-    each_seed(|sim| {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
         sim.open_ip_on(hub_host(), hub_config()).route_faces();
-        route_on_a_told_clock(sim, node_config());
-        route_on_a_told_clock(sim, hub_config());
+        route_on_a_told_clock(&sim, node_config());
+        route_on_a_told_clock(&sim, hub_config());
     });
 }
 
