@@ -41,7 +41,7 @@ use core::sync::atomic::Ordering;
 use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_session_core::driver_loop::InPlaceRecord;
-use wz_session_core::pubsub::RepeatedPush;
+use wz_session_core::pubsub::{FrameRepeat, RepeatedPush};
 use wz_session_core::qos::Priority;
 use wz_session_core::row_callback::{Listener, RowCall};
 
@@ -68,15 +68,15 @@ pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
     /// The count (`Session::rows_moves`) the rows kept were reached at.
     reached_at: usize,
     /// The place the next Push is kept in.
-    next: usize,
+    next: u8,
     /// The place of the Push noted whose bytes its read has not told yet.
-    noted: Option<usize>,
+    noted: Option<u8>,
+    /// The place of the Push the last record that repeated one repeated, which the next is compared
+    /// with first ([`Self::find`]).
+    found: u8,
     /// How many links had joined the face as these were kept (`DirectFace::joins`).
     #[cfg(wz_face_joins)]
     joins: usize,
-    /// The pool of the links' receive buffers a Push's payload lies in.
-    #[cfg(wz_links_lent)]
-    rx_shares: Option<wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
 }
 
 struct Kept<Abi: EngineCallbacks> {
@@ -95,6 +95,14 @@ impl<Abi: EngineCallbacks> Kept<Abi> {
             row: None,
         }
     }
+
+    /// What the record at the front of `rest` is known by, where it repeats this Push on a frame of
+    /// `reliable` and `priority`.
+    #[inline(always)]
+    fn known_by(&self, rest: &[u8], reliable: bool, priority: Priority) -> Option<FrameRepeat<'_>> {
+        let frame = self.push.on_frame(reliable, priority)?;
+        frame.begins(rest).then_some(frame)
+    }
 }
 
 impl<Abi: EngineCallbacks> PushRepeats<Abi> {
@@ -109,10 +117,9 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
             reached_at: 0,
             next: 0,
             noted: None,
+            found: 0,
             #[cfg(wz_face_joins)]
             joins: 0,
-            #[cfg(wz_links_lent)]
-            rx_shares: None,
         }
     }
 
@@ -150,20 +157,13 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
         sample: &SampleRef<'_>,
         call: &SubscriberCall<Abi>,
         reached_at: usize,
-        #[cfg(wz_links_lent)] rx_shares: Option<
-            wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>,
-        >,
     ) {
         if self.reached_at != reached_at {
             self.forget();
             self.reached_at = reached_at;
         }
-        #[cfg(wz_links_lent)]
-        {
-            self.rx_shares = rx_shares;
-        }
         self.noted = None;
-        let Some(kept) = self.kept.get_mut(self.next) else {
+        let Some(kept) = self.kept.get_mut(usize::from(self.next)) else {
             return;
         };
         if kept.push.note(record, sample) {
@@ -177,25 +177,41 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
         let Some(at) = self.noted.take() else {
             return;
         };
-        let Some(kept) = self.kept.get_mut(at) else {
+        let Some(kept) = self.kept.get_mut(usize::from(at)) else {
             return;
         };
         if kept.push.keep(wire) {
-            self.next = (at.wrapping_add(1)) % KEPT;
+            self.next = at.wrapping_add(1) % KEPT as u8;
         }
     }
 
     /// The Push kept that the record at the front of `rest` repeats on a frame of `reliable` and
-    /// `priority`.
+    /// `priority`, and what it is known by there: the one found last is compared first, as a
+    /// publisher's Pushes follow each other, so those are compared with it alone.
     // Out of line: inlined, the search is a body for each place, and the addresses all of them use
     // are made before the first is compared.
     #[inline(never)]
-    fn find(&self, rest: &[u8], reliable: bool, priority: Priority) -> Option<&Kept<Abi>> {
-        self.kept.iter().find(|kept| {
-            kept.push
-                .on_frame(reliable, priority)
-                .is_some_and(|frame| frame.begins(rest))
-        })
+    fn find(
+        &mut self,
+        rest: &[u8],
+        reliable: bool,
+        priority: Priority,
+    ) -> Option<(&Kept<Abi>, FrameRepeat<'_>)> {
+        let Self { kept, found, .. } = self;
+        let last = kept.get(usize::from(*found))?;
+        if let Some(frame) = last.known_by(rest, reliable, priority) {
+            return Some((last, frame));
+        }
+        for (kept, at) in kept.iter().zip(0..) {
+            if at == *found {
+                continue;
+            }
+            if let Some(frame) = kept.known_by(rest, reliable, priority) {
+                *found = at;
+                return Some((kept, frame));
+            }
+        }
+        None
     }
 }
 
@@ -314,14 +330,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         if let Some(call) = calls.only() {
-            repeats.note(
-                record,
-                sample,
-                call,
-                self.rows_moves(),
-                #[cfg(wz_links_lent)]
-                Some(held.0.engine.rx_shares),
-            );
+            repeats.note(record, sample, call, self.rows_moves());
         }
     }
 
@@ -377,10 +386,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         let front = *left;
-        let kept = repeats.find(front, reliable, priority)?;
-        let frame = kept.push.on_frame(reliable, priority)?;
-        let (read, mut after) = frame.behind(front)?;
-        let payload = read.payload;
+        let (kept, frame) = repeats.find(front, reliable, priority)?;
+        let mut sample = kept.push.sample();
+        let mut after = frame.behind(front, &mut sample)?;
         let call = run.on(kept.row?, reached_at)?;
         // SAFETY: the call was begun on its row (`Self::begin_repeat`) and does not end before this
         // returns; nothing writes a row's record after it is declared.
@@ -392,16 +400,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // for them: another thread's link may take the last one while a callback keeps its share,
         // whenever it is asked.
         #[cfg(wz_links_lent)]
-        let cell = repeats
-            .rx_shares
-            .as_ref()
-            .and_then(|pool| super::payload_cell_in(pool, front));
-        // A let-go owed already waits for this delivery's end, which a second Push would put off.
-        let alone = self.deliveries.owes();
-        let mut sample = kept.push.sample(read);
+        let cell = self.rx_shares.cell_of(front);
+        // A let-go owed already waits for this delivery's end, which a second Push would put off,
+        // and the samples of one stretch differ in their payload alone (`SampleCallback::hand_each`):
+        // one that says a time of its own is a stretch.
+        let alone = self.deliveries.owes() || !frame.says_payload_alone();
         #[cfg(wz_links_lent)]
         {
-            sample.payload_cell = cell.filter(|_| !payload.is_empty());
+            sample.payload_cell = cell.filter(|_| !sample.payload.is_empty());
         }
         // A side subscription, and a row whose callbacks share a machine, are handed each sample
         // by its own walk; any other row's callback is handed the stretch in one call of its own.
@@ -429,9 +435,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let next = stretch_step(|sample| {
                 *left = after;
-                // The samples of one stretch differ in their payload alone
-                // (`SampleCallback::hand_each`): one that says a time of its own is a stretch.
-                if alone || !frame.says_payload_alone() || self.runs_cut() != cut_at {
+                if alone || self.runs_cut() != cut_at {
                     return false;
                 }
                 // A machine taken up by the row since hands the rest by its walk.
@@ -439,11 +443,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !each_alone && row.column().is_some() {
                     return false;
                 }
-                let Some((read, behind)) = frame.read(after) else {
+                let Some((payload, behind)) = frame.payload(after) else {
                     return false;
                 };
                 after = behind;
-                let payload = read.payload;
                 sample.payload = payload;
                 #[cfg(wz_links_lent)]
                 {

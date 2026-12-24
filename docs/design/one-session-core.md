@@ -1238,7 +1238,7 @@ session. `Core` keeps, after the session, only what is held to be dropped in its
 | `registry_lend` | session half (`SessionState` and its holds) | where the registry is lent to a pass of the tasks |
 | `rooms` | `EngineHalf` | the links' waits for room |
 | `wake` | `EngineHalf` | the stack's wake a read waits on beside the links |
-| `rx_shares` | `EngineHalf` | the pool of the links' receive buffers |
+| `rx_shares` | `Session` (`RxShares`) | the pool of the links' receive buffers, read with no take of the session's lock |
 | `entropy` | `EngineHalf` | the draws of the links' handshakes (and the zid at the open) |
 | `config` | `EngineHalf` | the config both halves read |
 | `policy` | `EngineHalf` | the policies both halves read |
@@ -1311,7 +1311,6 @@ the borrow cut 2's `SessionState::look` hands its `FaceIo`.
 | `engine.rs` | `join_group` | `all(feature = "group", not(wz_round))` | crosses both | link: `rooms`; via `group_joining`; session: `session`; via `group_joining` |
 | `engine.rs` | `next_face_on` | `feature = "query"` | SessionState | `session` |
 | `engine.rs` | `up_wire` | `feature = "query"` | SessionState | `session` |
-| `engine.rs` | `payload_cell` | `all(not(wz_round), not(wz_on_use))` | EngineHalf | `rx_shares` |
 | `engine.rs` | `up_wires_at` |  | SessionState | via `up_wires_on` |
 | `engine.rs` | `up_wires_on` |  | SessionState | `session` |
 | `engine.rs` | `groups_reached` | `feature = "group"` | crosses both | link: `transport`; session: `session` (the session half lent is its face table alone) |
@@ -1919,7 +1918,6 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 | `hold_group_room` | `engine.rs` | engine: rooms | `Groups` |
 | `next_face_on` | `engine.rs` | engine: speaks_on_faces; session: faces | `FaceWires` |
 | `up_wire` | `engine.rs` | session: faces | `FaceWires` |
-| `payload_cell` | `engine.rs` | engine: rx_shares | `FaceWires` |
 | `up_wires_at` | `engine.rs` | calls: up_wires_on | `FaceWires` |
 | `established_wires_at` | `engine.rs` | session: faces | `FaceWires` |
 | `up_wires_on` | `engine.rs` | session: faces | `FaceWires` |
