@@ -925,6 +925,11 @@ pub enum Content<'a> {
     /// payload that rides shared memory is a descriptor on this wire, not the
     /// data. A `value` term over it is undecidable and never false.
     Unavailable,
+    /// The payload was here and the capture has let go of it to stay inside its
+    /// byte ceiling ([`crate::DissectionLimits::stream_bytes_total`]). A
+    /// `value` term over it is undecidable, as over [`Self::Unavailable`]; the
+    /// two are apart because this one could be told when the message arrived.
+    Retired,
     /// The payload, every byte of it. An empty slice is a real empty payload.
     Whole(&'a [u8]),
 }
@@ -2027,7 +2032,7 @@ impl Term {
             // whose payload is different, so `value != "x"` over it is
             // undecidable too, for the reason the `Zid` arm gives.
             Self::Value { op, needle } => match record.value {
-                Content::Unavailable => Truth::Unknown,
+                Content::Unavailable | Content::Retired => Truth::Unknown,
                 Content::Whole(bytes) => Truth::of(match op {
                     ValueOp::Contains => contains_bytes(bytes, needle),
                     ValueOp::Eq => bytes == needle.as_slice(),
@@ -2050,7 +2055,7 @@ impl Term {
                 Some(target) => Truth::of(pattern.is_match(target.as_bytes())),
             },
             Self::ValueMatches(pattern) => match record.value {
-                Content::Unavailable => Truth::Unknown,
+                Content::Unavailable | Content::Retired => Truth::Unknown,
                 Content::Whole(bytes) => Truth::of(pattern.is_match(bytes)),
             },
             // The seventh undecidable case: a plane that did not walk the
@@ -2636,6 +2641,13 @@ impl Filter {
     /// declarations to judge the samples it walks only when a selector asks.
     pub fn reads_e2e(&self) -> bool {
         self.root.any_term(&|term| matches!(term, Term::E2e { .. }))
+    }
+
+    /// `true` when some term reads what a row carried: its payload's bytes, a
+    /// field of its dissection or its frame's judgement. What such a term asks
+    /// cannot be decided once the row's body was let go.
+    pub fn reads_content(&self) -> bool {
+        self.reads_value() || self.reads_tree() || self.reads_e2e()
     }
 
     /// `true` when some term reads the row's facts ([`RowFacts`]): for a

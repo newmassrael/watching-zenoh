@@ -966,7 +966,10 @@ fn a_view_past_the_bound_is_kept_by_no_row_and_cut_by_no_message() {
         let zs = z_session_loan(client.place());
         world.turns_to_rest();
 
-        for (len, sent) in [(bound + 1, Z_OK), (past_a_message, Z_ERR_GENERIC)] {
+        for (len, sent) in [
+            (bound + 1, Z_OK),
+            (past_a_message, Z_ERR_TRANSPORT_TX_FAILED),
+        ] {
             let text = "k".repeat(len);
             let mut view: crate::abi::z_view_keyexpr_t = core::mem::zeroed();
             assert_eq!(
