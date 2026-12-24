@@ -2684,7 +2684,7 @@ mod tests {
         /// threads run.
         clock_us: AtomicU64,
         /// The span each of its turns and each making of its owed calls ran in.
-        spans: Mutex<Vec<Option<tracing::span::Id>>>,
+        spans: wz_host_sync::Mutex<Vec<Option<tracing::span::Id>>>,
     }
 
     impl Fake {
@@ -2706,7 +2706,7 @@ mod tests {
                 owed_made: AtomicUsize::new(0),
                 owed_threads: Mutex::new(Vec::new()),
                 clock_us: AtomicU64::new(Self::HOST),
-                spans: Mutex::new(Vec::new()),
+                spans: wz_host_sync::Mutex::new(Vec::new()),
             };
             Shared::try_boxed(fake).unwrap_or_else(|_| panic!("the heap holds a session"))
         }
@@ -2792,10 +2792,7 @@ mod tests {
             if let Some(first) = self.first.lock().unwrap().take() {
                 first();
             }
-            self.spans
-                .lock()
-                .unwrap()
-                .push(tracing::Span::current().id());
+            self.spans.lock().push(tracing::Span::current().id());
             // Held at its first turn, as a session's own pass holds its link (`Owned::on`).
             for owned in &mut mine.faces {
                 let on = WaitOn::Socket(owned.at);
@@ -2854,10 +2851,7 @@ mod tests {
         }
 
         fn hand_owed(&self) {
-            self.spans
-                .lock()
-                .unwrap()
-                .push(tracing::Span::current().id());
+            self.spans.lock().push(tracing::Span::current().id());
             self.owed_threads
                 .lock()
                 .unwrap()
@@ -3798,9 +3792,9 @@ mod tests {
         let dispatch = tracing::Dispatch::new(tracing_subscriber::registry());
         tracing::dispatcher::with_default(&dispatch, || {
             let pool = pool(1);
-            let handed = Arc::new(Mutex::new(Vec::new()));
+            let handed = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
             let into = handed.clone();
-            assert!(pool.drive_owners(Box::new(move |owner| into.lock().unwrap().push(owner))));
+            assert!(pool.drive_owners(Box::new(move |owner| into.lock().push(owner))));
             let (one, other) = (tracing::info_span!("one"), tracing::info_span!("other"));
             assert!(one.id().is_some(), "the subscriber gives spans ids");
             let fakes = [
@@ -3813,8 +3807,8 @@ mod tests {
                 assert_eq!(fake.owners.owner_of(0), Some(0));
                 assert!(fake.owe(pool), "and is owed the session's calls");
             }
-            let mut owner = handed.lock().unwrap().pop().expect("handed at the start");
-            assert!(handed.lock().unwrap().is_empty(), "CONTROL: one owner");
+            let mut owner = handed.lock().pop().expect("handed at the start");
+            assert!(handed.lock().is_empty(), "CONTROL: one owner");
             let mut waits = Vec::new();
             assert!(matches!(
                 owner.turn(&mut waits),
@@ -3824,7 +3818,7 @@ mod tests {
             for (fake, opened_in) in &fakes {
                 let opened_in = opened_in.clone().filter(|_| carries);
                 assert_eq!(
-                    *fake.spans.lock().unwrap(),
+                    *fake.spans.lock(),
                     [opened_in.clone(), opened_in],
                     "its owed calls and its face's turn, in its opener's span alone"
                 );

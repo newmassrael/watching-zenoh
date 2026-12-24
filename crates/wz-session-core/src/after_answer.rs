@@ -12,9 +12,9 @@
 
 use core::cell::Cell;
 use core::ffi::c_void;
-use core::mem::MaybeUninit;
-use core::ptr::{addr_of_mut, NonNull};
+use core::ptr::NonNull;
 
+use crate::bounded::{BoundedVec, SeqsGrow, Static};
 use crate::wire_id::RequestId;
 
 /// A function of a C program and its context, run once for each answer the node waits for, with the
@@ -76,51 +76,46 @@ pub enum AfterRefused {
 /// The most queries of a session waited for at once: a node's bits.
 pub const MOST_QUERIES: usize = u32::BITS as usize;
 
-/// The nodes of a session that wait, and the queries they wait for. Its owner keeps it under one
-/// lock, and runs what it takes with that lock let go of.
-pub struct AnswerWaits {
+/// A query a node waits for, a row of the table's ([`AnswerWaits::over`]): packed, so a row is the
+/// twelve bytes of its words.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(C, packed(4))]
+pub struct WaitedQuery {
+    generation: u64,
+    rid: RequestId,
+}
+
+/// The rows of the queries a table of the policy `P` keeps.
+pub type WaitedQueries<P> = BoundedVec<WaitedQuery, MOST_QUERIES, P>;
+
+/// The nodes of a session that wait, and the queries they wait for, in the table itself or in rows
+/// lent to it by the policy `P`. Its owner keeps it under one lock, and runs what it takes with
+/// that lock let go of.
+pub struct AnswerWaits<P: SeqsGrow = Static> {
     /// The node kept last, null for none.
     last: *const AfterAnswer,
     /// The places of the table a query is waited for in.
     used: u32,
-    /// The query of each place, written as the place is given one ([`Self::place_for`]) and read
-    /// while `used` holds it, so a table no node waited in writes none.
-    generations: [MaybeUninit<u64>; MOST_QUERIES],
-    rids: [MaybeUninit<RequestId>; MOST_QUERIES],
+    /// The query of each place given one yet ([`Self::place_for`]), waited for while `used` holds
+    /// its place: the places are given from the first on, so one past them all is the next row.
+    queries: WaitedQueries<P>,
     /// The session closed: a node kept from here would wait for good.
     closed: bool,
 }
 
 // SAFETY: the nodes are reached through the table alone, and each may be run on any thread
 // (`AnswerWaits::keep`).
-unsafe impl Send for AnswerWaits {}
+unsafe impl<P: SeqsGrow> Send for AnswerWaits<P> {}
 
-impl Default for AnswerWaits {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AnswerWaits {
-    /// No node waits.
-    pub fn new() -> Self {
-        let mut place = MaybeUninit::uninit();
-        Self::init(&mut place);
-        // SAFETY: made just above.
-        unsafe { place.assume_init() }
-    }
-
-    /// Make a table no node waits in at `place`: its own words are written and no query's place
-    /// is, so the memory a session keeps the table in is written no further.
-    pub fn init(place: &mut MaybeUninit<Self>) -> &mut Self {
-        let at = place.as_mut_ptr();
-        // SAFETY: `place` is valid for writes of a table. Each field is written once but the
-        // queries, which are left unwritten, a value of theirs.
-        unsafe {
-            addr_of_mut!((*at).last).write(core::ptr::null());
-            addr_of_mut!((*at).used).write(0);
-            addr_of_mut!((*at).closed).write(false);
-            place.assume_init_mut()
+impl<P: SeqsGrow> AnswerWaits<P> {
+    /// A table no node waits in, over `queries`, rows that hold none: each is written as a query
+    /// takes it, and none here.
+    pub fn over(queries: WaitedQueries<P>) -> Self {
+        Self {
+            last: core::ptr::null(),
+            used: 0,
+            queries,
+            closed: false,
         }
     }
 
@@ -130,27 +125,25 @@ impl AnswerWaits {
     }
 
     /// The query of the place `mask` names, where one is waited for there.
-    fn query(&self, mask: u32) -> Option<(u64, RequestId)> {
-        let at = mask.trailing_zeros() as usize;
+    fn query(&self, mask: u32) -> Option<WaitedQuery> {
         if self.used & mask == 0 {
             return None;
         }
-        let (generation, rid) = (self.generations.get(at)?, self.rids.get(at)?);
-        // SAFETY: `used` holds the place, which `Self::keep` marks there once `Self::place_for`
-        // wrote both.
-        Some(unsafe { (generation.assume_init(), rid.assume_init()) })
+        self.queries.get(mask.trailing_zeros() as usize).copied()
     }
 
-    /// The place of `query`: the one it is waited for in already, else the first free.
-    fn place_for(&mut self, query: (u64, RequestId)) -> Option<u32> {
+    /// The place of `query`: the one it is waited for in already, else the first free, which is one
+    /// given before or the next row.
+    fn place_for(&mut self, query: WaitedQuery) -> Option<u32> {
         let places = || (0..u32::BITS).map(|at| 1_u32.rotate_left(at));
         if let Some(mask) = places().find(|&mask| self.query(mask) == Some(query)) {
             return Some(mask);
         }
         let mask = places().find(|mask| self.used & mask == 0)?;
-        let at = mask.trailing_zeros() as usize;
-        self.generations.get_mut(at)?.write(query.0);
-        self.rids.get_mut(at)?.write(query.1);
+        match self.queries.get_mut(mask.trailing_zeros() as usize) {
+            Some(place) => *place = query,
+            None => self.queries.push(query).ok()?,
+        }
         Some(mask)
     }
 
@@ -165,11 +158,12 @@ impl AnswerWaits {
     pub unsafe fn keep(
         &mut self,
         node: NonNull<AfterAnswer>,
-        query: (u64, RequestId),
+        (generation, rid): (u64, RequestId),
     ) -> Result<(), AfterRefused> {
         if self.closed {
             return Err(AfterRefused::Over);
         }
+        let query = WaitedQuery { generation, rid };
         let mask = self.place_for(query).ok_or(AfterRefused::Full)?;
         // SAFETY: the caller's.
         let kept = unsafe { node.as_ref() };
@@ -193,7 +187,7 @@ impl AnswerWaits {
         while left != 0 {
             let mask = 1_u32.rotate_left(left.trailing_zeros());
             left &= !mask;
-            let Some((generation, rid)) = self.query(mask) else {
+            let Some(WaitedQuery { generation, rid }) = self.query(mask) else {
                 continue;
             };
             if !over(generation, rid) {
@@ -246,6 +240,13 @@ impl AnswerWaits {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bounded::Lent;
+    use core::mem::MaybeUninit;
+
+    /// A table over rows of its own.
+    fn table() -> AnswerWaits {
+        AnswerWaits::over(BoundedVec::new_static())
+    }
 
     unsafe extern "C" fn count(context: *mut c_void) {
         // SAFETY: a counter of the test, which outlives its node.
@@ -257,8 +258,8 @@ mod tests {
         AfterAnswer::new(count, core::ptr::from_ref(ran).cast_mut().cast())
     }
 
-    fn keep(
-        waits: &mut AnswerWaits,
+    fn keep<P: SeqsGrow>(
+        waits: &mut AnswerWaits<P>,
         node: &AfterAnswer,
         query: (u64, RequestId),
     ) -> Result<(), AfterRefused> {
@@ -266,38 +267,46 @@ mod tests {
         unsafe { waits.keep(NonNull::from(node), query) }
     }
 
-    fn run_over(waits: &mut AnswerWaits, over: &dyn Fn(u64, RequestId) -> bool) {
+    fn run_over<P: SeqsGrow>(waits: &mut AnswerWaits<P>, over: &dyn Fn(u64, RequestId) -> bool) {
         while let Some(run) = waits.take_over(over) {
             run.run();
         }
     }
 
-    /// A table made over other bytes writes its own words and no query's place, reads none of those
-    /// bytes as a query, and writes the one place it gives a query. Turned red by a word `init`
-    /// leaves as it was, by a query read from a place never given one, or by a making that writes
-    /// the places.
+    /// A table made over rows of other bytes writes none of them, reads none as a query, and writes
+    /// the one row it gives a query, which the next query takes once the first's nodes ran. Turned
+    /// red by a query read from a row never given one, by a making that writes the rows, or by a
+    /// place freed whose row is not given again.
     #[test]
     fn a_table_made_over_other_bytes_writes_no_querys_place() {
         const OTHER: u8 = 0xa5;
         let ran = Cell::new(0);
         let node = node(&ran);
-        let mut place = MaybeUninit::<AnswerWaits>::uninit();
-        // SAFETY: the place is valid for writes of its size.
-        unsafe { place.as_mut_ptr().write_bytes(OTHER, 1) };
-        let waits = AnswerWaits::init(&mut place);
-        // SAFETY: every byte of the places was written above.
-        let rids = |waits: &AnswerWaits| waits.rids.map(|rid| unsafe { rid.assume_init() });
-        let other = RequestId::from_ne_bytes([OTHER; 4]);
-        assert!(waits.is_empty() && waits.last.is_null() && !waits.closed);
-        assert_eq!(rids(waits), [other; MOST_QUERIES], "the making wrote one");
-        assert!(waits.take_over(&|_, _| true).is_none());
-        assert_eq!(keep(waits, &node, (1, 7)), Ok(()));
-        let mut one_given = [other; MOST_QUERIES];
-        one_given[0] = 7;
-        assert_eq!(rids(waits), one_given);
-        run_over(waits, &|generation, rid| (generation, rid) == (1, 7));
-        assert_eq!(ran.get(), 1);
+        let mut rows = [MaybeUninit::<WaitedQuery>::uninit(); MOST_QUERIES];
+        let places = NonNull::from(&mut rows);
+        // SAFETY: the rows are valid for writes of their size.
+        unsafe { places.as_ptr().write_bytes(OTHER, 1) };
+        let rids = || {
+            // SAFETY: every byte of the rows was written above, and no borrow of one is held.
+            let rows = unsafe { places.cast::<[WaitedQuery; MOST_QUERIES]>().read() };
+            rows.map(|row| row.rid)
+        };
+        // SAFETY: the rows hold no query and outlive the table, which alone writes them.
+        let queries = unsafe { WaitedQueries::<Lent>::placed_over(places, MOST_QUERIES) };
+        let mut waits = AnswerWaits::over(queries);
+        let mut given = [RequestId::from_ne_bytes([OTHER; 4]); MOST_QUERIES];
         assert!(waits.is_empty());
+        assert_eq!(rids(), given, "the making wrote one");
+        assert!(waits.take_over(&|_, _| true).is_none());
+        for (ran_before, rid) in [(0, 7), (1, 8)] {
+            assert_eq!(ran.get(), ran_before);
+            assert_eq!(keep(&mut waits, &node, (1, rid)), Ok(()));
+            given[0] = rid;
+            assert_eq!(rids(), given, "the first row alone");
+            run_over(&mut waits, &|generation, at| (generation, at) == (1, rid));
+            assert!(waits.is_empty());
+        }
+        assert_eq!(ran.get(), 2);
     }
 
     /// Every node that waits for one query runs once it is over, and one node that waits for two runs
@@ -308,7 +317,7 @@ mod tests {
     fn nodes_and_queries_wait_many_to_many() {
         let ran: [Cell<u32>; 3] = Default::default();
         let nodes = [node(&ran[0]), node(&ran[1]), node(&ran[2])];
-        let mut waits = AnswerWaits::new();
+        let mut waits = table();
         for node in &nodes {
             assert_eq!(keep(&mut waits, node, (1, 7)), Ok(()));
         }
@@ -334,7 +343,7 @@ mod tests {
     fn a_refused_node_never_runs() {
         let ran: [Cell<u32>; 2] = Default::default();
         let (many, one) = (node(&ran[0]), node(&ran[1]));
-        let mut waits = AnswerWaits::new();
+        let mut waits = table();
         for rid in 0..MOST_QUERIES as RequestId {
             assert_eq!(keep(&mut waits, &many, (1, rid)), Ok(()));
         }
@@ -358,7 +367,7 @@ mod tests {
     fn a_close_runs_every_node_and_keeps_none() {
         let ran = Cell::new(0);
         let node = node(&ran);
-        let mut waits = AnswerWaits::new();
+        let mut waits = table();
         assert_eq!(keep(&mut waits, &node, (1, 7)), Ok(()));
         assert_eq!(keep(&mut waits, &node, (1, 8)), Ok(()));
         while let Some(run) = waits.close() {

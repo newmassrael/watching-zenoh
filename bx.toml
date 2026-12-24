@@ -1331,7 +1331,7 @@ capabilities = ["multicast-loopback"]
 # the gate the other machines run. A command table states no kernel module, so the run names it:
 # `bx --require module:vsock_loopback --command vsock-loopback`.
 [commands.vsock-loopback]
-run = "cargo test --manifest-path Cargo.toml -p wz-runtime-posix --features vsock vsock:: && cargo test --manifest-path Cargo.toml -p wz-capi-c --no-default-features --features os-host,transport_vsock a_client_reaches_a_peer_over_vsock && cargo test --manifest-path Cargo.toml -p zenoh --no-default-features --features engine-coop,transport_tcp,transport_vsock,unstable a_put_crosses_a_vsock_link_each_way"
+run = "cargo test --manifest-path Cargo.toml -p wz-runtime-posix --features vsock vsock:: && cargo test --manifest-path Cargo.toml -p wz-capi-c --no-default-features --features os-host,peer,transport_vsock a_client_reaches_a_peer_over_vsock && cargo test --manifest-path Cargo.toml -p zenoh --no-default-features --features engine-coop,transport_tcp,transport_vsock,unstable a_put_crosses_a_vsock_link_each_way"
 
 [commands.upstream-traces]
 run = "python3 scripts/formal/upstream_traces.py"
