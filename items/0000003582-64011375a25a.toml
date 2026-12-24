@@ -1,6 +1,5 @@
 seq = 3582
 id = "64011375a25a"
-order = 3583
 
 [submit]
 commit = "c17a33d3863228d89a577cc0aa185feaae52acbb"
@@ -8,3 +7,9 @@ base = "4b5e47a87400b5fd30170c1554602be82d14ef61"
 machine = "mf977c53d872e"
 at = 1798061604
 after = [3577]
+
+[return]
+reason = "conflict"
+detail = "crates/wz-capi-coop/src/engine/direct.rs crates/wz-session-core/src/face_read/walk.rs"
+report = "m4ebcafa55b94:0000003582-64011375a25a/attempt-5.log"
+at = 1798070610
