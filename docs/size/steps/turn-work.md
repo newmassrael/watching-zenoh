@@ -271,10 +271,10 @@ measured on the joined tip.
 |---|---|
 | the door's frame is gone before the read is called: 80 **M** as painted | ST-RX3-1 |
 | the marked turn and the pump stand in one frame, not on each other | ST-RX3-10, the one body of the rows, `rx-session.md` |
-| `receive`'s frame grew 32 B with the unit's answer returned (ST-RX3-6): 616 to 648 in nostd, 504 to 536 in pdef, less 16 of `row_turn` and of `row_step` **R** | the end of the replacement; not found yet |
+| `receive`'s frame grew 32 B with the unit's answer returned (ST-RX3-6): 552 to 584 in nostd, 504 to 536 in pdef **R** | made: the link says where its buffer stands while it lends, and the receive reads it back. The frame is main's in both images, 552 and 504 **R** |
 
 The second is repaid by none of ST-RX3-6 to ST-RX3-9: they leave the two bodies as they are. The frames in the third are read
-off the images at `cef7f9f5385` against `e898d61c586`, and no stack is painted there. ST-RX3-10 was written once on an older
+off the images at `cef7f9f5385` and `1b8fb0a3319` against `e898d61c586`, and no stack is painted there. ST-RX3-10 was written once on an older
 tip, whose bodies have changed since: it is written anew over these, and names the four changes it takes the place of.
 
 ### 8.3 Cells lost now that were not
