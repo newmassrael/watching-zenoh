@@ -15,7 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::json5::number_as_u64;
-use crate::json5_lex::{Json5Error, Json5Str, Lexer};
+use crate::json5_lex::{Json5Error, Lexer};
 
 /// A value of the document the reader does not take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,24 +45,8 @@ pub fn open_object(lex: &mut Lexer<'_>) -> Result<(), Refused> {
     Ok(())
 }
 
-/// The name of the next member of an open object, past its `:`, or `None` past the object's `}`.
-pub fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refused> {
-    lex.next_token()?;
-    match lex.peek() {
-        Some(b'}') => {
-            lex.bump();
-            return Ok(None);
-        }
-        None => return Err(Refused),
-        _ => {}
-    }
-    let name = lex.member_name()?;
-    lex.consume_next(b':', ": after a member name")?;
-    lex.next_token()?;
-    Ok(Some(name))
-}
-
-/// Past a member's value: its `,`, or the object's `}`, which the next [`next_member`] reads.
+/// Past a member's value: its `,`, or the object's `}`, which the next [`Lexer::next_member`]
+/// reads.
 pub fn after_member(lex: &mut Lexer<'_>) -> Result<(), Refused> {
     after(lex, b'}')
 }
@@ -213,7 +197,7 @@ pub fn read_rows(
         }
         open_object(lex)?;
         let mut row = Row::default();
-        while let Some(name) = next_member(lex)? {
+        while let Some(name) = lex.next_member()? {
             let (member, stated) = members
                 .iter()
                 .zip(&mut row.values)
@@ -347,12 +331,12 @@ mod tests {
                 let mut lex = Lexer::new(&text);
                 open_object(&mut lex).expect("the object");
                 for (named, value) in [("a", 1), ("b", 2)] {
-                    let name = next_member(&mut lex).expect(&text).expect("a member");
+                    let name = lex.next_member().expect(&text).expect("a member");
                     assert!(name.eq_str(named), "{text}");
                     assert_eq!(read_whole(&mut lex), Ok(value), "{text}");
                     after_member(&mut lex).expect(&text);
                 }
-                assert_eq!(next_member(&mut lex), Ok(None), "{text}");
+                assert_eq!(lex.next_member(), Ok(None), "{text}");
                 lex.skip_trivia().expect(&text);
                 assert_eq!(text.get(lex.pos()..), Some("rest"), "{text}");
             }
@@ -367,7 +351,9 @@ mod tests {
         ] {
             let mut lex = Lexer::new(fault);
             open_object(&mut lex).expect("the object");
-            let walked = next_member(&mut lex)
+            let walked = lex
+                .next_member()
+                .map_err(Refused::from)
                 .and_then(|_| read_whole(&mut lex))
                 .and_then(|_| after_member(&mut lex));
             assert_eq!(walked, Err(Refused), "{fault}");

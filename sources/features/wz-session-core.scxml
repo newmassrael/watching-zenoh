@@ -19,6 +19,7 @@
   <sce:feature name="addressed-gets"/>
   <sce:feature name="alloc" requires="storage-profile"/>
   <sce:feature name="app-link" requires="alloc"/>
+  <sce:feature name="app-link-lend" requires="app-link"/>
   <sce:feature name="attachment-bytes"/>
   <sce:feature name="bounded-heapless"/>
   <sce:feature name="carries-accept-pending-close"/>
@@ -273,7 +274,6 @@
   <sce:feature name="transport-shm" requires="alloc"/>
   <sce:feature name="transport-stats" requires="alloc"/>
   <sce:feature name="transport-tx-lend"/>
-  <sce:feature name="tx-conduit-lock"/>
   <sce:feature name="tx-expiry-run"/>
   <sce:feature name="tx-fragment-credit"/>
   <sce:feature name="tx-held-wait"/>

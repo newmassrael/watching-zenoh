@@ -74,8 +74,8 @@ static void on_peer(const z_id_t *id, void *arg) {
     (*(int *)arg)++;
 }
 
-/* Wait until `session` knows a node, as z_info_peers_zid and z_info_routers_zid list them (a
- * client's links are its routers); 1 when it does. A group member knows another only from the
+/* Wait until `session` knows a node, as z_info_peers_zid and z_info_routers_zid list them;
+ * 1 when it does. A group member knows another only from the
  * other's JOIN, which zenoh-pico sends every Z_JOIN_INTERVAL (2500 ms by default) and not in
  * answer to a new member's own, and a get a session asks while it knows no peer completes at
  * once with no reply (a get waits for the final reply of each peer it knows). A client of a

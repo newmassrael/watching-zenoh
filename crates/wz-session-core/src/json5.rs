@@ -706,21 +706,8 @@ impl Parser<'_> {
     fn object(&mut self) -> Result<Json5Value, Json5Error> {
         self.lex.bump(); // '{'
         let mut entries = Vec::new();
-        loop {
-            self.lex.skip_trivia()?;
-            match self.lex.peek() {
-                Some(b'}') => {
-                    self.lex.bump();
-                    return Ok(Json5Value::Object(entries));
-                }
-                None => return Err(self.lex.err("} closing an object")),
-                _ => {}
-            }
-            let name = self.lex.member_name()?;
+        while let Some(name) = self.lex.next_member()? {
             let key = self.decode(&name)?;
-            self.lex.skip_trivia()?;
-            self.lex.consume(b':', ": after a member name")?;
-            self.lex.skip_trivia()?;
             let value = self.value()?;
             push_heap_row(&mut entries, (key, value))
                 .map_err(|_| self.lex.err(Json5Error::NO_ROOM))?;
@@ -731,6 +718,7 @@ impl Parser<'_> {
                 _ => return Err(self.lex.err(", or } after a member")),
             }
         }
+        Ok(Json5Value::Object(entries))
     }
 
     fn array(&mut self) -> Result<Json5Value, Json5Error> {

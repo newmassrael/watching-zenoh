@@ -66,13 +66,13 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-eth-mac-lan9118` | S9 | |
 | `wz-ext-pubsub` | S6, S10 | |
 | `wz-footprint-probe` | excluded: measurement | The binary Layer F measures the codec catalog on: calls of the facade's public API under the facade's own features, no logic of its own. |
-| `wz-fuzz` | excluded: test | Fuzz targets over the C ABI and over the network ingress, with the packages of its own workspace (`coop-engine`, `ingress-common`, `pico-ext`, `session-heap`, `session-slot`): harnesses that drive the doors and the decoders, no logic of their own. |
+| `wz-fuzz` | excluded: test | Fuzz targets over the C ABI and over the network ingress, with the packages of its own workspace (`coop-engine`, `pico-ext`, `session-heap`, `session-slot`): harnesses that drive the doors and the decoders, no logic of their own. |
 | `wz-heap` | S3, S9 | |
 | `wz-host-interop-tests` | excluded: test | Router interop tests for macOS and Windows hosts. |
 | `wz-host-file` | S9 | |
 | `wz-host-net` | S9 | |
 | `wz-host-sync` | S9 | |
-| `wz-host-test-support` | excluded: test | The host's free ports and TLS fixtures for the tests of either engine; names no engine and pulls in no tokio. |
+| `wz-host-test-support` | excluded: test | The host's free ports and TLS fixtures for the tests of either engine, and what a harness that feeds a session shares with the next; names no engine and pulls in no tokio. |
 | `wz-integration-tests` | excluded: test | The merged integration test binaries. |
 | `wz-keyexpr-match` | S2, S6 | |
 | `wz-link-cause` | S9 | |

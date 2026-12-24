@@ -7,11 +7,11 @@
 
 The Windows runs of zenoh-pico's own programs take the router (`zenohd`) at the pin
 (`ZENOHD_VERSION` in scripts/build-zenohd.sh) from a cache an earlier run of main's head saved
-(.github/actions/pinned-zenohd, by which the C ABI job of the Platform workflow takes it too). A
-landing that moves the pin moves the cache key with it, so every run after it builds the router
-from source inside the programs' own deadline until one run of main saves the new key: on a push
-run of 2026-12-08 the build took 307 s of the 28 minutes the programs had, and a run whose
-deadline cannot hold the build reports nothing.
+(.github/actions/pinned-zenohd, by which `windows-router` of the Platform workflow makes the C ABI
+job's too). A landing that moves the pin moves the cache key with it, so every run after it builds
+the router from source, those programs inside their own deadline, until one run of main saves the
+new key: on a push run of 2026-12-08 the build took 307 s of the 28 minutes the programs had, and a
+run whose deadline cannot hold the build reports nothing.
 
 ## The order: declare, then move
 

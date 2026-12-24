@@ -5,7 +5,7 @@
 //! them: each unit is walked message by message, a Frame's records are walked owned and lent, and
 //! each Fragment is handed to a reassembly Router, whose completed chains are walked again.
 //!
-//! Input: two bytes of arguments, then the units (`wz_fuzz_ingress_common::units`).
+//! Input: two bytes of arguments, then the units (`wz_host_test_support::fed_input::units`).
 //!
 //! | byte | argument |
 //! |------|----------|
@@ -33,7 +33,7 @@ use libfuzzer_sys::fuzz_target;
 use wz_codecs::wire_const::T_MID_JOIN;
 use wz_fuzz::records::lent_records;
 use wz_fuzz::Reader;
-use wz_fuzz_ingress_common::units;
+use wz_host_test_support::fed_input::units;
 use wz_session_core::inbound::{
     parse_inbound_consuming, parse_inbound_consuming_in, parse_inbound_observed, InboundFrame,
 };

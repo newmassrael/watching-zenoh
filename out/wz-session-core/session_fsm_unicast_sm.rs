@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 2a7a0eed5f5df277a390b249b215e06b8fdfb34038167fa7cd2b71d8a349044b
+// source-hash: 8aa86395058278dd47e6ee9cdd8198449a7ddb582585505775846f1f81413c49
 // source: session_fsm_unicast.scxml
 
 
@@ -2446,6 +2446,8 @@ impl<A: SessionFsmUnicastActions + 'static> ::core::ops::DerefMut for SessionFsm
 compile_error!("feature `alloc` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "app-link", not(feature = "alloc")))]
 compile_error!("feature `app-link` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "app-link-lend", not(feature = "app-link")))]
+compile_error!("feature `app-link-lend` requires `app-link`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "carries-keep-alive-after-send", not(feature = "transport-keepalive")))]
 compile_error!("feature `carries-keep-alive-after-send` requires `transport-keepalive`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "clock-source", not(feature = "clock-quality")))]
