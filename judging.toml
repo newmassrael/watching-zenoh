@@ -1,5 +1,5 @@
 value = "a3c5f5a8c1ca67b6b5eee3aa30508582ef45504b"
-at = 1798124499
+at = 1798125645
 
 [[prefixes]]
 items = [3857]
@@ -22,3 +22,43 @@ name = "form:wz-capi-coop.707011bb"
 state = "fail"
 exit = 1
 tail = ["15471 | face,", "| ^^^^ not found in this scope", "For more information about this error, try `rustc --explain E0425`.", "error: could not compile `wz-capi-coop` (lib) due to 1 previous error", "warning: build failed, waiting for other jobs to finish...", "error: could not compile `wz-capi-coop` (lib test) due to 1 previous error"]
+
+[[prefixes]]
+items = [3858, 3862, 3849, 3851, 3855]
+verdict = "fail"
+said = "form:wz-session-core.d7fd20a2: [gate N] reason before it was recorded."
+
+[[prefixes.units]]
+name = "form:wz-session-core.d7fd20a2"
+state = "fail"
+exit = 1
+tail = ["::: crates/wz-session-core/src/driver_loop.rs:1065:1", "|", "1065 | pub(crate) enum RecordView<'a, 'f> {", "| ---------------------------------- variant, associated function, or constant `Asked` not found for this enum", "For more information about this error, try `rustc --explain E0599`.", "error: could not compile `wz-session-core` (lib test) due to 5 previous errors"]
+
+[[prefixes]]
+items = [3858, 3862, 3849, 3851, 3855, 3856, 3859, 3860, 3865]
+verdict = "fail"
+said = "form:wz-capi-pico.9804447a, form:wz-capi-pico.7745809f, form:wz-session-core.d7fd20a2 and 1 more: [gate N] reason before it was recorded."
+
+[[prefixes.units]]
+name = "form:wz-capi-pico.9804447a"
+state = "fail"
+exit = 1
+tail = ["| ^^^^^^^^", "|", "= note: `-D unused-imports` implied by `-D warnings`", "= help: to override `-D warnings` add `#[allow(unused_imports)]`", 'error: could not compile `wz-capi-pico` (test "region_pages") due to 1 previous error', "warning: build failed, waiting for other jobs to finish..."]
+
+[[prefixes.units]]
+name = "form:wz-capi-pico.7745809f"
+state = "fail"
+exit = 1
+tail = ["| ^^^^^^^^", "|", "= note: `-D unused-imports` implied by `-D warnings`", "= help: to override `-D warnings` add `#[allow(unused_imports)]`", 'error: could not compile `wz-capi-pico` (test "region_pages") due to 1 previous error', "warning: build failed, waiting for other jobs to finish..."]
+
+[[prefixes.units]]
+name = "form:wz-session-core.d7fd20a2"
+state = "fail"
+exit = 1
+tail = ["::: crates/wz-session-core/src/driver_loop.rs:1065:1", "|", "1065 | pub(crate) enum RecordView<'a, 'f> {", "| ---------------------------------- variant, associated function, or constant `Asked` not found for this enum", "For more information about this error, try `rustc --explain E0599`.", "error: could not compile `wz-session-core` (lib test) due to 5 previous errors"]
+
+[[prefixes.units]]
+name = "form:wz-capi-pico.c219561a"
+state = "fail"
+exit = 1
+tail = ["| ^^^^^^^^", "|", "= note: `-D unused-imports` implied by `-D warnings`", "= help: to override `-D warnings` add `#[allow(unused_imports)]`", 'error: could not compile `wz-capi-pico` (test "region_pages") due to 1 previous error', "warning: build failed, waiting for other jobs to finish..."]
