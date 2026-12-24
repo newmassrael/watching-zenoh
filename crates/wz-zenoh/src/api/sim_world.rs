@@ -1223,7 +1223,7 @@ mod tests {
             "{refused:?}"
         );
         let mut scouting = Config::from_json5(r#"{ mode: "peer" }"#).expect("a configuration");
-        scouting.set_transport(world.transport());
+        scouting.set_transport(world.transport().1);
         scouting
             .insert_json5("scouting/multicast/enabled", "true")
             .expect("the configuration takes the key");
