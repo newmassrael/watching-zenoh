@@ -107,14 +107,14 @@ impl Heard {
 /// for its Close: while that close waits for the room, a turn of the session's driver, as another
 /// worker makes it, takes the session's lock and gives its worker back with a wait, and a second
 /// close from inside a call returns at once. The links go with the driver's turns once their peers
-/// ended them, no bound of the world's clock spent, and the driver ends then. CONTROL: both faces
+/// ended them, no thread having waited for a peer, and the driver ends then. CONTROL: both faces
 /// were owned, and the close waited for the room. Turned red by a drain made under the session's
-/// lock (`Session::drain_links`), which holds it at the wait; by a driver's turn that reads the
-/// peers out itself (`Session::read_ends`), which spends their links' bound; by a close that wakes no driver
-/// (`Session::tell_driver_of_the_close`); by a closer that lets
-/// go of the links the driver still reads (`Session::let_go_link_by`), which spends it too; and by a
-/// driver's turn that ends beside the close (`Session::driven_close`), which leaves the links held.
-/// Run under each seed of `SEEDS`.
+/// lock (`Session::drain_links`), which holds it at the wait; by a driver's turn that waits for the
+/// peers (`Session::read_ends`) or a closer that does in the driver's place
+/// (`Session::let_go_link_by`), counted where each waits (`Takes::read_out_waits`); by a close that
+/// wakes no driver (`Session::tell_driver_of_the_close`); and by a driver's turn that ends beside
+/// the close (`Session::driven_close`), which leaves the links held. Run under each seed of
+/// `SEEDS`.
 #[test]
 fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_the_driver() {
     /// What the driver's turn beside the close's wait found.
@@ -181,7 +181,6 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
             rings_beside.set(wakes_rung());
             room_again(far_end);
         });
-        let before_us = sim.clock().now_us();
         put(&near, KEY, b"close");
         sim.turns_until("the links let go of", || listener.links_held() == 0);
         assert_eq!(
@@ -198,9 +197,9 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
             "seed {seed:#x}: the driver woken by the close, its callback still running"
         );
         assert_eq!(
-            sim.clock().now_us(),
-            before_us,
-            "seed {seed:#x}: no bound of a link's end spent"
+            listener.takes.read_out_waits.load(Ordering::Relaxed),
+            0,
+            "seed {seed:#x}: no thread waited for a peer to end its link"
         );
         sim.turns_to_rest();
         assert_eq!(

@@ -19335,6 +19335,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !reads {
                 return;
             }
+            #[cfg(all(test, feature = "std"))]
+            self.takes.read_out_waits.fetch_add(1, Ordering::Relaxed);
             clock.waited(wz_runtime_coop::session_drive::READ_OUT_TICK_US);
         }
     }

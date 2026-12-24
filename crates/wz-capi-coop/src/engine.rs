@@ -3728,6 +3728,10 @@ pub(crate) struct Takes {
     /// thread's read may in that window.
     #[cfg(feature = "std")]
     pub(crate) close_window: crate::engine::once_call::OnceCall<CloseWindow>,
+    /// The rounds a thread that let go of the links of a closed session waited for their peers in
+    /// (`Session::read_out_links`): a driver's turn waits in none (`Session::driven_close`).
+    #[cfg(all(feature = "std", any(feature = "listen", feature = "group")))]
+    pub(crate) read_out_waits: core::sync::atomic::AtomicUsize,
     /// Set by a test: what a close beside another runs once, handed the session, as it finds that
     /// one under way (`Session::close_again`).
     #[cfg(all(feature = "std", feature = "threads"))]
