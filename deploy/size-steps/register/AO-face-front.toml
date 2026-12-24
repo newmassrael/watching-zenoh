@@ -13,7 +13,8 @@ owner = "alloc-open-1223"
 # held (section 6.8 of docs/size/steps/tables-at-open.md): the page the estimate named is the links'
 # one table's to take, whose row 0 ends the run. Which side a row of the arena lies on is read off
 # one answer (`ArenaPart::run`), the first of section 8.18's rules. The four images grow by it,
-# nostd 48, pdef 96, api 200 and ship 136 and no byte of RAM, which the finished replacement repays.
-estimate = [48, 200]
+# nostd 64, pdef 128, api 352 and ship 256 against bd451fe66a and no byte of RAM (48, 96, 200 and
+# 136 against 1c4cd2d0555), which the finished replacement repays.
+estimate = [64, 352]
 deletes = ["the written fields of a face's row apart from each other"]
 after = ["AO-block-rows"]
