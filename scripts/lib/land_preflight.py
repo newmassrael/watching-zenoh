@@ -239,6 +239,8 @@ SIZE_CHECK = "scripts/lib/size_register_gate.py"
 SIZE_PATHS = ("deploy/size_register.toml", "deploy/size-steps/", "docs/size/")
 #: Where the round descriptors an item carries are (`scripts/lib/round_descriptor.py`).
 ROUNDS_PENDING = "docs/rounds/pending/"
+#: git's empty tree, whose attributes name no merge driver.
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 #: The identity and dates of the trial commits that stack the queue's items: no host's identity,
 #: so a host without one judges too.
 TRIAL_COMMIT_ENV = {
@@ -613,9 +615,37 @@ def _merge(root: Path, land: LandMerges, p1: str, p2: str, within: float) -> tup
     return tree, conflicted
 
 
-def _touched(root: Path, base: str, commit: str) -> set[str]:
-    """The paths `commit` changes since it left `base`, both names of one it renames."""
-    return {p for p in _text(root, "diff", "--name-only", "-z", "--no-renames", f"{base}...{commit}").split("\0") if p}
+def _ancestor(root: Path, bases: tuple[str, ...]) -> tuple[str, set[str]]:
+    """The ancestor git's merge gives two commits whose merge bases are `bases`: that commit, or a commit
+    of the merge git makes of several, and the paths that merge leaves in conflict. Made with the
+    attributes of the empty tree, which name no driver: a driver's merge of a table is asked of no
+    path but the ones the caller cannot judge without it. Called inside a `scratch_objects` scope."""
+    at, unsure = bases[0], set[str]()
+    if len(bases) == 1:
+        return at, unsure
+    env = {**repo_env(root), "GIT_WORK_TREE": str(root),
+           "GIT_DIR": _text(root, "rev-parse", "--absolute-git-dir").strip()}
+    for other in bases[1:]:
+        tree, conflicted, _ = remerge(env, EMPTY_TREE, at, other)
+        at = git(root, "commit-tree", tree, "-p", at, "-p", other, "-m", "ancestor",
+                 env=TRIAL_COMMIT_ENV).decode("ascii").strip()
+        unsure |= conflicted
+    return at, unsure
+
+
+def _touched(root: Path, base: str, commit: str, made: dict[tuple[str, ...], tuple[str, set[str]]]) -> set[str]:
+    """The paths `commit` changes since it left `base`, both names of one it renames: against the
+    ancestor their merge would have (`_ancestor`, each kept in `made`), and each path that ancestor
+    does not say. Against one of several merge bases, which is what `git diff base...commit` reads, every
+    path main changed between them would be the commit's."""
+    bases = tuple(_text(root, "merge-base", "--all", base, commit).split())
+    if not bases:
+        return {p for p in _text(root, "ls-tree", "-r", "-z", "--name-only", commit).split("\0") if p}
+    if bases not in made:
+        made[bases] = _ancestor(root, bases)
+    at, unsure = made[bases]
+    return unsure | {p for p in _text(root, "diff-tree", "-r", "-z", "--no-renames", "--name-only", at,
+                                      commit).split("\0") if p}
 
 
 def _changed(root: Path, before: str, after: str) -> list[str]:
@@ -873,7 +903,8 @@ def _stack(root: Path, report: Report, queue: list[Queued], left: list[str], led
     (`left`, what is on the base). An item that changes none of those paths moves nothing this asks
     of the tip; one that changes the register moves what the register judges of the item."""
     base, head = report.base, report.head
-    mine = _touched(root, base, head)
+    ancestors: dict[tuple[str, ...], tuple[str, set[str]]] = {}
+    mine = _touched(root, base, head, ancestors)
     tips: list[tuple[Queued, str]] = []
     tip = base
     for item in queue:
@@ -883,7 +914,7 @@ def _stack(root: Path, report: Report, queue: list[Queued], left: list[str], led
             continue
         if _is_ancestor(root, item.commit, tip):
             continue
-        theirs = _touched(root, base, item.commit)
+        theirs = _touched(root, base, item.commit, ancestors)
         if not mine & theirs and not any(p.startswith(SIZE_PATHS) for p in theirs):
             report.apart.append(item)
             continue
@@ -1907,6 +1938,27 @@ def selftest() -> int:
         expect("an item ahead that changes none of the item's paths is not merged, and is counted",
                not r.refused() and r.stacked == [] and [i.seq for i in r.apart] == [7, 8, 9]
                and any("3 that change none of its paths" in ln for ln in r.lines()), r.lines())
+        # Item 11 and main each merged the same two sides, so the two merge at both and git's three-dot
+        # diff reads one of them: the sides' own paths are main's as much as the item's. Red when they
+        # are taken for the item's, or when a path the two sides both changed is taken for no one's.
+        at(start)
+        side = fx.commit({"b.txt": edit(body, 9, "side"), "d.txt": "side\n"})
+        at(main)
+        fx.commit({"d.txt": "main\n"})
+        left = git(root, "rev-parse", "HEAD").decode().strip()
+        fx.commit({"b.txt": edit(body, 9, "side"), "d.txt": "both\n"})
+        crossed = merge_of("HEAD", left, side)
+        at(merge_of("HEAD", side, left))
+        i11 = fx.commit({"c.txt": edit(body, 5, "item 11")})
+        expect("CONTROL: main and the item have two merge bases",
+               len(_text(root, "merge-base", "--all", crossed, i11).split()) == 2)
+        for what, paths, stacked in (
+                ("a path both sides of a crossed history hold alike is not the item's", {"b.txt": edit(body, 3, "x")}, []),
+                ("a path the crossed history's two bases left in conflict is asked of the merge", {"d.txt": "x\n"}, [11]),
+                ("a path the item changes past a crossed history is its own", {"c.txt": edit(body, 15, "x")}, [11])):
+            at(crossed)
+            r = preflight(root, crossed, fx.commit(paths), [item(11, i11)], {})
+            expect(what, not r.refused() and [i.seq for i in r.stacked] == stacked, (r.stacked, r.apart, r.lines()))
         for what, commit in (("with main", mine), ("with main that conflicts", clash)):
             r = preflight(root, main, commit, queue, {}, within=0.0)
             # Red when a merge past its time refuses the item, or is taken for one without conflict.
