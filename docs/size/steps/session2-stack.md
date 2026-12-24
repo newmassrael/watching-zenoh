@@ -898,6 +898,28 @@ asked to receive three times and not two; a message received 3 fewer. `a_query_t
 counts the lends and the receives of a query against a world whose links do not say the datagram
 lies on, which costs one more of each. What the step leaves of the query's instructions is not read yet.
 
+### 9.7 S2Q-11: the same in a pool's buffer and in a stream's own place
+
+Read at S2Q-10, one thread, against main `98c14191105` **M**: session 2 peaks at 5,504 B, from 6,376,
+under 5,656; a query answered costs 293 instructions more, and its link is still asked to receive
+three times. S2Q-10's test counted over the simulator's links, which hold a buffer of their own. The
+session measured reads into the pool its links share, and there the link did not leave the datagram:
+the buffer went back as the receive ended, for any link of the session to read into.
+
+The session now asks the link to leave the datagram (`SessionDatagramLink::leave_lent`), and the link
+holds what it lies in past the receive, the pool's buffer or the place of a stream that holds its
+input, until the session is done with the Query (`let_go_lent`), which the face's walk says once its
+hand returned (`FaceRx::let_go`). Under the callback the buffer is held as it was when the callback ran
+inside the receive. A callback that unwinds leaves it held until the link's next receive. Not left:
+a datagram its socket lent where it queued it, which the socket has back as the lend ends.
+
+The count is held over a stream link of a session with a pool of one buffer
+(`tests::app_step::a_query_over_a_link_of_a_shared_pool_is_read_once`): one unit a query, two where the
+link leaves nothing, and the other link's next put unread where the walk does not let go.
+
+The images, with S2Q-10, against main `4023e06d37b` **M**: nostd +128, pdef +416, api +416, RAM 0.
+The instructions are not read.
+
 ## 10. After S2: a Request's view under its delivery
 
 A client of the slot profile answers a query below `lend_view` of the Request, a frame of 568 B in the
