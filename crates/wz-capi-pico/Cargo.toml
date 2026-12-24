@@ -1868,10 +1868,13 @@ publisher-metadata = ["publisher-settings", "wz-capi-coop?/filter-listeners"]
 # cooperative engine (`wz-capi-coop`'s `gossip`), under the policy the `scouting/gossip` keys of
 # the config's document resolve to (`src/gossip.rs`). Pico itself has no such plane, and the
 # preset leaves it off (decision Q7 of docs/c-abi-engine-and-memory.md). A session that gossips
-# admits its links (`link-admission`), as the policy's `held_on_by` declares.
+# admits its links (`link-admission`), as the policy's `held_on_by` declares, and keeps the lists a
+# face is owed ahead of what other threads send it, which a session whose every send ends in its
+# call does not (`reader-never-waits`).
 gossip = [
     "peer",
     "link-admission",
+    "reader-never-waits",
     "wz-capi-coop?/gossip",
     "dep:wz-router-core",
     "wz-router-core/gossip",
