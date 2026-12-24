@@ -3263,14 +3263,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             LOCAL_FACE => LOCAL_PLACE,
             face => self.state.faces.held(face).at(),
         };
-        admit_to(
-            &mut self.state.app.tables,
-            get,
-            Answering::Token,
-            place,
-            None,
-            reply,
-        )
+        self.admit_token(get, place, reply)
     }
 }
 
