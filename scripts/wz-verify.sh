@@ -513,7 +513,8 @@ store_selftest() {
         test "$(sources_digest "$fixture/copy")" = "$(sources_digest "$taken.edited")"
     expect "which are not the ones it moved to" test "$(sources_digest "$fixture/copy")" != "$sources"
     expect "and the rest of the commit is HEAD's" test "$(cat "$fixture/copy/other.txt")" = other
-    # A checkout beside, as the clone a merge is judged apart from.
+    # A checkout beside, as the clone a merge is judged apart from. This run's own caller may name one.
+    unset WZ_VERIFY_ASK_IN
     git init -q "$fixture/clone"
     # Red when bx is asked for a commit the clone it reads does not hold.
     expect "bx is asked from the checkout named, which is given the commit" \

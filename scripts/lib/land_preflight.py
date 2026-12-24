@@ -1380,7 +1380,8 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
                     changed = _text(at, "diff", "--name-only", "--no-renames", "-z", tip, merged).split("\0")
                     report.ungenerated, unasked = ungenerated(root, sorted(p for p in changed if p), item, reader, bx)
                 notes += [unasked] if unasked else []
-            if started is not None and not report.refused():
+            # Of an item refused already too, so its author is told all of it at once.
+            if started is not None:
                 report.gates, said, unknown = started.told(stages)
                 notes += said
                 report.unknown += unknown
@@ -2542,6 +2543,11 @@ def selftest() -> int:
                 name for words in re.findall(r"\b(?:read(?: -r)?|for|local) ([a-z_][a-z0-9_ ]*)", code) for name in words.split()}
             expect(f"gate {tip.name} of the hook reads as a program of its own, and names nothing another sets",
                    read.returncode == 0 and named <= sets, (read.stderr, sorted(named - sets)))
+            calls = set(re.findall(r"\bwz_[a-z0-9_]+", code)) - sets
+            gives = {name for path in re.findall(r"\bsource (scripts/lib/\S+[.]sh)", code)
+                     for name in re.findall(r"^(wz_[a-z0-9_]+)\(\)", (REPO_ROOT / path).read_text(encoding="utf-8"), re.MULTILINE)}
+            # Red when a gate runs what only another's section sources: it is then no program here, and unknown.
+            expect(f"gate {tip.name} of the hook sources what it runs", calls <= gives, sorted(calls - gives))
         for tip in TIP_GATES:
             # Red when a gate is asked by a script this tree has not.
             expect(f"gate {tip.name} has its script", (REPO_ROOT / tip.script).is_file(), tip.script)

@@ -305,6 +305,11 @@ fi
 # With no base (a new ref and no origin/main) the range is the whole history,
 # which legitimately contains the commits that brought those lines in, so the
 # gate says it did not run rather than printing a green.
+# shellcheck disable=SC1091  # constant path, resolved at run time
+if ! source scripts/lib/home-path-scan.sh; then
+    echo "pre-push: [gate 0b2] scripts/lib/home-path-scan.sh missing or unreadable." >&2
+    exit 1
+fi
 for sha in "${push_shas[@]}"; do
     hp_base=""
     if [[ -n "$remote_sha" && "$remote_sha" != "$zero_sha" ]]; then
