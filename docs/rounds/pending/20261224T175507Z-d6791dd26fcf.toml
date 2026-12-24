@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+S2Q-8b of the replacement S2 lands: the frame an application link's open stands on holds nothing of what the program's answer leaves due. The answer is kept in one hold of the table, and what is due is done in another by the body every send uses, where the open held the due item, the retired runs and the loop over the link's machine. Session 2's open and its recover go through that frame.
+'''
+changes = '''
+- wz-session-core: AppTransport::ask_open keeps the program's answer in a hold of its own and hands what is due to AppTransport::perform
+- size steps: the row S2Q-8b, and the design note's section 9.3 with the open and the recover as read at S2Q-8
+'''
+verification = '''
+- the tip is d6791dd26fc, two commits on main 1c4cd2d0555, no merge
+- tests by name, 0 failed: wz-session-core with all features ran 154 of its program transport and link table, a new one among them, at b2647036cad; wz-capi-coop with app-transport and listen ran 209 of its program-link and open tests at the tip, two ignored as before
+- clippy, all targets, warnings denied, rc 0: wz-session-core with all features at b2647036cad and with app-link at the tip, the one form its leg listing names beside the plain build
+- the static gates rc 0; fact_owner_gate --entities rc 1 as at the step before; the added lines' vocabulary scan rc 0
+- before the step, one thread, S2Q-8 at ece50d03909 against main a3c5f5a8c1c: session 2's open 5,904 B against 5,840, its recover 5,696 against 5,632, of which this frame held 416
+- the stack after the step and the images were not read: none of the four images holds the program's transport
+'''
+carry = '''
+- Session 2's open and recover are to be read at this tip, against 5,656 B. The dial's frames, begin_on_side and begin_next, are the open engine's step's.
+'''
