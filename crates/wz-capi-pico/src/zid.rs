@@ -24,9 +24,9 @@
 //! ## The peers / routers split is made HERE, at the ABI boundary
 //!
 //! The engine hands over every node the session is connected to, and this module
-//! splits them by the SESSION's own role, as pico does: a client's nodes are its
-//! routers and a peer's its peers, whatever role each node announced in its
-//! handshake. Keeping the split here leaves `wz-capi-core` free of pico's rule.
+//! splits them by the role each node announced in its handshake, as pico's header
+//! promises: the connected routers in one list, the connected peers in the other
+//! ([`z_info_routers_zid`], [`z_info_peers_zid`]).
 //!
 //! ## Rendering: LITTLE-ENDIAN hex, which is not the obvious choice
 //!
@@ -188,9 +188,13 @@ pub unsafe extern "C" fn z_info_zid(zs: *const z_loaned_session_t) -> z_id_t {
     }
 }
 
-/// Invoke `callback` once per router the session is connected to (pico `z_info_routers_zid`):
-/// in client mode every node it holds a link to, the one it dialed, whatever role that node
-/// announced, and in any other mode none, as zenoh-pico lists a client's transport as its router
+/// Invoke `callback` once per router the session is connected to (pico `z_info_routers_zid`): each
+/// node it holds a link to that announced itself a router, whatever role the session's own is, as
+/// pico's header promises
+/// (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @
+/// `* Fetches Zenoh IDs of all connected routers.`) and zenoh lists them
+/// (`zenoh/src/api/builders/info.rs` @ `self.runtime.get_zids(WhatAmI::Router)`). zenoh-pico's body
+/// lists by the session's own role instead, so a client's link to a peer is told as a router
 /// (`vendor/zenoh-pico/src/api/api.c` @ `if (_Z_RC_IN_VAL(zs)->_mode != Z_WHATAMI_CLIENT) {`).
 #[no_mangle]
 pub unsafe extern "C" fn z_info_routers_zid(
@@ -200,10 +204,13 @@ pub unsafe extern "C" fn z_info_routers_zid(
     enumerate_peers(zs, callback, Listed::Routers)
 }
 
-/// Invoke `callback` once per peer the session is connected to (pico `z_info_peers_zid`): in
-/// peer mode every node it holds a link to and every member of the groups it joined, whatever
-/// role each announced, and in client mode none
-/// (`vendor/zenoh-pico/src/api/api.c` @ `if (_Z_RC_IN_VAL(zs)->_mode != Z_WHATAMI_PEER) {`).
+/// Invoke `callback` once per peer the session is connected to (pico `z_info_peers_zid`): each
+/// node it holds a link to that announced any other role than a router, and every member of the
+/// groups it joined, whatever role the session's own is, as pico's header promises
+/// (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @
+/// `* Fetches Zenoh IDs of all connected peers.`). zenoh-pico's body tells a client of none
+/// (`vendor/zenoh-pico/src/api/api.c` @ `if (_Z_RC_IN_VAL(zs)->_mode != Z_WHATAMI_PEER) {`). A
+/// client that dialled the session is told here, as zenoh-pico tells it.
 #[no_mangle]
 pub unsafe extern "C" fn z_info_peers_zid(
     zs: *const z_loaned_session_t,
@@ -221,40 +228,19 @@ enum Listed {
     Peers,
 }
 
-/// What a session whose own role is `mode` names in `list`. The session's own role decides, not
-/// the role a node announced: a client's links are its routers and a peer's links and group
-/// members its peers, and a session names nothing in the other list. A client names no group
-/// member, as a zenoh-pico client lists only a unicast transport.
-fn names(mode: wz_session_core::WhatAmI, list: Listed) -> Names {
-    use wz_session_core::WhatAmI;
-    match (mode, list) {
-        (WhatAmI::Client, Listed::Routers) => Names::Links,
-        (WhatAmI::Peer, Listed::Peers) => Names::LinksAndMembers,
-        _ => Names::Nothing,
-    }
-}
-
-/// The nodes one of a session's two lists names.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Names {
-    /// None: the list is another role's.
-    Nothing,
-    /// The established links.
-    Links,
-    /// The established links, then the members of the groups the session joined.
-    LinksAndMembers,
-}
-
-/// The zid `node` is named under when a list names `names`, or `None` when it is not.
+/// The zid `node` is named under in `list`, or `None` when that list does not name it: the role
+/// the node announced decides, and a member of a group is a peer.
 fn named_zid(
-    names: Names,
+    list: Listed,
     node: wz_capi_port::KnownNode,
 ) -> Option<wz_session_core::session_zid::SessionZid> {
     use wz_capi_port::KnownNode;
-    match (names, node) {
-        (Names::Nothing, _) | (Names::Links, KnownNode::GroupMember(_)) => None,
-        (_, KnownNode::Peer(peer)) => Some(peer.zid),
-        (Names::LinksAndMembers, KnownNode::GroupMember(zid)) => Some(zid),
+    const ROUTER: u8 = wz_session_core::WhatAmI::Router.to_wire();
+    match (list, node) {
+        (Listed::Routers, KnownNode::Peer(peer)) if peer.whatami == ROUTER => Some(peer.zid),
+        (Listed::Peers, KnownNode::Peer(peer)) if peer.whatami != ROUTER => Some(peer.zid),
+        (Listed::Peers, KnownNode::GroupMember(zid)) => Some(zid),
+        _ => None,
     }
 }
 
@@ -289,16 +275,12 @@ unsafe fn enumerate_peers(
                 // simply nothing to invoke.
                 None => return Z_OK,
             };
-            let names = names(state.ext.mode, list);
-            if names == Names::Nothing {
-                return Z_OK;
-            }
             let engine = crate::session::engine_ref(state);
             // Each identity is copied out of the session before the callback runs, so no C
             // callback runs under the session's lock and the list is never held whole. The
             // established peers come first, then the members of the groups the session joined.
             wz_capi_port::each_known_node(engine, |node| {
-                if let Some(zid) = named_zid(names, node) {
+                if let Some(zid) = named_zid(list, node) {
                     let id = z_id_t::from_wire(&zid);
                     call(&id, taken.context);
                 }
@@ -509,42 +491,33 @@ mod tests {
         assert_eq!(id.id.as_slice(), &wire[..Z_ID_SIZE]);
     }
 
-    /// A session lists the nodes it is connected to by its own role, as zenoh-pico does: a
-    /// client's links are its routers whatever role each node announced, router, peer or client,
-    /// and it lists no peer and no group member; a peer's links and group members are its peers,
-    /// a router among them, and it lists no router. The CONTROL is a client's link to a router,
-    /// which both rules list as a router. Turned red by a split read off the role a node announced
-    /// (`named_zid` testing the peer's whatami), which lists a client's link to a peer as a peer,
-    /// or by `names` mapping a client's routers list to nothing.
+    /// A session's nodes are listed by the role each announced: a router in the routers' list
+    /// alone, a peer, a client and a group's member in the peers' list alone. Turned red by a
+    /// split read off the session's own role, which names a client's link to a peer as a router.
     #[test]
-    fn a_session_lists_its_nodes_by_its_own_role() {
+    fn a_node_is_listed_by_the_role_it_announced() {
         use wz_capi_port::{KnownNode, PeerIdentity};
         use wz_session_core::session_zid::SessionZid;
         use wz_session_core::WhatAmI;
         let zid = SessionZid::new(&[0xc7]).expect("a zid");
-        let member = SessionZid::new(&[0x5a]).expect("a zid");
-        let linked = |whatami| KnownNode::Peer(PeerIdentity { zid, whatami });
-        let (router, peer, client) = (linked(0), linked(1), linked(2));
-        let group = KnownNode::GroupMember(member);
-        let listed = |mode, list, node: &KnownNode| named_zid(names(mode, list), *node);
+        let linked = |role: WhatAmI| {
+            KnownNode::Peer(PeerIdentity {
+                zid,
+                whatami: role.to_wire(),
+            })
+        };
         assert_eq!(
-            listed(WhatAmI::Client, Listed::Routers, &router),
-            Some(zid),
-            "CONTROL"
+            named_zid(Listed::Routers, linked(WhatAmI::Router)),
+            Some(zid)
         );
-        for node in [&peer, &client] {
-            assert_eq!(listed(WhatAmI::Client, Listed::Routers, node), Some(zid));
+        assert_eq!(named_zid(Listed::Peers, linked(WhatAmI::Router)), None);
+        for node in [
+            linked(WhatAmI::Peer),
+            linked(WhatAmI::Client),
+            KnownNode::GroupMember(zid),
+        ] {
+            assert_eq!(named_zid(Listed::Peers, node), Some(zid), "{node:?}");
+            assert_eq!(named_zid(Listed::Routers, node), None, "{node:?}");
         }
-        for node in [&router, &peer, &client, &group] {
-            assert_eq!(listed(WhatAmI::Client, Listed::Peers, node), None);
-            assert_eq!(listed(WhatAmI::Peer, Listed::Routers, node), None);
-            assert_eq!(listed(WhatAmI::Router, Listed::Routers, node), None);
-            assert_eq!(listed(WhatAmI::Router, Listed::Peers, node), None);
-        }
-        assert_eq!(listed(WhatAmI::Client, Listed::Routers, &group), None);
-        for node in [&router, &peer, &client] {
-            assert_eq!(listed(WhatAmI::Peer, Listed::Peers, node), Some(zid));
-        }
-        assert_eq!(listed(WhatAmI::Peer, Listed::Peers, &group), Some(member));
     }
 }

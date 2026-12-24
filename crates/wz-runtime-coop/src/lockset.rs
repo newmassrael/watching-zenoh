@@ -62,12 +62,27 @@ pub(crate) fn leave(at: usize) {
     let _ = HELD.try_with(|held| held.borrow_mut().remove_last(at));
 }
 
+/// The locks the calling thread's marks name, in the order it took them.
+#[cfg(feature = "runtime")]
+pub(crate) fn held() -> Locks {
+    HELD.try_with(|held| held.borrow().clone())
+        .unwrap_or(const { Locks::new() })
+}
+
+/// Leave the calling thread with the locks `held` marked in place of the ones it has, which are
+/// answered.
+#[cfg(feature = "runtime")]
+pub(crate) fn exchange(held: Locks) -> Locks {
+    HELD.try_with(|own| own.replace(held))
+        .unwrap_or(const { Locks::new() })
+}
+
 /// Locks by address, in the order they were taken: the first [`NEAR_HELD`] beside each other, the
 /// rest on the heap. No bound holds every lock a thread may be inside at once: a read that leads a
 /// pass keeps the read slot of each face it claims until it gives them back, as many as the
 /// session has faces, and a list that left one out would fail the values that lock keeps.
 #[derive(Clone)]
-struct Locks {
+pub(crate) struct Locks {
     near: [usize; NEAR_HELD],
     /// How many of `near` are held; `far` holds any only while all are.
     near_len: usize,
@@ -76,7 +91,7 @@ struct Locks {
 
 impl Locks {
     /// No lock.
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             near: [0; NEAR_HELD],
             near_len: 0,
@@ -116,7 +131,7 @@ impl Locks {
 
     /// Its locks, in the order they were taken.
     #[cfg(feature = "runtime")]
-    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         self.near
             .iter()
             .take(self.near_len)
@@ -322,11 +337,11 @@ fn reported(what: &'static str) -> bool {
         first
     };
     if first {
-        let [seat, slot, place, session] = crate::sync::ranks_held();
+        let [seat, slot, send, place, session] = crate::sync::ranks_held();
         std::eprintln!(
             "lockset: a value of {what} is taken by a second thread under no lock every take of it \
-             held, holding seat {seat}, read slot {slot}, send place {place}, session {session}, \
-             at:\n{}",
+             held, holding seat {seat}, read slot {slot}, send lock {send}, send place {place}, \
+             session {session}, at:\n{}",
             std::backtrace::Backtrace::force_capture()
         );
     }

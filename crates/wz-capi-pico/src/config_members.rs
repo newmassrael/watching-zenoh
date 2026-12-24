@@ -831,6 +831,16 @@ impl<'t> DocumentKeys<'t> {
         }
     }
 
+    /// Whether the document states nothing the config's keys take: no key, and no listener entry,
+    /// which is refused without the listen list it names an address of ([`Self::written`]).
+    pub(crate) fn states_nothing(&self) -> bool {
+        #[cfg(feature = "listen-set")]
+        if !self.entries.is_empty() {
+            return false;
+        }
+        self.rows.is_empty()
+    }
+
     /// The value of `key`, of `form` and in zenoh's mode-dependent form too where `per_mode`
     /// admits it, next in `lex` and nesting at most `depth` deep, kept as a row.
     fn read_key(

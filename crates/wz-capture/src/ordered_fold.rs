@@ -102,6 +102,16 @@ pub(crate) trait OrderedFold: Clone {
         self.reads_tree() && crate::field_path::records_carrier(frame).is_some()
     }
 
+    /// The most bytes this fold reads of the payload a row ends in, and
+    /// `usize::MAX` for one that reads payloads whole: the walk that feeds it
+    /// reads each row that far and no further ([`Self::feed`]'s `frame` then
+    /// says how much of the payload it is without), so a fold that asks a
+    /// payload its length alone does not pay for its bytes.
+    ///
+    /// Required for the reason [`Self::moving_facts`] is: a fold that was never
+    /// asked would be handed payloads cut short, or pay for every one whole.
+    fn payload_bytes_read(&self) -> usize;
+
     /// Take one message: the row `frame` of the list at `list`, its position in
     /// [`Dissection::message_lists_with_origin`], and `packet` the capture packet
     /// it resolves to; `grouping` is the capture's session grouping. `message`
@@ -161,7 +171,9 @@ pub(crate) fn fold_whole_capture<F: OrderedFold>(
     dissection: &Dissection,
     grouping: &SessionGrouping,
 ) {
-    let order = dissection.message_frames_in_capture_order();
+    let order = dissection
+        .message_frames_in_capture_order()
+        .reading(fold.payload_bytes_read());
     for (flow, list, packet, frame) in order.iter() {
         let held = held_for_fold(&*fold, &order, dissection, list, &frame);
         fold.feed(&flow, list, packet, &frame, held.as_deref(), grouping);
@@ -410,6 +422,7 @@ impl<F: OrderedFold> Resumable<F> {
                 if saved.grouping != *grouping {
                     saved.grouping = grouping.clone();
                 }
+                let frames = frames.reading(saved.fold.payload_bytes_read());
                 // The walk takes the messages after `saved.marks`: the reader that
                 // wants the messages after the same marks reads them here.
                 #[cfg(all(feature = "dissect", feature = "network-codecs"))]
@@ -464,6 +477,7 @@ impl<F: OrderedFold> Resumable<F> {
                 #[cfg(all(feature = "dissect", feature = "network-codecs"))]
                 let mut tap = share.filter(|s| matches!(s.wanted, Wanted::Everything));
                 let mut fold = begin();
+                let frames = frames.reading(fold.payload_bytes_read());
                 for (flow, list, packet, frame) in frames.iter() {
                     if !steps(progress, F::PLANES) {
                         return None;
@@ -521,7 +535,9 @@ pub(crate) enum Wanted<'m> {
 pub(crate) struct Share<'m, 't> {
     pub(crate) wanted: Wanted<'m>,
     /// Takes one message: its flow, its list, the packet it resolves to, and
-    /// the row, which says its produced-index.
+    /// the row, which says its produced-index. The row is read as far as the
+    /// fold reads payloads ([`OrderedFold::payload_bytes_read`]) and no further
+    /// for this reader, which takes the declarations and no payload.
     pub(crate) tap: &'t mut dyn FnMut(&FlowKey, usize, usize, &crate::messages::Row<'_>),
     /// Whether the walk fed the reader every message it wanted.
     pub(crate) fed: bool,
@@ -601,6 +617,16 @@ impl OrderedFold for CensusFold {
             || self.payloads.reads_tree()
             || self.interests.reads_tree();
         reads
+    }
+
+    fn payload_bytes_read(&self) -> usize {
+        let read = self.keyexprs.payload_bytes_read();
+        #[cfg(feature = "network-codecs")]
+        let read = read
+            .max(self.exchanges.payload_bytes_read())
+            .max(self.payloads.payload_bytes_read())
+            .max(self.interests.payload_bytes_read());
+        read
     }
 
     fn feed(

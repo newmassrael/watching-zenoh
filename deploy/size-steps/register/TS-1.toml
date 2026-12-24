@@ -1,0 +1,21 @@
+title = "a stamped put's time given by one word: the node clock's last stamp is the session's last time"
+design = "docs/size/steps/put-locks.md"
+section = "9"
+status = "branch"
+branch = "stamp-on-main-1224"
+change = "Ie222359d8d8994bab52739f11fb8865b5b7e3e2e"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# Read-modify-writes, not bytes. Counted by d9 on b68b6f2cda1 (threads, 8 B, a clock registered)
+#   against main a7f89afbc80: a stamp's own 8 -> 3, a stamped put's 50 -> 43, its Ir 6,863 -> 6,703
+#   (compared stack 10,483), with LC-7's share in both sums (26 Ir and one unlock of a plain put).
+#   In a build of one thread the stamped put is 7,462 -> 7,316 Ir. Left: the read lock of the
+#   registered clock, two of the three.
+# Images, flash of b1a5a24961c against its base c9be81af05e, both built by one toolchain:
+#   nostd 183,775 -> 183,743 (-32), pdef 359,315 -> 359,251 (-64), api 445,909 -> 445,925 (+16),
+#   ship 544,646 -> 544,678 (+32); RAM 0 in each.
+# A gathered stamped put stays a lost cell (75,815 Ir for 16, compared stack 53,895): a message
+#   with options leaves the kept plan's way, which is the next step's.
+deletes = ["SessionTime::give_learned", "SessionTime::order_data_stamp"]
+after = []

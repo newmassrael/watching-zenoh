@@ -6757,6 +6757,14 @@ layer_c1mq_model_checked_doors() {
         _runci_guarded_test "C1mq app-transport-group-declarations" \
         timeout --kill-after=10 300 cargo test -p wz-capi-pico --features "$features,multicast-declarations" \
         --test wz_capi_pico_it -- files::app_transport_doors::a_two_member_group_carries_a_put_and_a_get --test-threads=1
+    # Every door again where a stream's bytes lie in the two places a program's stack may receive
+    # into (`app-transport-lend`), and the sessions whose streams are received so.
+    _runci_leg build-lent-doors -- _c1mq_cargo test -p wz-capi-pico \
+        --features "$features,app-transport-lend" --test wz_capi_pico_it --no-run --quiet
+    _runci_leg app-transport-lent-doors --after build-lent-doors -- \
+        _runci_guarded_test "C1mq app-transport-lent-doors" \
+        timeout --kill-after=10 300 cargo test -p wz-capi-pico --features "$features,app-transport-lend" \
+        --test wz_capi_pico_it -- files::app_transport_doors:: --test-threads=1
     _runci_legs_close
 }
 
@@ -6772,8 +6780,13 @@ layer_c1mq_model_checked_doors() {
 # thread) and the session's time given to threads at once (`src/last_timestamp.rs`, `src/pubsub.rs`)
 # run under it too, as unit tests of the library behind the same feature.
 #
+# `hub-close` is the engine's own: the close of a routing hub beside a step that sends on its face
+# and its own read, in every schedule of one preemption, most of an hour in one test and the bound of
+# the nightly job that runs this lane. The landing's legs run the drawn sample of the same scenario
+# (`tests::router_role::searches::` of wz-capi-coop).
+#
 # Each leg is a part of its own (`runci_plan.LEG_PARTED`): a test, or the few that take seconds,
-# whose run is a process of its own, so the lane's quarter of an hour is spread over parts. No leg
+# whose run is a process of its own, so the lane's time is spread over parts. No leg
 # reads what another wrote: each scenario opens its own sessions over its own streams, and the
 # warm-up run a search makes first is made in the process that searches.
 layer_c1mc_model_checked_sessions() {
@@ -6808,7 +6821,7 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg channel-waits -- _runci_guarded_test "C1mc channel-waits" \
         cargo test -p wz-capi-pico --features "$features" --lib -- placed_channel::tests::replies::a_receive_waits_until_its_deadline placed_channel::tests::replies::a_waiting_receive_takes_what_another_thread_puts placed_channel::tests::replies::a_receive_with_no_deadline_wakes_at_the_close --exact --test-threads=1
     _runci_leg session-time -- _runci_guarded_test "C1mc session-time" \
-        cargo test -p wz-capi-pico --features "$features,advanced-node-clock" --lib -- last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times --exact --test-threads=1
+        cargo test -p wz-capi-pico --features "$features,advanced-node-clock" --lib -- last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times pubsub::one_session_time_tests::a_history_clock_set_beside_a_stamping_program_keeps_one_order --exact --test-threads=1
     _runci_leg supervision-doors -- _runci_guarded_test "C1mc supervision-doors" \
         cargo test -p wz-capi-pico --features "$features,supervision" --test supervision_doors -- --test-threads=1
     _runci_leg snapshot-doors -- _runci_guarded_test "C1mc snapshot-doors" \
@@ -6817,6 +6830,8 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features,clock-source,event-ring,supervision,resource-snapshot" --test observation_links -- --test-threads=1
     _runci_leg stream-task -- _runci_guarded_test "C1mc stream-task" \
         cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test wz_capi_pico_it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped --exact --test-threads=1
+    _runci_leg hub-close -- _runci_guarded_test "C1mc hub-close" \
+        cargo test -p wz-capi-coop --features router,model --lib -- tests::router_role::searches::a_hubs_close_ends_in_every_schedule_of_one_preemption --exact --ignored --test-threads=1
     _runci_legs_close
 }
 
@@ -7296,6 +7311,11 @@ layer_c0i_impact_ref_gate() {
         echo "  Layer C0i FAIL: scripts/lib/round_descriptor.py --selftest failed" >&2
         return 1
     fi
+    # The inventory's changes the same filing applies: what an edit is, and when it is refused.
+    if ! python3 -I scripts/lib/inventory_edits.py --selftest >/dev/null; then
+        echo "  Layer C0i FAIL: scripts/lib/inventory_edits.py --selftest failed" >&2
+        return 1
+    fi
     # THE STORE'S VALIDATION, ONCE PER STATE (`scripts/lib/validate_once.py`, the door
     # both hooks validate through). Its selftest holds that a pass is replayed, that a
     # change of any fact of the key runs the validator again, and that a failure, a
@@ -7314,18 +7334,26 @@ layer_c0i_impact_ref_gate() {
         rm -f "$c0i_neg"
         return 1
     fi
-    # What scripts/land.sh asks before it submits: a descriptor whose bullets are wrapped is refused by
-    # the check the filing makes, by its shape.
+    # What scripts/land.sh asks before it submits, and the filing before it files: of two descriptors,
+    # one with a wrapped bullet and one that cites a line this tree does not have, each is refused by
+    # its own gate and named by its line, which holds that the lines the gates print are read.
     local c0i_round
     c0i_round="$(mktemp -d)"
     printf 'A Layer C0i control: plain prose.\n' >"$c0i_round/plain"
     printf 'The gate reads every line and\nrefuses the ones that continue a sentence.\n' >"$c0i_round/wrapped"
+    printf 'Carry: see scripts/run-ci.sh:99999999 for the next step.\n' >"$c0i_round/past"
     if ! python3 -I scripts/lib/round_descriptor.py write "$c0i_round/r.toml" --decision-file "$c0i_round/plain" \
         --changes-file "$c0i_round/wrapped" --verification-file "$c0i_round/plain" --carry-file "$c0i_round/plain" \
         --impact "$real" >"$c0i_neg" 2>&1 \
-        || bash scripts/file-round.sh --check "$c0i_round/r.toml" >>"$c0i_neg" 2>&1 \
-        || ! grep -q 'round-prose-shape: FAIL' "$c0i_neg"; then
-        echo "  Layer C0i FAIL: file-round --check did not refuse a wrapped bullet by its shape" >&2
+        || ! python3 -I scripts/lib/round_descriptor.py write "$c0i_round/s.toml" --decision-file "$c0i_round/plain" \
+        --changes-file "$c0i_round/plain" --verification-file "$c0i_round/plain" --carry-file "$c0i_round/past" \
+        --impact "$real" >>"$c0i_neg" 2>&1 \
+        || bash scripts/file-round.sh --check "$c0i_round/r.toml" "$c0i_round/s.toml" >>"$c0i_neg" 2>&1 \
+        || ! grep -q 'round-prose-shape: FAIL' "$c0i_neg" \
+        || ! grep -Eq '^  .*/r\.toml:[0-9]+ \(changes line 2\): ' "$c0i_neg" \
+        || ! grep -Eq '^  .*/s\.toml:[0-9]+ \(carry line 1\): scripts/run-ci\.sh:99999999 ' "$c0i_neg"; then
+        echo "  Layer C0i FAIL: file-round --check did not refuse a wrapped bullet and a citation past the" \
+            "end of its file, each by its gate and named by its descriptor's line" >&2
         wz_build_evidence "$c0i_neg" 20 >&2
         rm -rf "$c0i_neg" "$c0i_round"
         return 1
@@ -10346,6 +10374,14 @@ layer_c1ay_cargo_test_router_hat() {
         _c1ay_cargo build -p wz-ap-demo --features router-connect-reconcile --quiet
     _runci_leg build-ap-demo.adminspace-router-linkstate -- \
         _c1ay_cargo build -p wz-ap-demo --features adminspace-router-linkstate --quiet
+    # Both engines in one build: Cargo unifies the router core's features over the two, so the
+    # tokio engine must answer every item the cooperative one's features declare. The demo is the
+    # program that builds both; the second form turns the router core's features on by themselves,
+    # as another crate of a build does, beside a tokio engine whose own are off.
+    _runci_leg build-ap-demo.engine-coop.routing-peer -- \
+        _c1ay_cargo build -p wz-ap-demo --features engine-coop,routing-peer --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.routing-router-hat.unified-router-core -- \
+        _c1ay_cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,wz-router-core/router-multicast-faces,wz-router-core/transport-shm --quiet -- -D warnings
     _runci_legs_close
 }
 
@@ -28547,6 +28583,22 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_refused_config_document_names_the_member_that_was_refused"
+    # The same binary's read-back: each path of upstream's default config, asked of a config that
+    # states nothing and of ones that state some, answers what the real library answers.
+    wz_test_args wz-integration-tests zenoh_c_config_document_oracle
+    _runci_leg a-config-get-answers-the-default-of-what-the-config-does-not-state --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_config_get_answers_the_default_of_what_the_config_does_not_state" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_config_get_answers_the_default_of_what_the_config_does_not_state"
+    # The same binary's writer: of the members stated, the document holds the ones the real
+    # library's holds, and so no key material.
+    wz_test_args wz-integration-tests zenoh_c_config_document_oracle
+    _runci_leg a-config-document-writes-no-key-material --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_config_document_writes_no_key_material" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_config_document_writes_no_key_material"
     # R311y564 — the DROP-IN CENSUS, the question the corpus report cannot ask.
     # `capi_c_coverage.py` above counts upstream EXAMPLES that link (29 of 29);
     # this counts SYMBOLS the real library defines and wz does not (180 of 568 at

@@ -286,7 +286,6 @@
         "wz-runtime-posix::windows::posted",
         "wz-capi-coop::engine::Line",
         "wz-capi-coop::engine::RoomTable",
-        "wz-capi-coop::engine::open::LentBeside.room_places",
         "wz-capi-coop::engine::state_places::StatePlaces.room_places"
       ],
       "basis": {
@@ -622,7 +621,7 @@
       "fact": "link-records",
       "to": "docs/c-abi-architecture.md section 5 step 6b",
       "sites": [
-        "EngineHalf.rx_shares"
+        "RxShares.0"
       ]
     },
     {
@@ -705,14 +704,6 @@
       "to": "docs/c-abi-architecture.md section 5 step 6d",
       "sites": [
         "RowList.rows"
-      ]
-    },
-    {
-      "module": "wz-capi-coop::engine::push::receive",
-      "fact": "link-records",
-      "to": "docs/c-abi-architecture.md section 5 step 6b",
-      "sites": [
-        "FaceKept.rx_shares"
       ]
     },
     {

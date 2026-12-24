@@ -1680,10 +1680,12 @@
 
 # The engine's sessions on two threads under the model checker, in the simulated world
 # (`model`) and over a group the program supplies (`group`, `app-transport`): the tests of the
-# modules named `searches`.
+# modules named `searches`, those of the faces a connectivity plane reads among them
+# (`connectivity`).
 "wz-capi-coop:searches:::ef0eca03" = "wz-capi-coop|hook|searches::|"
 "wz-capi-coop:searches:::ef0eca03 advanced" = ""
 "wz-capi-coop:searches:::ef0eca03 app-transport" = ""
+"wz-capi-coop:searches:::ef0eca03 connectivity" = ""
 "wz-capi-coop:searches:::ef0eca03 group" = ""
 "wz-capi-coop:searches:::ef0eca03 listen" = ""
 "wz-capi-coop:searches:::ef0eca03 liveliness" = ""
@@ -1831,6 +1833,12 @@
 "wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214" = "wz-capi-coop|hook|tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy|"
 "wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214 app-transport" = ""
 "wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214 listen-in-background" = ""
+
+# The steps of sessions over the program's transport (`tests::app_step::`) where a stream's bytes are
+# read in the places a program's stack may receive into (`app-transport-lend`).
+"wz-capi-coop:tests::app_step:::b145e275" = "wz-capi-coop|hook|tests::app_step::|"
+"wz-capi-coop:tests::app_step:::b145e275 app-transport-lend" = ""
+"wz-capi-coop:tests::app_step:::b145e275 listen" = ""
 
 # What a session lays out, and when a link takes its memory, where its links take their buffers of
 # their pipeline (`link-pipeline`) and one thread steps it: `tests::arena` and `tests::arena_supply`.
@@ -3507,6 +3515,13 @@
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 router" = ""
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 transport-shm" = ""
 
+# The close of a routing hub beside a step that sends on its face and its own read, on threads
+# under the model checker: the drawn sample, and the wait each way it has to find
+# (`tests::router_role::searches::`). Every schedule of one preemption is Layer C1mc's.
+"wz-capi-coop:tests::router_role::searches:::38609510" = "wz-capi-coop|lane|tests::router_role::searches::|"
+"wz-capi-coop:tests::router_role::searches:::38609510 model" = ""
+"wz-capi-coop:tests::router_role::searches:::38609510 router" = ""
+
 # The spans of upstream's routing a session that is no node opens round what its link declares
 # (`tracing-spans`, which brings `router`), its queryable's among them (`queryable`), read by the
 # test's own subscriber in a child process (`tests::router_role::spans::`).
@@ -4648,6 +4663,15 @@
 "wz-capi-pico:--test=raweth_door:2d88bc92" = "wz-capi-pico|hook|--test=raweth_door|"
 "wz-capi-pico:--test=raweth_door:2d88bc92 object-pool" = ""
 "wz-capi-pico:--test=raweth_door:2d88bc92 raweth-transport" = ""
+
+# A receive into a session's place that ends after the session, whose memory the program provides,
+# was dropped (`app-transport-lend`): a process of its own, as the memory of sessions is one's.
+"wz-capi-pico:--test=receive_place_memory_door:b851e8b3" = "wz-capi-pico|hook|--test=receive_place_memory_door|"
+"wz-capi-pico:--test=receive_place_memory_door:b851e8b3 app-transport-lend" = ""
+"wz-capi-pico:--test=receive_place_memory_door:b851e8b3 config-drive" = ""
+"wz-capi-pico:--test=receive_place_memory_door:b851e8b3 memory-provider" = ""
+"wz-capi-pico:--test=receive_place_memory_door:b851e8b3 session-step" = ""
+"wz-capi-pico:--test=receive_place_memory_door:b851e8b3 time-base" = ""
 
 # The sender of a declared segment profile driven from C (`zext_segment_sender_*`): the file
 # that splits to a callback, refuses what it cannot cut, and puts the pieces on a publisher
@@ -6085,6 +6109,10 @@
 "wz-capi-pico:query::tests::a_query_and_its_kept_copy_name_the_link_peer:59875b29" = "wz-capi-pico|hook|query::tests::a_query_and_its_kept_copy_name_the_link_peer|"
 "wz-capi-pico:query::tests::a_query_and_its_kept_copy_name_the_link_peer:59875b29 link-peer" = ""
 
+# The doors of the place a program's stack receives into (`receive_place`, `app-transport-lend`).
+"wz-capi-pico:receive_place::tests:::22c6ce5e" = "wz-capi-pico|hook|receive_place::tests::|"
+"wz-capi-pico:receive_place::tests:::22c6ce5e app-transport-lend" = ""
+
 # The id of the REQUEST a query came in (`query-request-id`): the door's answers and its refusal of
 # a null query, in the module only that feature compiles.
 "wz-capi-pico:request_id:::c981a47e" = "wz-capi-pico|hook|request_id::|"
@@ -6865,6 +6893,10 @@
 # later, which no stack of the workspace makes yet, is compiled only with it, and so are the
 # test sockets that post (`stream_link::tests`, `udp_link::tests`). NOT YET MEASURED.
 #
+# `placed-reads` joins: a stream that holds its input in places of its own, read there by its
+# link, is compiled only with it, and so is the test stream that holds some
+# (`stream_link::tests`). NOT YET MEASURED.
+#
 # `posted-writes` joins: a write a stream leaves standing on its stack from the record of its
 # link's ring, taken from there once it completes, is compiled only with it, and so is the test
 # stream whose writes stand (`stream_link::tests`). NOT YET MEASURED.
@@ -6902,6 +6934,7 @@
 "wz-runtime-coop:*:d530eef8 link-interfaces" = ""
 "wz-runtime-coop:*:d530eef8 listen" = ""
 "wz-runtime-coop:*:d530eef8 peer-cert-names" = ""
+"wz-runtime-coop:*:d530eef8 placed-reads" = ""
 "wz-runtime-coop:*:d530eef8 posted-reads" = ""
 "wz-runtime-coop:*:d530eef8 posted-writes" = ""
 "wz-runtime-coop:*:d530eef8 reassembly" = ""
@@ -6921,6 +6954,11 @@
 "wz-runtime-coop:*:d530eef8 unixpipe" = ""
 "wz-runtime-coop:*:d530eef8 unixsock-stream" = ""
 "wz-runtime-coop:*:d530eef8 ws" = ""
+
+# The same with a place of a stream's storage lent to the program's stack (`app-link-lend`): the row's
+# queue is two places, read where they lie, so every test of the links runs in both forms.
+"wz-runtime-coop:app_link:::8e093e99" = "wz-runtime-coop|hook|app_link::|"
+"wz-runtime-coop:app_link:::8e093e99 app-link-lend" = ""
 
 # The links over a transport the program supplies (`app_link::`): a dial, a listener and its
 # accepted streams and sources, a datagram that goes whole or not at all, a group joined, read
@@ -8197,6 +8235,11 @@
 "wz-session-core:address_text::tests:::912fb12d" = "wz-session-core|hook|address_text::tests::|"
 "wz-session-core:address_text::tests:::912fb12d host-address-text" = ""
 
+# The same with a place of a stream's storage lent to the program's stack (`app-link-lend`): the row's
+# queue is two places, read where they lie, so every test of the table runs in both forms.
+"wz-session-core:app_link_table:::8e093e99" = "wz-session-core|hook|app_link_table::|"
+"wz-session-core:app_link_table:::8e093e99 app-link-lend" = ""
+
 # The links of a transport the program supplies: the table and its lifecycle machine
 # (`app_link_table::`) and the transport object both engines read (`app_transport::`), each
 # module gated on `app-link` alone.
@@ -8453,6 +8496,11 @@
 # not for one it is inside of (`held_tick::tests::`).
 "wz-session-core:held_tick::tests:::dc630f1e" = "wz-session-core|hook|held_tick::tests::|"
 "wz-session-core:held_tick::tests:::dc630f1e held-tick" = ""
+
+# The hybrid clock's one word stamped by threads and absorbing a remote time, under the model
+# checker's every schedule (`model`), which makes the word the checker's.
+"wz-session-core:hlc::tests::threads_stamping:e3927ecf" = "wz-session-core|hook|hlc::tests::threads_stamping|"
+"wz-session-core:hlc::tests::threads_stamping:e3927ecf model" = ""
 
 # The handshake's region extensions left out (`handshake-regions`, a default of the crate, and
 # `south-subregions`, which needs it), every other default spelled out, so one behaviour is

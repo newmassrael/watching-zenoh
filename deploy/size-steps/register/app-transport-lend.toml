@@ -1,0 +1,13 @@
+title = "a program's transport receives into the place the session reads its bytes in"
+design = "docs/size/steps/link-reads-into-the-place.md"
+section = "6"
+status = "not-started"
+families = []
+cases = ["*"]
+owner = "ao-1222"
+# A structural replacement of five steps (section 8), its steps rows of their own. The capability
+# is off in every image of the verdict, which each step leaves at 0; what it takes is the
+# instructions of two copies a message (section 7). "not-started" is the register's word for a
+# replacement not finished.
+estimate = [0, 0]
+deletes = ["a stream's use of RxRing (push, take_into, grow_for), in a build with the capability", "the copy of every message in AppStreamSocket::try_read, in a build with the capability"]
