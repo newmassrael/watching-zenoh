@@ -137,6 +137,18 @@ argument is the child's path: a name merely written in the parent's body is no r
 ledger holds a row of each (`verdict_ledger.py`, family `reach`), and `--reach` names the ones
 no record runs.
 
+## A test a change takes away (`drops`, `--check --range`)
+
+A recorded name that goes with no row is found by the lane that runs next, in a change of someone
+else. So the change that takes a test's `fn` away is asked for the row: at its commit (pre-commit,
+`--range HEAD..:`) and, for the whole item, before it is submitted (`land_preflight.py`), by one
+judge, `dropped`. It compares the tests the changed files hold before and after, by the
+names a run prints: a file stands at the modules its path gives and at each `mod` whose attribute
+names it, in whichever package. A name another file of the tree still holds has not gone. A name
+only an item macro's words could make cannot be read: it is said (`UNREAD`) and not refused, as is
+one whose `fn` went where such a macro could still make it. Not read: a doctest, a test a `cfg` or
+a manifest turns off, a name a macro pastes together. Those the lanes still judge.
+
 ## Timings
 
 A lane that times its pieces prints `test-sets timed: <layer> <tier> <key> <stamp> <seconds>`
@@ -182,6 +194,7 @@ Usage:
     test_sets.py --census-shards [--write | --list [--rev REV]]
     test_sets.py --bootstrap LAYER [--plan]
     test_sets.py --check [--tree :]
+    test_sets.py --check --range BASE..HEAD
     test_sets.py --selftest
 """
 
@@ -193,13 +206,15 @@ import hashlib
 import io
 import json
 import math
+import os
 import pathlib
+import posixpath
 import re
 import shlex
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1425,6 +1440,7 @@ _FN_AFTER = re.compile(r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(
                        r"(?:extern\s+\S*\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)")
 _MOD_BEFORE = re.compile(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*\Z")
 _FN_NAME = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
+_SCOPE_MARK = re.compile(r"[{}()\[\];]")
 _CHILD_CALL = re.compile(rf"\b{CHILD_HELPER}\s*\(")
 _RUST_STRING = re.compile(r'\s*"((?:\\.|[^"\\])*)"')
 _REACH_GREP = rf"#\s*\[\s*ignore|cfg_attr\s*\(.*\bignore\b|\b{CHILD_HELPER}\s*\("
@@ -1462,62 +1478,49 @@ class ChildRun(NamedTuple):
     keys: frozenset[str]
 
 
-def _attribute_end(code: str, start: int) -> int:
-    """The offset past the `]` that closes the attribute whose `#` is at `start`."""
+def _bracket_end(code: str, start: int) -> int:
+    """The offset past the bracket that closes the one at `start`."""
+    opened = code[start]
+    closing = {"[": "]", "(": ")", "{": "}"}[opened]
     depth = 0
-    for k in range(code.index("[", start), len(code)):
-        if code[k] == "[":
-            depth += 1
-        elif code[k] == "]":
-            depth -= 1
-            if depth == 0:
-                return k + 1
+    for m in re.compile(rf"[\{opened}\{closing}]").finditer(code, start):
+        depth += 1 if m.group() == opened else -1
+        if depth == 0:
+            return m.end()
     return len(code)
 
 
-def rust_items(raw: str) -> tuple[list[tuple[str, int]], list[tuple[str, str]]]:
-    """The ignored tests of a Rust text as (inline path, line), and each call of `CHILD_HELPER` as
-    (the inline path of the fn whose body makes it, the child its literal names). Read from the
-    comment- and string-blanked view, which keeps every offset (`crossimpl_corpus.strip_code`), so
-    neither a literal nor a comment opens a scope or an attribute."""
-    import crossimpl_corpus  # noqa: PLC0415 -- the one Rust blanker
-
-    code = crossimpl_corpus.strip_code(raw)
-    marked: set[int] = set()
+def _attribute_runs(code: str) -> Iterator[tuple[list[tuple[int, int]], int]]:
+    """The spans of the attributes of each run of them, and where what they are on begins."""
     at = 0
     while (m := _ATTR.search(code, at)) is not None:
-        end, test, ignore = m.start(), False, False
+        spans: list[tuple[int, int]] = []
+        end = m.start()
         while (a := _ATTR.match(code, end)) is not None:
-            close = _attribute_end(code, a.start())
-            test = test or bool(_IS_TEST.match(code, a.start(), close))
-            ignore = ignore or bool(_IS_IGNORE.match(code, a.start(), close))
-            end = close
+            end = _bracket_end(code, a.end() - 1)
+            spans.append((a.start(), end))
             while end < len(code) and code[end].isspace():
                 end += 1
-        fn = _FN_AFTER.match(code, end)
-        if fn is not None and test and ignore:
-            marked.add(fn.start(1))
+        yield spans, end
         at = max(end, m.end())
+
+
+def _scopes_at(code: str, marks: Iterable[int]) -> dict[int, tuple[tuple[str, str] | None, ...]]:
+    """The scopes open at each offset of `marks`, the outermost first: a `mod X {` or a fn's body, by
+    its kind and name, None for any other brace."""
     fns = [(f.start(), f.group(1)) for f in _FN_NAME.finditer(code)]
-    children = {c.start(): c.end() for c in _CHILD_CALL.finditer(code)}
-    tests: list[tuple[str, int]] = []
-    calls: list[tuple[str, str]] = []
-    # The scope each open brace began: a `mod X {` or a fn's body, by name; any other none.
+    wanted = sorted(set(marks))
+    out: dict[int, tuple[tuple[str, str] | None, ...]] = {}
     scopes: list[tuple[str, str] | None] = []
-    last_stop, fn_i, line = -1, 0, 1
-    for k, ch in enumerate(code):
-        if ch == "\n":
-            line += 1
-        elif k in marked:
-            mods = [s[1] for s in scopes if s is not None and s[0] == "mod"]
-            name = _FN_NAME.match(code, code.rfind("fn", 0, k))
-            tests.append(("::".join([*mods, name.group(1) if name else ""]), line))
-        if k in children:
-            lit = _RUST_STRING.match(raw, children[k])
-            inner = max((i for i, s in enumerate(scopes) if s is not None and s[0] == "fn"), default=None)
-            parent = "" if inner is None else "::".join(
-                [s[1] for s in scopes[:inner] if s is not None and s[0] == "mod"] + [scopes[inner][1]])
-            calls.append((parent, lit.group(1) if lit else ""))
+    # A `;` between parentheses or brackets (`[u8; 4]`) ends no item, so it does not part a fn from
+    # its body.
+    depth, outer = 0, []
+    last_stop, fn_i, at = -1, 0, 0
+    for m in _SCOPE_MARK.finditer(code):
+        k, ch = m.start(), m.group()
+        while at < len(wanted) and wanted[at] <= k:
+            out[wanted[at]] = tuple(scopes)
+            at += 1
         if ch == "{":
             while fn_i < len(fns) and fns[fn_i][0] < k:
                 fn_i += 1
@@ -1528,13 +1531,54 @@ def rust_items(raw: str) -> tuple[list[tuple[str, int]], list[tuple[str, str]]]:
                 scopes.append(("fn", fns[fn_i - 1][1]))
             else:
                 scopes.append(None)
-            last_stop = k
+            outer.append(depth)
+            depth, last_stop = 0, k
         elif ch == "}":
             if scopes:
                 scopes.pop()
+                depth = outer.pop()
             last_stop = k
         elif ch == ";":
-            last_stop = k
+            if depth == 0:
+                last_stop = k
+        else:
+            depth = depth + 1 if ch in "([" else max(0, depth - 1)
+    out.update((k, tuple(scopes)) for k in wanted[at:])
+    return out
+
+
+def _modules_in(scopes: tuple[tuple[str, str] | None, ...]) -> list[str]:
+    return [s[1] for s in scopes if s is not None and s[0] == "mod"]
+
+
+def _marked_tests(code: str) -> dict[int, tuple[str, bool]]:
+    """Each test of a blanked Rust text by the offset of its name: the name, and whether it is ignored."""
+    out: dict[int, tuple[str, bool]] = {}
+    for spans, end in _attribute_runs(code):
+        fn = _FN_AFTER.match(code, end)
+        if fn is not None and any(_IS_TEST.match(code, a, b) for a, b in spans):
+            out[fn.start(1)] = (fn.group(1), any(_IS_IGNORE.match(code, a, b) for a, b in spans))
+    return out
+
+
+def rust_items(raw: str) -> tuple[list[tuple[str, int]], list[tuple[str, str]]]:
+    """The ignored tests of a Rust text as (inline path, line), and each call of `CHILD_HELPER` as
+    (the inline path of the fn whose body makes it, the child its literal names). Read from the
+    comment- and string-blanked view, which keeps every offset (`crossimpl_corpus.strip_code`), so
+    neither a literal nor a comment opens a scope or an attribute."""
+    import crossimpl_corpus  # noqa: PLC0415 -- the one Rust blanker
+
+    code = crossimpl_corpus.strip_code(raw)
+    marked = {k: name for k, (name, ignored) in _marked_tests(code).items() if ignored}
+    children = {c.start(): c.end() for c in _CHILD_CALL.finditer(code)}
+    at = _scopes_at(code, [*marked, *children])
+    tests = [("::".join([*_modules_in(at[k]), name]), code.count("\n", 0, k) + 1) for k, name in sorted(marked.items())]
+    calls: list[tuple[str, str]] = []
+    for k, end in sorted(children.items()):
+        lit = _RUST_STRING.match(raw, end)
+        inner = max((i for i, s in enumerate(at[k]) if s is not None and s[0] == "fn"), default=None)
+        parent = "" if inner is None else "::".join([*_modules_in(at[k][:inner]), at[k][inner][1]])
+        calls.append((parent, lit.group(1) if lit else ""))
     return tests, calls
 
 
@@ -1640,6 +1684,20 @@ class _Tree:
                     for p in paths if (self.root / p).is_file()}
         spec = "".join(f"{self.rev}:{p}\n" if self.rev != ":" else f":{p}\n" for p in paths)
         return batch_texts(paths, self._git("cat-file", "--batch", data=spec.encode()))
+
+    def grep(self, patterns: list[str], where: list[str], fixed: bool = True) -> list[tuple[str, str]]:
+        """Each line that holds one of `patterns` in the files of the pathspecs `where`, with its path."""
+        if not patterns:
+            return []
+        at = {None: [], ":": ["--cached"]}.get(self.rev, [self.rev])
+        done = subprocess.run(["git", "grep", "-I", "-z", "-F" if fixed else "-E", "-f", "-", *at, "--", *where],
+                              cwd=self.root, input="".join(f"{p}\n" for p in patterns).encode(),
+                              stdout=subprocess.PIPE)
+        if done.returncode > 1:
+            raise subprocess.CalledProcessError(done.returncode, done.args)
+        lines = [line.partition("\0") for line in done.stdout.decode("utf-8", "replace").splitlines()]
+        lead = "" if self.rev in (None, ":") else f"{self.rev}:"
+        return [(path.removeprefix(lead), text) for path, _, text in lines]
 
 
 def workspace_packages(tree: _Tree) -> tuple[list[Package], dict[str, list[str]]]:
@@ -1785,6 +1843,247 @@ def reach_at(root: pathlib.Path, rev: str) -> dict[str, str | None]:
 # ---------------------------------------------------------------------------
 # --bootstrap: a layer's record from its legs' listings, the layer not run
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# drops: a change that takes a recorded test away says why it went
+# ---------------------------------------------------------------------------
+
+#: What an item macro is given or defines: the names a macro makes are among its words.
+_MACRO = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\s*!\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*)?([({\[])")
+_WORD = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*")
+_MOD_NAMED = re.compile(r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
+_MOD_FILE = re.compile(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
+_PATH_WORD = re.compile(r"\bpath\s*=")
+_PATH_NAMED = re.compile(r'path\s*=\s*"([^"\n]+)"')
+RECORDS_AT = (":(glob)deploy/test-sets/*.txt", ":(glob)deploy/test-sets/pending/*.txt")
+REMOVED_FILE = row_table.REASONS
+RUST_SOURCES = "crates/*.rs"
+
+
+class RustText(NamedTuple):
+    """What a Rust file says of the tests it holds."""
+
+    #: the inline path of each test whose `fn` is in the text
+    tests: frozenset[str] = frozenset()
+    #: the words of the macros called or defined outside every fn, and the inline modules
+    words: frozenset[str] = frozenset()
+    modules: frozenset[str] = frozenset()
+    #: the text of those macros, by which two copies of a file are compared
+    macros: str = ""
+    #: (the inline modules around it, its name, the path) of each `mod` whose file an attribute names
+    named: tuple[tuple[tuple[str, ...], str, str], ...] = ()
+
+
+def rust_text(raw: str) -> RustText:
+    import crossimpl_corpus  # noqa: PLC0415 -- the one Rust blanker
+
+    code = crossimpl_corpus.strip_code(raw)
+    tests = {k: name for k, (name, _) in _marked_tests(code).items()}
+    mods: dict[int, tuple[str, str]] = {}
+    for spans, end in _attribute_runs(code):
+        mod = _MOD_NAMED.match(code, end)
+        paths = [p.group(1) for a, b in spans if (w := _PATH_WORD.search(code, a, b))
+                 and (p := _PATH_NAMED.match(raw, w.start()))]
+        if mod is not None and paths:
+            mods[mod.start(1)] = (mod.group(1), paths[0])
+    macros = {m.start(): m.start(1) for m in _MACRO.finditer(code)}
+    at = _scopes_at(code, [*tests, *mods, *macros])
+    said: list[str] = []
+    past = 0
+    for k, opened in sorted(macros.items()):
+        if k >= past and not any(s is not None and s[0] == "fn" for s in at[k]):
+            past = _bracket_end(code, opened)
+            said.append(code[k:past])
+    macro_text = "\n".join(said)
+    return RustText(frozenset("::".join([*_modules_in(at[k]), name]) for k, name in tests.items()),
+                    frozenset(_WORD.findall(macro_text)),
+                    frozenset(m for scopes in at.values() for m in _modules_in(scopes)), macro_text,
+                    tuple((tuple(_modules_in(at[k])), name, path) for k, (name, path) in sorted(mods.items())))
+
+
+class TestPlaces:
+    """Where the tests of a tree's Rust files are named: for a file, each pair of a record's
+    `<package>|<target>` and the modules above the file. A file's place under its target names its
+    modules (`file_modules`), and so does each `mod` whose attribute gives the file's path, in
+    whichever package it stands."""
+
+    def __init__(self, tree: _Tree) -> None:
+        self.tree = tree
+        packages, self.files_of = workspace_packages(tree)
+        self.by_root = sorted(packages, key=lambda p: len(p.root), reverse=True)
+        self.read: dict[str, RustText] = {}
+        self.naming: dict[str, set[str]] = {}
+        for path, line in tree.grep([r'path[[:space:]]*=[[:space:]]*"[^"]*\.rs"'], [RUST_SOURCES], fixed=False):
+            for named in _PATH_NAMED.findall(line):
+                self.naming.setdefault(named.rpartition("/")[2], set()).add(path)
+
+    def text(self, path: str) -> RustText:
+        if path not in self.read:
+            raw = self.tree.texts([path]).get(path)
+            self.read[path] = RustText() if raw is None else rust_text(raw)
+        return self.read[path]
+
+    def named_files(self, path: str) -> list[tuple[str, tuple[str, ...]]]:
+        """Each file a `mod` of `path` names by an attribute, and the modules it is under there."""
+        above, stem = posixpath.split(path.removesuffix(".rs"))
+        out = []
+        for inline, name, given in self.text(path).named:
+            # Inside an inline module the path starts at that module's directory, which is under the
+            # file's own name for a file that is no `mod.rs`.
+            starts = {posixpath.join(above, *inline), posixpath.join(above, stem, *inline)} if inline else {above}
+            out += [(posixpath.normpath(posixpath.join(start, given)), (*inline, name)) for start in sorted(starts)]
+        return out
+
+    def of(self, path: str, seen: tuple[str, ...] = ()) -> set[tuple[str, tuple[str, ...]]]:
+        out: set[tuple[str, tuple[str, ...]]] = set()
+        if path in seen:
+            return out
+        for by in sorted(self.naming.get(path.rpartition("/")[2], ())):
+            for target, modules in self.named_files(by):
+                if target == path:
+                    out |= {(key, (*above, *modules)) for key, above in self.of(by, (*seen, path))}
+        pkg = next((p for p in self.by_root if path.startswith(p.root + "/")), None)
+        if pkg is None:
+            return out
+        rel = path[len(pkg.root) + 1:]
+        files = self.files_of.get(pkg.name, [])
+        parts = rel.split("/")
+        if parts[0] == "tests" and len(parts) > 2 and f"tests/{parts[1]}/main.rs" not in files:
+            # A directory of no target of its own: a module of each target beside it that names it.
+            roots = [f for f in files if f.count("/") == 1 and f.startswith("tests/") and f.endswith(".rs")]
+            modules = (parts[1], *file_modules(rel))
+        else:
+            roots, modules = [rel], file_modules(rel)
+        for root in roots:
+            keys = binary_keys(pkg, root)
+            out |= {(key, modules) for key in keys | {f"{pkg.name}|{k.partition('|')[2]}" for k in keys}}
+        # The file of the module above, where an attribute names that one.
+        above, _, stem = path.removesuffix("/mod.rs").removesuffix(".rs").rpartition("/")
+        for parent in (f"{above}.rs", f"{above}/mod.rs"):
+            if parent != path and parent.rpartition("/")[2] in self.naming and self.tree.texts([parent]):
+                out |= {(key, (*modules, stem)) for key, modules in self.of(parent, (*seen, path))}
+        return out
+
+
+    def could_hold(self, names: Iterable[str]) -> set[str]:
+        """The files of the tree whose place is on the way to one of `names`: a module with two files, one
+        named by an attribute under some feature, holds a name in either."""
+        out: set[str] = set()
+        segments: set[str] = set()
+        roots = {p.name: p.root for p in self.by_root}
+        for name in names:
+            package, target, path = name.split("|", 2)
+            modules = path.split("::")[:-1]
+            segments.update(modules)
+            if package in roots and target.endswith(".rs"):
+                top = posixpath.dirname(f"{roots[package]}/{target}")
+                out.add(f"{roots[package]}/{target}")
+                for n in range(1, len(modules) + 1):
+                    at = posixpath.join(top, *modules[:n])
+                    out |= {f"{at}.rs", f"{at}/mod.rs"}
+        held = {f"{p.root}/{f}" for p in self.by_root for f in self.files_of.get(p.name, [])}
+        naming = sorted({by for named in self.naming.values() for by in named})
+        for by, raw in self.tree.texts(naming).items():
+            if segments & set(_MOD_FILE.findall(raw)):
+                out |= {target for target, modules in self.named_files(by) if modules[-1] in segments}
+        return out & held
+
+
+class Held(NamedTuple):
+    """The tests some files of a tree hold: the names of those whose `fn` they write, and of each
+    place whose macros can make a name, what it begins with, their words and the modules inline there."""
+
+    tests: frozenset[str]
+    makers: tuple[tuple[str, frozenset[str], frozenset[str]], ...]
+
+    def makes(self, name: str) -> bool:
+        """Whether every part of `name` is a word its place's macros are given or define: what a macro
+        makes is not read, only that it could make this."""
+        for lead, words, modules in self.makers:
+            *above, last = name[len(lead):].split("::")
+            if name.startswith(lead) and last in words and all(m in words or m in modules for m in above):
+                return True
+        return False
+
+
+def held_by(places: TestPlaces, files: Iterable[str]) -> Held:
+    tests: set[str] = set()
+    makers = []
+    for path in sorted(files):
+        text = places.text(path)
+        if not text.tests and not text.words:
+            continue
+        for key, modules in sorted(places.of(path)):
+            lead = f"{key}|" + "".join(f"{m}::" for m in modules)
+            tests |= {escape(lead + test) for test in text.tests}
+            makers.append((escape(lead), text.words, text.modules))
+    return Held(frozenset(tests), tuple(makers))
+
+
+def recorded_rows(tree: _Tree, patterns: list[str]) -> set[tuple[str, str]]:
+    """(layer, name) of each record's or pending row that holds one of `patterns`."""
+    out = set()
+    for path, line in tree.grep(patterns, list(RECORDS_AT)):
+        m = re.fullmatch(r'"(.+)" = ""', line)
+        if m:
+            out.add((path.rpartition("/")[2].partition(".")[0], m.group(1).partition(SEP)[2]))
+    return out
+
+
+def dropped(before: _Tree, after: _Tree, changed: list[str]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """The recorded tests a change of the Rust files `changed` takes away with no row of removed.toml,
+    each as (layer, name): those whose `fn` went, and those only a macro could make, of which it
+    cannot be read whether they went. A test whose name another file of the change holds has not
+    gone, and one held at a place in another package, by a `#[path]`, went there too."""
+    if not changed:
+        return [], []
+    was, now = TestPlaces(before), TestPlaces(after)
+    files = set(changed)
+    # A `mod` with a path that went or came moves the tests of a file the change does not touch.
+    for places in (was, now):
+        files |= {target for path in changed for target, _ in places.named_files(path)}
+    held, holds = held_by(was, files), held_by(now, files)
+    lost = held.tests - holds.tests
+    if lost:
+        holds = held_by(now, files | now.could_hold(lost))
+        lost = held.tests - holds.tests
+    rows = {row for row in recorded_rows(after, [f'{SEP}{name}" = ""' for name in sorted(lost)]) if row[1] in lost}
+    remade = {path for path in files if was.text(path).macros != now.text(path).macros}
+    macros = held_by(was, remade)
+    made = {row for row in recorded_rows(after, sorted({SEP + lead for lead, _, _ in macros.makers}))
+            if row[1] not in held.tests | holds.tests and macros.makes(row[1]) and not holds.makes(row[1])}
+    text = after.texts([REMOVED_FILE]).get(REMOVED_FILE)
+    table = {} if text is None else {row.key: row.value for row in row_table.parse(text).rows}
+    said = {layer: removed_names(table, layer) for layer, _ in rows | made}
+    owed = sorted(row for row in rows | made if row[1] not in said[row[0]])
+    unread = [row for row in owed if row in made or holds.makes(row[1])]
+    return [row for row in owed if row not in unread], unread
+
+
+def dropped_at(root: pathlib.Path, base: str, head: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """`dropped` of the change from the commit `base` to the commit `head`, or to the index (":")."""
+    ends = ["--cached", base] if head == ":" else [base, head]
+    listed = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", *ends, "--", RUST_SOURCES],
+                            cwd=root, check=True, stdout=subprocess.PIPE).stdout.decode("utf-8", "replace")
+    return dropped(_Tree(root, base), _Tree(root, head), [p for p in listed.split("\0") if p])
+
+
+def check_range(root: pathlib.Path, base: str, head: str) -> int:
+    refused, unread = dropped_at(root, base, head)
+    for layer, name in unread:
+        print(f"test-sets: UNREAD {layer}{SEP}{name}: only a macro's words name it, so whether the test went "
+              "is not read; where it did, give it a removed row")
+    for layer, name in refused:
+        print(f"test-sets: FAIL {layer} runs {name}, and the change takes its fn away with no row that says why")
+    if refused:
+        print(f"test-sets: a test that goes is said by whoever takes it away, in the same change: in {REMOVED_FILE},")
+        for layer, name in refused:
+            print(f'"{escape(layer)}{SEP}{name}" = "<why it went>"')
+        return 1
+    print(f"test-sets: PASS -- every recorded test whose fn {base}..{head} takes away has its removed row"
+          + (f"; {len(unread)} a macro may have made not read" if unread else ""))
+    return 0
+
 
 def static_words(text: str, lineno: int) -> list[str]:
     """The words of the guarded call that starts at line `lineno` of `text` as written, its
@@ -2988,6 +3287,190 @@ def selftest() -> int:
            alike_binaries([pa, pb._replace(tests={})], files))
     expect("a manifest's boolean is read, and an untested library is said so",
            not manifest_package("crates/c", '[package]\nname = "c"\n[lib]\ntest = false\n').lib_tested)
+
+    # drops: the recorded tests a change takes away. The names are those a reader of the text alone, or
+    # of one package alone, once called gone while their legs ran them.
+    class Texts(_Tree):
+        def __init__(self, files: dict[str, str]) -> None:
+            super().__init__(ROOT, None)
+            self.files = files
+
+        def listed(self, where: str) -> list[str]:
+            return [p for p in self.files if p.startswith(f"{where}/")]
+
+        def texts(self, paths: list[str]) -> dict[str, str]:
+            return {p: self.files[p] for p in paths if p in self.files}
+
+        def grep(self, patterns: list[str], where: list[str], fixed: bool = True) -> list[tuple[str, str]]:
+            at = "deploy/test-sets/" if fixed else "crates/"
+            return [(path, line) for path, text in self.files.items() if path.startswith(at) and path != REMOVED_FILE
+                    for line in text.splitlines()
+                    if (any(p in line for p in patterns) if fixed else re.search(r'path\s*=\s*"[^"]*\.rs"', line))]
+
+    def fns(*names: str) -> str:
+        return "".join(f"    #[test]\n    fn {name}() {{}}\n" for name in names)
+
+    def tests_of(*names: str) -> str:
+        return "#[cfg(test)]\nmod tests {\n" + fns(*names) + "}\n"
+
+    row_test, sized_test, embedded, image_test = laid = (
+        "a_row_zeroes_the_struct_and_lays_its_fields", "a_sized_struct_is_written_no_further_than_it_declares",
+        "an_embedded_struct_takes_its_own_set_under_the_outer_one",
+        "an_image_runs_to_its_last_default_and_the_bytes_past_it_are_zeroed")
+    datagrams = [form.format(face) for face in ("dialed", "accepted", "group") for form in (
+        "a_steady_state_of_{}_datagrams_allocates_nothing", "a_burst_of_{}_datagrams_allocates_nothing",
+        "{}_datagrams_held_by_the_session_allocate_nothing", "{}_datagrams_past_the_small_class_allocate_nothing")]
+    open_gate = "an_open_gate_has_no_size_and_its_numbers_have_no_value"
+    key_layers = ("C1bb", "C1e", "C1as", "C1be", "C1d", "C1c", "C1p")
+    shared_rs, core_rs = "crates/wz-capi-pico/src/option_defaults.rs", "crates/wz-session-core/src"
+    pool_rs = "crates/wz-runtime-tokio/tests/datagram_rx_pool_allocations.rs"
+
+    def pool(names: list[str], extra: str = "") -> str:
+        return ("macro_rules! zero_allocation_tests {\n    ($($name:ident: $path:expr;)*) => {$(\n        #[test]\n"
+                "        fn $name() { measure($path); }\n    )*};\n}\n" + extra + "zero_allocation_tests! {\n"
+                + "".join(f"    {n}: Path::Dial;\n" for n in names) + "}\n#[test]\nfn plain() {}\n")
+
+    def record(*names: str) -> str:
+        return render_record({f"leg{SEP}{name}" for name in names})
+
+    crates = ("wz-capi-c", "wz-capi-pico", "wz-runtime-tokio", "wz-session-core")
+    stood = {
+        "Cargo.toml": "[workspace]\nmembers = [\n" + "".join(f'    "crates/{c}",\n' for c in crates) + "]\n",
+        **{f"crates/{c}/Cargo.toml": f'[package]\nname = "{c}"\n' for c in crates},
+        "crates/wz-capi-c/src/lib.rs": '#[path = "../../wz-capi-pico/src/option_defaults.rs"]\nmod option_defaults;\n',
+        "crates/wz-capi-pico/src/lib.rs": "mod option_defaults;\n",
+        shared_rs: "fn lay(x: [u8; 4]) {}\n" + tests_of(*laid),
+        "crates/wz-runtime-tokio/src/lib.rs": "mod a;\n",
+        "crates/wz-runtime-tokio/src/a.rs": tests_of("one", "two"),
+        "crates/wz-runtime-tokio/tests/other.rs": "mod support;\n",
+        "crates/wz-runtime-tokio/tests/support/mod.rs": tests_of("helps"),
+        pool_rs: pool(datagrams),
+        f"{core_rs}/lib.rs": '#[cfg_attr(not(feature = "key-set-closed"), path = "key_gate_open.rs")]\n'
+                             "pub mod key_gate;\n",
+        f"{core_rs}/key_gate.rs": tests_of("a_closed_gate_counts", "in_both"),
+        f"{core_rs}/key_gate_open.rs": tests_of(open_gate, "in_both"),
+        "deploy/test-sets/C1cq.txt": record(*(f"wz-capi-c|src/lib.rs|option_defaults::tests::{n}" for n in laid)),
+        "deploy/test-sets/C1bq.txt": record(*(f"wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|{n}"
+                                              for n in (*datagrams, "plain"))),
+        "deploy/test-sets/C1f.txt": record("wz-runtime-tokio|src/lib.rs|a::tests::one", "wz_runtime_tokio|bin|a::tests::two",
+                                           "wz-runtime-tokio|tests/other.rs|support::tests::helps"),
+        **{f"deploy/test-sets/{layer}.txt": record(*(f"wz-session-core|src/lib.rs|key_gate::tests::{n}"
+                                                     for n in (open_gate, "in_both"))) for layer in key_layers}}
+
+    def change(**to: str | None) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+        """What the change that writes each file of `to` (by its key in `files_at`) drops."""
+        given = {files_at[k]: v for k, v in to.items()}
+        after = {k: v for k, v in {**stood, **given}.items() if v is not None}
+        return dropped(Texts(stood), Texts(after), [p for p in given if p.endswith(".rs")])
+
+    files_at = {"shared": shared_rs, "pool": pool_rs, "a": "crates/wz-runtime-tokio/src/a.rs", "tokio": "crates/wz-runtime-tokio/src/lib.rs",
+                "b": "crates/wz-runtime-tokio/src/b.rs", "a_dir": "crates/wz-runtime-tokio/src/a/mod.rs",
+                "helper": "crates/wz-runtime-tokio/tests/support/mod.rs", "opened": f"{core_rs}/key_gate_open.rs",
+                "closed": f"{core_rs}/key_gate.rs", "capi": "crates/wz-capi-c/src/lib.rs", "removed": REMOVED_FILE,
+                "newer": f"{core_rs}/key_gate_none.rs", "core": f"{core_rs}/lib.rs"}
+
+    def gone_row(layer: str, name: str) -> str:
+        return row_table.render(row_table.Table(REMOVED_HEADER, (row_table.Row(f"{layer}{SEP}{name}", "why"),)))
+
+    in_c = "wz-capi-c|src/lib.rs|option_defaults::tests::"
+    # Red if a file is read at its place under its own package alone, so that a package that takes it by a
+    # `#[path]` keeps or loses names nobody says.
+    got = change(shared=stood[shared_rs].replace("fn lay", "fn laid"))
+    expect("the four tests of a file another package takes stand while the file holds them", got == ([], []), got)
+    got = change(shared=tests_of(row_test, sized_test, embedded))
+    expect("one taken from the shared file is refused where the other package's leg ran it",
+           got == ([("C1cq", in_c + image_test)], []), got)
+    got = change(capi="")
+    expect("the tests a package takes by a path go with the line that takes them",
+           got == ([("C1cq", in_c + n) for n in sorted(laid)], []), got)
+    # Red if a name only a macro makes is refused, or if one that went from the macro's words is not said.
+    in_pool = "wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|"
+    got = change(pool=pool(datagrams, "static MORE: u8 = 1;\n"))
+    expect("the twelve tests a macro makes stand while its words do", got == ([], []), got)
+    got = change(pool=pool(datagrams[2:]))
+    expect("two taken from a macro's words are said to be unread, and not refused",
+           got == ([], sorted(("C1bq", in_pool + n) for n in datagrams[:2])), got)
+    got = change(pool=pool([*datagrams, "plain"]).replace("#[test]\nfn plain() {}\n", ""))
+    expect("a test whose fn went into a macro's words is unread", got == ([], [("C1bq", in_pool + "plain")]), got)
+    got = change(pool=pool(datagrams).replace("#[test]\nfn plain() {}\n", "fn other() { say!(plain); }\n"))
+    expect("a word a fn's own macro is given makes no test", got == ([("C1bq", in_pool + "plain")], []), got)
+    got = rust_text("fn f(x: [u8; 4]) { say!(plain); }\nmake!(kept);\n")
+    expect("a `;` in a fn's own head does not part it from its body", got.words == {"make", "kept"}, got)
+    # Red if a module's file named by an attribute is read at the place its own name gives.
+    in_gate = "wz-session-core|src/lib.rs|key_gate::tests::"
+    got = change(opened=stood[files_at["opened"]] + "// more\n", closed="")
+    expect("the open gate's test stands in the seven layers, in the file the attribute names", got == ([], []), got)
+    got = change(opened=tests_of("in_both"))
+    expect("taken away, it is refused in each of them",
+           got == (sorted((layer, in_gate + open_gate) for layer in key_layers), []), got)
+    # Red if a name one file of a module lost is refused while the module's other file, untouched, holds it.
+    got = change(opened=tests_of(open_gate))
+    expect("a test the module's other file holds has not gone", got == ([], []), got)
+    got = change(opened=None, newer=stood[files_at["opened"]], core=stood[files_at["core"]].replace("_open", "_none"))
+    expect("a file the attribute names anew holds what the old one did", got == ([], []), got)
+    # The rule itself.
+    in_a = "wz-runtime-tokio|src/lib.rs|a::tests::"
+    got = change(a=tests_of("two"))
+    expect("a recorded test taken away with no row is refused by its layer", got == ([("C1f", in_a + "one")], []), got)
+    got = change(a=tests_of("two"), removed=gone_row("C1f", in_a + "one"))
+    expect("its row in removed.toml lets it go", got == ([], []), got)
+    got = change(a=tests_of("two"), removed=gone_row("C1g", in_a + "one"))
+    expect("another layer's row does not", got == ([("C1f", in_a + "one")], []), got)
+    got = change(a=tests_of("one"))
+    expect("a name recorded of the binary run by itself is judged too", got == ([("C1f", "wz_runtime_tokio|bin|a::tests::two")], []), got)
+    got = change(a=None, a_dir=tests_of("one", "two"))
+    expect("a module whose file moved keeps its tests", got == ([], []), got)
+    got = change(a=None, b=tests_of("one", "two"), tokio="mod b;\n")
+    expect("a module renamed takes the old names away", got[0] == [("C1f", in_a + "one"), ("C1f", "wz_runtime_tokio|bin|a::tests::two")], got)
+    got = change(a=tests_of("two").replace("mod tests {", "mod tests { /* #[test] fn one() {} */"))
+    expect("a test in a comment is none", got == ([("C1f", in_a + "one")], []), got)
+    got = change(helper=tests_of("other"))
+    expect("a helper directory's test is a module of the target that names it",
+           got == ([("C1f", "wz-runtime-tokio|tests/other.rs|support::tests::helps")], []), got)
+    # Red if git is asked for another tree than the one named: the parent, the index or a commit.
+    with tempfile.TemporaryDirectory() as scratch:
+        root = pathlib.Path(scratch)
+        # A hook's own repository must not be the one the fixture's git reads.
+        saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("GIT_")}
+        try:
+            def run_git(*args: str) -> None:
+                subprocess.run(["git", "-c", "user.name=s", "-c", "user.email=s@invalid", "-c", "core.hooksPath=/dev/null",
+                                "-c", "commit.gpgsign=false", *args], cwd=root, check=True, stdout=subprocess.DEVNULL)
+
+            for path, text in stood.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text, encoding="utf-8")
+            run_git("init", "-q")
+            run_git("add", ".")
+            run_git("commit", "-q", "-m", "stood")
+            (root / files_at["a"]).write_text(tests_of("two"), encoding="utf-8")
+            unstaged = dropped_at(root, "HEAD", ":")
+            run_git("add", ".")
+            (root / files_at["a"]).write_text(stood[files_at["a"]], encoding="utf-8")
+            staged = dropped_at(root, "HEAD", ":")
+            run_git("commit", "-q", "-m", "one goes")
+            (root / files_at["shared"]).write_text(tests_of(*laid[:3]), encoding="utf-8")
+            run_git("commit", "-q", "-m", "another goes", files_at["shared"])
+            landed = dropped_at(root, "HEAD~2", "HEAD~1"), dropped_at(root, "HEAD~2", "HEAD")
+        finally:
+            os.environ.update(saved)
+    one, other = ("C1f", in_a + "one"), ("C1cq", in_c + image_test)
+    expect("the index is judged against the parent, and a range by its two commits, never the worktree",
+           (unstaged, staged, landed) == (([], []), ([one], []), (([one], []), ([other, one], []))),
+           (unstaged, staged, landed))
+    # Red if the reader loses a form the real files have: what the records hold at the places of the files
+    # the arms above are drawn from is in them, or could be made by their macros.
+    real = _Tree(ROOT, None)
+    drawn = [shared_rs, pool_rs, f"{core_rs}/key_gate.rs", f"{core_rs}/key_gate_open.rs"]
+    if (ROOT / ".git").exists() and len(real.texts(drawn)) == len(drawn):
+        there = held_by(TestPlaces(real), drawn)
+        text = real.texts([REMOVED_FILE]).get(REMOVED_FILE)
+        let_go = {row.key for row in row_table.parse(text).rows} if text else set()
+        rows_there = {row for row in recorded_rows(real, [SEP + in_c, SEP + in_pool, SEP + in_gate])
+                      if f"{row[0]}{SEP}{row[1]}" not in let_go}
+        lost_there = sorted(r for r in rows_there if r[1] not in there.tests and not there.makes(r[1]))
+        expect("the real files hold what the records say ran of them", bool(rows_there) and not lost_there, lost_there)
+    expect("a change of no Rust file is not asked", dropped(Texts(stood), Texts({}), []) == ([], []))
     print(f"  test-sets selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
 
@@ -3042,6 +3525,9 @@ def main(argv: list[str]) -> int:
                    help="with --timed: only the keys read on --tier, none scaled from another")
     p.add_argument("--tree", choices=[":"],
                    help="with --check: read the files the index holds (what a commit carries)")
+    p.add_argument("--range", metavar="BASE..HEAD",
+                   help="with --check: judge alone whether each recorded test the change takes away has "
+                        "its removed row; HEAD of ':' is the index")
     p.add_argument("--log", type=pathlib.Path, action="append", default=[])
     p.add_argument("--pending", type=pathlib.Path)
     args = p.parse_args(argv)
@@ -3119,6 +3605,12 @@ def main(argv: list[str]) -> int:
         for line in findings:
             print(f"test-sets: FAIL {line}")
         return 1 if findings else 0
+    if args.range is not None:
+        base, dots, head = args.range.partition("..")
+        if not args.check or args.tree or not base or not dots or not head or head.startswith("."):
+            print("test-sets: --range BASE..HEAD goes with --check, and without --tree", file=sys.stderr)
+            return 2
+        return check_range(ROOT, base, head)
     if args.check:
         texts = index_texts(ROOT) if args.tree == ":" else None
         findings = check(ROOT, texts, texts is not None and shards_owed(ROOT, texts)) + alike_findings(ROOT, args.tree)
