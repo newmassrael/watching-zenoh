@@ -186,6 +186,12 @@ impl<H> LocalFace<H> {
             .map(|answer| Arc::clone(&answer.reply))
     }
 
+    /// Whether the query answered under `rid` is held still, by its callback or a keep: read with
+    /// no hold taken of what answers it, whose last let go sends the query's Final.
+    pub fn answers(&self, rid: RequestId) -> bool {
+        self.answering.lock().iter().any(|answer| answer.rid == rid)
+    }
+
     /// Let go of what `release` names of the query answered under `rid`. The last let go of
     /// returns what answers it, for the caller to drop outside the hold of the answers, which lets
     /// the router send the query's Final; `None` while anything holds it, for a keep given back
@@ -800,6 +806,21 @@ mod tests {
             "no keep to give back"
         );
         assert!(face.release_answer(6, AnswerRelease::Hold).is_some());
+    }
+
+    /// A query is answered while it is held, and reading so takes no hold of what answers it, which
+    /// would put its Final off. The CONTROL is the Final the one let go sends. Turned red by
+    /// `LocalFace::answers` reading no row, or one gone.
+    #[test]
+    fn a_query_is_answered_while_it_is_held() {
+        let face = LocalFace::<u8>::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        assert!(!face.answers(4));
+        face.begin_answer(4, finals(&count));
+        assert!(face.answers(4) && !face.answers(5));
+        drop(face.release_answer(4, AnswerRelease::Hold));
+        assert_eq!(count.load(Ordering::Relaxed), 1, "CONTROL: its Final");
+        assert!(!face.answers(4));
     }
 
     /// A keep past its count's end is refused and keeps nothing. Turned red by

@@ -2266,7 +2266,7 @@ pub(crate) fn walk_each_record<'f>(
 }
 
 /// [`walk_each_record`] of the one Request at the front of `payload`, which a walk of its frame
-/// stopped before to hand it apart (`crate::driver_loop::lend_request`): counted as `counted`
+/// stopped before (`crate::driver_loop::lend_request`): counted as `counted`
 /// counts a record the walk lends, offered to `ingress`, and handed to `each` by the one read of
 /// a Request (`pull::lend_request`). How many bytes it was.
 #[cfg(all(

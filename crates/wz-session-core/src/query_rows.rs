@@ -538,6 +538,15 @@ impl<P: Storage> FinalHolds<P> {
         })
     }
 
+    /// Whether the query of `rid` on link `generation` still holds a row, a Final owed in it and
+    /// not yet taken by its link among them ([`Self::final_left`]): its answer is over once it
+    /// holds none.
+    pub fn has_row(&self, generation: u64, rid: RequestId) -> bool {
+        self.holds
+            .iter()
+            .any(|h| h.generation == generation_key(generation) && h.rid == rid)
+    }
+
     /// The query of `rid` on link `generation` owes its Final, of `qos`: it leaves when the last
     /// hold lets go. A query that holds no row owes nothing here.
     pub fn owe(&mut self, generation: u64, rid: RequestId, qos: QosLevel) {

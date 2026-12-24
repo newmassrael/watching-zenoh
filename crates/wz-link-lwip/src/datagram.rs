@@ -42,7 +42,7 @@ use wz_runtime_coop::ip_stack::{IpLinks, IpSockets};
 use wz_runtime_coop::link_cells::OneTask;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::stream_link::NoDial;
-use wz_runtime_coop::udp_link::{DatagramSocket, Received};
+use wz_runtime_coop::udp_link::{DatagramSocket, OnDatagram, Received};
 
 use crate::links::{LwipLinks, StackHandle};
 use crate::rx_sockets::{SessionRxSocket, SESSION_RX_SLOT_SIZE};
@@ -274,25 +274,22 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
     // The lent datagram copied out, as much of it as `buf` holds, told cut when that is not all.
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, LwipDatagramError> {
         let mut got = None;
-        self.lend_recv(&mut |datagram, from| {
+        self.lend_recv(OnDatagram::new(&mut |datagram: &[u8], from: SocketAddr| {
             let taken = Received::copied(datagram.len(), buf.len(), from);
             buf[..taken.len].copy_from_slice(&datagram[..taken.len]);
             got = Some(taken);
             true
-        })?;
+        }))?;
         Ok(got)
     }
 
-    fn lend_recv(
-        &self,
-        f: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
-    ) -> Result<bool, LwipDatagramError> {
+    fn lend_recv(&self, mut f: OnDatagram<'_>) -> Result<bool, LwipDatagramError> {
         let done = {
             let socket = self.socket.borrow();
             let Some(head) = socket.peek_recv() else {
                 return Ok(false);
             };
-            f(head.data, socket_addr(head.src_addr, head.src_port))
+            f.call(head.data, socket_addr(head.src_addr, head.src_port))
         };
         // Taking it off the queue gives a frame a MAC lent back to the MAC.
         if done {
@@ -449,10 +446,10 @@ mod tests {
     ) -> Vec<(Vec<u8>, SocketAddr)> {
         let mut got = Vec::new();
         while socket
-            .lend_recv(&mut |bytes, from| {
+            .lend_recv(OnDatagram::new(&mut |bytes: &[u8], from: SocketAddr| {
                 got.push((bytes.to_vec(), from));
                 true
-            })
+            }))
             .expect("a sound socket")
         {}
         got
@@ -480,10 +477,10 @@ mod tests {
         for _ in 0..2 {
             let mut seen = None;
             assert_eq!(
-                to.lend_recv(&mut |bytes, source| {
+                to.lend_recv(OnDatagram::new(&mut |bytes: &[u8], source: SocketAddr| {
                     seen = Some((bytes.to_vec(), source));
                     false
-                }),
+                })),
                 Ok(true)
             );
             assert_eq!(
@@ -493,7 +490,11 @@ mod tests {
             );
         }
         assert_eq!(drain(&to), std::vec![(b"lent in place".to_vec(), at(7491))]);
-        assert_eq!(to.lend_recv(&mut |_, _| true), Ok(false), "nothing queued");
+        assert_eq!(
+            to.lend_recv(OnDatagram::new(&mut |_: &[u8], _: SocketAddr| true)),
+            Ok(false),
+            "nothing queued"
+        );
     }
 
     /// The port's lwIP has no IPv6: a bind or a send of that family is refused before lwIP is
@@ -836,10 +837,10 @@ mod tests {
 
         let mut seen = None;
         assert!(socket
-            .lend_recv(&mut |bytes, from| {
+            .lend_recv(OnDatagram::new(&mut |bytes: &[u8], from: SocketAddr| {
                 seen = Some((bytes.as_ptr() as usize, bytes.to_vec(), from));
                 false
-            })
+            }))
             .expect("a sound socket"));
         assert!(
             returned.borrow().is_empty(),
@@ -855,7 +856,9 @@ mod tests {
         );
         assert!(at + bytes.len() <= buffer.0 + buffer.1);
 
-        assert!(socket.lend_recv(&mut |_, _| true).expect("a sound socket"));
+        assert!(socket
+            .lend_recv(OnDatagram::new(&mut |_: &[u8], _: SocketAddr| true))
+            .expect("a sound socket"));
         assert_eq!(*returned.borrow(), std::vec![0u32], "given back once taken");
         assert!(lent.borrow().is_empty());
     }

@@ -304,19 +304,16 @@ pub(in crate::engine) unsafe fn let_go_state<
     let whole = written == Written::Whole;
     // The session's hold of its time base, the watch of the word that its clock moved on, is let
     // go of where it lies after every other part but the arena, each of which may hold a copy of
-    // the clock (`TimeBaseClock::of`). Its watch of the session's wake goes first: a later watch
-    // takes the place of the open's, whose drop returns once the time base holds no clone of that
-    // waker, so the wake, a field of the engine's half, closes its handles with no word of the
-    // program's left to wake them. The lend writes no watch: an open refused after its lend lets
+    // the clock (`TimeBaseClock::of`). Its watch of the session's wake stops first:
+    // the stop returns once the time base holds no clone of that waker, so the wake, a field of
+    // the engine's half, closes its handles with no word of the program's left to wake them. The lend writes no watch: an open refused after its lend lets
     // go of the parts it wrote while the opener holds the config's hold.
     #[cfg(feature = "time-base")]
     if whole {
         // SAFETY: the caller's, for the held parts, which `Written::Whole` names whole.
         let moves = unsafe { (*core).holds.time.as_ref() };
         if let Some(moves) = moves {
-            // SAFETY: the watch stays where it lies until its drop below.
-            unsafe { core::pin::Pin::new_unchecked(moves) }
-                .watch(core::task::Waker::noop().clone());
+            moves.stop();
         }
     }
     // SAFETY: the caller's, for each part `written` names; a part it does not is passed over.

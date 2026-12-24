@@ -587,6 +587,17 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         Err(RedeclareRefusal::Unsupported)
     }
 
+    /// Tell the peer of every link that is up the declaration of the entity `row` names before
+    /// anything the session sends from here on: a link whose own telling of the session's
+    /// declarations has not reached the entity is told it now, ahead of its turn, so what is asked
+    /// of the peer next is asked of one that holds it. A link told it already is told nothing.
+    /// [`RedeclareRefusal::Undeclared`] for an entity that no longer stands; an engine that tells
+    /// nothing ahead answers [`RedeclareRefusal::Unsupported`], the provided answer.
+    #[cfg(feature = "replay-cache")]
+    fn tell_entity_ahead(&self, _row: EntityRow) -> Result<(), RedeclareRefusal> {
+        Err(RedeclareRefusal::Unsupported)
+    }
+
     /// The settings of the subscriber or queryable `row` names, as samples and queries are
     /// matched by them now. [`ChangeRefusal::Undeclared`] for an entity that no longer stands,
     /// [`ChangeRefusal::NotOfKind`] for one of another kind; an engine that reads no standing
@@ -644,6 +655,27 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     unsafe fn defer_let_go(&self, node: core::ptr::NonNull<crate::DeferredLetGo>) -> bool {
         let _ = node;
         false
+    }
+
+    /// Run what `node` names once the answer to the query `row` names is over: its callbacks returned,
+    /// nothing keeps it, and its link took its Final, or will take none of this session any more. So
+    /// what the program sends from there goes out behind the Final. Run with no lock of the engine
+    /// held, on the thread that ended the answer or found it ended; the close of the session runs
+    /// what waits still. Several nodes may wait for one query, and one node for several, run once for
+    /// each; the engine allocates for none. Refused, it runs nothing for that query
+    /// ([`AfterRefused`](crate::AfterRefused)); an engine that keeps no such table answers each as
+    /// over, the provided answer.
+    ///
+    /// # Safety
+    /// `node` is new or was handed to this engine alone, and stands, unmoved, until its function has
+    /// run for each query it was kept for, which may be on any thread.
+    #[cfg(feature = "replay-cache")]
+    unsafe fn after_answer(
+        &self,
+        _row: crate::QueryRow,
+        _node: core::ptr::NonNull<crate::AfterAnswer>,
+    ) -> Result<(), crate::AfterRefused> {
+        Err(crate::AfterRefused::Over)
     }
 
     /// Return once every let-go this engine owes has run: what it deferred

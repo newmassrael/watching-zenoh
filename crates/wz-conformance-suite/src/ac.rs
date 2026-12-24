@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn the_committed_documents_are_their_generation() {
         let made = documents(&AcFile::committed().unwrap()).expect("the messages generate");
-        let dir = wz_codegen_build::data_dir(DIRECTORY);
+        let dir = wz_codegen_build::data_dir("conformance/suite/ac");
         // With the variable set the test writes what differs, which is how the documents are
         // regenerated after an edit of ac.toml.
         let bless = std::env::var_os("WZ_BLESS_AC_DOCUMENTS").is_some();

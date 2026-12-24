@@ -82,7 +82,7 @@ fn keyed(key: &[u8]) -> CapiTlsConfig {
 /// The text of `endpoint`'s row, which its key is found by.
 fn row_of(endpoint: &str) -> String {
     let mut row = wz_session_core::locator_directory::LocatorText::new();
-    assert!(crate::open_source::row_text_into(endpoint, &mut row));
+    assert!(crate::open_source::RowText::of(endpoint).write(&mut row));
     row.as_str().to_owned()
 }
 

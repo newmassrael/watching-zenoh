@@ -2351,6 +2351,50 @@ impl Default for ReplyErrQos {
     }
 }
 
+/// `unwritable-reply`: What a session does with a reply whose own bytes its codec cannot
+/// write: a field past its protocol bound, or a timestamp whose id names no clock.
+/// `refuse`, as zenoh-pico does, sends nothing of it and refuses it to its replier, as a
+/// send that failed. `answer-err` sends the querier an Err of the same envelope in its
+/// place, so the query is answered rather than left waiting, and answers its replier with
+/// success. Either way the reply is counted as one the session could not write. A build
+/// without the zenoh-session-rules capability has only refuse.
+/// Upstream: Has no reply its codec cannot write: a timestamp's `uhlc::ID` is never zero
+/// and its fields hold what the wire carries, and the writer of a message it fragments
+/// unwraps its encoding (`io/zenoh-transport/src/common/pipeline.rs` @
+/// `codec.write(&mut writer, msg).unwrap();`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnwritableReply {
+    /// `refuse`.
+    Refuse,
+    /// `answer-err`.
+    AnswerErr,
+}
+
+impl UnwritableReply {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Refuse => "refuse",
+            Self::AnswerErr => "answer-err",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["refuse", "answer-err"];
+    const ALL: [Self; 2] = [Self::Refuse, Self::AnswerErr];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_UNWRITABLE_REPLY");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Refuse)
+    }
+}
+
+impl Default for UnwritableReply {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `request-target`: Whether the Request of a get carries the target its asker states.
 /// `carry` is zenoh's: the target extension rides in every Request whose target is not the
 /// default. `omit`, as zenoh-pico does, keeps the target with the asker and writes no
@@ -3405,6 +3449,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("scout-wildcard-ask", Original::Zenoh, "on"),
     ("scout-multicast-interfaces", Original::ZenohC, "on"),
     ("scout-multicast-interfaces", Original::Zenoh, "on"),
+    ("dial-in-flight", Original::ZenohC, "on"),
+    ("dial-in-flight", Original::Zenoh, "on"),
     ("handshake-sieve", Original::ZenohC, "on"),
     ("handshake-sieve", Original::Zenoh, "on"),
     ("interest-future", Original::ZenohC, "on"),
@@ -3446,6 +3492,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("reply-err-key", Original::Zenoh, "query-key"),
     ("reply-err-qos", Original::ZenohC, "query"),
     ("reply-err-qos", Original::Zenoh, "query"),
+    ("unwritable-reply", Original::ZenohC, "answer-err"),
+    ("unwritable-reply", Original::Zenoh, "answer-err"),
     ("request-target", Original::ZenohC, "carry"),
     ("request-target", Original::Zenoh, "carry"),
     ("consolidation-numbering", Original::ZenohC, "auto-at-zero"),
@@ -3994,6 +4042,12 @@ pub struct SessionPolicy {
     /// `reply-err-qos`. Upstream: Sends an Err at the QoS of the query it answers
     /// (`zenoh/src/api/builders/reply.rs` @ `ext_qos: self.query.inner.qos.into(),`).
     reply_err_qos: ReplyErrQosBound,
+    /// `unwritable-reply`. Upstream: Has no reply its codec cannot write: a timestamp's
+    /// `uhlc::ID` is never zero and its fields hold what the wire carries, and the writer
+    /// of a message it fragments unwraps its encoding
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `codec.write(&mut writer, msg).unwrap();`).
+    unwritable_reply: UnwritableReplyBound,
     /// `request-target`. Upstream: Writes the target the asker of a get states into its
     /// Request (`zenoh/src/api/session.rs` @ `ext_target: target,`).
     request_target: RequestTargetBound,
@@ -4232,6 +4286,7 @@ impl SessionPolicy {
             redeclared_key_announce: Bound::build_default(),
             reply_err_key: Bound::build_default(),
             reply_err_qos: Bound::build_default(),
+            unwritable_reply: Bound::build_default(),
             request_target: Bound::build_default(),
             consolidation_numbering: Bound::build_default(),
             liveliness_interest_qos: Bound::build_default(),
@@ -4297,6 +4352,7 @@ impl SessionPolicy {
             scout_multicast_interfaces: Bound::inside(ScoutMulticastInterfaces::of_original(
                 original,
             )),
+            dial_in_flight: Bound::inside(DialInFlight::of_original(original)),
             handshake_sieve: Bound::inside(HandshakeSieve::of_original(original)),
             interest_future: Bound::inside(InterestFuture::of_original(original)),
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
@@ -4320,6 +4376,7 @@ impl SessionPolicy {
             redeclared_key_announce: Bound::inside(RedeclaredKeyAnnounce::of_original(original)),
             reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
             reply_err_qos: Bound::inside(ReplyErrQos::of_original(original)),
+            unwritable_reply: Bound::inside(UnwritableReply::of_original(original)),
             request_target: Bound::inside(RequestTarget::of_original(original)),
             consolidation_numbering: Bound::inside(ConsolidationNumbering::of_original(original)),
             liveliness_interest_qos: Bound::inside(LivelinessInterestQos::of_original(original)),
@@ -4421,6 +4478,7 @@ impl SessionPolicy {
             Self::select_scout_multicast_interfaces,
             ScoutMulticastInterfaces::STATED,
         )?;
+        pick.select(self, Self::select_dial_in_flight, DialInFlight::STATED)?;
         pick.select(self, Self::select_handshake_sieve, HandshakeSieve::STATED)?;
         pick.select(self, Self::select_interest_future, InterestFuture::STATED)?;
         pick.select(self, Self::select_interest_answer, InterestAnswer::STATED)?;
@@ -4482,6 +4540,7 @@ impl SessionPolicy {
         )?;
         pick.select(self, Self::select_reply_err_key, ReplyErrKey::STATED)?;
         pick.select(self, Self::select_reply_err_qos, ReplyErrQos::STATED)?;
+        pick.select(self, Self::select_unwritable_reply, UnwritableReply::STATED)?;
         pick.select(self, Self::select_request_target, RequestTarget::STATED)?;
         pick.select(
             self,
@@ -5918,6 +5977,20 @@ impl SessionPolicy {
         value: ReplyErrQos,
     ) -> Result<(), OutsideDomain<ReplyErrQos>> {
         self.reply_err_qos = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `unwritable-reply` as this snapshot holds it.
+    pub const fn unwritable_reply(&self) -> UnwritableReply {
+        self.unwritable_reply.get()
+    }
+
+    /// Selects `unwritable-reply`, when the build's domain holds `value`.
+    pub fn select_unwritable_reply(
+        &mut self,
+        value: UnwritableReply,
+    ) -> Result<(), OutsideDomain<UnwritableReply>> {
+        self.unwritable_reply = Bound::select(value)?;
         Ok(())
     }
 
@@ -12727,6 +12800,20 @@ impl PolicyValue for DialInFlight {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-dial-in-flight"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-dial-in-flight"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-dial-in-flight"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -12755,6 +12842,39 @@ impl DialInFlight {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl DialInFlight {
+    /// Whether the build's environment states `dial-in-flight` (`WZ_POLICY_DIAL_IN_FLIGHT`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_DIAL_IN_FLIGHT").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
+    }
 }
 
 const _: () = assert!(
@@ -17234,6 +17354,122 @@ impl PolicyField for ReplyErrQos {
     }
 }
 
+/// How `unwritable-reply` is held: in no byte when its domain is one value.
+type UnwritableReplyBound = Bound<UnwritableReply, { UnwritableReply::HELD }>;
+
+impl PolicyValue for UnwritableReply {
+    const POLICY: &'static str = "unwritable-reply";
+    const ALL: &'static [Self] = &[Self::Refuse, Self::AnswerErr];
+    const IDS: &'static [&'static str] = &["refuse", "answer-err"];
+    const NAMES: &'static str = "unwritable-reply\0refuse\0answer-err";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_UNWRITABLE_REPLY_ALLOWS_REFUSE"),
+            option_env!("WZ_POLICY_UNWRITABLE_REPLY_ALLOWS_ANSWER_ERR"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-zenoh-session-rules"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_UNWRITABLE_REPLY_ALLOWS_ANSWER_ERR"),
+        Self::AnswerErr as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-zenoh-session-rules"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_UNWRITABLE_REPLY_ALLOWS_ANSWER_ERR"),
+        Self::AnswerErr as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-zenoh-session-rules"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Refuse,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl UnwritableReply {
+    /// The domain the build states of `unwritable-reply`, read as though it carried
+    /// `carries-zenoh-session-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_UNWRITABLE_REPLY_ALLOWS_REFUSE"),
+            option_env!("WZ_POLICY_UNWRITABLE_REPLY_ALLOWS_ANSWER_ERR"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl UnwritableReply {
+    /// Whether the build's environment states `unwritable-reply` (`WZ_POLICY_UNWRITABLE_REPLY`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_UNWRITABLE_REPLY").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::AnswerErr,
+            Original::Zenoh => Self::AnswerErr,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_UNWRITABLE_REPLY_ALLOWS_ANSWER_ERR"),
+            Original::Zenoh => option_env!("WZ_POLICY_UNWRITABLE_REPLY_ALLOWS_ANSWER_ERR"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    UnwritableReply::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<UnwritableReply>(UnwritableReply::DEFAULT as usize),
+    "the default of unwritable-reply is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-zenoh-session-rules")]
+impl PolicyField for UnwritableReply {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::UnwritableReply);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_unwritable_reply(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.unwritable_reply.get()
+    }
+}
+
 /// How `request-target` is held: in no byte when its domain is one value.
 type RequestTargetBound = Bound<RequestTarget, { RequestTarget::HELD }>;
 
@@ -19528,7 +19764,7 @@ impl PolicyField for KeepAlivePace {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 55] = [
+const CARRIED: [bool; 56] = [
     cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -19575,6 +19811,7 @@ const CARRIED: [bool; 55] = [
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-tls-material-at-link"),
     cfg!(feature = "carries-tls-empty-roots-refused"),
+    cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -19750,6 +19987,8 @@ pub enum SnapshotField {
     ReplyErrKey,
     #[cfg(feature = "carries-zenoh-session-rules")]
     ReplyErrQos,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    UnwritableReply,
     #[cfg(feature = "carries-zenoh-session-rules")]
     RequestTarget,
     #[cfg(feature = "carries-zenoh-session-rules")]
@@ -19947,6 +20186,8 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     #[cfg(feature = "carries-zenoh-session-rules")]
     field_held!(ReplyErrQos, reply_err_qos),
     #[cfg(feature = "carries-zenoh-session-rules")]
+    field_held!(UnwritableReply, unwritable_reply),
+    #[cfg(feature = "carries-zenoh-session-rules")]
     field_held!(RequestTarget, request_target),
     #[cfg(feature = "carries-zenoh-session-rules")]
     field_held!(ConsolidationNumbering, consolidation_numbering),
@@ -20127,6 +20368,8 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     ReplyErrKey::NAMES,
     #[cfg(feature = "carries-zenoh-session-rules")]
     ReplyErrQos::NAMES,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    UnwritableReply::NAMES,
     #[cfg(feature = "carries-zenoh-session-rules")]
     RequestTarget::NAMES,
     #[cfg(feature = "carries-zenoh-session-rules")]
@@ -20325,6 +20568,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<ReplyErrQos>(),
     #[cfg(feature = "carries-zenoh-session-rules")]
+    PolicyEntry::of::<UnwritableReply>(),
+    #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<RequestTarget>(),
     #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<ConsolidationNumbering>(),
@@ -20361,7 +20606,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 116] = [
+pub const STATABLE_POLICY_NAMES: [&str; 117] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -20458,6 +20703,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 116] = [
     RedeclaredKeyAnnounce::NAMES,
     ReplyErrKey::NAMES,
     ReplyErrQos::NAMES,
+    UnwritableReply::NAMES,
     RequestTarget::NAMES,
     ConsolidationNumbering::NAMES,
     LivelinessInterestQos::NAMES,
@@ -20630,6 +20876,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("reply-err-key", "empty"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("reply-err-qos", "data-block"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
+        Statement::new("unwritable-reply", "refuse"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("request-target", "omit"),
         #[cfg(feature = "carries-zenoh-session-rules")]
@@ -20814,6 +21062,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("reply-err-qos", "data-block"),
         #[cfg(feature = "carries-zenoh-session-rules")]
+        Statement::new("unwritable-reply", "refuse"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("request-target", "omit"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("consolidation-numbering", "none-at-zero"),
@@ -20852,7 +21102,7 @@ pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED]
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 122] = [
+const OWN_ZENOH_PICO: [OwnValue; 123] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21345,6 +21595,11 @@ const OWN_ZENOH_PICO: [OwnValue; 122] = [
         <ReplyErrQos as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "unwritable-reply",
+        "refuse",
+        <UnwritableReply as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "request-target",
         "omit",
         <RequestTarget as PolicyValue>::DEFAULT as usize,
@@ -21562,6 +21817,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("redeclared-key-announce", "again"),
         Statement::new("reply-err-key", "empty"),
         Statement::new("reply-err-qos", "data-block"),
+        Statement::new("unwritable-reply", "refuse"),
         Statement::new("request-target", "omit"),
         Statement::new("consolidation-numbering", "none-at-zero"),
         Statement::new("liveliness-interest-qos", "omit"),
@@ -21587,7 +21843,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 122] = [
+const OWN_ZENOH_C: [OwnValue; 123] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21906,7 +22162,7 @@ const OWN_ZENOH_C: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "dial-in-flight",
-        "off",
+        "on",
         <DialInFlight as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -22078,6 +22334,11 @@ const OWN_ZENOH_C: [OwnValue; 122] = [
         "reply-err-qos",
         "query",
         <ReplyErrQos as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "unwritable-reply",
+        "answer-err",
+        <UnwritableReply as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "request-target",
@@ -22265,7 +22526,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
         Statement::new("tx-held-wait", "off"),
-        Statement::new("dial-in-flight", "off"),
+        Statement::new("dial-in-flight", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),
@@ -22297,6 +22558,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("redeclared-key-announce", "once"),
         Statement::new("reply-err-key", "query-key"),
         Statement::new("reply-err-qos", "query"),
+        Statement::new("unwritable-reply", "answer-err"),
         Statement::new("request-target", "carry"),
         Statement::new("consolidation-numbering", "auto-at-zero"),
         Statement::new("liveliness-interest-qos", "carry"),
@@ -22322,7 +22584,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 122] = [
+const OWN_ZENOH: [OwnValue; 123] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22641,7 +22903,7 @@ const OWN_ZENOH: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "dial-in-flight",
-        "off",
+        "on",
         <DialInFlight as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -22813,6 +23075,11 @@ const OWN_ZENOH: [OwnValue; 122] = [
         "reply-err-qos",
         "query",
         <ReplyErrQos as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "unwritable-reply",
+        "answer-err",
+        <UnwritableReply as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "request-target",
@@ -23000,7 +23267,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
         Statement::new("tx-held-wait", "off"),
-        Statement::new("dial-in-flight", "off"),
+        Statement::new("dial-in-flight", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),
@@ -23032,6 +23299,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("redeclared-key-announce", "once"),
         Statement::new("reply-err-key", "query-key"),
         Statement::new("reply-err-qos", "query"),
+        Statement::new("unwritable-reply", "answer-err"),
         Statement::new("request-target", "carry"),
         Statement::new("consolidation-numbering", "auto-at-zero"),
         Statement::new("liveliness-interest-qos", "carry"),

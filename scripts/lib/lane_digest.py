@@ -8652,7 +8652,11 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
         if r.gates[gate] is not None:
             UNKEYED[refused] = r.gates[gate]
             return None
+        # The programs the wrapper runs before the gate find or make the binary, and print none of the
+        # verdict: of the environment the run reads what the gate's port declares, no more.
+        environ = list(r.environ)
         _walk(ctx, [(text, posixpath.dirname(path), "shell", path, None, None, "", "")], r)
+        r.environ = environ
         # What the wrapper builds is the binary the gate runs in: its sources are read by the run.
         for space, keys in sorted(r.builds.items()):
             built, space_links, _ = lane_graph.inputs(tree, ctx.spaces[space], keys, r.asks.get(space))
@@ -12221,6 +12225,15 @@ def selftest() -> int:
                == ["the port of h declares no READS this reader reads", f"no gate none is in {GATE_PORTS}",
                    f"it names no gate of {GATE_PORTS}", "the port of o declares no READS this reader reads",
                    f"{gate_port('e')}: reads HOME of the environment"], UNKEYED)
+        # The wrapper finds its binary through a program that is handed the whole environment.
+        finds = 'import os\nprint(sorted(dict(os.environ)))\n'
+        found5 = fx4.commit({"scripts/lib/finds.py": finds, WZ_VERIFY: "python3 scripts/lib/finds.py\n" + wrapper})
+        found_keys = [pd(rev, WZ_VERIFY, gate_run) for rev in (found5, fx4.commit({"scripts/lib/finds.py": finds + "\n"}))]
+        # Red if what that program reads of the environment leaves a gate's run without a key, if its
+        # text is out of the key, or if a gate reading what no key holds is keyed behind it.
+        expect("a program the wrapper finds its binary with is in the key, and its environment is not the gate's",
+               None not in found_keys and found_keys[0] != found_keys[1]
+               and pd(found5, WZ_VERIFY, ["bash", WZ_VERIFY, "e"]) is None, (found_keys, UNKEYED))
         # A run of a gate's selftest alone reads what the port declares of it apart, where it does.
         own = ("\npub const SELFTEST_READS: Reads = Reads {\n    graph: false,\n    paths: &[\"docs/own\"],\n"
                "    env: &[],\n    outside: &[],\n};\n")

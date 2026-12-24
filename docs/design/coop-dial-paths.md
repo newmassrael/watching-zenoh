@@ -79,8 +79,8 @@ the stream took them. A fresh connection's send buffer takes a handshake flight 
 write does not wait in practice. The accepting end (`TlsListener::accept`, `stream.rs:728`) was
 already stepped one handshake step per accept and is unchanged.
 
-Tests: `crates/wz-tls-mbedtls/tests/dial_started.rs` (a silent peer leaves twenty asks under one
-second with the ClientHello sent; a peer that answers completes over several asks and the stream
+Tests: `crates/wz-tls-mbedtls/tests/dial_started.rs` (a silent peer is waited for by none of
+twenty asks, the ClientHello sent; a peer that answers completes over several asks and the stream
 then names it and carries bytes; a closed port is refused; an untrusted chain fails as the
 channel's error), `a_heap_tls_dial_is_begun_and_asked_never_waited_for` in `ip_stack.rs` (the
 begun dial answers nothing while the channel opens, holds and returns its buffers, never calls the
