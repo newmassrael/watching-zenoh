@@ -6,10 +6,12 @@ families = ["open-close", "links"]
 cases = ["*"]
 owner = "one-owner"
 # These steps do not win the open call: they move its connection to the engine's steps and remove
-# almost none of it. In the single-threaded package form session 2's call is 80,767 instructions at
-# d2cae01c119 against the reference's 27,132; the waiting open, the default, stays about 72,000 and
-# the returning one about 33,100 once the designed steps land (note, section 7). zenoh-pico's z_open
-# returns once connected, which the default keeps
+# almost none of it. Two promises, each set against its own (note, section 7), single-threaded at
+# 673a74dc849: the open that waits, the default, 83,668 instructions until the link stands against
+# the reference's 150,576, won; the open that returns, a switch not built, 42,825 by the count
+# against 27,042. The cell open/call counts as lost until the switch stands, and is won with it only
+# where the document's reading goes to 0 and the pools' laying to 9,611, both other lanes'. zenoh-pico's
+# z_open returns once connected, which the default keeps
 # (`vendor/zenoh-pico/src/net/session.c` @ `z_result_t _z_open(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid) {`).
 # The bytes of the redial's dial (DIAL-1, nostd +1872, pdef +1864, api +2296) are owed here.
 estimate = [300, 800]

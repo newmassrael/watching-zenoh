@@ -1,0 +1,23 @@
+title = "each lent table made at the write that keeps it"
+design = "docs/size/steps/open-in-place.md"
+section = "4.3"
+status = "branch"
+branch = "lend-in-place-1224"
+change = "Ifc3390abe8d972ed5ce724982ed2d67870e0fe5b"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner"
+# This step does not win the open's stack: with it the listening session's open is 5,296 B by the
+# count in the single-threaded package form, from 6,072, against 3,224. The lend made the
+# transport's tables (440 B), the links' waits (272), the ABI's places (64), the look's place (72)
+# and the program's queues (48) as values of its frame and answered with them; the open that called
+# it wrote each where the engine keeps it. Each is now made at that write, the admission and the
+# rooms among them. Lent, LentBeside and OpenPlaces stay, lesser: what is left in them is read once
+# more after the lend. EngineParts stays for ST-8f.
+estimate = [-100, 100]
+deletes = [
+    "TransportRows::laid and the value of all the transport's tables where the arena holds them",
+    "session_waits, the waits returned by value to the open that writes them",
+    "LentBeside.groups and .room_places, OpenPlaces.rooms_at and .admission_at, Lent.waits",
+]
+after = ["ST-8d"]
