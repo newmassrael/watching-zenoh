@@ -23,6 +23,7 @@ use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     compile_pico_source, zenoh_pico_include_dirs, zenoh_pico_library_dir, PicoHeaderArm,
 };
+use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
 /// The probe: `mode`, then `listen`, `connect` or `scout` (the scouting locator an open looks
 /// up its peers by) and the endpoints the key is given, each inserted in turn, then the code
@@ -211,11 +212,6 @@ fn a_failed_open_names_its_cause_as_the_real_library_does() {
 /// which the open's timeout and a lost link's reopen go on from:
 /// cell `z_open 0 scene-unresolved-host`. The host is of a name reserved to resolve nowhere
 /// (RFC 6761, 6.4).
-///
-/// # Control
-///
-/// The real library's code is held as well, so a pin that answers as wz does turns the row stale
-/// here.
 // wz-proves: api-compat-pico pico->wz partial
 #[test]
 #[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
@@ -224,11 +220,21 @@ fn an_unresolved_host_is_a_failed_open_a_later_try_may_change() {
     let (real, wz) = probes(dir.path());
     let endpoints = ["tcp/wz-no-host.invalid:7447".to_owned()];
     for (mode, key) in [("client", "connect"), ("peer", "listen")] {
-        let answers = [&real, &wz].map(|exe| open_code(exe, mode, key, &endpoints));
+        let code = |exe| (mode, key, open_code(exe, mode, key, &endpoints));
         // `vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_GENERIC = -128`, and
         // `vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
         // `_Z_ERR_TRANSPORT_OPEN_FAILED = -102,`.
-        assert_eq!(answers, ["rc=-128", "rc=-102"], "{mode} {key}: real, wz");
+        each_its_own(
+            &[JudgedCell::named("z_open 0 scene-unresolved-host")],
+            Answer {
+                said: code(&real),
+                own: (mode, key, "rc=-128".to_owned()),
+            },
+            Answer {
+                said: code(&wz),
+                own: (mode, key, "rc=-102".to_owned()),
+            },
+        );
     }
 }
 

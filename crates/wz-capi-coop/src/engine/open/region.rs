@@ -324,6 +324,12 @@ pub(in crate::engine) fn lend_session<
     let claim_room = unsafe {
         direct::ClaimRoom::<L, C, Abi>::laid(&laid, plan.places().claims_at(), plan.face_sets())
     };
+    // The rows of the engine's own tables, where the plan laid them out (`lay_engine_rows`), or in
+    // each table where the image is not the system's pages.
+    #[cfg(wz_rows_apart)]
+    let engine_rows = table_rows::EngineRows::laid(&laid, plan.places().engine_rows_at());
+    #[cfg(all(wz_engine_tables, not(wz_rows_apart)))]
+    let engine_rows = table_rows::EngineRows::inline();
     // The application's rows, and the keys' blocks from where they end.
     // SAFETY: the image was taken with the rows' bytes and the keys' after its arena, on a span's
     // alignment, so both lie in the block.
@@ -610,6 +616,8 @@ pub(in crate::engine) fn lend_session<
         ),
         #[cfg(wz_leaders)]
         claim_room,
+        #[cfg(wz_engine_tables)]
+        engine_rows,
         room,
         #[cfg(feature = "connectivity")]
         watchers,
