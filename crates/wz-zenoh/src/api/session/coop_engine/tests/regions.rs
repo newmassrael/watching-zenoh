@@ -155,3 +155,82 @@ fn a_peer_south_of_a_client_gateway_tells_it_its_subscriber_unasked() {
         ["gateway/data Put north"]
     );
 }
+
+/// A put a peer makes as its transport to a gateway opens crosses to the north once, though two
+/// gateways hold the peer: what each knows of the peer's links decides which of them carries it, so
+/// the peer tells each of its links before a put can reach either
+/// (`zenoh/src/net/protocol/gossip.rs` @ `// Send updated self linkstate on all existing links except new one`).
+/// The CONTROL is the put made once the world rests, which one gateway carries. Turned red by a
+/// peer that sends its links after the transport's opening is told.
+#[test]
+fn a_put_made_as_a_gateways_transport_opens_crosses_once() {
+    let world = World::new();
+    let opened = |named: &str, mode: &str, listens: Option<u16>, dials: &[u16]| -> Node {
+        let locators = |ns: &[u16]| {
+            ns.iter()
+                .map(|&n| format!("{:?}", World::locator(n)))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        world.opened(
+            &format!(
+                r#"{{ mode: "{mode}", listen: {{ endpoints: [{}] }}, connect: {{ endpoints: [{}] }} }}"#,
+                locators(listens.as_slice()),
+                locators(dials)
+            ),
+            named,
+        )
+    };
+    let north = opened("the router north", "router", Some(0), &[]);
+    let one = opened("the first gateway", "router", Some(1), &[0]);
+    let two = opened("the second gateway", "router", Some(2), &[0, 1]);
+    let (told, data) = heard();
+    let _subscriber = north
+        .declare_subscriber("regions/data")
+        .callback(told)
+        .wait()
+        .expect("the subscriber stands");
+    world.turns_to_rest();
+
+    let peer = opened("the peer", "peer", None, &[1, 2]);
+    let putting = crate::Session::clone(&peer);
+    let listener = peer
+        .info()
+        .transport_events_listener()
+        .callback(move |event| {
+            let to = event.transport().zid().to_string();
+            putting
+                .put("regions/data", to)
+                .wait()
+                .expect("the put is taken");
+        })
+        .wait()
+        .expect("the listener stands");
+    world.turns_to_rest();
+    listener
+        .undeclare()
+        .wait()
+        .expect("the listener is let go of");
+    assert_eq!(
+        reached_by(&peer),
+        zids_of([&one, &two]),
+        "CONTROL: the peer holds both gateways"
+    );
+    let mut crossed: Vec<String> = data.try_iter().collect();
+    crossed.sort();
+    let once: Vec<String> = zids_of([&one, &two])
+        .iter()
+        .map(|zid| format!("regions/data Put {zid}"))
+        .collect();
+    assert_eq!(crossed, once, "each put crosses once");
+
+    peer.put("regions/data", "at rest")
+        .wait()
+        .expect("the put is taken");
+    world.turns_to_rest();
+    assert_eq!(
+        data.try_iter().collect::<Vec<_>>(),
+        ["regions/data Put at rest"],
+        "CONTROL"
+    );
+}

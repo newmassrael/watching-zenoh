@@ -179,11 +179,6 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "runs whenever the differential test of the two forms runs in its lane",
     ),
     (
-        "scripts/postsubmit.sh",
-        "runs every lane of a new tip of main as units of bx --checks ci, which no lane may call; its plan and tip record postsubmit.py is selftested in Layer C0",
-        "run by the main session after a landing, in a checkout of its own",
-    ),
-    (
         "scripts/qnx-toolchain-env.sh",
         "sourced at a QNX SDP the caller provides; no lane has one",
         "sourced by hand, or through scripts/with-sdk-env.sh, on a machine with the SDP",
