@@ -98,6 +98,12 @@ pub mod atomic;
 /// has no other thread to keep out, the flag ([`Flag`]).
 pub type HostLock = host_lock::Body;
 
+/// Whether this is a build of one thread (the `one-thread` feature): every call of the library
+/// comes from one thread at a time, so a word of it that only its own calls touch is read and
+/// written apart, with no read-modify-write and no fence between threads. A place the program's own
+/// threads reach beside those calls keeps both.
+pub const ONE_THREAD: bool = cfg!(feature = "one-thread");
+
 // The build picks the host lock's body here, so that its public name is one item in every build and
 // `one-thread` swaps what it is rather than whether a caller can name it.
 mod host_lock {
