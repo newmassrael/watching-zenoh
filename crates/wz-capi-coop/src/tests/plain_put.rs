@@ -802,14 +802,21 @@ fn a_bare_put_whose_levels_change_before_its_take_is_not_plain() {
                     .store(levels_under(congestion).to_bits(), Ordering::SeqCst);
             };
             send_with(CongestionControl::Block);
+            // A put judges its levels before the first lock it waits for, and where its legs take
+            // the session themselves each judges them for itself.
+            let judgements = if cfg!(any(wz_face_places, wz_send_lock)) {
+                1
+            } else {
+                2
+            };
             let put = std::thread::scope(|scope| {
-                let judged = session.takes.rides.load(Ordering::SeqCst);
+                let judged = session.takes.rides.load(Ordering::SeqCst) + judgements;
                 session
                     .change_write_filter(filter, |_| {
                         let putting = scope.spawn(|| {
                             session.publish_filtered(filter, b"v", FilteredWrite::Bare(&facts))
                         });
-                        while session.takes.rides.load(Ordering::SeqCst) == judged {
+                        while session.takes.rides.load(Ordering::SeqCst) < judged {
                             std::thread::yield_now();
                         }
                         if changed {
@@ -874,38 +881,6 @@ fn a_kept_put_whose_levels_change_before_the_send_lock_leaves_its_plan() {
             });
             let sent = if changed { None } else { Some(Ok(0)) };
             assert_eq!(put, sent, "changed: {changed}");
-        }
-    });
-}
-
-/// A droppable bare put dropped behind a holder of the session is handed to that holder by the way
-/// its filter keeps, unless that way now waits for room, its entity's levels changed since the
-/// put was judged: that one is answered not plain. Turned red by a way handed on that no dropped
-/// put rides (`Session::dropped_way`).
-#[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-#[test]
-fn a_dropped_bare_put_is_not_handed_on_by_a_way_that_waits_for_room() {
-    use wz_capi_port::FilteredWrite;
-    use wz_session_core::qos::CongestionControl;
-    each_seed(|seed| {
-        for kept in [CongestionControl::Drop, CongestionControl::Block] {
-            let sim = Sim::new(seed);
-            let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open_ip(sim.config());
-            let params = PublishOptions::put()
-                .with_congestion_control(kept)
-                .plain_put_params()
-                .expect("a plain put");
-            let (_hold, filter) = way_sent_by(&sim, &engine, &router, "demo/x", params);
-            let judged = crate::tests::facts_of(levels_under(CongestionControl::Drop));
-            let put = engine.with_session_held(|| {
-                engine.publish_filtered(filter, b"v", FilteredWrite::Bare(judged))
-            });
-            assert_eq!(
-                put == FilteredPut::NotPlain,
-                kept == CongestionControl::Block,
-                "{kept:?}: {put:?}"
-            );
         }
     });
 }

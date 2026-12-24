@@ -4248,6 +4248,59 @@ mod stalled_link {
         });
     }
 
+    /// A droppable bare put dropped behind a holder of the session goes to that holder's other
+    /// faces by the way its filter keeps. Where that way waits for room, the entity's levels
+    /// changed since the put was judged, no dropped put rides it: the put is answered not plain,
+    /// and its door makes it again. CONTROL: a way that is dropped as the put is. Turned red by a
+    /// way handed on whatever it waits for (`Session::dropped_way`).
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    #[test]
+    fn a_dropped_bare_put_is_not_handed_on_by_a_way_that_waits_for_room() {
+        use crate::tests::DoorPut;
+        use wz_capi_port::FilteredWrite;
+        use wz_session_core::publish_options::QosLevels;
+        const KEY: &str = "demo/dropped";
+        fn levels(congestion: CongestionControl) -> QosLevels {
+            let params = publish(congestion)
+                .with_locality(Locality::Remote)
+                .plain_put_params()
+                .expect("a put with no options of its own is plain");
+            QosLevels::of_plain(&params)
+        }
+        each_seed(|seed| {
+            for kept in [CongestionControl::Drop, CongestionControl::Block] {
+                let held = put_behind_a_blocking_one(
+                    seed,
+                    WriteFilterScope::Session,
+                    Dropping {
+                        key: KEY,
+                        count_local: false,
+                        destination: Locality::Remote,
+                        own_subscribers: false,
+                    },
+                    move |_, publisher, _, filter| {
+                        let hold = publisher
+                            .acquire_keyexpr(KEY)
+                            .expect("the key is declared already");
+                        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None)
+                            .at_row(hold.row());
+                        publisher
+                            .keep_write_filter_plain(filter, Some((levels(kept), wire.declared())));
+                    },
+                    |publisher, filter, payload| {
+                        let judged = crate::tests::facts_of(levels(CongestionControl::Drop));
+                        publisher.put_as_door(filter, payload, FilteredWrite::Bare(judged))
+                    },
+                );
+                let answer = match kept {
+                    CongestionControl::Drop => FilteredPut::Sent(Err(FanoutError::HeldConduit)),
+                    _ => FilteredPut::NotPlain,
+                };
+                assert_eq!(held.dropped.answer, answer, "{kept:?}");
+            }
+        });
+    }
+
     /// Under the pico profile a put that may be dropped and is, behind a held conduit, reaches
     /// none of the session's own subscribers and is answered as its drop, whether made by options
     /// (`z_put`) or bare through a declared publisher whose filter counts the session's own:
