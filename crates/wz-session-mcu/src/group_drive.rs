@@ -1236,7 +1236,7 @@ impl<C: ClockSource> PumpTx<C> {
     }
 
     /// How many frames a send the stack failed lost, and how many of what was sent at once were
-    /// dropped before they took a number.
+    /// dropped for want of a slot or of room.
     fn lost(&self) -> u32 {
         match self {
             Self::Own(own) => own.lost().saturating_add(own.dropped()),
@@ -1740,9 +1740,8 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
     }
 
     /// How many frames of the group were lost since the pump was made: to a send the stack failed,
-    /// and of what was sent at once, before it took a number, to the reply quota or a socket with
-    /// no room. A frame a full socket refused once it had its number is the transport's drop,
-    /// counted where the build counts (`transport-stats`). With a stage, its frames are counted
+    /// and, of what was sent at once, to the reply quota or a socket with no room, whether or not
+    /// the frame had its number (`GroupTxCore::admit_reply`). With a stage, its frames are counted
     /// too, whoever wrote them.
     pub fn tx_lost(&self) -> u32 {
         self.tx.lost()
@@ -2825,10 +2824,11 @@ mod tests {
     }
 
     /// Without the hold a frame the socket has no room for is not waited for: the pump's sends wait
-    /// for nothing, so the frame is the transport's drop once it has its number, nothing is held,
-    /// and what the seam yields is taken from it; a frame whose send fails is lost and counted.
-    /// Turned red by a pump that keeps a refused frame of its own, waits on the socket inside its
-    /// step, or leaves a failed send uncounted.
+    /// for nothing, so the frame is dropped and counted once, nothing is held, and what the seam
+    /// yields is taken from it; a frame whose send fails is lost and counted too. The CONTROL is
+    /// the frame that left, which counts nothing. Turned red by a pump that keeps a refused frame
+    /// of its own, waits on the socket inside its step, or leaves a refused or a failed send
+    /// uncounted, or counts one twice.
     #[cfg(not(feature = "multicast-send-hold"))]
     #[test]
     fn a_frame_the_socket_has_no_room_for_is_not_waited_for() {
@@ -2850,16 +2850,17 @@ mod tests {
         assert_eq!(taken(&wire), ["join", "first"]);
         assert!(queue.borrow().is_empty(), "the seam was drained");
         assert!(!pump.tx_held(), "nothing is held");
+        assert_eq!(pump.tx_lost(), 1, "the second alone, once");
 
         wire.borrow_mut().room = 8;
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(taken(&wire), ["join", "first", "join"]);
-        assert_eq!(pump.tx_lost(), 0);
+        assert_eq!(pump.tx_lost(), 1, "a dropped frame is counted at its drop");
 
         queue.borrow_mut().push_back(put("fourth"));
         wire.borrow_mut().fail = true;
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        assert_eq!(pump.tx_lost(), 1);
+        assert_eq!(pump.tx_lost(), 2);
         assert_eq!(taken(&wire), ["join", "first", "join", "join"]);
     }
 

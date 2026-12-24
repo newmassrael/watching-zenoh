@@ -89,7 +89,7 @@ An endpoint states its links' batch in its config part, beside the keys of its l
 | without `link-settings` | the key is one no link of the build reads: the pico ABI's reading stops at it as pico's does, and the zenoh-c ABI and the Rust API refuse the endpoint by the key's name |
 | the tokio engine | reads it on no link and refuses the endpoint by the key's name where it reads an endpoint to dial or listen on (`LocatorParseError::KeyNotRead`), never passing it over as an unknown key |
 
-The link reads the key with the rest of its statement (`LinkSettings::with_endpoint_config`), and
+The link reads the key with the rest of its statement (`LinkSettings::read_endpoint_config`), and
 the open judges it where it writes the endpoint's text into its row
 (`LinkSettings::admit_endpoint_config`), the one body of every ABI.
 
@@ -116,7 +116,7 @@ number is a `NumberKey`, a word is a `WordKey`, each read by the one reader of i
 ## 5. Order
 
 1. The statement and its judgement in the session core, with its tests.
-2. The cooperative engine: a link's handshake parameters from its statement (`build_wire`), a
+2. The cooperative engine: a link's handshake parameters from its statement (`place_wire`), a
    group's profile from its endpoint's (`Session::join_group`), with a test of each that reads
    what the peer is offered.
 3. The C door's members, the header and the ABI's pending record.

@@ -30,6 +30,11 @@ const WRAP_ACTIONS: &str = "DEP_WZ_SESSION_CORE_WRAP_ACTIONS";
 /// of that code; this crate's tests carry it in every build.
 const LINK_PARKS: &str = "DEP_WZ_SESSION_CORE_LINK_PARKS";
 
+/// Whether batches of several priorities share a link's transmit ring, as the session core's build
+/// script says it (its `wz_bands_share_ring`): read as the cfg of the same name, under which a
+/// link answers whether a frame waits in its ring behind a batch still being written.
+const BANDS_SHARE_RING: &str = "DEP_WZ_SESSION_CORE_BANDS_SHARE_RING";
+
 /// Whether a link's transmit ring keeps more than one record in this build
 /// (`wz_session_core::tx_ring::RING_RECORDS`): read as the cfg `wz_many_records`, which only
 /// the tests of a write of several records ask.
@@ -92,6 +97,11 @@ fn main() {
     println!("cargo:rerun-if-env-changed={LINK_PARKS}");
     if std::env::var(LINK_PARKS).is_ok_and(|parks| parks == "1") {
         println!("cargo:rustc-cfg=wz_link_parks");
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_bands_share_ring)");
+    println!("cargo:rerun-if-env-changed={BANDS_SHARE_RING}");
+    if std::env::var(BANDS_SHARE_RING).is_ok_and(|share| share == "1") {
+        println!("cargo:rustc-cfg=wz_bands_share_ring");
     }
     println!("cargo:rustc-check-cfg=cfg(wz_many_records)");
     println!("cargo:rerun-if-env-changed={MANY_RECORDS}");

@@ -1,0 +1,15 @@
+title = "the on-use form deleted: its storage policy, its link supply, its axis, its cases and its test legs"
+design = "docs/size/steps/tables-at-open.md"
+section = "4"
+status = "not-started"
+families = ["heap"]
+cases = ["pico-client-coop-nostd-on-use", "pico-peer-coop-on-use"]
+owner = "alloc-open-1223"
+# Step 2 of 2 of ALLOC-open. No shipped image links these bodies once ALLOC-1 has landed, so the
+# four images are 0. link_cells::OnHeap and link_storage::HeapBuffers are bodies of the form and go
+# here, not in AO. bounded::OnUse stays: grow-with-peers (ChainGrowth for GrowingTable), which
+# wz-capi-c and wz-zenoh name, uses it, and T7 builds those two again and decides it; wz-runtime-tokio's
+# QueryFinals names it too.
+estimate = [0, 0]
+deletes = ["TablePolicy::OnUse", "LinkSupply::OnUse", "FirstUse", "PagedRows", "HeapBytes", "HeapKey", "KeyBudget", "BudgetKeys", "CountedIdMap", "CountedSeq", "OnUseTable", "OnUsePlaces", "OnUseRows", "LinkRooms::make", "link_cells::OnHeap", "link_storage::HeapBuffers", "sync::LinksOnHeap", "held_memory::taken_on_use"]
+after = ["ALLOC-1"]

@@ -1,0 +1,40 @@
+title = "a session's tables' slots beside one another, ending where its keys start, its peers' pools' where the receive buffers do"
+design = "docs/size/steps/tables-at-open.md"
+section = "6.6"
+status = "branch"
+branch = "alloc-finds-1224"
+change = "Iaf8c3e69b58a1d5d289add84815db2b5746724e6"
+families = ["heap"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# ALLOC-open's step between ALLOC-1 and ALLOC-2: what the tables' memory at the open costs a process
+# in resident pages. Two changes before it on the branch belong to it: the open leaves the zeros of
+# the write filters' verdicts as the image was taken, and a lent row's mark lies before its row.
+# KiB the test's process grew by, on-use form, before, after: one entity of each kind on both roles
+# 176, 236, 152; two 176, 244, 156; four 208, 248, 184; eight 224, 260, 196; the listener's open 80,
+# 84, 80; the dialler joined 148, 156, 136; the listener joined 132, 148, 136, the 4 over left to
+# AO-link-page. Those are of a run of first rows, which this step's last form replaces: each slot at
+# its first and a signed step, with no comparison of its index. Estimated against the run's readings
+# over main, totals of the measured run: the asking session's queries +568 instructions to -270, the
+# other's declarations +1,240 to -180, and the first query a page more on one side. Only a build whose block is the system's pages (host-pages)
+# lays the tables beside one another; its one request grows by 46,400 B past the arena, up to 4,080 B
+# before the rows and the pools' own share, all of it left unwritten by the open.
+# The keys' blocks leave the plan, whose row of them main puts at each open since 1402835f16b: the 75
+# instructions that put is read at are estimated to go whole.
+# Read at 0dc31cc054b over main 4b5e47a8740, the release form, the measured run's two sessions. The
+# stack 6,440 and 9,176 B and the heap's top, no change; the open's call 68,685 to 68,555 and 66,090
+# to 65,808 instructions; the links -184 and -148; the asker's queries -85; the other's declarations
+# -135; a put -1; a receive 0; the other's relink +840 (3,485,129 to 3,485,969), one register moved
+# before the comparison of publish_verdicts_at. At 695746e123d over main 399f0a003b8: the relink
+# -145, queries -93, declarations -109.
+# Private memory a session (unnamed pages and heap, five runs alike), KiB: bare 76 to 68, with one
+# subscriber 96 to 76, so a subscriber's share 20 to 8; the first session 136 to 128, 156 to 136.
+# The 36 KiB a dialler's open grows by after AO-link-page, in the design's table, is an estimate.
+# Images nostd, pdef, api, ship of bcce5a49ed3 against main 23e56125455, ALLOC-1 and AO-block-rows
+# in it: -48, -7,531, +760, +836, RAM 0 on each. In api the largest that grew are the session's
+# state +1,202, a second body of resolve_rows +578 and the peers' pools' laying +439. Of an earlier
+# form, a6e2a7ef28c against bd712704361: -7, -8,778, +105, +84. The estimate is of what this step
+# adds to that.
+estimate = [-200, 900]
+deletes = ["a lent table's column of marks apart from its rows", "a table's own page written by its first declaration"]
+after = ["ALLOC-1", "AO-block-rows"]

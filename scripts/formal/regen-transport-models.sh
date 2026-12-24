@@ -4,9 +4,9 @@
 #
 # regen-transport-models.sh -- write the transport chart's TLA+ modules under
 # docs/formal/transport with the sce-codegen of the SCE revision wz pins
-# (docs/formal/transport/README.md). The judge refuses a module written at
-# another revision, so a pin move runs this in its own commit; the modules are
-# never edited by hand. bx runs it as the action `formal-transport-models`.
+# (docs/formal/transport/README.md). The modules are never edited by hand: the
+# landing queue runs this as the action `formal-transport-models` on each
+# candidate that moves the document, what it imports or the pin.
 #
 # Two variants, one per setting of the preset axis `lease-expiry-close`, each
 # as its module, its flat module and the module of its assumptions.

@@ -728,73 +728,6 @@ impl<K: Hash + Eq + Clone, V: Clone, S: NewHasherFor<K>> FromIterator<(K, V)>
     }
 }
 
-/// A persistent set: the keys of a [`PersistentMap`] with no value.
-pub struct PersistentSet<T, S = RemoteKeyHasher>(PersistentMap<T, (), S>);
-
-impl<T, S: HasherFor<T>> PersistentSet<T, S> {
-    /// An empty set hashing with `hasher`.
-    pub fn with_hasher(hasher: S) -> Self {
-        Self(PersistentMap::with_hasher(hasher))
-    }
-}
-
-impl<T, S> PersistentSet<T, S> {
-    /// Every member.
-    pub fn iter(&self) -> impl Iterator<Item = &T> + '_ {
-        self.0.keys()
-    }
-
-    /// Whether the set holds no member.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl<T: Hash + Eq, S: BuildHasher> PersistentSet<T, S> {
-    /// Whether the set holds `member`.
-    pub fn contains<Q>(&self, member: &Q) -> bool
-    where
-        T: Borrow<Q>,
-        Q: Hash + Eq + ?Sized,
-    {
-        self.0.contains_key(member)
-    }
-}
-
-impl<T: Hash + Eq + Clone, S: BuildHasher> PersistentSet<T, S> {
-    /// Add `member`, saying whether it was not there.
-    pub fn insert(&mut self, member: T) -> bool {
-        self.0.insert(member, ()).is_none()
-    }
-
-    /// Take `member` out, saying whether it was there.
-    pub fn remove<Q>(&mut self, member: &Q) -> bool
-    where
-        T: Borrow<Q>,
-        Q: Hash + Eq + ?Sized,
-    {
-        self.0.remove(member).is_some()
-    }
-}
-
-impl<T, S: Clone> Clone for PersistentSet<T, S> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-
-impl<T, S: NewHasherFor<T>> Default for PersistentSet<T, S> {
-    fn default() -> Self {
-        Self(PersistentMap::default())
-    }
-}
-
-impl<T: fmt::Debug, S> fmt::Debug for PersistentSet<T, S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_set().entries(self.iter()).finish()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1157,24 +1090,5 @@ mod tests {
         for n in 0..5_001 {
             assert_eq!(assigned.get(&FaceId(n)), keyed.get(&FaceId(n)), "face {n}");
         }
-        let mut set: PersistentSet<FaceId, AssignedKeyHasher> = PersistentSet::default();
-        assert!(set.insert(FaceId(1)));
-        assert!(set.contains(&FaceId(1)));
-    }
-
-    #[test]
-    fn a_set_holds_each_member_once() {
-        let mut set: PersistentSet<String> = PersistentSet::with_hasher(keys());
-        assert!(set.insert("a/*".to_owned()));
-        assert!(!set.insert("a/*".to_owned()));
-        let copy = set.clone();
-        assert!(set.remove("a/*"));
-        assert!(!set.remove("a/*"));
-        assert_eq!(set.iter().count(), 0);
-        assert_eq!(
-            copy.iter().collect::<Vec<_>>(),
-            ["a/*"],
-            "the copy kept its member"
-        );
     }
 }

@@ -1,0 +1,19 @@
+title = "an options default's lengths and bytes in one constant"
+design = "docs/size/steps/reloc-free.md"
+section = "3.5.1"
+status = "branch"
+branch = "rl20-1224"
+change = "I628c45404b4fa2a4730f513efd20087e3a8c30ad"
+families = ["rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Read on the shared library of 95561a512da: 24 rows of 40 B in .data.rel.ro, 576 B of .rela.dyn;
+# .rodata is estimated 144 B longer. The library itself is not measured yet.
+# With the other two of RL-19, RL-4c and RL-20, 48a3e9f47b against main 9abbb284680, in flash:
+# pdef -681, api -1,091, nostd -342, RAM the same; .data.rel.ro -360, -640, -120. ship not measured.
+estimate = [0, 960]
+deletes = [
+    "Defaults with its slice of the bytes, Defaults::of and Defaults::sized",
+    "the image! macro its rows were wrapped in",
+]
+after = ["RL-5"]

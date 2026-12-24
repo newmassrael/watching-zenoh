@@ -16,7 +16,9 @@ pub(crate) use pairs::{wait, wake_all, wake_one};
 pub(crate) use ulock::{wait, wake_all, wake_one};
 
 /// `ns` nanoseconds as the `timespec` the system's calls take, its seconds held to the largest
-/// a `time_t` holds.
+/// a `time_t` holds. Apple's own wait takes nanoseconds, so there only the pairs a test builds
+/// call it.
+#[cfg(any(test, not(target_vendor = "apple")))]
 fn timespec_of(ns: u64) -> libc::timespec {
     libc::timespec {
         tv_sec: libc::time_t::try_from(ns / 1_000_000_000).unwrap_or(libc::time_t::MAX),

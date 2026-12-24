@@ -106,7 +106,7 @@ use crate::abi::z_owned_string_t;
 use crate::bytes::{store_owned_string, Block, ByteBuf, NoRoom};
 use crate::ffi::{catch, guarded, CClosure};
 use crate::link_properties::pico_link_properties;
-use crate::option_defaults::{write_defaults, Defaults};
+use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::pubsub::{
     z_closure_drop_callback_t, z_sample_kind_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
@@ -2134,13 +2134,13 @@ pub struct z_info_links_options_t {
 }
 
 /// The defaults [`z_info_links_options_default`] writes: every transport's links.
-static INFO_LINKS_DEFAULTS: Defaults = Defaults::of::<z_info_links_options_t>(&[]);
+const INFO_LINKS_DEFAULTS: Defaults = defaults!(z_info_links_options_t);
 
 /// Default `z_info_links` options (pico `z_info_links_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_info_links_options_default(options: *mut z_info_links_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &INFO_LINKS_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), INFO_LINKS_DEFAULTS) };
 }
 
 /// Take the transport filter out of an options' moved transport, releasing the
@@ -2238,8 +2238,7 @@ pub struct z_link_events_listener_options_t {
 }
 
 /// The defaults [`z_transport_events_listener_options_default`] writes: no history.
-static TRANSPORT_EVENTS_DEFAULTS: Defaults =
-    Defaults::of::<z_transport_events_listener_options_t>(&[]);
+const TRANSPORT_EVENTS_DEFAULTS: Defaults = defaults!(z_transport_events_listener_options_t);
 
 /// Default transport listener options (pico
 /// `z_transport_events_listener_options_default`).
@@ -2248,11 +2247,11 @@ pub unsafe extern "C" fn z_transport_events_listener_options_default(
     options: *mut z_transport_events_listener_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &TRANSPORT_EVENTS_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), TRANSPORT_EVENTS_DEFAULTS) };
 }
 
 /// The defaults [`z_link_events_listener_options_default`] writes: no history, every transport.
-static LINK_EVENTS_DEFAULTS: Defaults = Defaults::of::<z_link_events_listener_options_t>(&[]);
+const LINK_EVENTS_DEFAULTS: Defaults = defaults!(z_link_events_listener_options_t);
 
 /// Default link listener options (pico `z_link_events_listener_options_default`).
 #[no_mangle]
@@ -2260,7 +2259,7 @@ pub unsafe extern "C" fn z_link_events_listener_options_default(
     options: *mut z_link_events_listener_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &LINK_EVENTS_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), LINK_EVENTS_DEFAULTS) };
 }
 
 #[cfg(test)]
@@ -2276,13 +2275,13 @@ mod option_default_tests {
         let zero = |bytes: std::vec::Vec<u8>| bytes.iter().all(|byte| *byte == 0);
         // SAFETY: each door fills a struct of its own type.
         unsafe {
-            assert!(zero(defaulted(&INFO_LINKS_DEFAULTS, |at| {
+            assert!(zero(defaulted(INFO_LINKS_DEFAULTS, |at| {
                 z_info_links_options_default(at.cast());
             })));
-            assert!(zero(defaulted(&TRANSPORT_EVENTS_DEFAULTS, |at| {
+            assert!(zero(defaulted(TRANSPORT_EVENTS_DEFAULTS, |at| {
                 z_transport_events_listener_options_default(at.cast());
             })));
-            assert!(zero(defaulted(&LINK_EVENTS_DEFAULTS, |at| {
+            assert!(zero(defaulted(LINK_EVENTS_DEFAULTS, |at| {
                 z_link_events_listener_options_default(at.cast());
             })));
         }
