@@ -1,0 +1,33 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+ST-RX1: every read a program makes is asked at one door. The door that ends a step finding nothing, with no seat taken and no row walked, stood in the session step alone; zp_spin_once and zp_read of a program of one thread gathered a whole wait to find the same out, though its config bounds a read's wait at nothing. The wait of a read is the lesser of what its caller and its config give, known with no lock, and where it is nothing the door is asked. The door in the session step is gone. This is a structural replacement step of the receiving session.
+
+ST-RX2: a step that finds nothing asks only what its door can know. Whether the thread delivers is asked past the door, where something is there to read; the thread's word is read once for a step the application drives; the links up are counted once; a wait becomes milliseconds by one division. What the door leaves the read is two words in place of six, as it lies in the frame of the program's call. This is a structural replacement step of the receiving session.
+
+The branch brings rxs-K, rxs-Q, rxs-F and rxs-M, which these two stand on: a read keeps its wait while its rows tell the same, a step that finds nothing answers at the door, a turn reads its row's facts once, and marks alone turn the rows they name.
+'''
+changes = '''
+- wz-capi-coop engine/direct.rs: read_for_program is the one door and program_wait_us the wait it is asked by; read_within and the door of step_at are deleted
+- wz-capi-coop engine/direct.rs: StepRead holds the clock and how long nothing is due, Marked is deleted; turn_marked reads what the last look kept in the seat; stands_quiet reads the clock before the words
+- wz-capi-coop engine.rs: Session::read, read_took and step_at enter at read_for_program; StepReport::faces_up is the u16 the session keeps
+- wz-session-core app_transport.rs: in_program_call takes the thread's word its caller read
+- wz-capi-pico, wz-capi-c drive_mode.rs, session_step.rs: one read of the thread's word a step, no clamp of the links up
+- wz-runtime-coop session_drive.rs: wait_ms by one division
+- wz-capi-coop tests app_step.rs: a read of a session that waits for nothing ends as a step does; one of a session that waits makes its wait; a step inside the callback of the session's own put reads nothing
+- deploy/size-steps ST-RX1, ST-RX2, docs/size/steps/rx-session.md 2.15; the names of the door in three design notes
+'''
+verification = '''
+- At 9e1b333940e, all rc 0. Tests: wz-capi-coop --features app-transport,listen,push,local-subscriber step 66 passed; wz-capi-pico --features app-transport,config-drive,session-step step 14 passed. Clippy --all-targets -D warnings: wz-capi-coop default, wz-capi-pico default and its widest valid form with session-step, wz-capi-c app-transport,config-drive,session-step.
+- Earlier in the branch, rc 0, not run again after the merge of main: wz-capi-coop --all-features step 107 passed at 3ee3d9461af; wz-runtime-coop session-unicast,alloc wait_ms 1 passed and clippy --all-features at 0916b672fd8; wz-session-core --all-features app_transport 28 passed at 254e6ce13d0.
+- 19 static gates rc 0. The one commit after it writes docs and the register, and its seven gates are rc 0.
+- Images of 9e1b333940e against main cbb475cae40: nostd -16, pdef +1312, api +1296, RAM +0 in the three. ship was not finished.
+- Measured at 9e1b333940e against the same main, the one-thread form, the branch whole: 766 cells, lost 151 to 134. Receive 8 B 6,148 to 5,033 instructions against 4,286, still lost; publish 8 B 4,392 to 2,944; undeclare of a publisher 4,538 to 3,423 and a warm open 32,461 to 27,382 in the second session. Three cells are lost now that were not, all L1 misses. The second session's stack peak 7,320 to 7,384.
+- Measured at eae609a9fac against main 9abbb284680, the threads form: receive 8 B 4,254 to 3,720 against 3,669, most of it rxs-M's; 18 of 239 cells lose.
+- Not run: the whole suites, the feature legs, the lanes of the landing. Not measured: the threads form at this tip, and the share of each step.
+'''
+carry = '''
+- The receive of the one-thread form is still lost: 5,033 instructions against 4,286. ST-RX3 takes the questions a turn asks whatever the message is, and rxs-U makes read_direct and row_turn one body.
+- L1 misses grew: a gathered receive 376 to 508, which ST-RX3 is judged by, and in the second session declare of a publisher 296.5 to 315 and of a subscriber 747 to 822. What made them grow is not known.
+- The stack's peak of the second session grew 64, its frames not counted anew.
+- A session that joined a group walks its rows as before.
+'''
