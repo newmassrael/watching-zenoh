@@ -15059,7 +15059,6 @@ layer_c1k_cargo_test_scouting_static() {
     wz_test_args wz-runtime-tokio static_scout_open
     _runci_leg static-scout-open -- _runci_guarded_test "C1k static_scout_open" \
         cargo test -p wz-runtime-tokio --features scouting-static "${WZ_TEST_ARGS[@]}" --quiet
-    # R2570 — the MULTI-PEER arm. Its feature pair is `scouting-static` PLUS
     _runci_leg build-session-core-nodefault.scouting-static -- \
         _c1k_cargo build -p wz-session-core --no-default-features --features scouting-static --quiet
     _runci_leg build-runtime-coop.scouting-static -- \
