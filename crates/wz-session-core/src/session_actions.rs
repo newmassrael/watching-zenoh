@@ -12206,6 +12206,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         wz_data_send
     ))]
     pub fn send_join(&self, params: &crate::multicast_params::MulticastParams) -> bool {
+        // No handshake offers a group's compression: its members read every datagram of the link
+        // as the group's parameters say, the JOIN that establishes it among them.
+        #[cfg(feature = "transport-compression")]
+        if !self.is_established() {
+            self.fact_is_compression(|compresses| *compresses = params.compression);
+            self.link.tx.settle_compression(params.compression);
+        }
         let route = self.route();
         let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());
         route.advertise(self.negotiated_sn_mask(), &mut next);
