@@ -285,7 +285,8 @@ def judge(root: Path, base: str, queue: list[Queued], doc: dict, now: float, clo
             say(step.item, PASSED, f"{len(got.chosen)} form(s)")
         return out
     # Asked of the preflight without a program to ask further: what it cannot say is that out/** is not whole.
-    stale = bool(preflight.ungenerated(root, base, stacked.tip, None, None)[1])
+    changed = sorted(preflight._touched(root, base, stacked.tip))
+    stale = bool(preflight.ungenerated(root, changed, stacked.tip, None, None)[1])
     tips = [stacked.start, *(s.commit for s in stacked.new)]
     where = starts_failing(root, tips, [f for _, f, _ in got.broke], run)
     blamed: dict[int, list[dict]] = {}

@@ -33,6 +33,12 @@
 # `scripts/run-ci.sh --layer <X>`. The gate `hook_default_region_gate` holds which
 # checks a push runs and which are left to hosted CI, with the lane of each.
 #
+# A submission asks each gate of its own item before the queue does
+# (`scripts/lib/land_preflight.py`): the sections here are its list, each run by
+# itself on the merge the integrator would make. A gate it cannot ask says so
+# under its `grades:` line, `# preflight: no -- <why>`, and one every other
+# needs the variables of says `# preflight: each gate's setup`.
+#
 # Install via `git config core.hooksPath .githooks` (one-time per clone).
 # Bypass with `git push --no-verify` only for genuine hotfixes.
 set -euo pipefail
@@ -57,6 +63,7 @@ source "$(dirname "$0")/../scripts/lib/push-verdict.sh"
 
 # ─── gate 0f — the shell reading the hook is bash at the hooks' floor ──
 # grades: not-a-file
+# preflight: each gate's setup
 # The hooks are installed together (`core.hooksPath`), so their floor is one:
 # bash 4.0, which `commit-msg` reads the message with (`mapfile`). The verdict
 # reads the shell's version (scripts/lib/bash-floor.sh says on stderr why).
@@ -73,6 +80,7 @@ cd "$repo_root"
 
 # ─── gate 0r — the pushed refs, read by kind; empty / delete-only exits (R224a) ──
 # grades: pushed-range
+# preflight: each gate's setup
 # It reads the refs being pushed and sorts them by kind into the ranges the gates
 # below grade (`push_shas`, the queue refs). It refuses only when the library that
 # tells a ref's kind is missing: without it a queue ref would be graded as the branch.
@@ -124,6 +132,7 @@ fi
 
 # ─── gate 0q — the queue's refs: the PUBLIC gates, and nothing else (bx RFC 0024, 12) ──
 # grades: pushed-range
+# preflight: no -- the push that submits the item runs it on the item's ref
 # An item a session submits and the queue's log are published to origin like any
 # commit, so what makes a publication irreversible applies to them in full: the
 # confidential vocabulary (gate 0), a line naming a home directory (gate 0b2) and an
@@ -190,6 +199,7 @@ fi
 
 # ─── gate 0p — main has one writer: the landing queue's integrator ─
 # grades: not-a-file
+# preflight: no -- it asks who pushes, and the integrator does
 # Sessions in worktrees of several clones land on main, and the window between
 # one push's rebase and its arrival is this hook, about a minute. A push that
 # filed ledger round N lost that window to another that filed N too, and origin
@@ -544,6 +554,7 @@ fi
 
 # ─── gate 1b — main holds no pending ABI record (docs/abi/pending) ──
 # grades: pushed-range
+# preflight: no -- the filing writes what it reads, on the candidate
 # A pending record of the pico C ABI is numbered and deleted on the candidate by the landing's
 # `abi-file` action (scripts/abi-file.sh, docs/design/abi-revision-at-landing.md), so the commit
 # that lands on main holds none. One that does reached main without the filing: its change would
@@ -582,6 +593,7 @@ fi
 
 # ─── gate 1d — main holds no gate header waiting for its landing's round ──
 # grades: pushed-range
+# preflight: no -- the filing writes what it reads, on the candidate
 # A gate written before its landing cites `R<landing> (<item>)`, because the round's number is
 # the store's on the candidate; the landing's `file-round` action files the round and writes it
 # as the gate's row of deploy/gate-landings.toml (scripts/file-round.sh,
@@ -805,6 +817,7 @@ fi
 
 # ─── gate 1l — the landing's first forms compile ───
 # grades: pushed-range
+# preflight: no -- it compiles, in the fleet and for minutes (scripts/lib/queue_forms.py)
 # A change is compiled before it lands in the forms its conditions reach: the feature sets of the
 # legs that build each line it changed, ranked by how many of the change's conditions each answers
 # (`scripts/lib/leg_forms.py`, "Ranked, and cut where a landing is judged"). The first
