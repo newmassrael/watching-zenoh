@@ -1057,15 +1057,10 @@ profile = "release"
 name = "analyzer-peer"
 features = ["routing-peer", "adminspace-read"]
 
-# The integration tests as one executable (`scripts/lib/merge_tests.py`), named after the crate:
-# a run of several packages prints a test by its executable's name alone, which must say whose
-# test it is (`scripts/lib/test_sets.py`, `--check`).
-[[test]]
-name = "wz_ap_demo_it"
-path = "tests/it/main.rs"
-
-# The tests whose subject is the host itself, the demo run as a process of its own and read once it
-# has ended, as one executable named after the crate.
+# The tests whose subject is the host itself, the demo run as a process of its own, as one
+# executable (`scripts/lib/merge_tests.py`) named after the crate: a run of several packages prints
+# a test by its executable's name alone, which must say whose test it is
+# (`scripts/lib/test_sets.py`, `--check`).
 [[test]]
 name = "wz_ap_demo_system"
 path = "tests/system/main.rs"

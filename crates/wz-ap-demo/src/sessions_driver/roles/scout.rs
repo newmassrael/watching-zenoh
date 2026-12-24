@@ -28,6 +28,8 @@
 //! window ends.
 
 #[cfg(feature = "scouting-active")]
+use std::net::SocketAddr;
+#[cfg(feature = "scouting-active")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(feature = "scouting-active")]
 use std::sync::Arc;
@@ -132,43 +134,53 @@ fn check(args: &Args) -> Vec<(&'static str, String)> {
 #[cfg(not(feature = "scouting-active"))]
 async fn run<S: DriverSession>(_ctx: Ctx<S>) {}
 
+/// The survey a document's keys ask for, or the role's line for the key that names none.
+///
+/// The keys were read by the same readers when the document was checked (`check`), so a refusal
+/// here is a document that was not checked, and it is said rather than scouted past.
+#[cfg(feature = "scouting-active")]
+fn ask_of(args: &Args) -> Result<SurveyAsk, String> {
+    let what = args.text("what").unwrap_or(DEFAULT_WHAT);
+    let mask = what_mask(what).map_err(|why| format!("refused what={what}: {why}"))?;
+    let address = args
+        .text("address")
+        .map(|address| scout_multicast_socket(Some(address)))
+        .transpose()
+        .map_err(|text| format!("refused address={text}: not an <ip>:<port> socket"))?;
+    Ok(SurveyAsk {
+        what: mask,
+        socket: ScoutSocketArgs {
+            address,
+            interface: args.text("interface").map(str::to_string),
+            ttl: args.int("ttl").and_then(|n| u32::try_from(n).ok()),
+        },
+        timeout_ms: args.int("timeout_ms").unwrap_or(DEFAULT_TIMEOUT_MS),
+    })
+}
+
+/// What the role says once its survey of `group` is over, having heard `hellos` nodes.
+#[cfg(feature = "scouting-active")]
+fn closing(group: SocketAddr, surveyed: Result<Surveyed, String>, hellos: usize) -> Vec<String> {
+    let lost = match surveyed {
+        Err(why) => return vec![format!("refused group={group}: {why}")],
+        Ok(Surveyed::Lost(cause)) => Some(format!("lost the scouting link: {cause}")),
+        Ok(Surveyed::Closed) => None,
+    };
+    lost.into_iter()
+        .chain([format!("done hellos={hellos}")])
+        .collect()
+}
+
 #[cfg(feature = "scouting-active")]
 async fn run<S: DriverSession>(ctx: Ctx<S>) {
-    let what = ctx.args().text("what").unwrap_or(DEFAULT_WHAT);
-    let mask = match what_mask(what) {
-        Ok(mask) => mask,
-        Err(why) => {
-            ctx.say.line(&format!("refused what={what}: {why}"));
+    let ask = match ask_of(ctx.args()) {
+        Ok(ask) => ask,
+        Err(refused) => {
+            ctx.say.line(&refused);
             return;
         }
     };
-    // The address was read by the same reader when the document was checked (`check`), so a
-    // refusal here is a document that was not checked, and it is said rather than scouted past.
-    let address = match ctx
-        .args()
-        .text("address")
-        .map(|a| scout_multicast_socket(Some(a)))
-    {
-        None => None,
-        Some(Ok(group)) => Some(group),
-        Some(Err(text)) => {
-            ctx.say.line(&format!(
-                "refused address={text}: not an <ip>:<port> socket"
-            ));
-            return;
-        }
-    };
-    let socket = ScoutSocketArgs {
-        address,
-        interface: ctx.args().text("interface").map(str::to_string),
-        ttl: ctx.int("ttl").and_then(|n| u32::try_from(n).ok()),
-    };
-    let group = socket.socket();
-    let ask = SurveyAsk {
-        what: mask,
-        socket,
-        timeout_ms: ctx.int("timeout_ms").unwrap_or(DEFAULT_TIMEOUT_MS),
-    };
+    let group = ask.socket.socket();
     let heard = Arc::new(AtomicUsize::new(0));
     let (says, counted) = (ctx.say.clone(), Arc::clone(&heard));
     let surveyed = ctx
@@ -176,8 +188,10 @@ async fn run<S: DriverSession>(ctx: Ctx<S>) {
         .survey(
             &ask,
             || {
-                ctx.say
-                    .line(&format!("started what={} group={group}", what_list(mask)));
+                ctx.say.line(&format!(
+                    "started what={} group={group}",
+                    what_list(ask.what)
+                ));
             },
             move |hello| {
                 says.line(&hello.line());
@@ -185,16 +199,9 @@ async fn run<S: DriverSession>(ctx: Ctx<S>) {
             },
         )
         .await;
-    match surveyed {
-        Err(why) => {
-            ctx.say.line(&format!("refused group={group}: {why}"));
-            return;
-        }
-        Ok(Surveyed::Lost(cause)) => ctx.say.line(&format!("lost the scouting link: {cause}")),
-        Ok(Surveyed::Closed) => {}
+    for line in closing(group, surveyed, heard.load(Ordering::Relaxed)) {
+        ctx.say.line(&line);
     }
-    ctx.say
-        .line(&format!("done hellos={}", heard.load(Ordering::Relaxed)));
 }
 
 #[cfg(test)]
@@ -373,6 +380,65 @@ mod tests {
                 "sessions[0].driver[0].role: the `scout` role needs the `scouting-active` \
                  build feature (build: cargo build -p wz-ap-demo --features scouting-active)"
             ]
+        );
+    }
+
+    /// Every key of the role reaches its survey, and one it does not name is zenoh's own: the
+    /// group, no pinned interface, no stated hop limit. Turned red by a key left out of the ask.
+    #[cfg(feature = "scouting-active")]
+    #[test]
+    fn the_survey_asks_what_the_keys_name() {
+        let named = ask_of(&args_of(
+            r#"{ role: "scout", what: "client,peer", address: "224.0.0.99:7000",
+                interface: "lo", ttl: 2, timeout_ms: 500 }"#,
+        ))
+        .expect("a document that was checked");
+        assert_eq!((named.what, named.timeout_ms), (0b110, 500));
+        assert_eq!(named.socket.socket().to_string(), "224.0.0.99:7000");
+        assert_eq!(named.socket.interface.as_deref(), Some("lo"));
+        assert_eq!(named.socket.ttl, Some(2));
+
+        let unnamed =
+            ask_of(&args_of(r#"{ role: "scout" }"#)).expect("a document that was checked");
+        assert_eq!(
+            (unnamed.what, unnamed.timeout_ms),
+            (0b011, DEFAULT_TIMEOUT_MS)
+        );
+        assert_eq!(unnamed.socket.socket().to_string(), "224.0.0.224:7446");
+        assert_eq!((unnamed.socket.interface, unnamed.socket.ttl), (None, None));
+    }
+
+    /// Keys nobody checked are refused with the role's line and never scouted past.
+    #[cfg(feature = "scouting-active")]
+    #[test]
+    fn keys_that_were_not_checked_are_refused_by_the_role() {
+        for (key, value, said) in [
+            ("what", "satellite", "refused what=satellite: "),
+            ("address", "somewhere", "refused address=somewhere: "),
+        ] {
+            let args = Args::of(&[(key, Value::Text(value.into()))]);
+            let refused = ask_of(&args).err().expect("no such value");
+            assert!(refused.starts_with(said), "{refused}");
+        }
+    }
+
+    /// The role ends by saying how many it heard, after the loss of its link where there was one,
+    /// and says why alone where it could not ask at all.
+    #[cfg(feature = "scouting-active")]
+    #[test]
+    fn the_role_ends_with_what_became_of_its_survey() {
+        let ended = |surveyed| {
+            let group = "224.0.0.224:7446".parse().expect("a socket");
+            closing(group, surveyed, 2)
+        };
+        assert_eq!(ended(Ok(Surveyed::Closed)), ["done hellos=2"]);
+        assert_eq!(
+            ended(Ok(Surveyed::Lost("OsError(0)".into()))),
+            ["lost the scouting link: OsError(0)", "done hellos=2"]
+        );
+        assert_eq!(
+            ended(Err("no socket".into())),
+            ["refused group=224.0.0.224:7446: no socket"]
         );
     }
 

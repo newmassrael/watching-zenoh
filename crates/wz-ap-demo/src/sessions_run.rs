@@ -122,6 +122,18 @@ pub(crate) async fn run_sessions_with<F>(
 where
     F: std::future::Future<Output = SessionEnd> + 'static,
 {
+    run_sessions_until(shutdown_signal(), plan, run).await
+}
+
+/// [`run_sessions_with`], each session told to stop once `signalled` is.
+async fn run_sessions_until<F>(
+    signalled: impl std::future::Future<Output = ()>,
+    plan: SessionsPlan,
+    run: impl Fn(SessionSpec, SessionZid, watch::Receiver<bool>) -> F,
+) -> io::Result<bool>
+where
+    F: std::future::Future<Output = SessionEnd> + 'static,
+{
     let (stop_tx, stop_rx) = watch::channel(false);
     let local = LocalSet::new();
     let ends = local
@@ -148,7 +160,7 @@ where
             tokio::pin!(all);
             let ends = tokio::select! {
                 ends = &mut all => ends,
-                () = shutdown_signal() => {
+                () = signalled => {
                     let _ = stop_tx.send(true);
                     all.await
                 }
@@ -955,6 +967,106 @@ async fn run_group(
     SessionEnd::Failed
 }
 
+/// The sessions of one process, each a stand-in that ends as its name says: how one's end reaches
+/// the others, and the process.
+#[cfg(test)]
+mod process_tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use tokio::sync::Notify;
+
+    use super::{run_sessions_until, stopped, SessionEnd};
+    use crate::sessions::read_sessions_document;
+
+    /// What a run of the sessions `names` came to, and what happened in it, in order. A session
+    /// called `fails` fails at once and any other serves until it is told to stop; the process is
+    /// signalled once `before` sessions are under way or over.
+    async fn run_of(names: &[&str], before: usize) -> (bool, Vec<String>) {
+        let sessions: Vec<String> = names
+            .iter()
+            .map(|name| {
+                format!(
+                    r#"{{ name: "{name}", mode: "client", transport: "unicast",
+                         connect: {{ endpoints: ["tcp/192.0.2.1:7447"] }} }}"#
+                )
+            })
+            .collect();
+        let plan = read_sessions_document(&format!("{{ sessions: [ {} ] }}", sessions.join(", ")))
+            .expect("a document of client sessions");
+        let happened = Rc::new(RefCell::new(Vec::<String>::new()));
+        let more = Rc::new(Notify::new());
+        let signalled = async {
+            while happened.borrow().len() < before {
+                more.notified().await;
+            }
+            happened.borrow_mut().push("signalled".to_owned());
+        };
+        let run = |spec: crate::sessions::SessionSpec, _zid, mut stop| {
+            let (happened, more) = (happened.clone(), more.clone());
+            async move {
+                let does = |what: &str| {
+                    happened.borrow_mut().push(format!("{} {what}", spec.name));
+                    more.notify_one();
+                };
+                if spec.name == "fails" {
+                    does("failed");
+                    return SessionEnd::Failed;
+                }
+                does("serves");
+                stopped(&mut stop).await;
+                does("closed");
+                SessionEnd::Closed
+            }
+        };
+        let none_failed = run_sessions_until(signalled, plan, run)
+            .await
+            .expect("every zid is drawn");
+        let happened = happened.borrow().clone();
+        (none_failed, happened)
+    }
+
+    /// A session that fails leaves the others serving until the process is signalled, and the
+    /// run says that one failed. Turned red by a failure that stops the others, or that the
+    /// run's end forgets.
+    #[tokio::test]
+    async fn a_session_that_fails_leaves_the_others_serving() {
+        let (none_failed, happened) = run_of(&["fails", "serves"], 2).await;
+        assert!(!none_failed);
+        assert_eq!(
+            happened,
+            [
+                "fails failed",
+                "serves serves",
+                "signalled",
+                "serves closed"
+            ]
+        );
+    }
+
+    /// A signal stops every session, and the run ends once each has closed. Turned red by a signal
+    /// that ends the run before its sessions, or that does not reach one of them.
+    #[tokio::test]
+    async fn a_signal_stops_every_session() {
+        let (none_failed, mut happened) = run_of(&["one", "two"], 2).await;
+        assert!(none_failed);
+        assert_eq!(happened.remove(2), "signalled");
+        happened.sort();
+        assert_eq!(
+            happened,
+            ["one closed", "one serves", "two closed", "two serves"]
+        );
+    }
+
+    /// With every session over there is nothing to be signalled for: the run ends by itself.
+    #[tokio::test]
+    async fn a_run_whose_sessions_are_over_ends_unsignalled() {
+        let (none_failed, happened) = run_of(&["fails"], usize::MAX).await;
+        assert!(!none_failed);
+        assert_eq!(happened, ["fails failed"]);
+    }
+}
+
 /// The report of a session whose peer ended while the process was stopping.
 #[cfg(test)]
 mod stop_order_tests {
@@ -1010,19 +1122,22 @@ mod group_endpoint_tests {
 
 /// A group session over an in-memory group: the real drive loop, the real
 /// re-join schedule and wait, and a link the test can cut. Time is paused, so
-/// the 1000 / 2000 / 4000 ms waits are the schedule's and cost nothing.
+/// the 1000 / 2000 / 4000 ms waits are the schedule's and cost nothing. What a
+/// session sends is written on another thread, which paused time does not wait
+/// for, so nothing here is counted in turns or in time: a test waits for the line
+/// itself, or reads what a session sent once that session has ended.
 #[cfg(all(test, feature = "transport-multicast"))]
 mod group_rejoin_tests {
     use std::cell::{Cell, RefCell};
+    use std::future::{ready, Future, Ready};
     use std::io;
     use std::net::{Ipv4Addr, SocketAddr};
-    use std::rc::Rc;
     use std::sync::Arc;
-    use std::time::Duration;
 
     use tokio::sync::{watch, Notify};
 
     use wz::runtime_tokio::zid_hex::zid_to_zenoh_hex;
+    use wz::runtime_tokio::{LinkDriver, LinkEvent};
     use wz_runtime_tokio_test_support::multicast_bus::{GroupBus, GroupBusLink};
 
     use super::{group_params, serve_group, SessionEnd, SessionZid};
@@ -1060,26 +1175,73 @@ mod group_rejoin_tests {
         SocketAddr::from((Ipv4Addr::LOCALHOST, port))
     }
 
-    /// What one session said, in order.
-    type Lines = Rc<RefCell<Vec<String>>>;
-
-    fn count(lines: &Lines, needle: &str) -> usize {
-        lines.borrow().iter().filter(|l| l.contains(needle)).count()
+    /// What one session said, in order, and whether it has ended.
+    #[derive(Default)]
+    struct Said {
+        lines: RefCell<Vec<String>>,
+        ended: Cell<bool>,
+        more: Notify,
     }
 
-    /// Wait (in paused time) until `lines` holds `n` lines containing
-    /// `needle`; fail rather than hang when they never come.
-    async fn until(lines: &Lines, needle: &str, n: usize) {
-        for _ in 0..6_000 {
-            if count(lines, needle) >= n {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    impl Said {
+        fn count(&self, needle: &str) -> usize {
+            self.those(|line| line.contains(needle)).len()
         }
-        panic!(
-            "never saw {n} line(s) containing {needle:?}; the session said {:#?}",
-            lines.borrow()
-        );
+
+        fn those(&self, of_interest: impl Fn(&str) -> bool) -> Vec<String> {
+            let lines = self.lines.borrow();
+            lines.iter().filter(|l| of_interest(l)).cloned().collect()
+        }
+
+        /// Wait until `n` lines contain `needle`. A session that ended short of them says no more,
+        /// which fails the test.
+        async fn until(&self, needle: &str, n: usize) {
+            while self.count(needle) < n {
+                assert!(
+                    !self.ended.get(),
+                    "ended before {n} line(s) with {needle:?}: {:#?}",
+                    self.lines.borrow()
+                );
+                self.more.notified().await;
+            }
+        }
+    }
+
+    /// Serve the group as `zid`, each join over the link `bind` makes, until `stop`.
+    async fn serve<B, Fut>(
+        zid: SessionZid,
+        bind: B,
+        mut stop: watch::Receiver<bool>,
+        said: &Said,
+    ) -> SessionEnd
+    where
+        B: FnMut() -> Fut,
+        Fut: Future<Output = io::Result<GroupBusLink>>,
+    {
+        let end = serve_group(
+            ENDPOINT,
+            &group_params(zid, 100, 1_000, &DEFAULTS),
+            bind,
+            None,
+            &mut stop,
+            |line| {
+                said.lines.borrow_mut().push(line.to_string());
+                said.more.notify_one();
+            },
+        )
+        .await;
+        said.ended.set(true);
+        said.more.notify_one();
+        end
+    }
+
+    /// A first join over `link`, and an error for every join after it.
+    fn once(
+        link: GroupBusLink,
+        why: &'static str,
+    ) -> impl FnMut() -> Ready<io::Result<GroupBusLink>> {
+        let mut link = Some(link);
+        move || ready(link.take().ok_or_else(|| io::Error::other(why)))
     }
 
     /// Item 900 follow-up — a group session whose link is lost three times
@@ -1094,7 +1256,7 @@ mod group_rejoin_tests {
         let bus = GroupBus::new(ENDPOINT);
         let (stop_tx, stop_rx) = watch::channel(false);
         let carrier = Arc::new(Notify::new());
-        let (a_lines, b_lines) = (Lines::default(), Lines::default());
+        let (a_said, b_said) = (Said::default(), Said::default());
         let (zid_a, zid_b) = (
             SessionZid::from([0xA1, 0x01]),
             SessionZid::from([0xB2, 0x02]),
@@ -1103,76 +1265,38 @@ mod group_rejoin_tests {
         let binds = Cell::new(0u16);
         let bind_a = || {
             binds.set(binds.get() + 1);
-            std::future::ready(Ok::<_, io::Error>(
-                bus.attach(addr(1_000 + binds.get()), carrier.clone()),
-            ))
+            ready(Ok(bus.attach(addr(1_000 + binds.get()), carrier.clone())))
         };
+        // B is never cut.
+        let bind_b = once(
+            bus.attach(addr(2_000), Arc::new(Notify::new())),
+            "b never re-binds",
+        );
 
-        let a = {
-            let mut stop = stop_rx.clone();
-            let lines = a_lines.clone();
-            async move {
-                serve_group(
-                    ENDPOINT,
-                    &group_params(zid_a, 100, 1_000, &DEFAULTS),
-                    bind_a,
-                    None,
-                    &mut stop,
-                    |line| lines.borrow_mut().push(line.to_string()),
-                )
-                .await
-            }
-        };
-        let b = {
-            let mut stop = stop_rx.clone();
-            let lines = b_lines.clone();
-            // B's first join binds; it never re-binds, and is never cut.
-            let mut first = Some(bus.attach(addr(2_000), Arc::new(Notify::new())));
-            let bind_b = move || {
-                std::future::ready(
-                    first
-                        .take()
-                        .ok_or_else(|| io::Error::other("b never re-binds")),
-                )
-            };
-            async move {
-                serve_group(
-                    ENDPOINT,
-                    &group_params(zid_b, 100, 1_000, &DEFAULTS),
-                    bind_b,
-                    None,
-                    &mut stop,
-                    |line| lines.borrow_mut().push(line.to_string()),
-                )
-                .await
-            }
-        };
         let script = async {
             let arrived_b = format!("peer arrived {hex_b}");
             let arrived_a = format!("peer arrived {hex_a}");
-            until(&a_lines, &arrived_b, 1).await;
-            until(&b_lines, &arrived_a, 1).await;
+            a_said.until(&arrived_b, 1).await;
+            b_said.until(&arrived_a, 1).await;
             for round in 1..=3 {
                 carrier.notify_one();
-                until(&a_lines, "rejoined", round).await;
-                until(&a_lines, &arrived_b, round + 1).await;
-                until(&b_lines, &arrived_a, round + 1).await;
+                a_said.until("rejoined", round).await;
+                a_said.until(&arrived_b, round + 1).await;
+                b_said.until(&arrived_a, round + 1).await;
             }
             stop_tx.send(true).unwrap();
         };
-        let (end_a, end_b, ()) = tokio::join!(a, b, script);
+        let (end_a, end_b, ()) = tokio::join!(
+            serve(zid_a, bind_a, stop_rx.clone(), &a_said),
+            serve(zid_b, bind_b, stop_rx, &b_said),
+            script
+        );
 
         assert_eq!(end_a, SessionEnd::Closed);
         assert_eq!(end_b, SessionEnd::Closed);
         assert_eq!(binds.get(), 4, "one first join and three re-joins");
-        let lost: Vec<String> = a_lines
-            .borrow()
-            .iter()
-            .filter(|l| l.starts_with("link lost"))
-            .cloned()
-            .collect();
         assert_eq!(
-            lost,
+            a_said.those(|line| line.starts_with("link lost")),
             [
                 "link lost (OsError(0)); re-joining in 1000ms",
                 "link lost (OsError(0)); re-joining in 2000ms",
@@ -1180,10 +1304,10 @@ mod group_rejoin_tests {
             ],
             "the router face's schedule: zenoh's 1000 / 4000 / x2"
         );
-        assert_eq!(count(&a_lines, "READY peer multicast joined"), 1);
-        assert_eq!(count(&a_lines, &format!("rejoined {ENDPOINT}")), 3);
+        assert_eq!(a_said.count("READY peer multicast joined"), 1);
+        assert_eq!(a_said.count(&format!("rejoined {ENDPOINT}")), 3);
         assert_eq!(
-            count(&b_lines, "link lost"),
+            b_said.count("link lost"),
             0,
             "the other member was never cut"
         );
@@ -1191,101 +1315,52 @@ mod group_rejoin_tests {
 
     /// A member that stops announces its departure: the member that stays
     /// reports it lost as `Closed`, the Close read off the group, and not as
-    /// `LeaseExpired`, the same loss inferred from silence a lease later. Only
-    /// A is stopped, so B's report can come from nothing but what A sent on
-    /// its way out. A Close that A queued and the group never carried leaves B
-    /// to its lease, and the line below then says `LeaseExpired`.
+    /// `LeaseExpired`, the same loss inferred from silence a lease later.
     ///
-    /// In real time, not paused: the Close is written by the link's transmit task,
-    /// which runs on the TX runtime's own threads (`WzRuntime::Tx`), and a paused
-    /// clock does not wait for them. While A's loop waits for that task the test's
-    /// runtime is idle, so the paused clock jumps from B's sweep to B's sweep up to
-    /// A's lease, and B reports `LeaseExpired` for a Close that was carried a moment
-    /// later: 23 of 300 runs on one contended core (six runs at once), and none of
-    /// 50 alone. In real time the lease is a second of margin against a write of
-    /// microseconds.
-    #[tokio::test]
+    /// A session ends once all it queued is written, so what A sent, its Close
+    /// last, waits on B's link before B serves: a Close that A queued and the
+    /// group never carried is not among it, and leaves B to A's lease.
+    #[tokio::test(start_paused = true)]
     async fn a_member_that_stops_is_reported_closed_by_the_other() {
         let bus = GroupBus::new(ENDPOINT);
-        let (stop_a_tx, stop_a_rx) = watch::channel(false);
-        let (stop_b_tx, stop_b_rx) = watch::channel(false);
-        let (a_lines, b_lines) = (Lines::default(), Lines::default());
+        let attach = |port| bus.attach(addr(port), Arc::new(Notify::new()));
         let (zid_a, zid_b) = (
             SessionZid::from([0xA1, 0x01]),
             SessionZid::from([0xB2, 0x02]),
         );
-        let (hex_a, hex_b) = (zid_to_zenoh_hex(&zid_a), zid_to_zenoh_hex(&zid_b));
+        let lost_a = format!("peer lost {}", zid_to_zenoh_hex(&zid_a));
+        let (a_link, b_link, mut witness) = (attach(4_001), attach(4_002), attach(4_003));
 
-        let a = {
-            let mut stop = stop_a_rx;
-            let lines = a_lines.clone();
-            let mut first = Some(bus.attach(addr(4_001), Arc::new(Notify::new())));
-            let bind_a = move || {
-                std::future::ready(
-                    first
-                        .take()
-                        .ok_or_else(|| io::Error::other("a never re-binds")),
-                )
-            };
-            async move {
-                serve_group(
-                    ENDPOINT,
-                    &group_params(zid_a, 100, 1_000, &DEFAULTS),
-                    bind_a,
-                    None,
-                    &mut stop,
-                    |line| lines.borrow_mut().push(line.to_string()),
-                )
-                .await
-            }
-        };
-        let b = {
-            let mut stop = stop_b_rx;
-            let lines = b_lines.clone();
-            let mut first = Some(bus.attach(addr(4_002), Arc::new(Notify::new())));
-            let bind_b = move || {
-                std::future::ready(
-                    first
-                        .take()
-                        .ok_or_else(|| io::Error::other("b never re-binds")),
-                )
-            };
-            async move {
-                serve_group(
-                    ENDPOINT,
-                    &group_params(zid_b, 100, 1_000, &DEFAULTS),
-                    bind_b,
-                    None,
-                    &mut stop,
-                    |line| lines.borrow_mut().push(line.to_string()),
-                )
-                .await
-            }
-        };
-        let script = async {
-            until(&a_lines, &format!("peer arrived {hex_b}"), 1).await;
-            until(&b_lines, &format!("peer arrived {hex_a}"), 1).await;
+        let (a_said, b_said) = (Said::default(), Said::default());
+        let (stop_a_tx, stop_a_rx) = watch::channel(false);
+        let a_joined = async {
+            let heard = witness.poll_event().await;
+            assert!(matches!(heard, LinkEvent::Rx(_)), "A's Join, {heard:?}");
             stop_a_tx.send(true).unwrap();
-            until(&b_lines, &format!("peer lost {hex_a}"), 1).await;
+        };
+        let (end_a, ()) = tokio::join!(
+            serve(zid_a, once(a_link, "a never re-binds"), stop_a_rx, &a_said),
+            a_joined
+        );
+        assert_eq!(end_a, SessionEnd::Closed);
+
+        let (stop_b_tx, stop_b_rx) = watch::channel(false);
+        let a_is_lost = async {
+            b_said.until(&lost_a, 1).await;
             stop_b_tx.send(true).unwrap();
         };
-        let (end_a, end_b, ()) = tokio::join!(a, b, script);
-
-        assert_eq!(end_a, SessionEnd::Closed);
-        assert_eq!(end_b, SessionEnd::Closed);
-        let lost: Vec<String> = b_lines
-            .borrow()
-            .iter()
-            .filter(|l| l.starts_with("peer lost"))
-            .cloned()
-            .collect();
-        assert_eq!(
-            lost,
-            [format!("peer lost {hex_a} (Closed)")],
-            "B must learn of A's stop from A's Close; the session said {:#?}",
-            b_lines.borrow()
+        let (end_b, ()) = tokio::join!(
+            serve(zid_b, once(b_link, "b never re-binds"), stop_b_rx, &b_said),
+            a_is_lost
         );
-        assert_eq!(count(&b_lines, "link lost"), 0, "B's link was never cut");
+        assert_eq!(end_b, SessionEnd::Closed);
+        assert_eq!(
+            b_said.those(|line| line.starts_with("peer lost")),
+            [format!("{lost_a} (Closed)")],
+            "B must learn of A's stop from A's Close; the session said {:#?}",
+            b_said.lines.borrow()
+        );
+        assert_eq!(b_said.count("link lost"), 0, "B's link was never cut");
     }
 
     /// A stop that arrives while the group is down — every re-bind failing —
@@ -1296,38 +1371,22 @@ mod group_rejoin_tests {
         let bus = GroupBus::new(ENDPOINT);
         let (stop_tx, stop_rx) = watch::channel(false);
         let carrier = Arc::new(Notify::new());
-        let lines = Lines::default();
+        let said = Said::default();
         // The first join binds; every re-bind after the link drops fails.
-        let mut first = Some(bus.attach(addr(3_000), carrier.clone()));
-        let bind = move || {
-            std::future::ready(
-                first
-                    .take()
-                    .ok_or_else(|| io::Error::other("the interface is down")),
-            )
-        };
+        let bind = once(
+            bus.attach(addr(3_000), carrier.clone()),
+            "the interface is down",
+        );
         let signalled_at = Cell::new(None);
 
-        let a = {
-            let mut stop = stop_rx.clone();
-            let lines = lines.clone();
-            async move {
-                let end = serve_group(
-                    ENDPOINT,
-                    &group_params(SessionZid::from([0xC3]), 100, 1_000, &DEFAULTS),
-                    bind,
-                    None,
-                    &mut stop,
-                    |line| lines.borrow_mut().push(line.to_string()),
-                )
-                .await;
-                (end, tokio::time::Instant::now())
-            }
+        let a = async {
+            let end = serve(SessionZid::from([0xC3]), bind, stop_rx, &said).await;
+            (end, tokio::time::Instant::now())
         };
         let script = async {
-            until(&lines, "READY", 1).await;
+            said.until("READY", 1).await;
             carrier.notify_one();
-            until(&lines, "re-join failed", 2).await;
+            said.until("re-join failed", 2).await;
             signalled_at.set(Some(tokio::time::Instant::now()));
             stop_tx.send(true).unwrap();
         };
@@ -1339,13 +1398,13 @@ mod group_rejoin_tests {
             signalled_at.get(),
             "the stop must be taken at the signal, not after the pending wait"
         );
-        let said = lines.borrow();
-        assert!(
-            said.iter()
-                .any(|l| l == "re-join failed (the interface is down); retrying in 2000ms"),
-            "{said:#?}"
+        assert_eq!(
+            said.count("re-join failed (the interface is down); retrying in 2000ms"),
+            1,
+            "{:#?}",
+            said.lines.borrow()
         );
-        assert_eq!(count(&lines, "rejoined"), 0);
+        assert_eq!(said.count("rejoined"), 0);
     }
 
     /// The FIRST join's failure is the session's: its session asked for the
@@ -1353,28 +1412,19 @@ mod group_rejoin_tests {
     /// why.
     #[tokio::test(start_paused = true)]
     async fn a_group_whose_first_join_fails_ends_failed() {
-        let (_stop_tx, mut stop) = watch::channel(false);
-        let lines = Lines::default();
+        let (_stop_tx, stop) = watch::channel(false);
+        let said = Said::default();
         let binds = Cell::new(0u16);
-        let end = serve_group(
-            ENDPOINT,
-            &group_params(SessionZid::from([0xD4]), 100, 1_000, &DEFAULTS),
-            || {
-                binds.set(binds.get() + 1);
-                std::future::ready(Err::<GroupBusLink, _>(io::Error::other(
-                    "no such interface",
-                )))
-            },
-            None,
-            &mut stop,
-            |line| lines.borrow_mut().push(line.to_string()),
-        )
-        .await;
+        let bind = || {
+            binds.set(binds.get() + 1);
+            ready(Err(io::Error::other("no such interface")))
+        };
+        let end = serve(SessionZid::from([0xD4]), bind, stop, &said).await;
 
         assert_eq!(end, SessionEnd::Failed);
         assert_eq!(binds.get(), 1, "a first join that fails is not retried");
         assert_eq!(
-            *lines.borrow(),
+            *said.lines.borrow(),
             [format!("failed: cannot join {ENDPOINT}: no such interface")]
         );
     }

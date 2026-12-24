@@ -107,7 +107,8 @@ fn a_signal_closes_every_session_of_the_process() {
     });
     run.tell_to_stop();
     let Ran { code, stderr, .. } = run.ended();
-    drop(open);
+    // The test's halves are its own to end: the run closed its own before it exited.
+    open.into_iter().for_each(Met::part);
     assert_eq!(code, Some(0), "{stderr}");
     for line in [
         "wz-ap-demo session first: closed",
