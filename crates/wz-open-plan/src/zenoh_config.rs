@@ -977,7 +977,7 @@ pub struct AdminspaceConfig {
 }
 
 // Held where every reader of a credential reaches it, the document's typed form among them.
-pub use crate::secret_text::{EndpointTexts, SecretText};
+pub use crate::secret_text::{SecretEndpoints, SecretText};
 
 /// The topology-and-transport subset of a stock zenoh node's config.
 ///
@@ -1000,9 +1000,9 @@ pub struct ZenohNodeConfig {
     /// `mode`.
     pub mode: WhatAmI,
     /// `listen/endpoints`.
-    pub listen: EndpointTexts,
+    pub listen: SecretEndpoints,
     /// `connect/endpoints`.
-    pub connect: EndpointTexts,
+    pub connect: SecretEndpoints,
     /// `scouting/multicast/enabled`.
     pub multicast_scouting: bool,
     /// R2567 — `transport/auth/usrpwd/dictionary_file`, the responder-side
@@ -1614,8 +1614,8 @@ impl Default for ZenohNodeConfig {
             // resolves to, and [`LIBRARY_DEFAULT_MODE`] is where that fact is
             // graded against upstream.
             mode: LIBRARY_DEFAULT_MODE,
-            listen: EndpointTexts::default(),
-            connect: EndpointTexts::default(),
+            listen: SecretEndpoints::default(),
+            connect: SecretEndpoints::default(),
             multicast_scouting: true,
             // R2567 — absent, which is upstream's default too: `UsrPwdConf`'s
             // dictionary_file is an `Option` with no default path, and a node
