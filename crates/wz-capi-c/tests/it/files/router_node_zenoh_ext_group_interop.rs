@@ -5,7 +5,7 @@
 //!
 //! # What is being claimed
 //!
-//! `node_group` holds a node and wz members that dial it, and `router_node_zenohd_interop` puts
+//! The engine's `group` tests hold a node and wz members that dial it, and `router_node_zenohd_interop` puts
 //! a real zenohd between a node and a wz client; in both, every member is wz, so a member record,
 //! a keep-alive or an announcement spelled wrongly in the node's group would be read back by the
 //! same wrong reader. Here the other member is upstream's own group, the `z_view_size` example of

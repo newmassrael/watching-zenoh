@@ -6210,7 +6210,7 @@ impl wz_capi_port::AbiPlaces for TwoPlaces {
 
     fn laid(
         laid: &wz_session_core::bounded::Laid,
-        mut at: wz_session_core::bounded::CellsAt,
+        mut at: wz_capi_port::PlacesAt,
         rows: &wz_capi_port::KindRows,
     ) -> Self {
         Self {
@@ -6379,7 +6379,7 @@ impl wz_capi_port::AbiPlaces for OrderedPlaces {
 
     fn laid(
         _: &wz_session_core::bounded::Laid,
-        _: wz_session_core::bounded::CellsAt,
+        _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
     ) -> Self {
         Self
@@ -6494,7 +6494,7 @@ impl wz_capi_port::AbiPlaces for HoldPlaces {
 
     fn laid(
         _: &wz_session_core::bounded::Laid,
-        _: wz_session_core::bounded::CellsAt,
+        _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
     ) -> Self {
         Self
@@ -7934,7 +7934,7 @@ mod sample_verdict;
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;
 // A full group's stage, in both forms of the engine's calls.
-#[cfg(all(feature = "group", feature = "app-transport"))]
+#[cfg(feature = "group")]
 mod group_congested;
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod group_stack;
@@ -8118,17 +8118,8 @@ mod owned_faces;
     feature = "push"
 ))]
 mod quiet_read;
-// A multicast group of the simulated world, joined over its datagram sockets by a session that
-// listens beside it.
-#[cfg(all(
-    feature = "group",
-    feature = "multicast-beside-unicast",
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "threads",
-    feature = "push"
-))]
+// A multicast group of the simulated world, joined over its datagram sockets.
+#[cfg(feature = "group")]
 mod world_group;
 // The listener entries of a session's listen list, each counting its handshakes against its own
 // budget or the session's.
@@ -8284,6 +8275,63 @@ mod ends_in_the_call;
 // What the log says of a peer's message the session drops with the link kept.
 #[cfg(feature = "query")]
 mod dropped;
+// A read held between its step of a link's end and its look at the loss, for the tests of a send
+// that takes the face's place there.
+#[cfg(all(
+    debug_assertions,
+    feature = "std",
+    any(
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            wz_face_places,
+            wz_place_waits
+        ),
+        all(feature = "threads", wz_dial_alone, not(feature = "connectivity"))
+    )
+))]
+mod ended_look {
+    use std::sync::mpsc::{channel, Receiver, Sender};
+
+    /// How long the reads' thread is given to step a link's end, of the host's time.
+    const END_STEPPED_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// A read held before its look at a link whose session its step ended
+    /// ([`hold_the_ended_look`]).
+    pub(super) struct EndedLook {
+        ended: Receiver<()>,
+        look: Sender<()>,
+    }
+
+    impl EndedLook {
+        /// Wait until the read stepped the end, the face's send place let go of by that step.
+        pub(super) fn ended(&self) {
+            self.ended
+                .recv_timeout(END_STEPPED_WITHIN)
+                .expect("the read steps the end of the face's link");
+        }
+
+        /// Let the read look at the loss.
+        pub(super) fn goes_on(&self) {
+            let _ = self.look.send(());
+        }
+    }
+
+    /// Hold the next read of the session of `takes` that steps a link's end before its look at
+    /// that loss: where a send that takes the face's place holds it as the face goes. A send that
+    /// holds it before holds the step back for its write (`DirectSink::sends`), so a test that
+    /// held the place until that read returned would wait on itself.
+    pub(super) fn hold_the_ended_look(takes: &crate::engine::Takes) -> EndedLook {
+        let (ended, ends) = channel();
+        let (look, looks) = channel::<()>();
+        takes.before_ended_look.set(Box::new(move || {
+            let _ = ended.send(());
+            let _ = looks.recv();
+        }));
+        EndedLook { ended: ends, look }
+    }
+}
 // A placing left to the dial role's send place, which a send holds: the place is
 // held by the test's thread, which only a build that keeps the dial role's place apart from the
 // session's locks has (`wz_dial_alone`); a lost link dialled again at once needs no departure told
@@ -8421,7 +8469,11 @@ mod program_order;
 mod routed_ping;
 // What a session tells its links of the policies of its links, and of the interfaces its process
 // lends a link.
-#[cfg(any(feature = "dial-address-reader", feature = "link-interfaces"))]
+#[cfg(any(
+    feature = "dial-address-reader",
+    feature = "handshake-sieve",
+    feature = "link-interfaces"
+))]
 mod link_policies;
 mod stated;
 

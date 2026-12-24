@@ -2501,6 +2501,30 @@ summary = '''
 A program whose stack receives into a buffer given ahead receives a stream's bytes where the session reads them: zext_transport_receive_lend lends the place (zext_receive_place_t) and zext_transport_receive_commit ends the loan, says how many bytes came and hands back the next place, or none, when the program's drained follows once one is free. A place holds a reference of the transport, so it outlives the link, the session and the program's own reference, and a commit of no bytes answers Z_OK on a link that is gone. Neither function calls the program's open, send, close or drained; the commit that lets go of the last reference calls its drop. zext_transport_received is as it was, and is refused while a place of the link is lent. In builds with the app-transport-lend capability (ZEXT_FEATURE_APP_TRANSPORT_LEND), off unless named
 '''
 
+[[revision]]
+revision = 139
+major = 1
+records = ["session-groups-in-every-extension"]
+summary = '''
+The profiles that turn every extension on carry `session-groups` too: one session in several
+groups, each a row its config states beside the group its listen key names (`zext_config_group`).
+'''
+
+[[revision]]
+revision = 140
+major = 1
+records = ["liveliness-get-to-a-node"]
+summary = '''
+A liveliness get may be addressed to one node (get-to-peer): zext_liveliness_get_options_t's
+destination names the node, by its zenoh id, whose link alone is asked, under the targeted-query
+policy as zext_get's is, and that node's tokens alone are handed; the session's own where it names
+the session, and none where no link reaches it. It was refused with ZEXT_ERR_UNSUPPORTED before, as
+it is in a build without get-to-peer and on a session in the router role. A fallback stays
+ZEXT_ERR_UNSUPPORTED: no liveliness get is asked of a multicast group.
+A change of meaning, approved by the owner's delegate, 2026-12-25: A call that was refused is answered now; no call that was answered is answered otherwise, so no
+program built before breaks.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

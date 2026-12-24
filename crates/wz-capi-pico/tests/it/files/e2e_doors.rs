@@ -1047,6 +1047,39 @@ fn a_counter_that_is_not_judged_is_kept_and_never_an_error_through_the_doors() {
     }
 }
 
+/// A profile that states `counter.max_gap_ceiling` bounds the `max_gap` a receiver is made with
+/// through its door: the ceiling itself is taken, one past it is refused with
+/// `Z_ERR_CONFIG_INVALID_VALUE` and a reason naming both numbers, and the same gap is taken under
+/// the profile without the ceiling. Turned red by a door that hands the receiver its gap past the
+/// profile's ceiling.
+#[test]
+fn a_gap_past_the_profiles_ceiling_is_refused_through_the_door() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let judged = r#""counter": {"field": "counter", "max_gap": 2, "timeout_ms": 50}"#;
+        let ceiled = PROFILE.replacen(
+            judged,
+            r#""counter": {"field": "counter", "max_gap": 2, "timeout_ms": 50, "max_gap_ceiling": 5}"#,
+            1,
+        );
+        assert_ne!(ceiled, PROFILE);
+        let expected = values_text(ADDRESS_A);
+        let mut options = indexed(1);
+        options.max_gap = 5;
+        let mut rx =
+            receiver_of(&ceiled, Some(&expected), &options).expect("the ceiling itself is taken");
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+        options.max_gap = 6;
+        let (rc, text) = receiver_of(&ceiled, Some(&expected), &options)
+            .err()
+            .expect("refused");
+        assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
+        assert_eq!(text, "max_gap is 1 to 5 under this profile, this one is 6");
+        let mut rx = receiver_of(PROFILE, Some(&expected), &options).expect("CONTROL: no ceiling");
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+    }
+}
+
 /// A part of the message cell expected of one frame comes through `zext_e2e_receiver_judge_cell`:
 /// the frame of another kind the receiver was made to expect is intact when that kind is stated
 /// for it, the next frame judged without it is judged by the made kind again, the identifier is

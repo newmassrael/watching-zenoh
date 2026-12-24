@@ -116,6 +116,8 @@ and runs the unit once more over the whole tree, keyed by nothing (bx RFC 0020, 
 
 from __future__ import annotations
 
+import base64
+import binascii
 import bisect
 import collections
 import contextlib
@@ -125,6 +127,8 @@ import hashlib
 import io
 import itertools
 import json
+import lzma
+import operator
 import os
 import posixpath
 import re
@@ -170,6 +174,15 @@ LAYERS = "deploy/crate_layers.toml"
 LAND_SET = "land-forms"
 #: The prefix of a form's unit id: in the set's plan and as a row of deploy/red-lanes.json.
 FORM_UNIT = "form"
+#: The most bytes the units take as arguments before they are packed, and in one argument. Linux refuses a command whose
+#: arguments and environment pass 2 MB (ARG_MAX), half of which is left to the environment and the programs bx hands them
+#: on to, and one argument of 128 KB (MAX_ARG_STRLEN). On 2026-12-25 a landing asked for 210 forms, 3.0 MB of units, and
+#: none was compiled; packed they are 41 KB, and every form of the tree, 16.4 MB, is 118 KB.
+WORDS_MAX, WORD_MAX = 1 << 20, 100_000
+#: What the first word of packed units starts with, as no JSON object does.
+PACKED = "xz:"
+#: The preset that packs them: it holds some 10 MB, where the default holds 94 to pack a third smaller.
+PRESET = 1
 #: A word of a source, and what follows the name of a function where it is called or named with its types.
 #: The characters a path pattern of bx reads as its own, or refuses.
 NOT_SPELLED = frozenset("[]{}\\*?\n")
@@ -586,6 +599,11 @@ class Sources:
         otherwise ends holding the text of all of them."""
         self._read = {p: s for p, s in self._read.items() if d and not p.startswith(f"{d}/")}
         self._words = {p: s for p, s in self._words.items() if d and not p.startswith(f"{d}/")}
+
+    def drop(self, path: str) -> None:
+        """Let go of one source."""
+        self._read.pop(path, None)
+        self._words.pop(path, None)
 
     def placed(self, d: str) -> list[tuple[str, bool, tuple[tuple, ...]]]:
         """(source, whether a target beside the library loads it, the predicates its modules are
@@ -1077,7 +1095,8 @@ class Scripts:
     def run(self, d: str, build_deps: bool, features: frozenset[str], env: tuple[str, ...],
             stated: tuple[tuple[str, str], ...]) -> tuple[frozenset[str], dict[str, str]]:
         """The cfgs a script sets, and its statements to the packages that depend on it."""
-        key = (d, features, env, stated)
+        # The features by a digest of them: a set of every form's stood here once a form and a script.
+        key = (d, hashlib.sha256("\0".join(sorted(features)).encode()).digest(), env, stated)
         if key not in self._ran:
             try:
                 self._ran[key] = self._run(d, build_deps, features, env, stated)
@@ -1233,25 +1252,33 @@ class Reader:
         return yes, unknown
 
 
-def cover(asked: set[Condition], answers: dict[Form, set[Condition]], first: Iterable[Form],
-          apart: set[Condition] = frozenset()) -> list[tuple[Form, int]]:  # type: ignore[assignment]
-    """The forms taken, each with the conditions it was the first to answer: first whatever they
+def bits(some: Iterable[Condition], at: Mapping[Condition, int]) -> int:
+    """Conditions as a number, each the bit of its place in `at`: a landing asks some thousands of them of a
+    thousand forms, and a set a form of what it answers is as many tables."""
+    row = bytearray(len(at) // 8 + 1)
+    for c in some:
+        row[at[c] >> 3] |= 1 << (at[c] & 7)
+    return int.from_bytes(row, "little")
+
+
+def cover(asked: int, answers: dict[Form, int], first: Iterable[Form], apart: int = 0) -> list[tuple[Form, int]]:
+    """The forms taken, of conditions as `bits` says them, each with the conditions it was the first to answer: first whatever they
     answer, then the one that answers the most of apart still open until none answers one, then the one
     that answers the most still open; the most of all still open, then the fewest tokens, among equals."""
-    left = set(asked)
+    left = asked
     taken: list[tuple[Form, int]] = []
     for form in first:
-        got = answers.get(form, set()) & left
-        left -= got
-        taken.append((form, len(got)))
+        got = answers.get(form, 0) & left
+        left &= ~got
+        taken.append((form, got.bit_count()))
     for part in (apart, asked):
         while left & part:
-            best = min(answers, key=lambda f: (-len(answers[f] & left & part), -len(answers[f] & left), len(f.tokens),
-                                               f.package, f.tokens), default=None)
+            best = min(answers, key=lambda f: (-(answers[f] & left & part).bit_count(), -(answers[f] & left).bit_count(),
+                                               len(f.tokens), f.package, f.tokens), default=None)
             if best is None or not answers[best] & left & part:
                 break
-            taken.append((best, len(answers[best] & left)))
-            left -= answers[best]
+            taken.append((best, (answers[best] & left).bit_count()))
+            left &= ~answers[best]
     return taken
 
 
@@ -1630,9 +1657,12 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
                     lost.setdefault(home, {}).setdefault(lack, set()).update(found)
                     # A dependent cannot name the feature that took the item away: it is asked as it stands.
                     uses |= {u for u in found if u.dependents}
-                before.forget(home)
         if path in tip.entries:
             touched[path] = change.new | change.beside
+        # Each is read again with its package: held until then, a landing's sources stand in memory together.
+        sources.drop(path)
+        if before is not None:
+            before.drop(path)
     asked_all: dict[Condition, str] = {}
     report = Report([], asked_all, {u.name for u in uses}, [], {}, [], 0)
     reached: set[str] = set()
@@ -1663,34 +1693,39 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             held = {k: by_dir[d] for k, d in local.items() if d in by_dir}
             plain, every = forms_of(spaces, root, set(local) | keys, listed, root in lints)
             reader = Reader(tip, ws, scripts)
-            answers: dict[Form, set[Condition]] = {}
+            place = {c: n for n, c in enumerate(asked)}
+            every_one, moved = bits(asked, place), bits(apart, place)
+            answers: dict[Form, int] = {}
             unknown: set[Condition] = set()
 
-            def ask(some: list[Form], still: set[Condition]) -> None:
+            def ask(some: list[Form], of: dict[str, set[Condition]]) -> list[Condition]:
+                """Asks some forms the conditions of each package; those no form asked so far answers."""
                 for form in some:
-                    answers[form] = set()
-                    for k, conds in held.items():
-                        yes, unsure = reader.answers(form, k, conds & still)
-                        answers[form] |= yes
+                    answers[form] = 0
+                    for k, conds in of.items():
+                        yes, unsure = reader.answers(form, k, conds)
+                        answers[form] |= bits(yes, place)
                         unknown.update(unsure)
+                answered = functools.reduce(operator.or_, answers.values(), 0)
+                return [c for c, n in place.items() if not answered >> n & 1]
 
             tried = [form for form in every if form.key in held or form.key in keys]
-            ask(tried, set(asked))
+            left = ask(tried, held)
             # A package that only depends on a changed one builds it with features no form of its own
             # names together: what none of those answers is asked of the forms of every such package.
-            if still := set(asked) - set().union(*answers.values()):
+            if left:
                 beyond = [form for form in every if form not in answers]
-                ask(beyond, still)
+                still = set(left)
+                left = ask(beyond, {k: conds & still for k, conds in held.items()})
                 tried += beyond
             firsts |= {plain[k] for k in keys}
-            taken = cover(set(asked), answers, [plain[k] for k in sorted(keys)], apart)
+            taken = cover(every_one, answers, [plain[k] for k in sorted(keys)], moved)
             for form, _ in taken:
-                if answers.get(form, set()) & apart:
+                if answers.get(form, 0) & moved:
                     early.add(form)
-                    apart = apart - answers[form]
+                    moved &= ~answers[form]
             report.forms += taken
-            answered = set().union(*answers.values()) if answers else set()
-            report.open += [(c, asked[c], c in unknown) for c in sorted(set(asked) - answered, key=lambda c: asked[c])]
+            report.open += [(c, asked[c], c in unknown) for c in sorted(left, key=lambda c: asked[c])]
             report.unread.update(reader.unread)
             report.tried += len(tried)
     report.unplaced = sorted(p for p in touched if p not in reached
@@ -1762,18 +1797,33 @@ class Ran(NamedTuple):
 FIRST_ERROR = re.compile(r"^(error(?:\[E\d{4}\])?: .*)$", re.M)
 
 
+def unit_words(units: list[dict]) -> list[str]:
+    """The arguments that hand `units` to the set's plan (`plan_units`): a JSON object each, or where those
+    would not fit a command line (`WORDS_MAX`) all of them packed, in words the kernel takes (`WORD_MAX`). Few are
+    not packed: the plan is the judged commit's own, and one from before it could read them packed cannot."""
+    plain = [json.dumps(u, sort_keys=True) for u in units]
+    if sum(len(w.encode()) + 1 for w in plain) <= WORDS_MAX and all(len(w.encode()) < WORD_MAX for w in plain):
+        return plain
+    packed = PACKED + base64.b64encode(lzma.compress(json.dumps(units, sort_keys=True).encode(), preset=PRESET)).decode()
+    return [packed[n:n + WORD_MAX] for n in range(0, len(packed), WORD_MAX)]
+
+
 def plan_units(words: list[str]) -> list[dict]:
-    """The units given to the set's plan as its arguments (`nondefault_legs.py form-units`), each a
-    JSON object a form's `unit` printed. The plan runs confined (bx RFC 0066), so what it plans is
+    """The units given to the set's plan as its arguments (`nondefault_legs.py form-units`), as
+    `unit_words` writes them. The plan runs confined (bx RFC 0066), so what it plans is
     handed to it as arguments, the one way a value reaches it; ValueError for one that is no unit."""
-    out = []
-    for word in words:
-        got = json.loads(word)
+    if words and words[0].startswith(PACKED):
+        try:
+            told = json.loads(lzma.decompress(base64.b64decode("".join(words)[len(PACKED):], validate=True)))
+        except (lzma.LZMAError, binascii.Error) as err:
+            raise ValueError(f"the packed units do not unpack: {err}") from err
+    else:
+        told = [json.loads(word) for word in words]
+    for got in told:
         if not (isinstance(got, dict) and isinstance(got.get("name"), str)
                 and str(got["name"]).startswith(f"{FORM_UNIT}:") and isinstance(got.get("argv"), list)):
-            raise ValueError(f"{word[:80]!r} is no unit of a form")
-        out.append(got)
-    return out
+            raise ValueError(f"{json.dumps(got)[:80]!r} is no unit of a form")
+    return told
 
 
 def first_error(log: str) -> str:
@@ -1813,7 +1863,7 @@ def bx_run(root: Path, tip: str, units: list[dict]) -> Ran:
         results, kept = Path(work) / "results.jsonl", Path(work) / "units"
         argv = ["bx", "--checks", LAND_SET, "--at", tip, "--results", str(results), "--",
                 "python3", "-I", "scripts/lib/nondefault_legs.py", "form-units",
-                *(json.dumps(u, sort_keys=True) for u in units)]
+                *unit_words(units)]
         try:
             status = subprocess.run(argv, cwd=root, check=False,
                                     env={**os.environ, "BX_UNIT_OUTPUT_DIR": str(kept)}).returncode
@@ -1964,6 +2014,22 @@ def selftest() -> None:
 
     def taken(report: Report) -> list[tuple[str, tuple[str, ...]]]:
         return [(form.package, form.tokens) for form, _ in report.forms]
+
+    # No source a change names is held where its packages are asked. Red if either tree's is not let go: the
+    # derivation then grows with the landing, and one of ten items passed the tool's memory.
+    held: list[tuple[int, int]] = []
+    ask_all, two = conditions, {path: FIXTURE[path] + "\npub fn more() {}\n" for path in (group, reader)}
+
+    def asking(*given):
+        held.append((len(given[1]._read), len(given[7]._read)))
+        return ask_all(*given)
+
+    globals()["conditions"] = asking
+    try:
+        more = Change(frozenset({1}), frozenset({1}))
+        assert asked(two, {path: more for path in two}).asked and held and set(held) == {(0, 0)}, held
+    finally:
+        globals()["conditions"] = ask_all
 
     # A diff is read as the lines of each side, and as the neighbours of a removal.
     read = changes("diff --git a/a.rs b/a.rs\nindex 1..2\n--- a/a.rs\n+++ b/a.rs\n@@ -4,2 +3,0 @@ fn x\n-a\n-b\n"
@@ -2372,6 +2438,26 @@ def selftest() -> None:
         with contextlib.redirect_stdout(io.StringIO()):
             assert land_judge(repo.root, f"{tip}..{tip}", LAND_FIRST, run_of({}, 9)) == 0
 
+    # More units than a command line takes reach the plan, by a program the kernel starts with the words. Red if they are
+    # handed over as they are, if one is lost, or if few are packed, which a plan of an older commit cannot read.
+    crowd_units = [{"name": f"{FORM_UNIT}:p{n}.0a1b2c3d", "argv": ["x"], "inputs": [f"w/p{n % 90}/src/{f}.rs" for f in range(300)]}
+                   for n in range(500)]
+    plain_bytes = sum(len(json.dumps(u, sort_keys=True)) + 1 for u in crowd_units)
+    for many_units in (crowd_units, crowd_units[:1], [{**crowd_units[0], "inputs": [f"{n}.rs" for n in range(20000)]}]):
+        words = unit_words(many_units)
+        ran = subprocess.run([sys.executable, "-c", "import sys; print(len(sys.argv) - 1)", *words], capture_output=True, text=True,
+                             check=False)
+        assert (ran.returncode, ran.stdout) == (0, f"{len(words)}\n") and plan_units(words) == many_units, (len(words), ran)
+    assert plain_bytes > 2 << 20 and unit_words(crowd_units[:3]) == [json.dumps(u, sort_keys=True) for u in crowd_units[:3]], plain_bytes
+    packed = unit_words(crowd_units)
+    for broken in (packed[0][:-9], PACKED + "?", PACKED + "bm9uZQ==", PACKED + base64.b64encode(lzma.compress(b'[{"name": "x"}]', preset=PRESET)).decode(), '{"name": "x"}'):
+        try:
+            plan_units([broken])
+        except ValueError:
+            continue
+        raise AssertionError(f"{broken[:40]!r} was read as units")
+    del crowd_units, many_units, words, packed
+
     # Ranked: the plain builds of the changed packages first, then by the conditions each was the
     # first to answer, across workspaces; equal counts keep the order they were taken in. Red if a
     # workspace's forms are kept together ahead of another's that answer more.
@@ -2387,7 +2473,8 @@ def selftest() -> None:
     assert x2 in [form for _, form, _ in full.part(first=LAND_FIRST)] and len(full.part(first=LAND_FIRST)) == LAND_FIRST
     many = {Condition("w", False, frozenset({("id", str(n))})) for n in range(3)}
     one = Condition("w", False, frozenset({("id", "one")}))
-    assert cover(many | {one}, {x1: many, x2: {one}}, [], {one}) == [(x2, 1), (x1, 3)]
+    at = {c: n for n, c in enumerate([*many, one])}
+    assert cover(bits(at, at), {x1: bits(many, at), x2: bits({one}, at)}, [], bits({one}, at)) == [(x2, 1), (x1, 3)]
     cut = Report([(p1, 0), (x1, 4), (y1, 3)], {}, set(), [], {}, [], 9)
     assert [r for r, _, _ in cut.part(first=2)] == [1, 2] and [r for r, _, _ in cut.part(after=2)] == [3]
     # A cut holds whatever stands past it, and names the forms of moved places it leaves out. Red if
@@ -2554,8 +2641,9 @@ def selftest() -> None:
     # The forms that answer more come first, and the fewest tokens among equals.
     a, b, c = (Condition("d", False, frozenset({("id", x)})) for x in "abc")
     one, two, three = (Form("w", "k", "p", t) for t in (("x",), ("x", "y"), ("z",)))
-    assert cover({a, b, c}, {one: {a}, two: {a, b}, three: {c}}, []) == [(two, 2), (three, 1)]
-    assert cover({a}, {two: {a}, one: {a}}, []) == [(one, 1)]
+    at = {c: n for n, c in enumerate((a, b, c))}
+    assert cover(bits(at, at), {one: bits({a}, at), two: bits({a, b}, at), three: bits({c}, at)}, []) == [(two, 2), (three, 1)]
+    assert cover(bits({a}, at), {two: bits({a}, at), one: bits({a}, at)}, []) == [(one, 1)]
     # A predicate an unknown atom decides is unknown, and one it does not is not.
     atoms = {"t": True, "f": False}.get
     assert truth(("any", (("id", "t"), ("id", "u"))), lambda n, v: atoms(n)) is True

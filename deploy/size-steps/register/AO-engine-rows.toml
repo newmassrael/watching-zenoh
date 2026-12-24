@@ -1,0 +1,20 @@
+title = "the rows of the engine's own tables lie in one row of the arena"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.15"
+status = "branch"
+branch = "ao-rows-1224"
+change = "Ided7c2ee8c67b7f5807d0e9e7e1c7484b51b7a61"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-1222"
+# The second part of AO-engine-tail. The plans, the lists published, the queries that wait for an
+# answer and the periodic jobs keep their heads in the engine (64, 136, 48 and 32 B in the test
+# build's form) and are lent their rows by the open, which writes none of them.
+# Estimated, not measured: the engine's written fields from 6 pages to 3, 12 KiB a session. The
+# replies' heads and the memory report's copy hold the third.
+# An image that opens no session over pages keeps the rows in the tables. The three images against
+# a3c5f5a8c1c, AO-const-plan and AO-link-page with this step: nostd -16, pdef -32, api -136 and no
+# byte of RAM. ship was not measured, nor what each of the three steps moved alone.
+estimate = [-128, 128]
+deletes = ["the periodic jobs' rows inline in the state", "the waiting queries' two arrays of unwritten places", "the published lists' arrays of unwritten places and their hand-kept lengths", "the plans' slots inline in the engine"]
+after = ["AO-engine-unwritten", "AO-const-plan"]
