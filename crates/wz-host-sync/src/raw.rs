@@ -192,6 +192,10 @@ impl Flag {
         }
         #[cfg(not(all(debug_assertions, target_has_atomic = "8")))]
         self.word.store(FLAG_HELD, Ordering::Relaxed);
+        // The model lets another thread run while the flag is held, so one that enters beside its
+        // holder against the build's contract meets it.
+        #[cfg(all(any(unix, windows), feature = "model", feature = "one-thread"))]
+        crate::model::switch_point();
         true
     }
 
