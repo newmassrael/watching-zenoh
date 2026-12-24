@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The fixed-memory node builds over the secure channel again. The node hands its stack by value to the session host and to its dialler, and asked the stack to be `Copy` for that. Since a secure dial may hold its key by count, so that the key ends with the last session that uses it, the dial is `Clone` and not `Copy`, and the node's secure forms did not build. The node now takes a clone, and no stack of the slot profile is `Copy` in any build. The life of a key is unchanged.
+'''
+changes = '''
+- session-mcu: the client node asks its stack for `Clone`, and builds the host's from a clone
+- coop: `IpStack` and `DtlsStack` are `Clone` over parts that are `Clone`, and never `Copy`
+- session-lwip and the nodes under deploy: the host takes a clone of the stack where it took a copy
+- capi-coop: a helper of the key-wiping test is built only where a test calls it, so a build with rustls alone compiles
+- Layer C2 lints the fixed node with `tls`, and the nodes of the `slot-commander` and `slot-beacon` declarations; the arms listen, listen-tls, verbs and token leave the list of forms no build compiles
+- prose_feature_gate: the features of the node's own workspace that those legs name are declared, since the scan resolves the workspace under crates alone
+'''
+verification = '''
+- host-slot-node, the slot-commander form (declared,tls,listen,listen-tls,verbs,control): clippy passes, both programs link and 2 tests of dial_interface pass; with `tls` alone the program links and the same 2 pass; the slot-beacon form (declared,token): clippy passes
+- wz-runtime-coop, dtls,session-slot: 23 tests of the slot stacks pass, one new, which dials from a stack and its clone; clippy of all targets passes
+- wz-session-mcu, client-slot: 34 tests of the slot node pass; clippy of all targets passes
+- wz-session-lwip, the slot profile over tcp with the admin surface: 3 tests pass; with static link storage the 4 tests of the slot admin node pass; clippy of all targets passes in both
+- wz-capi-coop, quic,quic-datagram,push,listen: the 5 host_quic tests and the rustls key-wiping test pass; clippy of all targets passes
+- wz-verify: 6 tests of prose_feature_gate pass; clippy of all targets passes
+- The static gates pass; the entity-holders verdict exits 1, as it did before this step
+- Not run: the Zephyr and board images, whose nodes take the same clone, the sessions with a zenohd router of Layer Z, form_coverage_gate, and the size and RAM of the MCU images
+'''
+carry = '''
+- The size and RAM of the MCU images are measured on the next kit run: the node holds the two stacks it held before, and allocates nothing
+'''

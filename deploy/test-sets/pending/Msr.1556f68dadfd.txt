@@ -1,0 +1,23 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"Msr admission-writes :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_writes_of_an_admission_measured_against_the_faces_already_up" = ""
+"Msr client-declarations :: zenoh|src/lib.rs|api::session::tests::router_session::the_declarations_a_client_brings_its_router_measured_end_to_end" = ""
+"Msr face-declarations :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_declarations_of_one_face_measured_against_their_count" = ""
+"Msr face-lookups :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_face_lookups_of_a_delivery_measured_against_the_faces_held" = ""
+"Msr faces-and-writers :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_faces_and_the_writers_of_the_tables_measured_together" = ""
+"Msr frames-four-times :: wz-capture|src/lib.rs|agg::tests::m4_the_cost_of_walking_the_same_frames_four_times" = ""
+"Msr keyexpr-matchers :: wz-keyexpr-match|src/lib.rs|tests::the_matchers_measured_on_the_shapes_a_router_meets" = ""
+"Msr live-door :: wz-capi-dissect|src/lib.rs|tests::measure_live_door_costs_at_a_large_holding" = ""
+"Msr live-steps :: wz-capi-dissect|src/lib.rs|tests::measure_live_steps_over_many_flows" = ""
+"Msr puts-routed :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_puts_routed_measured_against_the_faces_up" = ""
+"Msr readers-under-writer :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_readers_under_a_busy_writer_measured_by_what_the_writes_change" = ""
+"Msr routes-index-scan :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan" = ""
+"Msr row-facts-bytes :: wz-capi-dissect|src/lib.rs|tests::where_a_row_facts_rows_bytes_go" = ""
+"Msr selection-since-step :: wz-capi-dissect|src/lib.rs|tests::measure_selection_since_step_cost_against_handle_size" = ""
+"Msr since-step :: wz-capi-dissect|src/lib.rs|tests::measure_since_step_cost_against_handle_size" = ""
+"Msr status-get-loop :: wz-session-mcu|src/lib.rs|admin_status::tests::profile_the_status_get_loop" = ""
+"Msr unchanged-heads :: wz-capi-dissect|src/lib.rs|tests::what_leaving_out_the_unchanged_heads_saves" = ""
