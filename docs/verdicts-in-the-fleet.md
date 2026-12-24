@@ -278,7 +278,7 @@ The five jobs marked `nightly.yml` run in that workflow's night rather than `ci.
 step each lane job ends with, which keeps a failed lane's logs, took `ci.yml` past
 `soft_job_gate.py`'s OVERSIZE ceiling, and those five were night-only with no job needing them.
 
-The Platform workflow (`platform.yml`: Windows, macOS and the Linux rows beside them, 23 jobs)
+The Platform workflow (`platform.yml`: Windows, macOS and the Linux rows beside them, 42 jobs)
 runs once a night too, at 02:43 UTC, and on a manual dispatch; a push no longer starts it. The
 same `nightly-verdict` job prints its reds on the next push run, under the lane name Platform.
 One Windows question stays on the push: whether the x64 DLL of `host-peer-all`, every pico

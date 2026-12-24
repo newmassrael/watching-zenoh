@@ -6772,8 +6772,13 @@ layer_c1mq_model_checked_doors() {
 # thread) and the session's time given to threads at once (`src/last_timestamp.rs`, `src/pubsub.rs`)
 # run under it too, as unit tests of the library behind the same feature.
 #
+# `hub-close` is the engine's own: the close of a routing hub beside a step that sends on its face
+# and its own read, in every schedule of one preemption, most of an hour in one test and the bound of
+# the nightly job that runs this lane. The landing's legs run the drawn sample of the same scenario
+# (`tests::router_role::searches::` of wz-capi-coop).
+#
 # Each leg is a part of its own (`runci_plan.LEG_PARTED`): a test, or the few that take seconds,
-# whose run is a process of its own, so the lane's quarter of an hour is spread over parts. No leg
+# whose run is a process of its own, so the lane's time is spread over parts. No leg
 # reads what another wrote: each scenario opens its own sessions over its own streams, and the
 # warm-up run a search makes first is made in the process that searches.
 layer_c1mc_model_checked_sessions() {
@@ -6817,6 +6822,8 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features,clock-source,event-ring,supervision,resource-snapshot" --test observation_links -- --test-threads=1
     _runci_leg stream-task -- _runci_guarded_test "C1mc stream-task" \
         cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test wz_capi_pico_it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped --exact --test-threads=1
+    _runci_leg hub-close -- _runci_guarded_test "C1mc hub-close" \
+        cargo test -p wz-capi-coop --features router,model --lib -- tests::router_role::searches::a_hubs_close_ends_in_every_schedule_of_one_preemption --exact --ignored --test-threads=1
     _runci_legs_close
 }
 
@@ -7314,18 +7321,26 @@ layer_c0i_impact_ref_gate() {
         rm -f "$c0i_neg"
         return 1
     fi
-    # What scripts/land.sh asks before it submits: a descriptor whose bullets are wrapped is refused by
-    # the check the filing makes, by its shape.
+    # What scripts/land.sh asks before it submits, and the filing before it files: of two descriptors,
+    # one with a wrapped bullet and one that cites a line this tree does not have, each is refused by
+    # its own gate and named by its line, which holds that the lines the gates print are read.
     local c0i_round
     c0i_round="$(mktemp -d)"
     printf 'A Layer C0i control: plain prose.\n' >"$c0i_round/plain"
     printf 'The gate reads every line and\nrefuses the ones that continue a sentence.\n' >"$c0i_round/wrapped"
+    printf 'Carry: see scripts/run-ci.sh:99999999 for the next step.\n' >"$c0i_round/past"
     if ! python3 -I scripts/lib/round_descriptor.py write "$c0i_round/r.toml" --decision-file "$c0i_round/plain" \
         --changes-file "$c0i_round/wrapped" --verification-file "$c0i_round/plain" --carry-file "$c0i_round/plain" \
         --impact "$real" >"$c0i_neg" 2>&1 \
-        || bash scripts/file-round.sh --check "$c0i_round/r.toml" >>"$c0i_neg" 2>&1 \
-        || ! grep -q 'round-prose-shape: FAIL' "$c0i_neg"; then
-        echo "  Layer C0i FAIL: file-round --check did not refuse a wrapped bullet by its shape" >&2
+        || ! python3 -I scripts/lib/round_descriptor.py write "$c0i_round/s.toml" --decision-file "$c0i_round/plain" \
+        --changes-file "$c0i_round/plain" --verification-file "$c0i_round/plain" --carry-file "$c0i_round/past" \
+        --impact "$real" >>"$c0i_neg" 2>&1 \
+        || bash scripts/file-round.sh --check "$c0i_round/r.toml" "$c0i_round/s.toml" >>"$c0i_neg" 2>&1 \
+        || ! grep -q 'round-prose-shape: FAIL' "$c0i_neg" \
+        || ! grep -Eq '^  .*/r\.toml:[0-9]+ \(changes line 2\): ' "$c0i_neg" \
+        || ! grep -Eq '^  .*/s\.toml:[0-9]+ \(carry line 1\): scripts/run-ci\.sh:99999999 ' "$c0i_neg"; then
+        echo "  Layer C0i FAIL: file-round --check did not refuse a wrapped bullet and a citation past the" \
+            "end of its file, each by its gate and named by its descriptor's line" >&2
         wz_build_evidence "$c0i_neg" 20 >&2
         rm -rf "$c0i_neg" "$c0i_round"
         return 1
@@ -10346,6 +10361,14 @@ layer_c1ay_cargo_test_router_hat() {
         _c1ay_cargo build -p wz-ap-demo --features router-connect-reconcile --quiet
     _runci_leg build-ap-demo.adminspace-router-linkstate -- \
         _c1ay_cargo build -p wz-ap-demo --features adminspace-router-linkstate --quiet
+    # Both engines in one build: Cargo unifies the router core's features over the two, so the
+    # tokio engine must answer every item the cooperative one's features declare. The demo is the
+    # program that builds both; the second form turns the router core's features on by themselves,
+    # as another crate of a build does, beside a tokio engine whose own are off.
+    _runci_leg build-ap-demo.engine-coop.routing-peer -- \
+        _c1ay_cargo build -p wz-ap-demo --features engine-coop,routing-peer --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.routing-router-hat.unified-router-core -- \
+        _c1ay_cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,wz-router-core/router-multicast-faces,wz-router-core/transport-shm --quiet -- -D warnings
     _runci_legs_close
 }
 

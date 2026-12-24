@@ -32,8 +32,9 @@
 //! A program with both listeners — which is what upstream's own `z_info.c` is —
 //! sees that order in its output. Each listener is a row of the engine's face plane, written
 //! there where it stays (`Listeners`): the transport listeners' rows lie before the link
-//! listeners', and a change is told along the rows on an arrival and back along them on a
-//! departure, so the order is pico's whatever order the listeners were declared in.
+//! listeners', and a change is told the rows of one plane and then those of the other, the
+//! transport listeners' first on an arrival and the link listeners' first on a departure, so the
+//! order of the two is pico's whatever order the listeners were declared in.
 //!
 //! ## What a link reports is what PICO's link of that kind reports
 //!

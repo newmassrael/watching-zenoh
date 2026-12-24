@@ -33,10 +33,11 @@ shape, are judged where the round is filed, on the candidate (`file-round.sh` in
 landing's derive), against the store and the tree it lands on
 (docs/design/land-submit-side.md, 2).
 
-    round_descriptor.py emit <descriptor> <outdir>   write decision.txt, changes.txt,
-                                                     verification.txt, carry.txt into
-                                                     <outdir>; print the impact ids,
-                                                     comma separated, on stdout
+    round_descriptor.py append --check <descriptor>...
+    round_descriptor.py append --first <n> <descriptor>...
+                                                     every descriptor's prose and ids given to
+                                                     append-round.sh at once: judged alone, or
+                                                     filed as ledger rounds n, n+1, ...
     round_descriptor.py write <descriptor> <args>    write a new descriptor from
                                                      append-round.sh's arguments:
                                                      --decision-file, --changes-file,
@@ -44,6 +45,14 @@ landing's derive), against the store and the tree it lands on
                                                      and --impact, each once (`--x v` or
                                                      `--x=v`); any other is refused
     round_descriptor.py --selftest                   every refusal and the happy path
+
+WHOSE A REFUSAL IS. `append` files nothing when anything is refused, and ends with one line for
+each thing refused: `<descriptor>:<line> (<key> line <n>): <why>`, the line in the descriptor and
+the line of the key's prose. The queue's integrator knows an item by the paths it changes, a
+descriptor is a path of one item, and what it shows the item's author is the action's last
+lines, so the lines stand last and each names its descriptor. Whether a descriptor is refused
+does not depend on the others beside it, which is what lets the integrator find the item by
+running the filing over fewer of them (bx RFC 0134, 4.3).
 
 A written descriptor is read back by the same reader `emit` uses and compared with
 what was given; one that does not read back as written is removed and refused, so
@@ -55,16 +64,22 @@ Exit 0 ok; 1 the descriptor is not a round; 2 usage.
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Callable
 
 # The repository's reader of TOML for the floor interpreter: `tomllib` is stdlib only from 3.11,
 # and the hosted floor is 3.10 (`python_floor_lint.py`). Named by this file's own directory, since
 # the callers run it isolated (`python3 -I`), which leaves the script's directory off the path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402
+
+#: The one door a round is appended through, and what judges its ids and prose first.
+APPEND = Path(__file__).resolve().parents[1] / "append-round.sh"
 
 PROSE_KEYS = ("decision", "changes", "verification", "carry")
 KEYS = ("impact",) + PROSE_KEYS
@@ -94,6 +109,8 @@ class NotARound(Exception):
 
 def read(path: Path) -> dict:
     """The descriptor as a validated mapping, or `NotARound` naming the rule broken."""
+    if not path.is_file():
+        raise NotARound(f"{path} is not a file")
     try:
         raw = path.read_bytes()
     except OSError as err:
@@ -132,6 +149,115 @@ def emit(path: Path, outdir: Path) -> str:
         text = data[key].strip("\n") + "\n"
         (outdir / f"{key}.txt").write_text(text, encoding="utf-8")
     return ",".join(i.strip() for i in data["impact"])
+
+
+#: The line a key of the descriptor begins on, with the quote its text runs to when it is one that
+#: may hold line ends.
+_ENTRY = re.compile(r"""(\w+)\s*=\s*('''|\"""\")?""")
+
+
+def line_of(text: str, key: str, nth: int = 1) -> int:
+    """The line of the descriptor `text` holding line `nth` of `key`'s prose, as `emit` writes it:
+    the text of a `'''` string less the empty lines before it. A string on one line is on its key's."""
+    lines = text.split("\n")
+    until: str | None = None
+    for at, line in enumerate(lines, 1):
+        if until is not None:
+            if until in line:
+                until = None
+            continue
+        entry = _ENTRY.match(line)
+        if entry is None:
+            continue
+        quote, rest = entry[2], line[entry.end():]
+        if entry[1] != key:
+            until = quote if quote and quote not in rest else None
+            continue
+        if not quote:
+            return at
+        first = at if rest else at + 1
+        while not rest and first < len(lines) and not lines[first - 1]:
+            first += 1
+        return first + nth - 1
+    return 1
+
+
+def ask_append(args: list[str], said: Callable[[str], None], script: Path = APPEND,
+               env: dict[str, str] | None = None) -> int:
+    """Run `append-round.sh` with `args`: each line it says, as it says it, and the status it ends with."""
+    with subprocess.Popen(["bash", str(script), *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, encoding="utf-8", errors="replace", env=env) as run:
+        assert run.stdout is not None
+        for line in run.stdout:
+            said(line.rstrip("\n"))
+    return run.returncode
+
+
+#: What `append-round.sh` says of a refusal that names no prose file: an id, and an entry.
+_NO_SECTION = re.compile(r"append-round: FAIL impact ref names no section: '(.+)'")
+_NOT_TAKEN = re.compile(r"append-round: FAIL the store did not take Round ([0-9]+)")
+
+
+def append(paths: list[Path], first: int | None, say: Callable[[str], None],
+           ask: Callable[[list[str], Callable[[str], None]], int] = ask_append) -> bool:
+    """Give the rounds of `paths` to `append-round.sh` in one call, to be filed from ledger round
+    `first` on, or judged alone when it is None; whether nothing was refused. A descriptor that is no
+    round leaves the others judged and none filed."""
+    refused: list[str] = []
+    asked: list[str] = []
+    citing: dict[str, list[Path]] = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        # `<n>/<key>.txt` is a prose file of the nth descriptor.
+        prose = re.compile(re.escape(tmp) + r"/([0-9]+)/(\w+)\.txt(?::([0-9]+))?")
+        for at, path in enumerate(paths):
+            outdir = Path(tmp) / str(at)
+            try:
+                impact = emit(path, outdir)
+            except NotARound as err:
+                refused.append(str(err))
+                continue
+            for section in dict.fromkeys(i.removeprefix("§") for i in impact.split(",")):
+                citing.setdefault(section, []).append(path)
+            if first is not None:
+                asked += ["--entry-id", f"Round {first + at}"]
+            for name, key in ROUND_ARGS.items():
+                asked += [name, impact if key == "impact" else str(outdir / f"{key}.txt")]
+
+        def at_line(path: Path, key: str, nth: int = 1) -> str:
+            return f"{path}:{line_of(path.read_text(encoding='utf-8'), key, nth)}"
+
+        def named(m: re.Match[str]) -> str:
+            path = paths[int(m[1])]
+            if m[3] is None:
+                return f"{path} ({m[2]})"
+            return f"{at_line(path, m[2], int(m[3]))} ({m[2]} line {m[3]})"
+
+        def said(line: str) -> None:
+            shown = prose.sub(named, line)
+            say(shown)
+            finding = prose.match(line.lstrip(" -"))
+            if finding and finding[3] is not None:
+                refused.append(shown.lstrip(" -"))
+            elif section := _NO_SECTION.fullmatch(line):
+                refused.extend(f"{at_line(path, 'impact')} (impact): names no section: '{section[1]}'"
+                               for path in citing.get(section[1], []))
+            elif entry := _NOT_TAKEN.fullmatch(line):
+                if first is not None:
+                    refused.append(f"{paths[int(entry[1]) - first]}: the store did not take it")
+
+        if asked:
+            check = ["--check-only"] if first is None or refused else []
+            before = len(refused)
+            status = ask(check + asked, said)
+            if status != 0 and len(refused) == before:
+                refused.append(f"append-round.sh ended {status} and named no descriptor; its own words are above")
+            elif status == 0:
+                del refused[before:]
+    if refused:
+        say(f"round_descriptor: REFUSED; of {len(paths)} descriptor(s):")
+        for line in refused:
+            say(f"  {line}")
+    return not refused
 
 
 def parse_round_args(args: list[str]) -> dict[str, str]:
@@ -260,8 +386,9 @@ def selftest() -> int:
         print(f"  {'ok  ' if ok else 'FAIL'} the prose is written with one closing newline")
         failed += 0 if ok else 1
         write_failed, write_total = _selftest_write(root / "write")
-        failed += write_failed
-    total = len(arms) + 2 + write_total
+        append_failed, append_total = _selftest_append(root / "append")
+        failed += write_failed + append_failed
+    total = len(arms) + 2 + write_total + append_total
     print(f"round_descriptor selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
 
@@ -362,15 +489,147 @@ def _selftest_write(root: Path) -> tuple[int, int]:
     return failed, total
 
 
+#: What stands for the store: two sections, and a line for each entry it takes (its id, its decision and
+#: its impact ids), but the entry the file `full` names.
+_STORE = """#!/bin/bash
+if [ "$1" = query ]; then
+    printf 'a/b\\nc/d\\n'
+    exit 0
+fi
+[ "$1 $2 $4 ${12}" = "append-changelog-entry --entry-id --decision-file --impact" ] || exit 9
+[ "$(cat "$FX/full" 2>/dev/null)" != "$3" ] || exit 1
+echo "$3|$(cat "$5")|${13}" >>"$FX/filed"
+"""
+#: What stands for the gates' binary: one refuses each line that holds its name, as the gates say one.
+_GATES = """gate="$1"
+shift 2
+echo "$gate $#" >>"$FX/asked"
+grep -n "$gate" "$@" /dev/null | sed "s/^\\([^:]*:[0-9]*\\):.*/  - \\1: refused by $gate/"
+! grep -q "$gate" "$@"
+"""
+
+
+def _selftest_append(root: Path) -> tuple[int, int]:
+    """`append`'s arms in `root`, through the tree's own `append-round.sh`: (failed, total)."""
+    (root / "scripts" / "lib").mkdir(parents=True)
+    for source in (APPEND, APPEND.parent / "lib" / "home-path-scan.sh"):
+        copy = root / "scripts" / source.relative_to(APPEND.parent)
+        copy.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    (root / "scripts" / "wz-verify.sh").write_text(_GATES, encoding="utf-8")
+    (root / "bin").mkdir()
+    store = root / "bin" / "mnemosyne-cli"
+    store.write_text(_STORE, encoding="utf-8")
+    store.chmod(0o755)
+    home = "/fixture-home/someone"
+    env = dict(os.environ, PATH=f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}", HOME=home, FX=str(root))
+
+    failed = 0
+    total = 0
+
+    def arm(name: str, ok: bool, detail: object = "") -> None:
+        nonlocal failed, total
+        total += 1
+        failed += 0 if ok else 1
+        print(f"  {'ok  ' if ok else 'FAIL'} append: {name}" + ("" if ok else f": {detail}"))
+
+    def descriptor(name: str, impact: str = '["a/b"]', decision: str = "Why {name}.", carry: str = "Open.") -> Path:
+        path = root / f"{name}.toml"
+        path.write_text(f"impact = {impact}\ndecision = '''\n{decision.format(name=name)}\n'''\n"
+                        f"changes = '''What.'''\nverification = '''\n\nHow.\n'''\ncarry = '''\n{carry}\n'''\n",
+                        encoding="utf-8")
+        return path
+
+    def run(paths: list[Path], first: int | None) -> tuple[bool, list[str], list[str], list[str]]:
+        """Whether it passed, what it said, what the store took and how often each gate was asked."""
+        for name in ("filed", "asked"):
+            (root / name).write_text("", encoding="utf-8")
+        said: list[str] = []
+        ok = append(paths, first, said.append,
+                    lambda args, say: ask_append(args, say, root / "scripts" / "append-round.sh", env))
+        return ok, said, (root / "filed").read_text().splitlines(), (root / "asked").read_text().splitlines()
+
+    three = [descriptor("one"), descriptor("two", '["c/d", "a/b"]'), descriptor("three", '["§c/d"]')]
+    once = ["upstream_citation_anchor_gate 12", "tree_citation_gate 12", "round_prose_shape 9"]
+    ok, said, filed, asked = run(three, 7)
+    # Red when a round is given another's arguments, or its own number is not the next.
+    arm("three rounds are filed in one call, each its own prose, ids and number", ok and filed == [
+        "Round 7|Why one.|a/b", "Round 8|Why two.|c/d,a/b", "Round 9|Why three.|§c/d"], (said, filed))
+    # Red when a gate is asked once a round.
+    arm("each gate is asked once, of the prose of all three", asked == once, asked)
+    arm("what each part took is said", any(re.fullmatch(
+        r"append-round: took: sections \d+ ms;home paths \d+ ms;upstream citations \d+ ms;tree citations \d+ ms;"
+        r"bullet shape \d+ ms;3 append\(s\) \d+ ms", line) for line in said), said)
+    ok, said, filed, asked = run(three, None)
+    arm("a check asks the same and files nothing", ok and not filed and asked == once, (said, filed, asked))
+
+    cites = descriptor("cites", decision="First.\nSee tree_citation_gate.\n\nAnd upstream_citation_anchor_gate.")
+    homes = descriptor("homes", '["a/b", "5.4-x"]', carry=f"Open.\nIn {home}/there.")
+    also = descriptor("also", '["5.4-x"]')
+    broken = root / "broken.toml"
+    broken.write_text('impact = ["a/b"]\n', encoding="utf-8")
+    absent = root / "absent.toml"
+    ok, said, filed, asked = run([three[0], cites, broken, homes, also, absent], 7)
+    want = [
+        f"{broken}: key `decision` is missing",
+        f"{absent} is not a file",
+        f"{homes}:1 (impact): names no section: '5.4-x'",
+        f"{also}:1 (impact): names no section: '5.4-x'",
+        f"{homes}:12 (carry line 2): names this machine's home directory",
+        f"{cites}:6 (decision line 4): refused by upstream_citation_anchor_gate",
+        f"{cites}:4 (decision line 2): refused by tree_citation_gate",
+    ]
+    # Red when a check that refuses keeps the next from being asked, or a refusal is named by the scratch
+    # file of its prose.
+    arm("every refusal of every descriptor is named by its line, last of all that is said",
+        not ok and said[-len(want) - 1:] == ["round_descriptor: REFUSED; of 6 descriptor(s):"]
+        + [f"  {line}" for line in want], said)
+    arm("where one is refused none is filed", filed == [], filed)
+    arm("the rounds beside one that is no descriptor are still judged", asked == [
+        "upstream_citation_anchor_gate 16", "tree_citation_gate 16", "round_prose_shape 12"], asked)
+
+    # Red when a descriptor that is no round leaves the good ones beside it to be filed.
+    ok, said, filed, _ = run([three[0], broken], 7)
+    arm("a good round beside one that is no descriptor is not filed", not ok and filed == [], (said, filed))
+
+    (root / "full").write_text("Round 8", encoding="utf-8")
+    ok, said, filed, _ = run(three, 7)
+    arm("an entry the store does not take is named by its descriptor",
+        not ok and said[-1] == f"  {three[1]}: the store did not take it", said)
+    (root / "full").unlink()
+
+    said = []
+    ok = append(three, 7, said.append, lambda args, say: 3)
+    arm("a call that ends without naming one is refused and says so",
+        not ok and said[-1].startswith("  append-round.sh ended 3 and named no descriptor"), said)
+
+    several = ["--decision-file", "x", "--entry-id", "Round 1", "--impact", "a/b", "--entry-id", "Round 2"]
+    heard: list[str] = []
+    status = ask_append(several, heard.append, root / "scripts" / "append-round.sh", env)
+    arm("of several rounds, arguments before the first --entry-id are refused",
+        status == 1 and any("begin with its --entry-id" in line for line in heard), heard)
+    status = ask_append(several[2:], heard.append, root / "scripts" / "append-round.sh", env)
+    arm("of several rounds, one with no --impact is refused",
+        status == 1 and "  1 of 2 round(s) name one." in heard, heard)
+
+    text = "impact = [\"a\"]\ndecision = '''\n\n\nchanges = 1\nb\n'''\nchanges = '''x\ny'''\ncarry = \"z\"\n"
+    got = [line_of(text, "decision", 2), line_of(text, "changes"), line_of(text, "changes", 2),
+           line_of(text, "carry"), line_of(text, "impact")]
+    arm("a prose line is found past the empty lines before it, on its key's line, and not in another's text",
+        got == [6, 8, 9, 10, 1], got)
+    return failed, total
+
+
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
-    if len(argv) == 3 and argv[0] == "emit":
-        try:
-            print(emit(Path(argv[1]), Path(argv[2])))
-        except NotARound as err:
-            print(f"round_descriptor: REFUSED {err}", file=sys.stderr)
+    if len(argv) >= 3 and argv[:2] == ["append", "--check"]:
+        return 0 if append([Path(a) for a in argv[2:]], None, lambda line: print(line, flush=True)) else 1
+    if len(argv) >= 4 and argv[:2] == ["append", "--first"] and re.fullmatch("[1-9][0-9]*", argv[2]):
+        paths, first = [Path(a) for a in argv[3:]], int(argv[2])
+        if not append(paths, first, lambda line: print(line, flush=True)):
             return 1
+        for at, path in enumerate(paths):
+            print(f"round_descriptor: {path} is ledger round {first + at}")
         return 0
     if len(argv) >= 2 and argv[0] == "write":
         try:
