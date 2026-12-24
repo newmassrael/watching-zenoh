@@ -73,6 +73,7 @@ docs/crossimpl/links.toml merge=wz-row-table
 # write neighbouring rows met in them as a text conflict (row_table.py, "Tables of one line a row").
 docs/deterministic-tests/python-nondeterministic.tsv merge=wz-row-table
 docs/deterministic-tests/python-system-layer.tsv merge=wz-row-table
+docs/deterministic-tests/system-layer.tsv merge=wz-row-table
 docs/deterministic-tests/wall-clock-lines.tsv merge=wz-row-table
 tools/wz-verify/retired-scripts.tsv merge=wz-row-table
 

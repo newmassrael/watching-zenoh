@@ -172,6 +172,7 @@ TABLES = (LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED)
 LINE_TABLES = (
     "docs/deterministic-tests/python-nondeterministic.tsv",
     "docs/deterministic-tests/python-system-layer.tsv",
+    "docs/deterministic-tests/system-layer.tsv",
     "docs/deterministic-tests/wall-clock-lines.tsv",
     "tools/wz-verify/retired-scripts.tsv",
 )
