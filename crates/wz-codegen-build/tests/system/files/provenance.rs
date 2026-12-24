@@ -489,7 +489,7 @@ mod shell {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::process::Output;
-    use std::time::{Duration, SystemTime};
+    use std::time::UNIX_EPOCH;
 
     use wz_codegen_build::checkout_root;
 
@@ -731,12 +731,11 @@ mod shell {
         let fresh = base.join(name("b"));
         let kept = base.join(name("c"));
         let other = base.join("not-an-entry");
-        let month_ago = SystemTime::now() - Duration::from_secs(30 * 86_400);
         for dir in [&old, &fresh, &kept, &other] {
             std::fs::create_dir_all(dir).expect("mkdir");
             let used = std::fs::File::create(dir.join(".used")).expect("write .used");
             if *dir != fresh {
-                used.set_modified(month_ago).expect("age .used");
+                used.set_modified(UNIX_EPOCH).expect("age .used");
             }
         }
 
@@ -748,7 +747,10 @@ mod shell {
             &[],
         );
         assert!(out.status.success(), "{}", said(&out));
-        assert!(!old.exists(), "an entry nobody took for a month was kept");
+        assert!(
+            !old.exists(),
+            "an entry nobody took for the window was kept"
+        );
         assert!(fresh.exists(), "an entry taken lately was removed");
         assert!(kept.exists(), "the entry being kept was removed");
         assert!(
