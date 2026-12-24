@@ -37,12 +37,12 @@ use crate::{EngineHold, InitialFinal};
 const KEYS: [&str; 3] = ["pace/1", "pace/2", "pace/3"];
 
 /// The interval between two turns of the paced replay, as `DECLARATION_SYNC_INTERVAL_MS`.
-const INTERVAL_MS: u64 = 10;
+pub(super) const INTERVAL_MS: u64 = 10;
 
 /// The two snapshots that state `declaration-sync-pacing` at `value` and
 /// `declaration-sync-final-in-burst` at `final_in_burst`, with a burst of one and [`INTERVAL_MS`]
 /// where pacing is on: `None` where the build's domains hold no such values.
-fn snapshots(
+pub(super) fn snapshots(
     value: DeclarationSyncPacing,
     final_in_burst: DeclarationSyncFinalInBurst,
 ) -> Option<(SessionPolicy, SessionLimits)> {

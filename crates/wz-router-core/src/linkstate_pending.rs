@@ -80,6 +80,7 @@ use alloc::vec::Vec;
 
 use wz_session_core::wire_id::RequestId;
 
+use crate::atomic::{AtomicUsize, Ordering};
 use crate::face::FaceId;
 use crate::hash::LocalKeyMap;
 use crate::rows::{Chained, Chains, Place, Rows};

@@ -235,6 +235,8 @@ wz-capi-coop:tests::filter_scope:::da050f60 0  # wz-capi-coop --features <6> tes
 wz-capi-coop:tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end:337510bc 0  # wz-capi-coop --features <2> tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end
 wz-capi-coop:tests::get::a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room:c26276dc 0  # wz-capi-coop --features <4> tests::get::a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room
 wz-capi-coop:tests::get_target:::81d94584 0  # wz-capi-coop --features <5> tests::get_target::
+wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb 0  # wz-capi-coop --features <6> tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends
+wz-capi-coop:tests::gossip::searches:::32dbcbdb 102  # wz-capi-coop --features <6> tests::gossip::searches::
 wz-capi-coop:tests::group:::273be786 26  # wz-capi-coop --features <3> tests::group::
 wz-capi-coop:tests::group:::321a6a5d 21  # wz-capi-coop --features <3> tests::group::
 wz-capi-coop:tests::group:::3e3eb178 32  # wz-capi-coop --features <6> tests::group::
@@ -302,6 +304,7 @@ wz-capi-coop:tests::listen_host::a_gets_report_names_the_link_that_refused_its_s
 wz-capi-coop:tests::listen_host::in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn:7319437c 1  # WZ_COOP_VALUE_LOCKS=off wz-capi-coop --features <6> tests::listen_host::in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn
 wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb 0  # wz-capi-coop --features <5> tests::listen_host::path_task_dispatch
 wz-capi-coop:tests::listen_locators:::7142bed0 0  # wz-capi-coop --features <1> tests::listen_locators::
+wz-capi-coop:tests::listen_names:::8a695cb7 0  # wz-capi-coop --features <2> tests::listen_names::
 wz-capi-coop:tests::local:::89862d80 0  # wz-capi-coop --features <4> tests::local::
 wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb 0  # wz-capi-coop --features <2> tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer
 wz-capi-coop:tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer:b3ceb5d2 0  # wz-capi-coop --features <2> tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer
@@ -716,7 +719,7 @@ wz-runtime-coop:auth::usrpwd_tests:::b5602303 0  # wz-runtime-coop --features <3
 wz-runtime-coop:cs:::24a8305e 0  # wz-runtime-coop --features <2> cs::
 wz-runtime-coop:dial::tests::an_address_without_its_reader_is_the_resolvers_to_read:b2720d1b 0  # wz-runtime-coop --features <27> dial::tests::an_address_without_its_reader_is_the_resolvers_to_read
 wz-runtime-coop:dtls_link:::1b1236a8 0  # wz-runtime-coop --features <3> dtls_link::
-wz-runtime-coop:either_links:::f463bb56 0  # wz-runtime-coop --features <3> either_links::
+wz-runtime-coop:either_links:::f463bb56 0  # wz-runtime-coop --features <4> either_links::
 wz-runtime-coop:either_links::tests::a_dial_is_planned_by_the_chosen_stacks_network:b2720d1b 0  # wz-runtime-coop --features <27> either_links::tests::a_dial_is_planned_by_the_chosen_stacks_network
 wz-runtime-coop:faces:::381af856 0  # wz-runtime-coop --features <3> faces::
 wz-runtime-coop:faces:::83785510 0  # wz-runtime-coop --features <4> faces::
@@ -774,11 +777,10 @@ wz-runtime-posix:*:5d6a678e 5  # wz-runtime-posix --features <2> <whole crate>
 wz-runtime-posix:*:a964664f 5  # wz-runtime-posix --features <1> <whole crate>
 wz-runtime-posix:*:c61cb023 5  # wz-runtime-posix --features <1> <whole crate>
 wz-runtime-posix:*:d866f4e4 5  # wz-runtime-posix --features <1> <whole crate>
+wz-runtime-posix:--test=stream:601e6680 0  # wz-runtime-posix --features <1> --test=stream
 wz-runtime-posix:interfaces::tests::posix:::5290b278 0  # wz-runtime-posix --features <2> interfaces::tests::posix::
 wz-runtime-posix:multicast::tests::a_:20b2b541 0  # wz-runtime-posix --features <2> multicast::tests::a_
 wz-runtime-posix:multicast::tests::a_link_:cb51fec3 0  # wz-runtime-posix --features <2> multicast::tests::a_link_
-wz-runtime-posix:stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states:601e6680 0  # wz-runtime-posix --features <1> stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states
-wz-runtime-posix:stream::tests::a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own:601e6680 0  # wz-runtime-posix --features <1> stream::tests::a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own
 wz-runtime-posix:unixsock:::91e4a3fd 0  # wz-runtime-posix --features <1> unixsock::
 wz-runtime-posix:ws:::a09d64fe 0  # wz-runtime-posix --features <1> ws::
 wz-runtime-tokio-test-support:*:24a60c91 0  # wz-runtime-tokio-test-support --features <1> <whole crate>

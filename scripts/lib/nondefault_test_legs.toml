@@ -1982,6 +1982,16 @@
 "wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 connectivity" = ""
 "wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 listen" = ""
 
+# The peer a query is asked of beside a group (`multicast-beside-unicast` with `group`, `push`,
+# `listen`, `query` and `queryable`), which no build of every test has on together.
+"wz-capi-coop:tests::best_matching:::757ebee7" = "wz-capi-coop|hook|tests::best_matching::|"
+"wz-capi-coop:tests::best_matching:::757ebee7 group" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 listen" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 push" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 query" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 queryable" = ""
+
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
 "wz-capi-coop:tests::compression:::259c0c9b" = "wz-capi-coop|hook|tests::compression::|"
@@ -2289,6 +2299,24 @@
 "wz-capi-coop:tests::get_target:::81d94584 local-queryable" = ""
 "wz-capi-coop:tests::get_target:::81d94584 query" = ""
 "wz-capi-coop:tests::get_target:::81d94584 queryable" = ""
+
+# The gossip's tests the leg of `gossip` alone does not compile, in the build of the start
+# conditions: a router made while a list is owed, and a put on a thread of its own that meets a new
+# face, in every schedule the model checker searches (`model`), 102 s of the 103 the module took.
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb" = "wz-capi-coop|hook|tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends|"
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb gossip" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb liveliness" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb model" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb open-plan" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb router" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb std" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb" = "wz-capi-coop|lane|tests::gossip::searches::|"
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb gossip" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb liveliness" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb model" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb open-plan" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb router" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb std" = ""
 
 # The multicast groups a session joins with their batches compressed (`transport-compression`):
 # a put crosses a compressing group only compressed, and a member hears another's Close behind
@@ -2759,6 +2787,17 @@
 "wz-capi-coop:tests::in_place:::f39242fc" = "wz-capi-coop|hook|tests::in_place::|"
 "wz-capi-coop:tests::in_place:::f39242fc query" = ""
 
+# A peer's Interest met while a send holds the face's place, in the build of the dial role's face
+# alone: no leg else answers a link's Interest in it.
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d" = "wz-capi-coop|hook|tests::interest_past_a_held_place::|"
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d -default" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d interest-answer" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d push" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d query" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d queryable" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d std" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d threads" = ""
+
 # The closed key set a session asks its declarations of (`key-set-closed`,
 # `Session::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
 "wz-capi-coop:tests::key_set:::86cab9f8" = "wz-capi-coop|hook|tests::key_set::|"
@@ -2832,6 +2871,18 @@
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 link-facts" = ""
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 listen" = ""
 
+# A peer's Interests in the send-lock form (`wz_send_lock`). No other leg answers a link's
+# Interest in a build with threads and without each face's own send place.
+"wz-capi-coop:tests::link_interest:::38295bd1" = "wz-capi-coop|hook|tests::link_interest::|"
+"wz-capi-coop:tests::link_interest:::38295bd1 -default" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 interest-answer" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 listen" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 push" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 query" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 queryable" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 std" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 threads" = ""
+
 # What the checker searches of a listener read as a team (`tests::listen::searches`) and of a
 # read that answers its client's Interest while another thread's send holds the face's place
 # (`tests::link_interest::searches`), both over links that keep what their stream did not take
@@ -2847,6 +2898,18 @@
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f queryable" = ""
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f read-team" = ""
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f reader-never-waits" = ""
+
+# The same search of a read that answers its client's Interest, in the send-lock form.
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203" = "wz-capi-coop|lane|tests::link_interest::searches::|"
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 -default" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 interest-answer" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 listen" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 model" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 push" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 query" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 queryable" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 std" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 threads" = ""
 
 # Each message names its link's peer (`link-peer`), in the listener's simulated world
 # (`tests::link_peer::`, with `local-queryable` as above).
@@ -2976,6 +3039,13 @@
 # to every address listed at the host's addresses but loopback, and a closed session's none.
 "wz-capi-coop:tests::listen_locators:::7142bed0" = "wz-capi-coop|hook|tests::listen_locators::|"
 "wz-capi-coop:tests::listen_locators:::7142bed0 host-locators" = ""
+
+# A port or an endpoint to dial whose host the network names (`listen-host-names`), over the
+# simulated world's resolver: bound at the first address that takes it, asked for again under the
+# open's retry, and behind the open (`listen-in-background`) (`tests::listen_names::`).
+"wz-capi-coop:tests::listen_names:::8a695cb7" = "wz-capi-coop|hook|tests::listen_names::|"
+"wz-capi-coop:tests::listen_names:::8a695cb7 listen-host-names" = ""
+"wz-capi-coop:tests::listen_names:::8a695cb7 listen-in-background" = ""
 
 # A session's own delivery on a build of one thread and no key-matching listener (`-default`,
 # `local-subscriber`, `std`): the tests of the session's own subscribers, and the whole crate's
@@ -3188,6 +3258,27 @@
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde queryable" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde shared-key-ids" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde std" = ""
+
+# What a peer sends while the answer to its Interest waits for the face's place, which another send
+# holds, in the build of the dial role's face alone and in the send-lock form. The leg of the wide
+# build runs them where each face keeps a send place of its own.
+"wz-capi-coop:tests::owed_interests:::1045350d" = "wz-capi-coop|hook|tests::owed_interests::|"
+"wz-capi-coop:tests::owed_interests:::1045350d -default" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d interest-answer" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d push" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d query" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d queryable" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d std" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d threads" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1" = "wz-capi-coop|hook|tests::owed_interests::|"
+"wz-capi-coop:tests::owed_interests:::38295bd1 -default" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 interest-answer" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 listen" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 push" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 query" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 queryable" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 std" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 threads" = ""
 
 # What the seat of a read team leaves to the pool's owners, and what each end of an owned face
 # makes them do, the team turned by the simulated world (`tests::owned_faces`), in the team's
@@ -6743,7 +6834,7 @@
 # interceptions of a timestamp stack with, and its four tests (the identity of the stamp, a peer
 # that stamps no data, the `trusted-only` policy not refusing one, a node with no identity).
 # `event-ring` joins: the node's event log and its seven tests (a record's fields, a clock that
-# stamps and one that does not, the two full-ring policies, producers on four threads).
+# stamps and one that does not, the two full-ring policies, a producer that waits for the one that writes).
 # `time-base` joins: the time base a program supplies and its tests (among them a reading held
 # monotonic, a wait woken on the program's word, a wait already due, a dropped wait, the read
 # let go with the last hold, a thread let go by the word, a reference of an earlier lease, a
@@ -7134,10 +7225,12 @@
 "wz-runtime-coop:dtls_link:::1b1236a8 udp-listen" = ""
 
 # Either stack and both at once (`link-settings`: the program's transport beside the system's
-# sockets), each link opened over the stack its endpoint states (`either_links::`).
+# sockets), each link opened over the stack its endpoint states, which resolves the host of a port
+# it listens on too (`listen-host-names`) (`either_links::`).
 "wz-runtime-coop:either_links:::f463bb56" = "wz-runtime-coop|hook|either_links::|"
 "wz-runtime-coop:either_links:::f463bb56 alloc" = ""
 "wz-runtime-coop:either_links:::f463bb56 link-settings" = ""
+"wz-runtime-coop:either_links:::f463bb56 listen-host-names" = ""
 "wz-runtime-coop:either_links:::f463bb56 session-unicast" = ""
 
 # The same build, where a dial over one of two stacks is planned by the chosen stack's network:
@@ -7583,7 +7676,7 @@
 # The host's ttys as serial lines (`serial`): a pseudo-terminal set as zenoh-pico sets a tty,
 # bytes both ways without a blocking read, the queues discarded, and each refusal's kind. With
 # `ws`, whose stream links keep the rest of a frame their stream took in part: the host's wait for
-# a stream's room wakes the owner of one (`stream::tests::`).
+# a stream's room wakes the owner of one (the `stream` of its `tests/system`).
 "wz-runtime-posix:*:a964664f" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:a964664f serial" = ""
 "wz-runtime-posix:*:a964664f ws" = ""
@@ -7600,6 +7693,21 @@
 # scouting window's sockets asking, reading and waiting.
 "wz-runtime-posix:*:d866f4e4" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:d866f4e4 host-multicast" = ""
+
+# The kernel dropping what a member's own socket sent and keeping another member's
+# (`group-own-source-filter`), in the build of the row of `net::tests::`.
+"wz-runtime-posix:--test=datagram:dad002a1" = "wz-runtime-posix|hook|--test=datagram|"
+"wz-runtime-posix:--test=datagram:dad002a1 group-own-source-filter" = ""
+"wz-runtime-posix:--test=datagram:dad002a1 host-multicast" = ""
+"wz-runtime-posix:--test=datagram:dad002a1 interface-by-address" = ""
+"wz-runtime-posix:--test=datagram:dad002a1 interface-list-no-heap" = ""
+"wz-runtime-posix:--test=datagram:dad002a1 multicast-locator-keys" = ""
+
+# The host's TCP dial and listener size each socket as its endpoint states, and a dial of a link
+# kind's layer with it beneath the endpoint's own (`stream-socket-buffers`), read back from the
+# kernel against a socket set directly.
+"wz-runtime-posix:--test=stream:601e6680" = "wz-runtime-posix|hook|--test=stream|"
+"wz-runtime-posix:--test=stream:601e6680 stream-socket-buffers" = ""
 
 # The host's interfaces read off netlink into a buffer of the caller (`interface-list-no-heap`).
 "wz-runtime-posix:interfaces::netlink::tests:::dad002a1" = "wz-runtime-posix|hook|interfaces::netlink::tests::|"
@@ -7651,24 +7759,14 @@
 "wz-runtime-posix:net::tests:::dad002a1 interface-list-no-heap" = ""
 "wz-runtime-posix:net::tests:::dad002a1 multicast-locator-keys" = ""
 
-# The host's TCP dial and listener size each socket as its endpoint states
-# (`stream-socket-buffers`), read back from the kernel against a socket set directly.
-"wz-runtime-posix:stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states:601e6680" = "wz-runtime-posix|hook|stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states|"
-"wz-runtime-posix:stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states:601e6680 stream-socket-buffers" = ""
-
-# A dial of a link kind's layer (`stream-socket-buffers`) sizes each socket it opens with it
-# beneath the endpoint's own, read back from the kernel.
-"wz-runtime-posix:stream::tests::a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own:601e6680" = "wz-runtime-posix|hook|stream::tests::a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own|"
-"wz-runtime-posix:stream::tests::a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own:601e6680 stream-socket-buffers" = ""
-
 # The host's Unix-domain stream sockets (`unixsock-stream`): one listener holding a path by its
 # lock file and a dial reaching it, a stale socket file replaced, a path no address holds
 # refused, the name drawn.
 "wz-runtime-posix:unixsock:::91e4a3fd" = "wz-runtime-posix|hook|unixsock::|"
 "wz-runtime-posix:unixsock:::91e4a3fd unixsock-stream" = ""
 
-# The host's TCP as the cooperative engine's WebSocket links (`ws`): a dial and a listener
-# upgrade one loopback connection and carry a batch.
+# The host's TCP as the cooperative engine's WebSocket links (`ws`): the opener's dial is the one
+# it was given, and a dial and a listener upgrade one loopback connection and carry a batch.
 "wz-runtime-posix:ws:::a09d64fe" = "wz-runtime-posix|hook|ws::|"
 "wz-runtime-posix:ws:::a09d64fe ws" = ""
 
