@@ -32,7 +32,7 @@ use zenoh_ext::{
     MissDetectionConfig, RecoveryConfig,
 };
 
-use super::{alone, handed, pair, texts, tokens};
+use super::{alone, closed, handed, pair, texts, tokens};
 
 /// A plain put of `payload` on `key` from `writer` that carries number `sn` of `source`, as a
 /// numbered publisher's sample does.
@@ -279,9 +279,7 @@ fn a_zero_bound_and_a_closed_session_are_refused() {
                 .starts_with("max_samples must not be zero"),
             "{error}"
         );
-        session.may_end();
-        session.close().wait().expect("closes");
-        assert!(session
+        assert!(closed(&world)
             .declare_subscriber("zext/sub/closed")
             .advanced()
             .wait()

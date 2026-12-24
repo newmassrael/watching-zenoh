@@ -28,7 +28,7 @@ use zenoh::{
 };
 use zenoh_ext::{AdvancedPublisherBuilderExt, CacheConfig, MissDetectionConfig};
 
-use super::{alone, cached, handed, pair, texts, tokens};
+use super::{alone, cached, closed, handed, pair, texts, tokens};
 
 /// A cache of three answers a get with the last three of four puts, in the order they were put, on
 /// the publisher's key and stamped by its node. Turned red by a cache that keeps its first samples,
@@ -206,9 +206,7 @@ fn a_cache_of_no_sample_and_a_closed_session_are_refused() {
                 .starts_with("max_samples must not be zero"),
             "{error}"
         );
-        session.may_end();
-        session.close().wait().expect("closes");
-        assert!(session
+        assert!(closed(&world)
             .declare_publisher("zext/closed")
             .advanced()
             .wait()
