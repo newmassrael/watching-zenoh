@@ -4024,7 +4024,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         //
         // What a batch left lies in is let go of once its session is done with it, as this end
         // would (`Self::let_go_lent`).
-        let left = self.rx.asked.get() == Asked::Left;
+        let asked = self.rx.asked.get();
+        let left = asked == Asked::Left;
         if PLACED_READS && in_place {
             // The callback returned, so the stream may write over what was read: let go of now, not
             // at the next receive, so a stream whose link keeps up finds the place free.
@@ -4049,7 +4050,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.rx.behind.set(Behind::after(last, more));
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         self.keep_pool(&mut buf);
-        self.rx.asked.get() != Asked::Lend
+        asked != Asked::Lend
     }
 
     /// Take the receive pool the session told the link to keep (`Self::shape_rx_pool`) where the
