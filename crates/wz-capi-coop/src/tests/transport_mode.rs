@@ -472,7 +472,7 @@ fn a_puts_encoding_attachment_and_time_reach_the_other_ends_subscriber() {
                 ),
                 (None, None, None),
             ],
-            "CONTROL: the second put states none"
+            "as each put stated them, the second none"
         );
     });
 }
