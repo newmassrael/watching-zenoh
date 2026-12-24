@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+On Windows, the test that a multicast group's datagram reaches its other member looped on the receive for ever: a datagram that never came left the run silent. It is now a test of the host in tests/system, and waits by the layer's one wait, which says every ten seconds what it waits for and in which test, and is ended red by the limit of the step that runs it. A socket that failed ends the wait at once, by name.
+'''
+changes = '''
+- wz-runtime-posix: the group datagram test left src/windows/group.rs for tests/system/files/group.rs
+- Each look asserts that the receiving socket stands, and the send is asserted before the wait begins
+- The members' port is taken from a socket the test holds, bound shared
+'''
+verification = '''
+- clippy of wz-runtime-posix, all targets: Windows with serial, and Linux default, both 0
+- land_preflight.py --check: 0 over main a3c5f5a8c1c
+- Not run: the test is Windows' alone and was compiled and linted for it, not executed there; the Platform night's capi-coop row is its first run
+'''
+carry = '''
+- A Windows failure of files::group in wz_runtime_posix_system in the Platform night belongs to this step
+'''

@@ -290,39 +290,6 @@ mod tests {
         }
     }
 
-    /// Two members of a group on one port of this host, joined on its loopback adapter (found by
-    /// its type, so the test does not depend on what the host routes): a datagram one sends reaches
-    /// the other, from the port the sender sends from. Turned red by a member that sends from
-    /// another port than its sender's, or that passes over another member's datagram as its own.
-    #[test]
-    fn a_datagram_one_member_sends_reaches_another_with_the_senders_own_port() {
-        let loopback =
-            GroupInterface::V4(super::super::loopback_v4().expect("the host's loopback adapter"));
-        let probe = WindowsUdpSocket::bind_shared(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
-            .expect("a port");
-        let port = probe.local().port();
-        let group = SocketAddr::from((GROUP, port));
-        let mut a = WindowsGroupTransport::<256>::join(group, loopback, None).expect("member a");
-        let mut b = WindowsGroupTransport::<256>::join(group, loopback, None).expect("member b");
-        let a_port = a.sender_port().expect("a sender");
-        a.send_to_group(b"hello group");
-        // It ends: the datagram was sent before the first receive, and each receive waits for one.
-        let (bytes, src) = loop {
-            let mut seen = None;
-            b.service();
-            b.recv_with(&mut |bytes, src| seen = Some((bytes.to_vec(), src)));
-            if let Some(seen) = seen {
-                break seen;
-            }
-        };
-        assert_eq!(bytes, b"hello group");
-        assert_eq!(
-            src.port(),
-            a_port,
-            "the source names the member that sent it"
-        );
-    }
-
     wz_runtime_coop::with_heap_link_seams! {
         /// Two group links on one port of this Windows host, each joined to its own group, read their
         /// own group's datagram and never the other's: each keeps a datagram by the address it was
