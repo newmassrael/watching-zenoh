@@ -4,7 +4,7 @@ section = "9.8"
 status = "branch"
 branch = "s2-b-end2-1225"
 change = "I733458f7511ca325277db83594f1fb9682c17c24"
-families = ["inbound", "read-turn", "open"]
+families = ["inbound", "read-turn", "open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "s2stack-1222"
 # Pays back what S2Q-10 and S2Q-11 cost every receive and every read that finds nothing. Read at S2Q-11
