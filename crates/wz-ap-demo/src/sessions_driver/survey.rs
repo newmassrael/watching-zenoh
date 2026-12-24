@@ -345,16 +345,14 @@ mod tokio_window {
             }
         }
 
-        /// What the role heard of `group` in a window of three seconds, how the window ended, and
-        /// how long it was open.
-        async fn surveyed(group: &mut Group) -> (Vec<String>, Surveyed, Duration) {
+        /// What the role heard of `group` in a window of three seconds, and how the window ended.
+        async fn surveyed(group: &mut Group) -> (Vec<String>, Surveyed) {
             let ask = SurveyAsk {
                 what: 0b010,
                 socket: ScoutSocketArgs::default(),
                 timeout_ms: 3_000,
             };
             let said = RefCell::new(Vec::new());
-            let began = tokio::time::Instant::now();
             let end = ask_over(
                 group,
                 [0x7e].into(),
@@ -363,7 +361,7 @@ mod tokio_window {
                 |hello| said.borrow_mut().push(hello.line()),
             )
             .await;
-            (said.into_inner(), end, began.elapsed())
+            (said.into_inner(), end)
         }
 
         /// A window asks once, for the roles named and as the session's zid, reports every node
@@ -376,7 +374,9 @@ mod tokio_window {
                 answers: [hello(0x11), hello(0x22)].into(),
                 ..Group::default()
             };
-            let (said, end, open_for) = surveyed(&mut group).await;
+            let opened = tokio::time::Instant::now();
+            let (said, end) = surveyed(&mut group).await;
+            assert_eq!(opened.elapsed(), Duration::from_millis(3_000));
             assert_eq!(
                 said,
                 [
@@ -386,7 +386,6 @@ mod tokio_window {
                 ]
             );
             assert_eq!(end, Surveyed::Closed);
-            assert_eq!(open_for, Duration::from_millis(3_000));
             // [S_MID_SCOUT][version][cbyte: what, a zid of one byte follows][zid]
             assert_eq!(group.asked, [[0x01, 0x09, 0b010 | 0x08, 0x7e]]);
         }
@@ -401,10 +400,11 @@ mod tokio_window {
                 .into(),
                 ..Group::default()
             };
-            let (said, end, open_for) = surveyed(&mut group).await;
+            let opened = tokio::time::Instant::now();
+            let (said, end) = surveyed(&mut group).await;
+            assert_eq!(opened.elapsed(), Duration::ZERO);
             assert_eq!(said, ["started"]);
             assert_eq!(end, Surveyed::Lost("OsError(0)".to_owned()));
-            assert_eq!(open_for, Duration::ZERO);
         }
     }
 }

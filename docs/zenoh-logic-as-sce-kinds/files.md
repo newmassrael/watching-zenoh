@@ -42,6 +42,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ap-demo/src/sessions.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions_access.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions_coop.rs` | S10 | |
+| `crates/wz-ap-demo/src/sessions_driver/meeting_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ap-demo/src/sessions_driver/mod.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions_driver/port.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions_driver/roles/advanced_publish.rs` | S10 | |
