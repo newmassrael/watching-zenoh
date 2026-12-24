@@ -7453,17 +7453,6 @@ impl SharedSession {
         Some(Ok(0))
     }
 
-    /// A snapshot of every connected face's session PAIRED with its re-arm
-    /// signal — what [`Self::fan_query`] iterates.
-    ///
-    /// Paired rather than looked up per face afterwards because the two must
-    /// come from the same snapshot: a face that leaves the registry between the
-    /// two reads would otherwise have its query issued and its wake never
-    /// notified.
-    pub fn face_sessions_with_wake(&self) -> Vec<(TokioSession, Arc<Notify>)> {
-        Self::faces_with_wake(&self.lock())
-    }
-
     /// The fan-out every get shares, the query half of the publish fan-out: the wire leg
     /// to each face, then to each group the session joined whose ABI asks gets on it
     /// ([`crate::drive::GroupDeclarations::asks_queries`]), then the local leg ONCE on
@@ -7577,15 +7566,6 @@ impl SharedSession {
             #[cfg(feature = "multicast-transport")]
             groups: guard.mcast_set.clone(),
         }
-    }
-
-    /// Every face's session with its re-arm signal, from the registry as `guard` holds it.
-    fn faces_with_wake(guard: &Inner) -> Vec<(TokioSession, Arc<Notify>)> {
-        guard
-            .faces
-            .values()
-            .map(|face| (face.session.clone(), face.revised.clone()))
-            .collect()
     }
 
     /// Face `id`'s drive-loop re-arm signal (see `FaceEntry::revised`).

@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open of the old C engine is tested by 1200 opens over the host's loopback, which on the nights that run it fails on one dial's handshake. The engine that stays holds the same thing in its simulated world, where nothing waits on the host: the open returns with a face up to each peer it dialled, and now a get asked with no step between is asked of each of them. The old test goes, with the helpers it alone used. Why the old engine's dial fails on a loaded host was not looked for, as that engine goes.
+'''
+changes = '''
+- wz-capi-coop tests::dial_set: a_get_asked_as_the_open_returns_reaches_each_peer_it_dialled
+- wz-capi-core: an_open_that_dialled_a_peer_returns_with_its_face_in_the_registry is deleted, and SharedSession::face_sessions_with_wake with it
+- wz-host-test-support: raise_open_file_limit is deleted
+'''
+verification = '''
+- wz-capi-coop tests::dial_set:: on the final sources of the crate, 16 passed; both twins were red with an open that returns before its dial is answered, on a branch that does not land
+- wz-capi-core drive:: in the form of the leg that failed at night, exit 0
+- clippy of all targets with warnings denied, exit 0: wz-capi-core, wz-host-test-support, and wz-capi-coop in the form of the tests
+- the static gates exit 0; fact_owner_gate --entities exits 1 on its list of names held twice, to which this adds none
+'''
+carry = '''
+- none
+'''
