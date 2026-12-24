@@ -1,0 +1,23 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::a_client_session_opens_over_the_programs_transport_on_the_builds_engine" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::a_datagram_pair_carries_a_put_and_a_get" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::a_dial_the_program_refuses_fails_the_open_and_leaves_no_link" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::a_get_between_two_open_sessions_over_the_programs_transport_ends_at_once" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::a_group_member_admits_a_pico_join_of_its_batch_and_refuses_one_of_another" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::a_session_stated_at_the_groups_batch_up_to_the_capacity_joins_that_group" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::a_transport_drop_waits_for_the_call_still_inside_it" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::a_transport_the_program_drops_waits_for_the_events_its_threads_still_tell" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::a_two_member_group_carries_a_put_and_a_get" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::an_open_over_the_transport_refuses_what_it_does_not_carry_by_name" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::link_cause::each_end_of_a_failed_datagram_link_is_told_why_it_went" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::link_cause::each_end_of_a_failed_stream_is_told_why_it_went" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::living::a_peers_liveliness_interest_is_answered_with_the_listeners_token" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::the_programs_calls_are_refused_by_name" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::time_base::a_dial_the_program_reports_up_later_opens_while_its_time_stands_still" = ""
+"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::two_sessions_joined_by_the_programs_transport_carry_a_put_a_sequence_and_a_query" = ""
+"C1mq app-transport-group-declarations :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::a_two_member_group_carries_a_put_and_a_get" = ""

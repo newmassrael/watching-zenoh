@@ -1,0 +1,11 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"C1bk consolidation-resolution OFF :: wz-runtime-tokio|src/lib.rs|session::tests::a_default_get_does_not_consolidate_without_the_query_consolidation_feature" = ""
+"C1bk pub_field :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_target_pub_field_cannot_bypass_the_query_target_gate" = ""
+"C1bk pub_field :: wz-runtime-tokio|src/lib.rs|session::tests::query_consolidation_pub_field_cannot_bypass_the_gate" = ""
+"C1bk pub_field :: wz-runtime-tokio|src/lib.rs|session::tests::query_target_pub_field_cannot_bypass_the_query_target_gate" = ""
+"C1bk pub_field :: wz-runtime-tokio|src/lib.rs|session::tests::query_timeout_pub_field_cannot_bypass_the_query_timeout_gate" = ""

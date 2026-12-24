@@ -1,0 +1,24 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"C1AO session egress acl :: wz-runtime-tokio|src/lib.rs|session::tests::session_egress_acl_denies_a_governed_keyexpr" = ""
+"C1AO session egress acl :: wz-runtime-tokio|src/lib.rs|session::tests::session_egress_acl_is_inert_with_no_policy_installed" = ""
+"C1AO session ingress acl :: wz-runtime-tokio|src/lib.rs|session::tests::session_ingress_acl_does_not_apply_an_egress_rule" = ""
+"C1AO session ingress acl :: wz-runtime-tokio|src/lib.rs|session::tests::session_ingress_acl_drops_a_governed_message_from_the_batch" = ""
+"C1AO session ingress acl e2e :: wz-runtime-tokio|tests/it/main.rs|files::session_ingress_acl_e2e::an_ingress_deny_withholds_a_message_the_loop_delivered" = ""
+"C1AO session ingress acl e2e :: wz-runtime-tokio|tests/it/main.rs|files::session_ingress_acl_e2e::the_same_frame_reaches_the_subscriber_with_no_policy_installed" = ""
+"C1AO to_admin_json acl :: wz-runtime-tokio|src/lib.rs|config::forwarder_tests::wzconfig_to_admin_json_reflects_a_reconfigure" = ""
+"C1AO to_admin_json acl :: wz-runtime-tokio|src/lib.rs|config::tests::to_admin_json_acl_only_alphabetical" = ""
+"C1AO to_admin_json acl :: wz-runtime-tokio|src/lib.rs|config::tests::to_admin_json_renders_full_acl_rules" = ""
+"C1AO to_admin_json acl downsampling quota :: wz-runtime-tokio|src/lib.rs|config::forwarder_tests::wzconfig_to_admin_json_reflects_a_reconfigure" = ""
+"C1AO to_admin_json acl downsampling quota :: wz-runtime-tokio|src/lib.rs|config::tests::to_admin_json_full_access_alphabetical" = ""
+"C1AO to_admin_json acl downsampling quota :: wz-runtime-tokio|src/lib.rs|config::tests::to_admin_json_renders_downsampling_and_low_pass_rules" = ""
+"C1AO to_admin_json acl downsampling quota :: wz-runtime-tokio|src/lib.rs|config::tests::to_admin_json_renders_full_acl_rules" = ""
+"C1AO wzconfig_ :: wz-runtime-tokio|src/lib.rs|config::forwarder_tests::wzconfig_interceptors_getter_backs_the_config_write_merge" = ""
+"C1AO wzconfig_ :: wz-runtime-tokio|src/lib.rs|config::forwarder_tests::wzconfig_one_instance_drives_forwarder_and_serves_admin_read" = ""
+"C1AO wzconfig_ :: wz-runtime-tokio|src/lib.rs|config::forwarder_tests::wzconfig_reconfigure_drives_the_live_forwarder" = ""
+"C1AO wzconfig_ :: wz-runtime-tokio|src/lib.rs|config::forwarder_tests::wzconfig_to_admin_json_reflects_a_reconfigure" = ""
+"C1AO wzconfig_reconfigure_is_inert :: wz-runtime-tokio|src/lib.rs|config::forwarder_tests::wzconfig_reconfigure_is_inert_without_config_mutate_runtime" = ""
