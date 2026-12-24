@@ -1271,6 +1271,80 @@ mod searches {
         );
     }
 
+    /// The Final of a query a read hands out while another send holds the place of the asking
+    /// client's face is left owed to the face, whose link has room: the read's send of it finds
+    /// the place held (`Session::send_owed_at`), the read sleeps, and the let go wakes it with none
+    /// of its wait's bound spent; the Final reaches the client once. CONTROL: a schedule in which
+    /// the read came to rest with the Final owed, having tried to send it. Turned red by an answer
+    /// told as a wait for room alone (`Session::waits_holder` answering false): each wait then ends
+    /// at once on the link's room, and the read turns `READS` times without the holder running.
+    #[cfg(wz_owes_answers)]
+    #[test]
+    fn a_read_that_owes_an_answer_sleeps_behind_the_send_that_holds_its_face() {
+        const ASKED: wz_session_core::wire_id::RequestId = 9;
+        let slept = Arc::new(AtomicUsize::new(0));
+        let seen_slept = slept.clone();
+        every_schedule(move |sim| {
+            let (listener, client) = a_listener_and_its_client(sim);
+            {
+                let _turned = sim.beside(&listener);
+                super::super::queryable::declare(&listener, "demo/asked", |_, _, _| {});
+                sim.turns_to_rest();
+            }
+            sim.spend_idle_waits();
+            let finals = || client.seen(|s| s.answer_ids.iter().filter(|id| **id == ASKED).count());
+            let (held, let_go, gone) = (Parker::new(), Parker::new(), Arc::new(Parker::new()));
+            let rested = Arc::new(AtomicUsize::new(0));
+            let engine: &IpEngine = &listener;
+            scope(|threads| {
+                let holding = threads.spawn(|| {
+                    engine
+                        .holding_the_send_place_of(1, || {
+                            held.unpark();
+                            let_go.park();
+                        })
+                        .expect("the client's face holds its link past the dial role's place");
+                    gone.unpark();
+                });
+                held.park();
+                client.send(Command::Query(ASKED, "demo/asked"));
+                let asked_us = sim.clock().now_us();
+                let tried = engine.takes.owed_place_waits.load(Ordering::SeqCst);
+                let owing = listener.clone();
+                let (came, resting) = (gone.clone(), rested.clone());
+                sim.beside_idle_wait(
+                    move || {
+                        owing.takes.owed_place_waits.load(Ordering::SeqCst) > tried
+                            && owing.face_waits_for_place(1)
+                    },
+                    move || {
+                        resting.fetch_add(1, Ordering::SeqCst);
+                        came.park();
+                    },
+                );
+                let_go.unpark();
+                let mut reads = 0;
+                while finals() == 0 {
+                    assert!(reads < READS, "the Final heard by the client");
+                    let _ = wz_capi_port::SessionDrive::read(engine, false);
+                    reads += 1;
+                }
+                assert_eq!(
+                    sim.clock().now_us(),
+                    asked_us,
+                    "the read sent the Final with no wait's bound spent"
+                );
+                holding.join();
+            });
+            assert_eq!(finals(), 1, "the Final leaves once");
+            seen_slept.fetch_add(rested.load(Ordering::SeqCst), Ordering::SeqCst);
+        });
+        assert!(
+            slept.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the read slept behind the held place"
+        );
+    }
+
     /// A link's Interest is answered under the hold the program's sends on that link are written
     /// under, whichever locks the form gives the face: the messages of both go into one conduit,
     /// which has no lock of its own. Another thread puts while the read comes to the Interest and
