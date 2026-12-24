@@ -490,6 +490,8 @@ fn main() {
     // pin advance (or a local edit during diagnosis) triggers a
     // rebuild.
     println!("cargo:rerun-if-changed=build.rs");
+    // The libclang the bindings are read with, for one who chooses it.
+    println!("cargo:rerun-if-env-changed=LIBCLANG_PATH");
     println!("cargo:rerun-if-changed=src/tls_config_header.rs");
     println!("cargo:rerun-if-changed={}/include", zenoh_src.display());
     println!("cargo:rerun-if-changed={}/src", zenoh_src.display());

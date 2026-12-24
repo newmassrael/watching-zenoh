@@ -66,15 +66,23 @@ mod tests {
         assert!(point.take().is_some(), "the call set the next");
         assert!(point.take().is_none(), "taken once");
     }
+}
+
+/// What the checker searches of a point two threads reach (`wz_host_sync::model`).
+#[cfg(all(test, feature = "threads", feature = "model"))]
+mod searches {
+    extern crate std;
+
+    use super::*;
+    use std::boxed::Box;
+    use std::sync::Arc;
+    use wz_host_sync::atomic::AtomicUsize;
 
     /// In every schedule of two threads at one point one of them runs its call and both go on,
     /// wherever in the call the search changes threads. Turned red by a host's lock held over the
     /// call: the thread held back keeps the other asleep, and the run never ends.
-    #[cfg(all(feature = "threads", feature = "model"))]
     #[test]
     fn two_threads_at_a_point_run_its_call_once_and_go_on() {
-        use wz_host_sync::atomic::AtomicUsize;
-
         wz_host_sync::model::check(|| {
             let ran = Arc::new(AtomicUsize::new(0));
             let point: Arc<OnceCall<Box<dyn FnOnce() + Send>>> = Arc::default();

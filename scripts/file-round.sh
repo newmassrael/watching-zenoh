@@ -36,9 +36,10 @@
 #   bash scripts/file-round.sh --check [<file>]   # dry run, files nothing
 #
 # Descriptors are `docs/rounds/pending/*.toml`, filed in name order, each with the
-# next number. `--check` runs everything an append would refuse (the impact ids, the
-# home-path scan, the citation gates, the prose's shape) over the descriptor's prose,
-# files nothing, and is the whole dry run of a round. `scripts/land.sh` runs it before it
+# next number. What an append would refuse (the impact ids, the home-path scan, the
+# citation gates, the prose's shape) is asked of every descriptor before the first is
+# filed, in one call of `append-round.sh`, so a landing of many rounds asks it once and
+# one refused descriptor files none. `--check` stops there: it is the whole dry run. `scripts/land.sh` runs it before it
 # submits an item, over the round it wrote and every descriptor the commit carries: a derive
 # that fails here on one round ends the turn of every item judged beside it
 # (docs/design/land-submit-side.md, 3). It needs mnemosyne-cli and the binary of
@@ -105,38 +106,21 @@ fi
 # shellcheck source=scripts/lib/ledger-round.sh
 source "$repo_root/scripts/lib/ledger-round.sh"
 
-# The prose is written outside the tree: `append-round.sh` takes files, and a file left
-# in the tree would be a change of the candidate that nothing declared.
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-
 mapfile -t files < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort)
 
-# The round the gate headers of this landing cite: the first one it files.
-first_round=""
-
-for descriptor in "${files[@]}"; do
-    if [[ ! -f "$descriptor" ]]; then
-        echo "file-round: FAIL $descriptor is not a file" >&2
-        exit 1
-    fi
-    out="$work/$(basename "$descriptor" .toml)"
-    impact="$(python3 -I "$repo_root/scripts/lib/round_descriptor.py" emit "$descriptor" "$out")" || exit 1
-    prose=(--decision-file "$out/decision.txt" --changes-file "$out/changes.txt"
-        --verification-file "$out/verification.txt" --carry-file "$out/carry.txt")
-    if [[ $check_only -eq 1 ]]; then
-        bash scripts/append-round.sh --check-only "${prose[@]}" --impact "$impact"
-        continue
-    fi
-    last="$(wz_last_round)"
-    [[ -n "$last" ]] || { echo "file-round: the store lists no ledger round" >&2; exit 1; }
-    round=$((last + 1))
-    echo "file-round: filing $descriptor as ledger round $round"
-    bash scripts/append-round.sh --entry-id "Round $round" "${prose[@]}" --impact "$impact"
-    rm -- "$descriptor"
-    [[ -n "$first_round" ]] || first_round="$round"
-done
-
-if [[ $check_only -eq 0 ]]; then
-    python3 -I "$repo_root/scripts/lib/gate_provenance_lint.py" --fill "$first_round" || exit 1
+# Every descriptor in one call (`round_descriptor.py append`): what judges a round reads all of them
+# once, nothing is filed when one is refused, and each refusal names its descriptor and line.
+if [[ $check_only -eq 1 ]]; then
+    exec python3 -I "$repo_root/scripts/lib/round_descriptor.py" append --check "${files[@]}"
 fi
+
+last="$(wz_last_round)"
+[[ -n "$last" ]] || { echo "file-round: the store lists no ledger round" >&2; exit 1; }
+# The round the gate headers of this landing cite: the first one it files.
+first_round=$((last + 1))
+echo "file-round: filing ${#files[@]} descriptor(s) from ledger round $first_round"
+python3 -I "$repo_root/scripts/lib/round_descriptor.py" append --first "$first_round" "${files[@]}" || exit 1
+for descriptor in "${files[@]}"; do
+    rm -- "$descriptor"
+done
+python3 -I "$repo_root/scripts/lib/gate_provenance_lint.py" --fill "$first_round" || exit 1

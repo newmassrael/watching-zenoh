@@ -20,6 +20,7 @@ memo of its inputs.
 
 Between two messages of one stream nothing changes but the payload, and wz derives everything
 again for each. The twin does not: it keeps the bytes before the payload and the place they go to.
+A publisher that stamps its samples changes the time too, which lies after all a Push says of its key.
 So wz keeps them too, on both sides, as an exact-match cache in front of the general path (an
 inline cache, as a compiler's call site keeps the last receiver it met): a hit compares once and
 does the message's own work; a miss runs the general path, unchanged, which fills the cache. One
@@ -53,7 +54,7 @@ was and waits, drops or cuts the message as it does any.
 
 | step | what | saves | receive after |
 |---|---|---|---|
-| R1 | a link's reader keeps the last four Pushes it handed on: the bytes of each up to its payload's length (`RepeatedPush`), the row it reached, and the count of the rows' moves (`Session::rows_moves`); a record that begins with one's bytes at that count is that row's | 1,600 | 1,050 |
+| R1 | a link's reader keeps the last four Pushes it handed on: the bytes of each up to its Put's header (`RepeatedPush`), the row it reached, and the count of the rows' moves (`Session::rows_moves`); a record that begins with one's bytes at that count is that row's | 1,600 | 1,050 |
 | R2 | a run: the call on the row is begun once for the records that hit one after another, so the session's lock, the pin and the let-go are the run's and not the message's; an undeclaration moves the count and waits for the call as it does now, so it waits for one callback at most | 550 | 500 |
 
 The two are one piece of code (`engine/push/repeats.rs`, the cfg `wz_push_runs`): the walk of a frame's
@@ -72,14 +73,18 @@ answers in is asked by the walk, before the first of them and after the last, as
 Push a run keeps is pinned and called by the one body every Push's hand goes through
 (`Session::pin_and_call`).
 Built where the build names `push-runs`
-and a read task beside the program's calls reads a host's faces with the session's lock let go of,
-each with a send place of its own or all under the session's send lock. A read team's build is one:
+and a step hands a link's records with nothing of the session held: a read task's beside the
+program's calls, whose faces each keep a send place of their own or share the session's send lock,
+and every step of a build of one thread, whose links each keep one Push where the others keep four. A read team's build is one:
 it hands every Push with nothing of the session held, over the left-right lists of the rows
 (`PublishedRows`), so the count its runs stand on is of the changes written to those lists, and a
 run's call is begun in a list the read holds in place of the session.
 
-Kept is a Put that says nothing but its key, its QoS and its payload, on a key its peer names, that
-reached exactly one subscriber; nothing is kept while an interceptor, a sample's judge or the
+Kept is a Put that says nothing but its key, its QoS, its time, its encoding and its payload, on a key its
+peer names, that reached exactly one subscriber. Its header says which parts follow, so a repeat reads the
+time and the encoding by their codecs' own readers and then the payload; a Put with an attachment, a source or
+any other extension is read whole. One that says a time or an encoding is handed in a call of its own, as a
+stretch is of samples that differ in their payload alone; nothing is kept while an interceptor, a sample's judge or the
 node's clock has a say in each sample. What a Push kept stands on, and what forgets it:
 
 | stands on | moves as | forgotten by |
@@ -92,9 +97,10 @@ node's clock has a say in each sample. What a Push kept stands on, and what forg
 | the session standing open | it closes | read before each run, the close cutting the run in flight |
 
 The runs stand beside the plans below, neither in the other's place: a run answers a Push by the
-bytes before its payload and reads no record, and a plan answers one whose key a run does not know.
+bytes up to its Put's header and reads no record, and a plan answers one whose key a run does not know.
 
-A frame whose records hit none of the four learns at most four of them and reads the rest through.
+A frame whose records hit none of the Pushes kept learns at most as many of them as are kept and
+reads the rest through.
 
 ### 3.1 The delivery plan of a key a peer declared
 

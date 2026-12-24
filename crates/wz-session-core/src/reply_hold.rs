@@ -258,7 +258,7 @@ pub struct HeldReply<P: Storage> {
     /// Whether the row is free: set by whoever let go of it once it read the row for the last
     /// time, the hold or the holder of a chain lent out ([`HeldLentChain::give_back`]), and
     /// cleared by the hold that fills it.
-    free: core::sync::atomic::AtomicBool,
+    free: crate::atomic::AtomicBool,
     kind: ReplyKind,
     whole: bool,
     qos: Option<QosLevel>,
@@ -328,7 +328,7 @@ impl<P: Storage> HeldReply<P> {
     fn empty() -> Self {
         Self {
             next: NIL,
-            free: core::sync::atomic::AtomicBool::new(false),
+            free: crate::atomic::AtomicBool::new(false),
             kind: ReplyKind::Put,
             whole: false,
             qos: None,
@@ -676,7 +676,7 @@ unsafe fn free_chain<P: Storage>(rows: NonNull<HeldReply<P>>, chain: HeldChain) 
         at = row.next;
         // SAFETY: as above; the row's payload is read no more.
         unsafe { row.release() };
-        row.free.store(true, core::sync::atomic::Ordering::Release);
+        row.free.store(true, crate::atomic::Ordering::Release);
     }
 }
 
@@ -811,7 +811,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
         let rows = self.rows.as_slice();
         let free = rows
             .iter()
-            .filter(|row| row.free.load(core::sync::atomic::Ordering::Acquire))
+            .filter(|row| row.free.load(crate::atomic::Ordering::Acquire))
             .count();
         rows.len().saturating_sub(free)
     }
@@ -888,7 +888,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
             .rows
             .as_slice()
             .iter()
-            .position(|row| row.free.load(core::sync::atomic::Ordering::Acquire));
+            .position(|row| row.free.load(crate::atomic::Ordering::Acquire));
         if let Some(at) = free.map(link) {
             if let Some(row) = self.row_mut(at) {
                 row.next = NIL;
