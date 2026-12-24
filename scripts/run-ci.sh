@@ -7306,7 +7306,23 @@ layer_c0i_impact_ref_gate() {
         rm -f "$c0i_neg"
         return 1
     fi
-    rm -f "$c0i_neg"
+    # What scripts/land.sh asks before it submits: a descriptor whose bullets are wrapped is refused by
+    # the check the filing makes, by its shape.
+    local c0i_round
+    c0i_round="$(mktemp -d)"
+    printf 'A Layer C0i control: plain prose.\n' >"$c0i_round/plain"
+    printf 'The gate reads every line and\nrefuses the ones that continue a sentence.\n' >"$c0i_round/wrapped"
+    if ! python3 -I scripts/lib/round_descriptor.py write "$c0i_round/r.toml" --decision-file "$c0i_round/plain" \
+        --changes-file "$c0i_round/wrapped" --verification-file "$c0i_round/plain" --carry-file "$c0i_round/plain" \
+        --impact "$real" >"$c0i_neg" 2>&1 \
+        || bash scripts/file-round.sh --check "$c0i_round/r.toml" >>"$c0i_neg" 2>&1 \
+        || ! grep -q 'round-prose-shape: FAIL' "$c0i_neg"; then
+        echo "  Layer C0i FAIL: file-round --check did not refuse a wrapped bullet by its shape" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -rf "$c0i_neg" "$c0i_round"
+        return 1
+    fi
+    rm -rf "$c0i_neg" "$c0i_round"
     # THE KINDS OF REF A PUSH CARRIES (`scripts/lib/push-refs.sh`, read by the pre-push
     # hook). The branch is graded by every gate, a queue's item and its log by the public
     # gates over what they add, and a ref whose kind is read wrong is graded as the wrong

@@ -51,10 +51,11 @@
 #      descriptor alone decides: its keys, empty prose, an impact id holding a comma or
 #      white space) and, after step 2, commits it; an item the queue returns keeps that commit, and
 #      `bash scripts/land.sh --commit <sha>`, with no round, lands it again (step 2 refuses a new round beside a
-#      descriptor no open item carries; one an open item carries is that item's round). What the round is judged by against a
-#      store, a tree or the pinned upstream (its impact ids naming sections, its citations,
-#      its prose's shape) is judged once, where it is filed: the integrator's derive runs
-#      `file-round.sh` on the candidate, and returns the item with the gate's words. The same
+#      descriptor no open item carries; one an open item carries is that item's round). Before step 2
+#      it asks that round, and every descriptor the commit carries, what the filing will ask
+#      (`file-round.sh --check`, the same `append-round.sh` the integrator's derive runs: the impact ids,
+#      the home paths, the two citations, the prose's shape) and does not submit an item it refuses:
+#      a derive that fails on one round ends the turn of every item judged beside it. The same
 #      commit carries what main's lanes read of the instructions per operation below their rows,
 #      which the integrator files as the new rows (`scripts/lib/opcount_lowered.py --pend`: the
 #      receipts of the hosted runs, asked of GitHub in a bounded time), and the tests those runs
@@ -84,11 +85,10 @@
 # Step 2 is no lane: it reads git's objects for seconds, the merges the integrator will make and
 # the hook's gates that judge a commit, and builds and tests nothing. A gate or a merge that has
 # not ended in the seconds it is given (`GATE_SECS`, `MERGE_GATE_SECS` for each merge of the item,
-# `MERGE_SECS`) is said and refuses nothing. Nothing here reads the store,
-# builds a tool or reads the upstream checkout: those judge the candidate, which only the
-# integrator holds, and a judgment of the author's tree here would be the same judgment made
-# twice, once of the wrong tree (docs/design/land-submit-side.md). `file-round.sh --check` is
-# the whole dry run of a round for an author who wants one first, run where bx places it.
+# `MERGE_SECS`) is said and refuses nothing. The round's check reads the store and the
+# upstream checkout of the author's tree and is the one judgment made twice; the integrator's, on
+# the candidate, decides (docs/design/land-submit-side.md, 3). It builds nothing here: a gate binary
+# this machine has not kept is made by bx, and the check waits for it.
 #
 # Each step it runs is timed and kept as one line of `wz-land-steps.jsonl` in the clone's common
 # git directory, which `scripts/lib/land_flow_stats.py submit` reads: what a landing costs the
@@ -399,6 +399,19 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
         echo "land: the ledger arguments are not a round (the line above says why)" >&2
         exit 1
     fi
+fi
+# What the filing asks of a round, by the filing's own script: of the round just written and of
+# every descriptor the commit carries. It ends at once where there is none.
+step_rc=0
+step_begin
+bash scripts/file-round.sh --check || step_rc=$?
+step_end round "$step_rc"
+if [[ $step_rc -ne 0 ]]; then
+    steps_took
+    echo "land: not submitted: the integrator would not file a round of this item (the lines above say why); a refused derive ends the turn of every item judged with it" >&2
+    exit 1
+fi
+if [[ ${#ledger_args[@]} -gt 0 ]]; then
     if [[ $ledger_only -eq 0 ]]; then
         step_rc=0
         step_begin
