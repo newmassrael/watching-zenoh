@@ -35258,8 +35258,8 @@ mod tests {
     fn each_router_hashes_under_keys_of_its_own() {
         use std::hash::BuildHasher;
         let key = "demo/**";
-        let a = RouterForwarder::new(zid(0x01));
-        let b = RouterForwarder::new(zid(0x01));
+        let [a, b] =
+            [(); 2].map(|()| RouterForwarder::with_clock(zid(0x01), test_engine::still_clock()));
         let (a, b) = (a.on_tables(), b.on_tables());
         assert_ne!(
             a.tables.keys.hash_one(key),
