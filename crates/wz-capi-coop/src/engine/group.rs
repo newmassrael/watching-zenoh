@@ -64,6 +64,7 @@ use wz_session_core::owned_send::with_send;
 use wz_session_core::placed::PlacedRef;
 use wz_session_core::policy::DeclareQosExt;
 use wz_session_core::qos::Priority;
+use wz_session_core::query_sink::ReplyError;
 #[cfg(feature = "queryable")]
 use wz_session_core::reply_stage::ReplyParts;
 #[cfg(feature = "queryable")]
@@ -3147,13 +3148,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// Send one reply to a member's query, its `parts` lent for the call, at once: dropped and
-    /// counted where the socket has no room for it, and answered by the Err in its place where its
-    /// own bytes cannot be written (`MulticastReplySink`). Whether what was written went: not where
-    /// it was dropped, lost with the link, or nothing could be written, which its caller is
-    /// refused, as a link's reply is
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
+    /// counted where the socket has no room for it, and answered as the session's
+    /// `unwritable-reply` says where its own bytes cannot be written (`MulticastReplySink`). Refused
+    /// to its caller, as a link's reply is, where what was written was dropped or lost with the link
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), or where
+    /// nothing could be written.
     #[cfg(feature = "queryable")]
-    pub(super) fn reply(&self, parts: &ReplyParts<'_>) -> bool {
+    pub(super) fn reply(&self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         let sink = MulticastReplySink::new(
             StageReplies::of(self),
             self.actions.declare_form(),
@@ -3195,13 +3196,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 /// once (`GroupTx::offer`). A member's answer (`replay::answer_member`) counts a
 /// refusal nowhere, as the answer it stops is owed whole; a query's answer and a reply of the
 /// group's session count it as the replies' drop (`MulticastReplyEnqueue`). A query's reply the
-/// wire cannot carry is answered by the Err in its place (`MulticastReplySink`). Beside it, whether
-/// the last reply offered went (`GroupTx::reply`).
-struct StageReplies<'t, K: ?Sized + DynSink, C: ClockSource>(&'t GroupTx<K, C>, Cell<bool>);
+/// wire cannot carry is answered as the session's `unwritable-reply` says (`MulticastReplySink`).
+/// Beside it, whether the last reply offered went, and why not (`GroupTx::reply`).
+struct StageReplies<'t, K: ?Sized + DynSink, C: ClockSource>(
+    &'t GroupTx<K, C>,
+    Cell<Result<(), ReplyError>>,
+);
 
 impl<'t, K: ?Sized + DynSink, C: ClockSource> StageReplies<'t, K, C> {
     fn of(tx: &'t GroupTx<K, C>) -> Self {
-        Self(tx, Cell::new(true))
+        Self(tx, Cell::new(Ok(())))
     }
 }
 
@@ -3216,13 +3220,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> StageReplies<'_, K, C> {
         #[cfg(feature = "access-acl-multicast")]
         if self.0.judges_egress() {
             match reply.judged(|facts| self.0.egress(facts) != EgressVerdict::Refuse) {
-                None => return ReplyOffer::Unwritten,
+                None => {
+                    self.1.set(Err(ReplyError::Unwritable));
+                    return ReplyOffer::Unwritten;
+                }
                 Some(false) => return ReplyOffer::Denied,
                 Some(true) => {}
             }
         }
         let sent = reply.encoded(|message| self.0.send(message, true));
-        self.1.set(matches!(sent, Some(PushOutcome::Pushed)));
+        self.1.set(match sent {
+            Some(PushOutcome::Pushed) => Ok(()),
+            None | Some(PushOutcome::Refused(_)) => Err(ReplyError::Unwritable),
+            Some(_) => Err(ReplyError::NoRoom),
+        });
         sent.map_or(ReplyOffer::Unwritten, reply_offer)
     }
 }
@@ -3256,7 +3267,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> MulticastReplyEnqueue
         }
     }
 
-    // Answered by the Err in its place, it is no drop.
+    // Answered by the Err in its place or told to its replier, it is no drop.
     fn count_unwritable_reply(&self) {}
 }
 

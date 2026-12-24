@@ -861,7 +861,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
             let table = os::mutex_place_in(NonNull::new_unchecked(addr_of_mut!((*at).table)));
             Table::init_at(table, watches);
             let rows = addr_of_mut!((*at).rows).cast::<Row<W>>();
-            for n in 0..caps::MAX_DECL_WATCHES {
+            for n in 0..rows_of(core::marker::PhantomData::<WatchRows<W>>) {
                 let row = rows.add(n);
                 addr_of_mut!((*row).watch).write(UnsafeCell::new(None));
                 Cell::init_at(NonNull::new_unchecked(addr_of_mut!((*row).cell)));
