@@ -1470,8 +1470,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .is_some()
                     || sends_ended
             });
-            // The list went ahead of a replay whose next turn is not due: its declarations wait.
-            if owes || (now_ms.is_none() && face.replay.waits_its_turn()) {
+            if owes {
                 return out;
             }
         }

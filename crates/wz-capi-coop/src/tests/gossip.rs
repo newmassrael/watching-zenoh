@@ -710,9 +710,9 @@ fn a_list_refused_for_room_holds_its_link_as_its_write_ends() {
 
 /// A list told on a face whose paced replay waits for its next turn takes none of the replay's: with
 /// the clock standing still A, told one of M's three subscribers, is told of C and of no other
-/// subscriber, and of the next one where its turn is due. Turned red by a write that goes on from
-/// the list into the replay (`Replays::tell_owed`), or by a list that waits for the replay's turn
-/// (`Replays::owing_faces`).
+/// subscriber, and of the next one where its turn is due. Turned red by a list that waits for the
+/// replay's turn (`Replays::owing_faces`), or by a write that goes on from the list into a turn that
+/// is not due (`Replay::budget`).
 #[cfg(not(wz_told_at_once))]
 #[test]
 fn a_list_told_beside_a_paced_replay_takes_no_turn_of_it() {
