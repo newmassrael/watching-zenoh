@@ -375,13 +375,6 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
     # --ignored; the leg of the target runs the test beside it.
     "wz-capi-pico|allocations_after_open_are_counted_per_operation_family|\
 Layer C1nh's measurement of a process's allocations, run by it with --ignored; this table never passes --ignored"
-    # A session that listens and joins a group on the host's sockets, read in one run of its read
-    # task (`tests::host_group::`, behind `group-host`, `listen`, `query` and `queryable`):
-    # `#[ignore]` because it needs a multicast route on its host. Layer M runs the ignored tests
-    # of `host_group::` with `group-host` alone, a build without the three, so no lane runs this
-    # one yet.
-    "wz-capi-coop|tests::host_group::a_quiet_read_reads_a_face_and_a_group_in_one_run|\
-an ignored test that needs a multicast route on its host; Layer M builds host_group without listen, query and queryable; this table never passes --ignored"
 )
 
 if [[ ${#LEGS[@]} -eq 0 ]]; then

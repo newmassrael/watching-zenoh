@@ -611,8 +611,8 @@ impl UnansweringPort {
 
 /// A peer's open is held neither by a connect the other end leaves unanswered nor by the dial
 /// behind it: with `connect_scouted` off it returns at once, and otherwise after its start window.
-/// Turned red by a dial that waits for its connect in the call (`dial-in-flight` off in the
-/// zenoh-c original) or by an open that waits for a dial begun behind it.
+/// Turned red by a dial that waits for its connect in the call or by an open that waits for a dial
+/// begun behind it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_peer_opens_while_its_endpoint_answers_no_connect() {

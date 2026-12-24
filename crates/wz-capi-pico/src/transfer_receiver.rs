@@ -43,7 +43,7 @@ use crate::e2e::{
 use crate::e2e_receiver::{take_receiver, zext_moved_e2e_receiver_t};
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ffi::{guard_val, guarded};
-use crate::option_defaults::{write_defaults, Defaults};
+use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
 
@@ -721,7 +721,7 @@ pub unsafe extern "C" fn zext_transfer_receiver_storage_size(
 }
 
 /// The defaults [`zext_transfer_receiver_options_default`] writes.
-static RECEIVER_DEFAULTS: Defaults = Defaults::sized::<zext_transfer_receiver_options_t>(&[]);
+const RECEIVER_DEFAULTS: Defaults = defaults!(sized zext_transfer_receiver_options_t);
 
 /// Fill in the default receiver options: no limit on either time.
 ///
@@ -733,7 +733,7 @@ pub unsafe extern "C" fn zext_transfer_receiver_options_default(
     this_: *mut zext_transfer_receiver_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(this_.cast(), &RECEIVER_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), RECEIVER_DEFAULTS) };
 }
 
 /// A receiver over `len` bytes at `storage`, laid out as `shape` says, judging each frame with
@@ -1433,7 +1433,7 @@ mod tests {
     #[test]
     fn the_options_and_the_shape_are_read_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &RECEIVER_DEFAULTS,
+            RECEIVER_DEFAULTS,
             &zext_transfer_receiver_options_t::default(),
             |a, b| a == b,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.

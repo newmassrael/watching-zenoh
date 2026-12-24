@@ -48,12 +48,19 @@ use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::{McastGroupOptions, McastSocketConfig, UdpDriver};
 use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
 
+/// zenoh's terms, as the sessions of these tests state: a link whose locator chose no interface
+/// opens on the host's own (`multicast-link-requires-iface` off), where the build's defaults,
+/// zenoh-pico's, refuse it.
+fn zenohs_terms() -> wz_runtime_tokio::policy::SessionPolicy {
+    wz_runtime_tokio::policy::SessionPolicy::of_original(wz_runtime_tokio::policy::Original::Zenoh)
+}
+
 /// The `multicast-loopback` policy named `on`: every member here hears the sender on its
 /// own host, which the operating system's setting does not promise on every host.
 fn loopback_on() -> McastSocketConfig<'static> {
     McastSocketConfig {
         loopback: MulticastLoopback::On,
-        ..McastSocketConfig::of_policy(&wz_runtime_tokio::policy::SessionPolicy::defaults())
+        ..McastSocketConfig::of_policy(&zenohs_terms())
     }
 }
 
@@ -61,7 +68,7 @@ fn loopback_on() -> McastSocketConfig<'static> {
 fn group_options_on() -> McastGroupOptions {
     McastGroupOptions {
         loopback: MulticastLoopback::On,
-        ..McastGroupOptions::of_policy(&wz_runtime_tokio::policy::SessionPolicy::defaults())
+        ..McastGroupOptions::of_policy(&zenohs_terms())
     }
 }
 use wz_session_core::multicast_params::MulticastParams;

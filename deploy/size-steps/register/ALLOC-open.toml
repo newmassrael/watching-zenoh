@@ -1,0 +1,11 @@
+title = "a session's tables take their memory at the open and at no other moment: the on-use form retired"
+design = "docs/size/steps/tables-at-open.md"
+section = "5"
+status = "not-started"
+families = ["heap"]
+cases = ["pico-client-coop-nostd-on-use", "pico-peer-coop-on-use"]
+owner = "alloc-open-1223"
+# A structural replacement; its steps are rows of their own (ALLOC-1, ALLOC-2), as the register
+# files a replacement's steps. Of the verdict's four images only pdef takes the on-use form, and no
+# case of the ledger is pdef, so the cases named are the form's own two, which ALLOC-2 deletes.
+# "not-started" is the register's word for a replacement not finished.

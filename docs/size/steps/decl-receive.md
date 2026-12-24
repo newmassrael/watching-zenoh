@@ -408,6 +408,41 @@ the counts do not hold is said in the row.
 - No other body of the four is a second copy of a work done elsewhere. With DRX-5 in, undecl/pub's end
   is 87 under (E): still planned as lost.
 
+### 5.5 The chain's stack
+
+A Declare taken is one of the five chains that write the receive thread's third page
+(`listener-face-at-open.md` 8.14): 9,816 B deep where two pages are 8,192, so 1,624 are to go. That
+note's frames are of its own release build; the ones below are read off the size images' code, by what
+each function takes at its entry with its return address, and tell what a step moves:
+
+| frame, B | `lend_view` of a Declare: nostd | pdef | api | `DirectSink::declare`: pdef | api |
+|---|---:|---:|---:|---:|---:|
+| main `4b5e47a8740` | 608 | 592 | 592 | 1,168 | 1,184 |
+| with DRX-2b and DRX-5 | 480 | 480 | 480 | 1,152 | 1,168 |
+| with DRX-6 too (M, `57ad526f25a`) | 480 | 480 | 480 | 896 | 912 |
+
+DRX-6 against main `399f0a003b8`, bytes of the images (M): nostd 0, pdef -128, api +96, RAM 0 in each. All of
+it is the one body `DirectSink::declare`; no other frame of the chain moved.
+
+- **What stood twice in `lend_view` was the view**, returned by the codec's read and copied to be handed.
+  DRX-5 leaves one, of 168 B.
+- **What stands twice in `declare` is a token's key.** `TokenRoom` holds a key for a token that answers a
+  get and another in the news of one that does not, each of `MAX_KEYEXPR_BYTES`, and a token is one
+  or the other. Every Declare's hand has both on its frame, though only a token's fills one. DRX-6 leaves
+  the news's.
+- `walk_lent` is the receive lane's to write again, and no step of this note changes it.
+- **What is left (D, of that note's frames).** 6,864 B of the 9,816 lie above `walk_lent`, so `walk_lent` and all
+  below it have 1,328 B; they take 2,952. DRX-2b, DRX-5 and DRX-6 take about 400 of it (E, off the size
+  images), so about 1,220 stay to go.
+- **The largest is `walk_lent`**: 1,064 B in that note's build and 256 in the pdef image. At 256 about 420 would
+  stay (E): these steps do not bring the chain under by themselves.
+- **Above `walk_lent` 352 B more go (E)** with the walk's hand that stood three times in `walk_read`, which is
+  the listener's lane's (`AO-rx-stack`). About 870 stay then, and about 60 with `walk_lent` at 256.
+- `dispatch_declare_record`, 624 B in the pdef image, holds a key's room too, 264 B: where a key named by an
+  alias and a suffix is composed (`remote.rs`'s `composed`) before the row's block is made and it is copied in.
+- What more `declare` can give is chosen from its slots in the build that note reads, not from these images.
+- The page comes back only with the other four chains, so no step here is counted as RAM.
+
 ## 6. Steps
 
 Each deletes the path it replaces, adds no field, and lands on its own.
@@ -431,6 +466,9 @@ declared under an id alone. Stage C. Over `rxs-4a-1223`, which changes the same 
 the codec's `read_into_with` read into it, in place of `read_with`, which returns the view by value. The
 copy of the whole view goes, of a Declare, an Oam and a ResponseFinal. An Interest's was returned with no copy,
 so its read stays the one that returns it. Stage B. Measured (5.3): -37 a record.
+
+**DRX-6. A peer token's key held once.** `TokenRoom` loses its own key, and the get's claim writes the
+news's (5.5). Judged on the frame of `DirectSink::declare`; no instruction is counted.
 
 **DRX-3 is withdrawn.** It was to meet the filters by `KeyFacts` instead of the general relation, on the
 belief that the relation walks both keys whole. It does not (section 3), and `KeyFacts::of` reads the whole

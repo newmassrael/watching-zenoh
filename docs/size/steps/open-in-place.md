@@ -482,7 +482,9 @@ frames of `place_session` and `assemble_unpublished` together, read off the code
 
 The stage is not what nostd lost by: it took 32 B off `place_session`, and `assemble_unpublished` grew
 by 48, the three lists of `OpenEndpoints` copied out of the input it reads in place since. ST-8d4
-reads them where they lie, so one form serves every image: nostd -32 and api -96 **E**. What `read_open` out of line (ST-8b2) bought nostd
+reads them where they lie, so one form serves every image. At 17e7b8f5748, with ST-8e2 under it, the
+two frames are 1,328 B in nostd, 1,888 in pdef and 1,952 in api against 1,376, 2,080 and 2,064 on
+main at 4b5e47a8740 **M**. What `read_open` out of line (ST-8b2) bought nostd
 is not known: no code of nostd before it was kept.
 
 The hand-over itself is small. In nostd `read_open` writes its answer where `place_session` keeps
@@ -498,11 +500,13 @@ stack of a build that lays its plan out at the open.
 |---|---|---|
 | ST-8d3 | the run-time bit count of a kept set | 78 B of nostd, pdef and api, 76 of ship **M** |
 | ST-8e2 | `KIND_PLACES`' look-up where nothing listens, its rows of 16 B elsewhere; `OpenBeside::NONE`'s template | `.rodata` 144 (nostd), 80 (pdef) and the code that read them **E** |
-| ST-8d4 | the assembly's copy of `OpenEndpoints` | 48 B of stack in nostd and api **E** |
+| ST-8d4 | the assembly's copy of `OpenEndpoints` | 64 B of nostd's assembly frame, 448 to 384 **M** |
+| ST-8e3 | `link_params`' value of the parameters on the frame, and its copy in a group's join | 144 B of nostd **M** |
+| ST-8e4 | `place_record_with_router` and the two values it took, `WireBuilt`, the pump's config handed to `LinkSession::init_in`, the second value of `LinkSettings` | 290 B of nostd and, with ST-8e3, 560 of pdef **M**; `place_link_session`'s frame 480 to 176 B in nostd and 720 to 592 in pdef, with ST-8e3 **M** |
 | ST-8b6 | `OpenReading` handed from one stage to the next: one stage reads and writes the input | 300 B of nostd at most |
 | ST-8b7 | `OpenEndpoints::judge`, `JudgedTexts` and `admit`'s weighing of it: a text is judged once | 180 B of nostd at most |
-| ST-8c | `Lent`, `LentBeside`, `OpenPlaces`, `TransportTables`, `EngineParts`, `LinkParts` | 154 B of nostd at most, 1,244 of pdef, 855 of api |
-| ST-8e, the rest | `WireMaking`, `WireBuilt`, `PlacedWire` | 316 B of nostd at most, 468 of pdef, 464 of api |
+| ST-8c | `Lent`, `LentBeside`, `OpenPlaces`, `TransportTables`, `EngineParts`, `LinkParts` | next to nothing of nostd: what the count of moves took for these, 154 B, are values computed there, none copied; 1,244 of pdef and 855 of api were counted the same way and not read again |
+| ST-8e, the rest | `WireMaking`, `PlacedWire` | nothing of nostd beside ST-8e3 and ST-8e4, which take the 316 B counted here; 468 of pdef and 464 of api at most, the same two in them |
 | ST-8b3 | the readings inlined in the other ABIs' opens | none of the four |
 | ST-8a1, ST-8a2 | `laid_out`, `from_config`'s place, the lend's second judgement of rows | none of the four |
 | ST-8a3 | `HeldMemory`'s copy of the plan's rows | RAM of a reporting session |
@@ -510,12 +514,15 @@ stack of a build that lays its plan out at the open.
 
 The ceilings of ST-8c and ST-8e are the bytes of code that store a value in the frame and load it back,
 read off the machine code of 82ac9e00375 over straight runs of instructions, registers saved across a
-call among them. nostd owes 901 B before ST-8e2 and 700 to 757 after it **E**, against 950 at most; at
-half of the last two the sum is 715. So nostd is read again once ST-8b6 and ST-8b7 are measured, each
-ceiling left taken at half, before ST-8c is begun.
+call among them. nostd owed 901 B before ST-8e2, 693 after it, 709 with ST-8d4 and the two
+refusals of an endpoint under it, 565 after ST-8e3 and 275 after ST-8e4 **M**, each step off the
+image against main under it. Left are 480 B at most in ST-8b6 and ST-8b7, 240 at half, which leaves
+35 unpaid. ST-8c and the rest of ST-8e hold nothing for nostd. So nostd is read again once
+ST-8b6 and ST-8b7 are measured, each ceiling left taken at half.
 
 ST-8b6 lands only where it is measured, in each of the four images, that the stage's own deepest chain
-stays under the assembly's, and that a session's peak does not grow. 
+stays under the assembly's, and that a session's peak does not grow.
+
 ST-8b7 is counted over RL-10's `ReadEndpoints`, which reads each endpoint once and leaves the judgement
 of its length twice: `judge` 48 B, its walk's closure 34 and `admit` 161, less the count of the rows,
 which stays. The length of every endpoint is judged by `endpoint::checked`, a text of no scheme refused

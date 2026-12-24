@@ -33,7 +33,7 @@ use crate::link_body::LinkBody;
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{Accept, Bind, DriverPump, Locator, SlotStack};
 use crate::stream_link::{
-    DialPeer, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
+    made_within, DialPeer, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
 };
 use crate::udp_link::DatagramSocket;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -45,14 +45,16 @@ pub struct WsStack<U: DatagramSocket, D, L, W> {
     source: W,
 }
 
-// Not derived: a derive would ask `U: Clone`, and the stack holds no socket.
-impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy, W: Copy> Clone for WsStack<U, D, L, W> {
+// A slot node hands its stack by value to the host and the dialler, as it does an `IpStack`. Not
+// derived: a derive would ask `U: Clone`, and the stack holds no socket.
+impl<U: DatagramSocket<Net: Clone>, D: Clone, L: Clone, W: Clone> Clone for WsStack<U, D, L, W> {
     fn clone(&self) -> Self {
-        *self
+        Self {
+            ip: self.ip.clone(),
+            source: self.source.clone(),
+        }
     }
 }
-
-impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy, W: Copy> Copy for WsStack<U, D, L, W> {}
 
 impl<U, D, L> IpStack<U, D, L>
 where
@@ -125,10 +127,9 @@ where
         }
         let (key, keys) = client_keys(&self.source)?;
         let (rx, tx) = self.ip.claim()?;
-        let stream = named(self.ip.dial.dial_for(
-            at,
-            DialPeer::NONE,
-            Some(self.ip.dial_wait_ms),
+        let stream = named(made_within(
+            self.ip.dial.dial_for(at, DialPeer::NONE)?,
+            self.ip.dial_wait_ms,
         )?)?;
         send_request(&stream, at, &key)?;
         let flow = StreamFlow::framed(

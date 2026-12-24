@@ -34,6 +34,10 @@ inputs:
   minutes:
     description: The calling step's `timeout-minutes`, counted from this action's first step
     required: true
+  parts:
+    description: "In how many parts the scenarios are played, side by side on this runner (`--part`). More than one builds the programs once first, which the pinned CMake the package's action installs is needed for"
+    required: false
+    default: "1"
   save:
     description: "`false` on a candidate's run (`sha`), which is dispatched on main to judge another commit and saves nothing. Each save is also held to main's own runs here, as every save states it (workflow_cache_budget_gate). The caller passes `!inputs.sha`, its own input; an action reads only its own (scripts/lib/night_dispatch.py --check holds that)"
     required: true
@@ -47,9 +51,11 @@ runs:
         WZ_PACKAGE_DIR: ${{ inputs.package }}
         WZ_PROGRAMS_MINUTES: ${{ inputs.minutes }}
         WZ_PROGRAMS_SAVE: ${{ inputs.save }}
+        WZ_PROGRAMS_PARTS: ${{ inputs.parts }}
       run: |
         echo "WZ_PROGRAMS_START=$(date +%s)" >> "$GITHUB_ENV"
         [[ "$WZ_PROGRAMS_MINUTES" =~ ^[1-9][0-9]*$ ]] || { echo "::error::\`minutes\` is a whole number of minutes, not '$WZ_PROGRAMS_MINUTES'"; exit 1; }
+        [[ "$WZ_PROGRAMS_PARTS" =~ ^[1-9][0-9]*$ ]] || { echo "::error::\`parts\` is a whole number of parts, not '$WZ_PROGRAMS_PARTS'"; exit 1; }
         [[ "$WZ_PROGRAMS_SAVE" == true || "$WZ_PROGRAMS_SAVE" == false ]] || { echo "::error::\`save\` is true or false, not '$WZ_PROGRAMS_SAVE'"; exit 1; }
         set -- "$(cygpath -u "$WZ_PACKAGE_DIR")"/*-windows-"$WZ_PACKAGE_ARCH"-nostd-*.zip
         if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
@@ -190,6 +196,7 @@ runs:
         WZ_PACKAGE_ARCH: ${{ inputs.arch }}
         WZ_PROGRAMS_CONTROL: ${{ inputs.control }}
         WZ_PROGRAMS_MINUTES: ${{ inputs.minutes }}
+        WZ_PROGRAMS_PARTS: ${{ inputs.parts }}
       run: |
         temp="$(cygpath -u "$RUNNER_TEMP")"
         case "$WZ_PROGRAMS_CONTROL" in
@@ -202,9 +209,32 @@ runs:
         esac
         # The run's own end (its summary, its scratch directory) gets the last minute.
         until=$(( WZ_PROGRAMS_START + WZ_PROGRAMS_MINUTES * 60 - 60 ))
+        if [ "$WZ_PROGRAMS_PARTS" -eq 1 ]; then
+          python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$WZ_PROGRAMS_ZIP")" \
+            --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")" "${control[@]}" --until "$until" \
+            --keep-output "$WZ_PROGRAMS_OUTPUT"
+          exit
+        fi
+        # Built once and played in parts at once, each play at ports and groups of its own. A part's
+        # lines are shown whole when it ends; every part is waited for whatever another found.
+        built="$temp/pico-upstream-built/$WZ_PROGRAMS_OUTPUT_NAME"
         python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$WZ_PROGRAMS_ZIP")" \
-          --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")" "${control[@]}" --until "$until" \
-          --keep-output "$WZ_PROGRAMS_OUTPUT"
+          --build-into "$(cygpath -w "$built")"
+        pids=()
+        for ((part = 1; part <= WZ_PROGRAMS_PARTS; part++)); do
+          python scripts/lib/pico_upstream_programs.py --prebuilt "$(cygpath -w "$built")" \
+            --package "$(cygpath -w "$WZ_PROGRAMS_ZIP")" \
+            --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")" "${control[@]}" --until "$until" \
+            --part "$part/$WZ_PROGRAMS_PARTS" \
+            --keep-output "$WZ_PROGRAMS_OUTPUT/part-$part" > "$built.part-$part.log" 2>&1 &
+          pids+=("$!")
+        done
+        verdict=0
+        for ((part = 1; part <= WZ_PROGRAMS_PARTS; part++)); do
+          wait "${pids[part - 1]}" || verdict=1
+          cat "$built.part-$part.log"
+        done
+        exit "$verdict"
 
     # The run's log holds the last lines of each process, the end of a failure and seldom its cause: the
     # whole output of every play that was not a pass is kept here. Named by the package, as one job runs

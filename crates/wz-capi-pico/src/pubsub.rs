@@ -58,7 +58,7 @@ use crate::ffi::{guarded, CClosure as FfiClosure};
 #[cfg(any(feature = "advanced", feature = "config-e2e"))]
 use crate::keyexpr::DeclaredKeyexpr;
 use crate::keyexpr::{keyexpr_str, wire_key_of};
-use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
 use crate::option_fields::{field, field_at, unstable_option_fields};
 use crate::publication::WriteStatements;
 use crate::result::{
@@ -2006,14 +2006,13 @@ static ADVANCED_DELETE_SEND: SendFacts = SendFacts {
 pub(crate) const PUBLISHER_PUT_SET: &[Preset] = &[];
 
 /// The defaults [`z_publisher_put_options_default`] writes.
-static PUBLISHER_PUT_DEFAULTS: Defaults =
-    Defaults::of::<z_publisher_put_options_t>(image!(PUBLISHER_PUT_SET));
+const PUBLISHER_PUT_DEFAULTS: Defaults = defaults!(z_publisher_put_options_t, PUBLISHER_PUT_SET);
 
 /// Fill default publisher-put options (pico `z_publisher_put_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_put_options_default(options: *mut z_publisher_put_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &PUBLISHER_PUT_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), PUBLISHER_PUT_DEFAULTS) };
 }
 
 // --- publisher -------------------------------------------------------------
@@ -3811,7 +3810,7 @@ mod put_options_tests {
         // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
         // struct given pico's defaults by name.
         unsafe {
-            let put = defaulted(&PUT_DEFAULTS, |at| z_put_options_default(at.cast()));
+            let put = defaulted(PUT_DEFAULTS, |at| z_put_options_default(at.cast()));
             let want = zeroed_with(|want: &mut z_put_options_t| {
                 want.congestion_control = Z_CONGESTION_CONTROL_DROP;
                 want.priority = Z_PRIORITY_DEFAULT;
@@ -3826,7 +3825,7 @@ mod put_options_tests {
             });
             assert_eq!(put, want, "pico's put defaults");
 
-            let del = defaulted(&DELETE_DEFAULTS, |at| z_delete_options_default(at.cast()));
+            let del = defaulted(DELETE_DEFAULTS, |at| z_delete_options_default(at.cast()));
             let want = zeroed_with(|want: &mut z_delete_options_t| {
                 want.congestion_control = Z_CONGESTION_CONTROL_DROP;
                 want.priority = Z_PRIORITY_DEFAULT;
@@ -3841,7 +3840,7 @@ mod put_options_tests {
             });
             assert_eq!(del, want, "pico's delete defaults");
 
-            let publisher = defaulted(&PUBLISHER_DEFAULTS, |at| {
+            let publisher = defaulted(PUBLISHER_DEFAULTS, |at| {
                 z_publisher_options_default(at.cast());
             });
             let want = zeroed_with(|want: &mut z_publisher_options_t| {
@@ -3858,13 +3857,13 @@ mod put_options_tests {
             });
             assert_eq!(publisher, want, "pico's publisher defaults");
 
-            let options = defaulted(&PUBLISHER_PUT_DEFAULTS, |at| {
+            let options = defaulted(PUBLISHER_PUT_DEFAULTS, |at| {
                 z_publisher_put_options_default(at.cast());
             });
             let want = zeroed_with(|_: &mut z_publisher_put_options_t| {});
             assert_eq!(options, want, "every publisher put option null");
 
-            let options = defaulted(&PUBLISHER_DELETE_DEFAULTS, |at| {
+            let options = defaulted(PUBLISHER_DELETE_DEFAULTS, |at| {
                 z_publisher_delete_options_default(at.cast());
             });
             let want = zeroed_with(|_: &mut z_publisher_delete_options_t| {});
@@ -3878,7 +3877,7 @@ mod put_options_tests {
     /// left out, or one laid at another level's field.
     #[test]
     fn a_levels_default_lies_where_its_row_reads_it() {
-        use crate::option_defaults::{defaulted, image, write_defaults, Defaults};
+        use crate::option_defaults::{defaulted, defaults, write_defaults, Defaults};
         use crate::qos::{Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DEFAULT};
 
         #[repr(C)]
@@ -3899,10 +3898,10 @@ mod put_options_tests {
             #[cfg(feature = "locality-options-sub")]
             destination: core::mem::offset_of!(Shuffled, destination),
         };
-        static ROW: Defaults = Defaults::of::<Shuffled>(image!(&FACTS.defaults()));
+        const ROW: Defaults = defaults!(Shuffled, &FACTS.defaults());
 
         // SAFETY: the door hands the writer a buffer of the row's size and more.
-        let bytes = defaulted(&ROW, |at| unsafe { write_defaults(at, &ROW) });
+        let bytes = defaulted(ROW, |at| unsafe { write_defaults(at, ROW) });
         // SAFETY: the bytes are a `Shuffled` the writer filled, every field written.
         let read = unsafe { bytes.as_ptr().cast::<Shuffled>().read_unaligned() };
         assert_eq!(read.own, 0, "a byte no level names is zero");
@@ -5058,15 +5057,14 @@ macro_rules! default_levels {
 
 /// The defaults [`z_put_options_default`] writes: pico's levels, where [`PUT_SEND`] reads
 /// them, over a null encoding, stamps and attachment.
-static PUT_DEFAULTS: Defaults = Defaults::of::<z_put_options_t>(image!(&PUT_LEVELS.defaults()));
+const PUT_DEFAULTS: Defaults = defaults!(z_put_options_t, &PUT_LEVELS.defaults());
 
 /// The defaults [`z_delete_options_default`] writes: pico's levels, where [`DELETE_SEND`]
 /// reads them, over null stamps.
-static DELETE_DEFAULTS: Defaults =
-    Defaults::of::<z_delete_options_t>(image!(&DELETE_LEVELS.defaults()));
+const DELETE_DEFAULTS: Defaults = defaults!(z_delete_options_t, &DELETE_LEVELS.defaults());
 
 /// The defaults [`z_publisher_delete_options_default`] writes: null stamps.
-static PUBLISHER_DELETE_DEFAULTS: Defaults = Defaults::of::<z_publisher_delete_options_t>(&[]);
+const PUBLISHER_DELETE_DEFAULTS: Defaults = defaults!(z_publisher_delete_options_t);
 
 /// Fill default put options (pico `z_put_options_default`).
 ///
@@ -5075,7 +5073,7 @@ static PUBLISHER_DELETE_DEFAULTS: Defaults = Defaults::of::<z_publisher_delete_o
 #[no_mangle]
 pub unsafe extern "C" fn z_put_options_default(options: *mut z_put_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &PUT_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), PUT_DEFAULTS) };
 }
 
 /// Fill default delete options (pico `z_delete_options_default`).
@@ -5085,7 +5083,7 @@ pub unsafe extern "C" fn z_put_options_default(options: *mut z_put_options_t) {
 #[no_mangle]
 pub unsafe extern "C" fn z_delete_options_default(options: *mut z_delete_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &DELETE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), DELETE_DEFAULTS) };
 }
 
 /// Fill default publisher-delete options (pico
@@ -5098,7 +5096,7 @@ pub unsafe extern "C" fn z_publisher_delete_options_default(
     options: *mut z_publisher_delete_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &PUBLISHER_DELETE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), PUBLISHER_DELETE_DEFAULTS) };
 }
 
 /// pico `z_reliability_t`, as wide as the target's C ABI makes it (`crate::c_enum`).
@@ -5706,7 +5704,7 @@ crate::locality::locality_option_field!(
 pub(crate) const PUBLISHER_SET: &[Preset] = &default_levels!(z_publisher_options_t);
 
 /// The defaults [`z_publisher_options_default`] writes.
-static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(image!(PUBLISHER_SET));
+const PUBLISHER_DEFAULTS: Defaults = defaults!(z_publisher_options_t, PUBLISHER_SET);
 
 /// Default publisher options (pico `z_publisher_options_default`,
 /// `vendor/zenoh-pico/src/api/api.c` @
@@ -5719,7 +5717,7 @@ static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(imag
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_options_default(options: *mut z_publisher_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &PUBLISHER_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), PUBLISHER_DEFAULTS) };
 }
 
 /// Declare a publisher (pico `z_declare_publisher`): a row of the one declaration body

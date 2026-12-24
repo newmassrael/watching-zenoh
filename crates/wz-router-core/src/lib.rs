@@ -91,6 +91,11 @@ pub(crate) mod key_tree;
 #[cfg(feature = "routing-peer")]
 pub mod keyexpr_index;
 
+// What faces declared under ids of their own, as rows found by face, by id and by key: what the
+// client stores and the ids of a mesh's faces are held in.
+#[cfg(feature = "routing-peer")]
+pub mod declared_rows;
+
 // The client faces' declarations on one plane (subscribers, queryables, liveliness tokens), indexed
 // by key and changed only through methods that record the key they moved, so a route cache can
 // leave out a route and not the whole cache.

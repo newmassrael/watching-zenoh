@@ -152,7 +152,7 @@ pub fn encode_remote_bound_ext(bound: Bound) -> ExtEntryOwned {
 /// `Local` is upstream's subregion of in-process sessions; a transport never
 /// lands there, so nothing in wz constructs it, and it is kept so the type
 /// renders every value upstream's does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Region {
     North,
     Local,

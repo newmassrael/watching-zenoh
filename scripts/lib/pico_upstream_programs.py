@@ -261,7 +261,7 @@ scenario took in the run the record holds of the host, width and arm (`part_seco
 by nothing else, so N runs of one checkout make the same parts without telling each other; scenarios that
 would disturb each other's pass if two parts played them at once are in one part (`ONE_PART`). Each run's
 verdict is its part's alone: the whole passed where all N runs did. Layer Zpu plays two parts of one tree
-side by side on Linux.
+side by side on Linux, and the action plays the parts its caller asks for (`parts`) so on Windows.
 
 ## What a pass is
 
@@ -8574,7 +8574,8 @@ def selftest() -> int:
     action = (ROOT / PROGRAMS_ACTION / "action.yml").read_text(encoding="utf-8")
     expect("the Windows runs and the night's Linux parts keep every output of a play that is not a pass, and the "
            "action uploads what it kept",
-           action.count('--keep-output "$WZ_PROGRAMS_OUTPUT"') == 1 and "path: ${{ env.WZ_PROGRAMS_OUTPUT }}\n" in action
+           action.count('--keep-output "$WZ_PROGRAMS_OUTPUT"') == 1
+           and action.count('--keep-output "$WZ_PROGRAMS_OUTPUT/part-$part"') == 1 and "path: ${{ env.WZ_PROGRAMS_OUTPUT }}\n" in action
            and (ROOT / "scripts" / "run-ci.sh").read_text(encoding="utf-8").count(
                '--until "$until" --keep-output "$RUNCI_FAILED_DIR/pico-upstream"') == 2)
     expect("the harness units exist",

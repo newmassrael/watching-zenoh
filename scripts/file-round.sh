@@ -38,13 +38,12 @@
 # Descriptors are `docs/rounds/pending/*.toml`, filed in name order, each with the
 # next number. `--check` runs everything an append would refuse (the impact ids, the
 # home-path scan, the citation gates, the prose's shape) over the descriptor's prose,
-# files nothing, and is the whole dry run of a round. `scripts/land.sh` does not run
-# it: its judgments are of the candidate, made here once, on the integrator, when the
-# round is filed (docs/design/land-submit-side.md). An author who wants the dry run
-# before submitting runs it where bx places it
-# (`bx -- bash scripts/file-round.sh --check <descriptor>`): it needs mnemosyne-cli and
-# builds tools/wz-verify. With no file it checks every pending descriptor, and it is a
-# no-op when there is none.
+# files nothing, and is the whole dry run of a round. `scripts/land.sh` runs it before it
+# submits an item, over the round it wrote and every descriptor the commit carries: a derive
+# that fails here on one round ends the turn of every item judged beside it
+# (docs/design/land-submit-side.md, 3). It needs mnemosyne-cli and the binary of
+# tools/wz-verify, which bx makes where the machine has not kept it. With no file it checks
+# every pending descriptor, and it is a no-op when there is none.
 #
 # Exit codes: 0 done (or nothing pending); 1 a descriptor or the append refused;
 # 2 usage.

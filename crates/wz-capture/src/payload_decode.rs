@@ -2572,7 +2572,10 @@ fn judge_claim(
         // there are no data bytes to weigh the label against at all. Reading
         // that as corroboration would be the confident wrong answer that
         // variant's own doc is written against.
-        crate::payload::Verdict::NotOnTheWire { .. } => Claim::Vetoes(String::from(name), false),
+        // A payload let go of is weighed against nothing either.
+        crate::payload::Verdict::NotOnTheWire { .. } | crate::payload::Verdict::Retired { .. } => {
+            Claim::Vetoes(String::from(name), false)
+        }
         _ => Claim::Vetoes(String::from(name), true),
     }
 }
