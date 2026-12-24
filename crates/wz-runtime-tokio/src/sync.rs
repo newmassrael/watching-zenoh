@@ -616,11 +616,7 @@ impl<T> PlainRwLock<T> {
                 let stamp = wait_clock();
                 self.note_waiting(|waiting| waiting.push(stamp));
                 let guard = self.lock.write();
-                self.note_waiting(|waiting| {
-                    if let Some(at) = waiting.iter().position(|&s| s == stamp) {
-                        waiting.swap_remove(at);
-                    }
-                });
+                self.forget_waiting(stamp);
                 guard
             }
         };
@@ -637,6 +633,15 @@ impl<T> PlainRwLock<T> {
         let oldest = waiting.iter().copied().min().unwrap_or(0);
         self.oldest_writer_since
             .store(oldest, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Take one writer that began to wait at `stamp` off the writers that wait: it got in.
+    fn forget_waiting(&self, stamp: u64) {
+        self.note_waiting(|waiting| {
+            if let Some(at) = waiting.iter().position(|&s| s == stamp) {
+                waiting.swap_remove(at);
+            }
+        });
     }
 
     /// How the lock is held and how long its oldest writer has waited, as of now: what a report
@@ -858,5 +863,84 @@ impl wz_router_core::router_locks::RouterLocks for PlainLocks {
 
     fn contention<T>(lock: &PlainRwLock<T>) -> LockContention {
         lock.contention()
+    }
+}
+
+/// The record the lock keeps of the writers that wait, written here as a writer's slow path writes
+/// it, so no test waits for a thread to get there.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A writer that waited leaves no record behind it, and leaves the record of the one still
+    /// waiting: the oldest is the one that is left, then none, so that a reader takes the recursive
+    /// read again and does not queue behind a writer that has gone. Turned red by a record that
+    /// keeps a writer that got in, or that forgets another's wait with it.
+    #[test]
+    fn a_writer_that_waited_is_forgotten_once_it_got_in() {
+        let lock = PlainRwLock::new(1u64);
+        let oldest = || {
+            lock.oldest_writer_since
+                .load(core::sync::atomic::Ordering::Relaxed)
+        };
+        for stamp in [5, 9, 5] {
+            lock.note_waiting(|waiting| waiting.push(stamp));
+        }
+        assert_eq!(oldest(), 5);
+        lock.forget_waiting(5);
+        assert_eq!(oldest(), 5, "another writer that began then still waits");
+        lock.forget_waiting(5);
+        assert_eq!(oldest(), 9);
+        lock.forget_waiting(9);
+        assert_eq!(oldest(), 0, "no writer waits");
+        assert!(lock.waiting.lock().is_empty());
+        let held = lock.read();
+        let again = lock.read_behind_a_writer_waiting(core::time::Duration::ZERO);
+        assert_eq!((*held, *again), (1, 1));
+    }
+
+    /// What a report says of a lock is what the lock is doing: free; held for reading; held for
+    /// writing; held with a writer waiting, for as long as since it began to wait; and free again
+    /// once both have gone. Turned red by a report that names the wrong holder, or counts the wait
+    /// from anywhere but its beginning.
+    #[test]
+    fn contention_reads_the_holder_and_the_writer_that_waits() {
+        const BEGAN: u64 = 1;
+        let lock = PlainRwLock::new(0u64);
+        let seen = |held| LockContention {
+            held,
+            oldest_writer_waiting: None,
+        };
+        assert_eq!(lock.contention(), seen(LockHeld::Free));
+        let writing = lock.write();
+        assert_eq!(lock.contention(), seen(LockHeld::Exclusive));
+        drop(writing);
+        let reading = lock.read();
+        assert_eq!(lock.contention(), seen(LockHeld::Shared));
+
+        lock.note_waiting(|waiting| waiting.push(BEGAN));
+        let since = || core::time::Duration::from_nanos(wait_clock() - BEGAN);
+        let before = since();
+        let contention = lock.contention();
+        let after = since();
+        assert_eq!(contention.held, LockHeld::HeldWithAWriterWaiting);
+        let waited = contention
+            .oldest_writer_waiting
+            .expect("the writer that waits is counted");
+        assert!(
+            before <= waited && waited <= after,
+            "{before:?} <= {waited:?} <= {after:?}"
+        );
+        assert!(
+            contention
+                .to_string()
+                .starts_with("held, a writer has waited "),
+            "{contention}"
+        );
+
+        drop(reading);
+        lock.forget_waiting(BEGAN);
+        assert_eq!(lock.contention(), seen(LockHeld::Free));
+        assert_eq!(lock.contention().to_string(), "free, no writer waits");
     }
 }

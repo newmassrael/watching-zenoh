@@ -23,8 +23,6 @@
 "C1bi runtime qos :: wz-runtime-tokio|src/lib.rs|face_pump::link::tests::units_read_together_are_handed_one_a_wait_without_their_prefix" = "runs with no socket, in wz-runtime-coop stream_link::tests::two_batches_of_one_read_are_two_receives_and_the_second_needs_no_read_or_wait"
 "C1bi runtime qos :: wz-runtime-tokio|src/lib.rs|sync::tests::a_read_through_the_family_shares_the_lock_with_another_thread_s_read" = "each hold is asked of the lock, in wz-router-core host_router::tests::each_hold_of_the_family_is_of_its_kind"
 "C1bi runtime qos :: wz-runtime-tokio|src/lib.rs|sync::tests::a_writer_gets_in_past_readers_that_never_leave_the_lock_unread" = "shown with no time, in wz-router-core files::host_locks"
-"C1bi runtime qos :: wz-runtime-tokio|src/lib.rs|sync::tests::a_writer_that_waited_is_forgotten_once_it_got_in" = "the record of a wait is that lock's own, which no other engine keeps"
-"C1bi runtime qos :: wz-runtime-tokio|src/lib.rs|sync::tests::contention_reads_the_holder_and_the_writer_that_waits" = "the record of a wait is that lock's own, which no other engine keeps"
 "C1bi runtime qos :: wz-runtime-tokio|src/lib.rs|sync::tests::the_family_s_writes_are_read_after_them" = "each hold is asked of the lock, in wz-router-core host_router::tests::each_hold_of_the_family_is_of_its_kind"
 "C1cb :: wz-runtime-tokio|tests/it/main.rs|files::session_fsm_driver_loop::a_batched_unit_delivers_every_message_it_carried" = "runs over the session core alone, in wz-session-core files::handshake"
 "C1cb :: wz-runtime-tokio|tests/it/main.rs|files::session_fsm_driver_loop::a_clients_session_answers_its_peers_close_where_its_policy_owes_one" = "runs over the session core alone, in wz-session-core files::handshake"
