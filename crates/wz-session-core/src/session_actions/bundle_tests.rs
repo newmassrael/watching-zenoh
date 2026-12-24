@@ -10382,7 +10382,7 @@ mod link_stamps {
             "CONTROL: the lease's wake"
         );
         let at_once = |actions: &Actions| {
-            crate::transport_timers::due_ms(&**actions, 100).is_some_and(|due| due <= 100)
+            crate::transport_timers::due_ms(actions, 100).is_some_and(|due| due <= 100)
         };
         assert!(!at_once(&actions), "CONTROL: nothing is due yet");
         actions.request_congestion_close();
