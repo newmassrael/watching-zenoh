@@ -2063,8 +2063,8 @@ impl Budgets {
     /// that moves is a commit that moves its budget here.
     pub fn tree() -> Budgets {
         Budgets {
-            line: 247,
-            bare: 44,
+            line: 246,
+            bare: 43,
             rootless_line: 74,
             rootless_bare: 17,
             rootless_stale_line: 0,

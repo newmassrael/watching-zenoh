@@ -1542,6 +1542,14 @@ pub struct SegmentCopies {
 }
 
 impl SegmentCopies {
+    /// Bytes the remembered segments hold on the heap.
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        self.held
+            .iter()
+            .map(|held| held.capacity() * core::mem::size_of::<Remembered>())
+            .sum()
+    }
+
     /// One sighting of `seg`, on the interface its packet was read off
     /// (`seg.ip.interface`; a segment that names none is never a copy).
     pub fn sight(&mut self, seg: &Segment<'_>) -> Sighting {

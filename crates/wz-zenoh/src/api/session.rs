@@ -2014,11 +2014,11 @@ impl Engine {
                 RouterEngine::refuse_links(links)?;
                 // The node tells the subscription through its own face alone: one leg.
                 let id = router.entity_id()?;
-                let leg = port_glue::liveliness_legs(callback, notifier)();
+                let sink = port_glue::liveliness_sink(callback, notifier);
                 let face = router.node.liveliness().subscribe(
                     key,
                     history,
-                    Box::new(move |change: tokio_engine::LivelinessSample<'_>| leg(change)),
+                    Box::new(move |change: tokio_engine::LivelinessSample<'_>| sink.call(change)),
                 );
                 // Undeclared through the subscribers' call, which finds it here by its id.
                 router
@@ -2039,8 +2039,8 @@ impl Engine {
                     notifier,
                 } = subscription;
                 let wire = port_glue::wire_key_of(scope, suffix);
-                // Through the port's one entry, its callback minted for each leg the registry tells
-                // it through.
+                // Through the port's one entry, its callback counting each leg the registry tells it
+                // through.
                 let declared = state
                     .shared
                     .as_engine()
@@ -2051,9 +2051,7 @@ impl Engine {
                         None,
                         wz_capi_port::ListenerAsk::liveliness_subscriber(
                             history,
-                            wz_capi_port::LivelinessSink::per_leg(port_glue::liveliness_legs(
-                                callback, notifier,
-                            )),
+                            port_glue::liveliness_sink(callback, notifier),
                         ),
                     )
                     .map_err(|refused| {
