@@ -619,7 +619,7 @@ impl Codegen {
     }
 
     /// Locate the `sce-codegen` of the SCE workspace `sce_workspace`, panicking with
-    /// the `build-sce.sh` directive if it is not built. Emits the binary's
+    /// the `build-sce.sh` directive if the binary is missing. Emits the binary's
     /// `rerun-if-changed` so a vendor/sce pin bump + rebuild re-triggers codegen even
     /// when the crate sources are unchanged.
     ///
@@ -922,7 +922,7 @@ mod tests {
     }
 
     /// A tree with the SCE workspace and no crate directory: the workspace resolves,
-    /// and the locate goes on to the binary, which this tree has not built.
+    /// and the locate goes on to the binary, which this tree lacks.
     #[test]
     #[should_panic(expected = "sce-codegen binary not found at")]
     fn a_workspace_named_directly_resolves_with_no_crate_directory() {

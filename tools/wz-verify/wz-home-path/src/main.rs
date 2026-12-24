@@ -10,7 +10,11 @@ use std::process::{Command, ExitCode, Stdio};
 
 use wz_home_path::{judge, Raised};
 
-const USAGE: &str = "usage: wz-home-path --term <home> --range <base>..<tip>";
+const USAGE: &str = "usage: wz-home-path --term <home> --range <base>..<tip> | sources";
+
+/// The digest of the sources this was built from, which `scripts/wz-verify.sh` gives its build and
+/// asks of a binary before it keeps or runs it.
+const SOURCES: Option<&str> = option_env!("WZ_VERIFY_SOURCES");
 
 fn git(args: &[&str]) -> Result<Vec<u8>, Raised> {
     let done = Command::new("git")
@@ -50,6 +54,10 @@ fn read(args: &[String]) -> Option<(&str, &str)> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["sources"] {
+        println!("{}", SOURCES.unwrap_or("unknown"));
+        return ExitCode::SUCCESS;
+    }
     let Some((term, range)) = read(&args) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);

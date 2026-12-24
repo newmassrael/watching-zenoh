@@ -2401,7 +2401,11 @@ fn a_link_compresses_from_its_establishment_what_its_session_negotiated() {
 #[cfg(any(
     all(feature = "codec-push", not(feature = "tx-lend-only")),
     all(feature = "reply-egress-gate", feature = "codec-response"),
-    all(feature = "codec-response", not(feature = "tx-lend-only")),
+    all(
+        feature = "codec-response",
+        any(feature = "pubsub-encoding", feature = "transport-stats"),
+        not(feature = "tx-lend-only")
+    ),
     all(
         feature = "transport-stats",
         feature = "request-query",
@@ -7209,9 +7213,14 @@ fn a_plain_put_past_its_key_bound_is_refused_and_not_sent() {
 /// Turned red by a `send_reply_parts` that sends a reply the writer refuses as an owned one.
 #[cfg(all(feature = "codec-response", not(feature = "tx-lend-only")))]
 mod staged_replies {
+    use alloc::sync::Arc;
     use core::sync::atomic::Ordering;
 
+    #[cfg(feature = "pubsub-encoding")]
     use super::established_bundle;
+    use crate::policy::UnwritableReply;
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    use crate::query_sink::ReplyError;
     use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
     use crate::response_sink::ResponseSink as _;
     use crate::sample::QosLevel;
@@ -7239,43 +7248,72 @@ mod staged_replies {
         }
     }
 
+    /// [`established_bundle`] under each value of `unwritable-reply` the build's domain holds, each
+    /// beside its value.
+    fn under_each_value() -> impl Iterator<
+        Item = (
+            UnwritableReply,
+            Arc<super::SessionLinkActions<super::PlainRuntime, super::StillClock>>,
+            Arc<super::CountingLink>,
+        ),
+    > {
+        use crate::policy_binding::PolicyValue as _;
+        UnwritableReply::ALL
+            .iter()
+            .copied()
+            .filter(|value| UnwritableReply::DOMAIN.contains(*value))
+            .map(|value| {
+                let link = Arc::new(super::CountingLink::default());
+                let mut params = super::params();
+                params
+                    .policy
+                    .select_unwritable_reply(value)
+                    .expect("inside the domain");
+                let actions = super::SessionLinkActions::<
+                    super::PlainRuntime,
+                    super::StillClock,
+                >::new_generic(
+                    super::sink_of(&link), params, super::StillClock
+                )
+                .expect("the heap has room");
+                actions.enter_established();
+                (value, actions, link)
+            })
+    }
+
     #[test]
     fn a_staged_reply_the_writer_refuses_is_skipped_and_one_it_takes_is_written() {
-        let (actions, link) = established_bundle();
-        actions.send_reply_parts(staged("demo/asked", Some((&[], 1))));
-        assert_eq!(
-            link.written.load(Ordering::SeqCst),
-            0,
-            "nothing of a refused reply reaches the link, nor an Err of the identity it names"
-        );
-        assert_eq!(actions.unwritable_replies(), 1, "counted once");
-        actions.send_reply_parts(staged("", None));
-        // An Err alone goes with no key, so the reply that names none is answered by one.
-        #[cfg(feature = "query-reply-err")]
-        assert_eq!(
-            link.written.load(Ordering::SeqCst),
-            1,
-            "an Err of no key stands in the place of the reply of none"
-        );
-        #[cfg(not(feature = "query-reply-err"))]
-        assert_eq!(
-            link.written.load(Ordering::SeqCst),
-            0,
-            "nothing of a refused reply reaches the link"
-        );
-        assert_eq!(actions.unwritable_replies(), 2, "each counted once");
-        let before = link.written.load(Ordering::SeqCst);
-        actions.send_reply_parts(staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
-        assert_ne!(
-            link.written.load(Ordering::SeqCst),
-            before,
-            "CONTROL: a reply the writer takes is written"
-        );
-        assert_eq!(
-            actions.unwritable_replies(),
-            2,
-            "CONTROL: and is not counted"
-        );
+        for (unwritable, actions, link) in under_each_value() {
+            actions.send_reply_parts(staged("demo/asked", Some((&[], 1))));
+            assert_eq!(
+                link.written.load(Ordering::SeqCst),
+                0,
+                "nothing of a refused reply reaches the link, nor an Err of the identity it names"
+            );
+            assert_eq!(actions.unwritable_replies(), 1, "counted once");
+            actions.send_reply_parts(staged("", None));
+            // An Err alone goes with no key, so the reply that names none can be answered by one.
+            let answered =
+                cfg!(feature = "query-reply-err") && unwritable == UnwritableReply::AnswerErr;
+            assert_eq!(
+                link.written.load(Ordering::SeqCst),
+                usize::from(answered),
+                "{unwritable:?}: what stands in the place of the reply of no key"
+            );
+            assert_eq!(actions.unwritable_replies(), 2, "each counted once");
+            let before = link.written.load(Ordering::SeqCst);
+            actions.send_reply_parts(staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
+            assert_ne!(
+                link.written.load(Ordering::SeqCst),
+                before,
+                "CONTROL: a reply the writer takes is written"
+            );
+            assert_eq!(
+                actions.unwritable_replies(),
+                2,
+                "CONTROL: and is not counted"
+            );
+        }
     }
 
     /// A reply whose encoding names a schema past the protocol's `u8` length: one whose own bytes
@@ -7299,33 +7337,32 @@ mod staged_replies {
         }
     }
 
-    /// A reply whose own bytes the codec refuses is counted once and its query is answered by an
-    /// Err in its place, written as the Err of the same envelope is: the requester's get ends with
-    /// a failure it reads, not as if nothing had matched.
-    ///
-    /// Turned red by a `send_reply_parts` that drops such a reply with nothing sent, or that sends
-    /// it on without counting it.
+    /// The Err a session answers the reply of `refused` by in its place: of the same envelope.
     #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
-    #[test]
-    fn a_reply_the_codec_refuses_is_counted_and_answered_by_an_err() {
-        let schema = [b's'; 300];
-        let refused = past_its_schema(&schema);
-        let (actions, link) = established_bundle();
-        actions.send_reply_parts(refused);
-        assert_eq!(
-            actions.unwritable_replies(),
-            1,
-            "the refused reply is counted"
-        );
-        let sent = link.frames.lock().expect("no write panicked").clone();
-        let (control, control_link) = established_bundle();
-        control.send_reply_parts(ReplyParts {
+    fn err_of(refused: ReplyParts<'_>) -> ReplyParts<'_> {
+        ReplyParts {
             kind: PartsKind::Err {
                 encoding: None,
                 payload: ReplyParts::UNWRITABLE_PAYLOAD,
             },
             ..refused
-        });
+        }
+    }
+
+    /// A reply whose own bytes the codec refuses is counted once and answered as the session's
+    /// `unwritable-reply` says: under `answer-err` by an Err in its place, written as the Err of the
+    /// same envelope is, so the requester's get ends with a failure it reads; under `refuse` by
+    /// nothing on the link.
+    ///
+    /// Turned red by a `send_reply_parts` that sends nothing under `answer-err` or an Err under
+    /// `refuse`, or that sends on without counting the reply.
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    #[test]
+    fn a_reply_the_codec_refuses_is_counted_and_answered_as_the_policy_says() {
+        let schema = [b's'; 300];
+        let refused = past_its_schema(&schema);
+        let (control, control_link) = established_bundle();
+        control.send_reply_parts(err_of(refused));
         assert_eq!(
             control.unwritable_replies(),
             0,
@@ -7337,48 +7374,60 @@ mod staged_replies {
             .expect("no write panicked")
             .clone();
         assert_eq!(err.len(), 1, "CONTROL: the Err is one frame");
-        assert_eq!(sent, err, "the refused reply's place holds its Err");
+        for (unwritable, actions, link) in under_each_value() {
+            actions.send_reply_parts(refused);
+            assert_eq!(
+                actions.unwritable_replies(),
+                1,
+                "{unwritable:?}: the refused reply is counted"
+            );
+            let sent = link.frames.lock().expect("no write panicked").clone();
+            if unwritable == UnwritableReply::AnswerErr {
+                assert_eq!(sent, err, "the refused reply's place holds its Err");
+            } else {
+                assert!(sent.is_empty(), "nothing stands in its place");
+            }
+        }
     }
 
-    /// The writer of a reply held for its link writes the Err in the place of a reply whose own bytes
-    /// it cannot write, counted once as the send counts it, in the bytes the Err of the same
-    /// envelope is written as; a reply that does not fit the bytes it is handed is none and counted
-    /// nowhere, as it may be held again where there is room.
+    /// The writer of a reply held for its link answers a reply whose own bytes it cannot write as the
+    /// session's `unwritable-reply` says, counted once as the send counts it: under `answer-err` it
+    /// writes the Err in its place, in the bytes the Err of the same envelope is written as; under
+    /// `refuse` it refuses the reply as unwritable. A reply that does not fit the bytes it is handed
+    /// is refused for room and counted nowhere, as it may be held again where there is room.
     ///
-    /// Turned red by a `write_reply_parts` that answers `None` for such a reply, as a refusal for
-    /// room, or that counts a reply refused for room.
+    /// Turned red by a `write_reply_parts` that refuses an unwritable reply for room, that writes
+    /// its Err under `refuse`, or that counts a reply refused for room.
     #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
     #[test]
-    fn a_held_reply_the_codec_refuses_is_written_as_its_err() {
+    fn a_held_reply_the_codec_refuses_is_answered_as_the_policy_says() {
         let schema = [b's'; 300];
         let refused = past_its_schema(&schema);
-        let (actions, _link) = established_bundle();
-        let mut out = [0u8; 512];
-        let written = actions
-            .write_reply_parts(&refused, SentReply::Own, &mut out)
-            .expect("the Err in its place is written");
-        assert_eq!(
-            actions.unwritable_replies(),
-            1,
-            "the refused reply is counted"
-        );
         let (control, _control_link) = established_bundle();
         let mut control_out = [0u8; 512];
         let err = control
-            .write_reply_parts(
-                &refused
-                    .err_in_place()
-                    .expect("an Err stands in a reply's place"),
-                SentReply::Own,
-                &mut control_out,
-            )
+            .write_reply_parts(&err_of(refused), SentReply::Own, &mut control_out)
             .expect("CONTROL: the Err is written");
         assert_eq!(control.unwritable_replies(), 0, "CONTROL: and not counted");
-        assert_eq!(
-            out[..written.len],
-            control_out[..err.len],
-            "the refused reply's place holds its Err"
-        );
+        for (unwritable, actions, _link) in under_each_value() {
+            let mut out = [0u8; 512];
+            let written = actions.write_reply_parts(&refused, SentReply::Own, &mut out);
+            assert_eq!(
+                actions.unwritable_replies(),
+                1,
+                "{unwritable:?}: the refused reply is counted"
+            );
+            if unwritable == UnwritableReply::AnswerErr {
+                let written = written.expect("the Err in its place is written");
+                assert_eq!(
+                    out[..written.len],
+                    control_out[..err.len],
+                    "the refused reply's place holds its Err"
+                );
+            } else {
+                assert_eq!(written, Err(ReplyError::Unwritable));
+            }
+        }
         let mut small = [0u8; 4];
         assert_eq!(
             control.write_reply_parts(
@@ -7386,7 +7435,7 @@ mod staged_replies {
                 SentReply::Own,
                 &mut small
             ),
-            None,
+            Err(ReplyError::NoRoom),
             "a reply past the bytes it is handed"
         );
         assert_eq!(control.unwritable_replies(), 0, "is not counted");
@@ -7402,52 +7451,114 @@ mod staged_replies {
     fn a_held_err_in_place_is_written_and_not_counted_again() {
         let schema = [b's'; 300];
         let refused = past_its_schema(&schema);
-        let err = refused
-            .err_in_place()
-            .expect("an Err stands in a reply's place");
-        let (actions, _link) = established_bundle();
-        let (mut out, mut control_out) = ([0u8; 512], [0u8; 512]);
-        let written = actions
-            .write_reply_parts(&refused, SentReply::ErrInPlace, &mut out)
-            .expect("the Err in its place is written");
-        let control = actions
-            .write_reply_parts(&err, SentReply::Own, &mut control_out)
-            .expect("CONTROL: the Err is written");
-        assert_eq!(
-            out[..written.len],
-            control_out[..control.len],
-            "the Err of the reply's envelope"
-        );
-        assert_eq!(actions.unwritable_replies(), 0, "and nothing is counted");
+        for (unwritable, actions, _link) in under_each_value() {
+            let (mut out, mut control_out) = ([0u8; 512], [0u8; 512]);
+            let written = actions.write_reply_parts(&refused, SentReply::ErrInPlace, &mut out);
+            let control = actions
+                .write_reply_parts(&err_of(refused), SentReply::Own, &mut control_out)
+                .expect("CONTROL: the Err is written");
+            // No send names an Err in place under `refuse`, so its writer has none to write.
+            if unwritable == UnwritableReply::AnswerErr {
+                let written = written.expect("the Err in its place is written");
+                assert_eq!(
+                    out[..written.len],
+                    control_out[..control.len],
+                    "the Err of the reply's envelope"
+                );
+            } else {
+                assert_eq!(written, Err(ReplyError::Unwritable));
+            }
+            assert_eq!(actions.unwritable_replies(), 0, "and nothing is counted");
+        }
     }
 
-    /// A send names what went to the link: the reply's own parts, the Err in the place of a
-    /// reply whose own bytes it could not write, or none where the Err could not be written either,
-    /// that reply counted once. What a caller holding a reply for its link holds.
+    /// A send names what went to the link: the reply's own parts, or for a reply whose own bytes it
+    /// could not write the Err in its place under `answer-err`, and the refusal where that Err could
+    /// not be written either or under `refuse`. Such a reply is counted once. What a caller holding a
+    /// reply for its link holds.
     ///
-    /// Turned red by a `send_reply_or_err` that names the refused reply's own parts, or counts a
-    /// reply and its Err twice.
+    /// Turned red by a `send_reply_or_err` that names the refused reply's own parts, that sends an
+    /// Err under `refuse`, or that counts a reply and its Err twice.
     #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
     #[test]
     fn a_send_names_what_went_to_the_link() {
         let schema = [b's'; 300];
-        let (actions, _link) = established_bundle();
-        assert_eq!(
-            actions.send_reply_or_err(&staged("demo/asked", Some((&[1, 2, 3, 4], 5)))),
-            Some(SentReply::Own),
-            "a reply it writes goes as its own"
-        );
-        assert_eq!(
-            actions.send_reply_or_err(&past_its_schema(&schema)),
-            Some(SentReply::ErrInPlace),
-            "the Err goes in the place of a reply it cannot write"
-        );
-        assert_eq!(
-            actions.send_reply_or_err(&staged("demo/asked", Some((&[], 1)))),
-            None,
-            "neither the reply of no identity nor its Err"
-        );
-        assert_eq!(actions.unwritable_replies(), 2, "each counted once");
+        for (unwritable, actions, _link) in under_each_value() {
+            assert_eq!(
+                actions.send_reply_or_err(&staged("demo/asked", Some((&[1, 2, 3, 4], 5)))),
+                Ok(SentReply::Own),
+                "a reply it writes goes as its own"
+            );
+            assert_eq!(
+                actions.send_reply_or_err(&past_its_schema(&schema)),
+                if unwritable == UnwritableReply::AnswerErr {
+                    Ok(SentReply::ErrInPlace)
+                } else {
+                    Err(ReplyError::Unwritable)
+                },
+                "what answers a reply it cannot write"
+            );
+            assert_eq!(
+                actions.send_reply_or_err(&staged("demo/asked", Some((&[], 1)))),
+                Err(ReplyError::Unwritable),
+                "neither the reply of no identity nor its Err"
+            );
+            assert_eq!(actions.unwritable_replies(), 2, "each counted once");
+        }
+    }
+
+    /// A reply of a buffer of shared memory that names no key, on a link that takes the buffer as its
+    /// descriptor, cannot be built, so it is answered as any reply the session cannot write: counted
+    /// once, and the Err in its place or the refusal, the reference taken for its receiver given
+    /// back. The CONTROL is the same reply under a key, which leaves and keeps its reference. Turned
+    /// red by a `send_reply_as_descriptor` that tells a reply it could not build as sent.
+    #[cfg(all(
+        feature = "session-extshm",
+        feature = "query-queryable",
+        feature = "codec-frame",
+        feature = "query-reply-err",
+        feature = "pubsub-encoding"
+    ))]
+    #[test]
+    fn a_shared_memory_reply_that_cannot_be_built_is_answered_as_the_policy_says() {
+        use crate::extshm::send_test_support::FakeSendBuffer;
+        use crate::extshm::ShmSendHandle;
+        let (buffer, reservations) = FakeSendBuffer::new(b"hello shm!!");
+        let handle = ShmSendHandle::new(buffer);
+        let shared = |keyexpr| ReplyParts {
+            kind: PartsKind::Reply {
+                body: PartsBody::Shared(&handle),
+                encoding: None,
+                timestamp: None,
+                attachment: None,
+                source_info: None,
+            },
+            ..staged(keyexpr, None)
+        };
+        for (at, (unwritable, actions, _link)) in under_each_value().enumerate() {
+            actions.set_shm_offer(true);
+            actions.negotiate_shm_against_peer(true);
+            assert_eq!(
+                actions.send_reply_or_err(&shared("demo/asked")),
+                Ok(SentReply::Own),
+                "CONTROL: {unwritable:?}: a reply that can be built"
+            );
+            assert_eq!(
+                actions.send_reply_or_err(&shared("")),
+                if unwritable == UnwritableReply::AnswerErr {
+                    Ok(SentReply::ErrInPlace)
+                } else {
+                    Err(ReplyError::Unwritable)
+                },
+                "what answers a reply of no key"
+            );
+            assert_eq!(actions.unwritable_replies(), 1, "counted once");
+            assert_eq!(
+                reservations.counts(),
+                (2 * (at + 1), at + 1, at + 1),
+                "one reference kept by the reply that left, one given back"
+            );
+        }
     }
 
     /// A build that writes no Err counts a reply whose own bytes the codec refuses and sends
@@ -7480,7 +7591,6 @@ mod staged_replies {
     #[test]
     fn an_err_leaves_with_the_key_the_sessions_policy_names() {
         use crate::policy::ReplyErrKey;
-        use alloc::sync::Arc;
         let key = "demo/asked/err";
         let frame_for = |value: ReplyErrKey| {
             let link = Arc::new(super::CountingLink::default());
@@ -7530,7 +7640,6 @@ mod staged_replies {
         use crate::policy::ReplyErrQos;
         use crate::policy_binding::PolicyValue as _;
         use crate::qos::{CongestionControl, Priority};
-        use alloc::sync::Arc;
         let asked = QosLevel::from_parts(Priority::RealTime, CongestionControl::Drop, true);
         let err = ReplyParts {
             qos: asked,
@@ -14678,11 +14787,11 @@ mod room_ask {
         let (link, actions) = untaken(true);
         let reply =
             || actions.send_reply_or_err(&super::staged_replies::staged("demo/asked", None));
-        assert_eq!(reply(), None);
+        assert_eq!(reply(), Err(crate::query_sink::ReplyError::NoRoom));
         assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
         assert_eq!(actions.unwritable_replies(), 0);
         link.untaken.store(false, Ordering::SeqCst);
-        assert_eq!(reply(), Some(SentReply::Own));
+        assert_eq!(reply(), Ok(SentReply::Own));
         assert_eq!(link.sent().len(), 1);
     }
 

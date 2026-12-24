@@ -2137,8 +2137,8 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     if let crate::inbound::ControlFacts::Close { reason, session } = facts {
         crate::diag_debug!(
             target: crate::diag::LINK_TARGET,
-            "close received reason={reason} session={session} from {:02x?}",
-            read_for.actions.peer_session_zid().as_deref()
+            "close received reason={reason} session={session} from {}",
+            crate::diag::PeerId(read_for.actions.peer_session_zid().as_deref())
         );
     }
     let got = crate::link_step::Message::of_header(unit.first().copied());
