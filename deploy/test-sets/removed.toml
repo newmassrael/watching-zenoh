@@ -358,6 +358,8 @@
 "C1k :: wz-runtime-tokio|src/lib.rs|scouting_static::tests::every_connect_member_becomes_a_dial_target_in_deploy_order" = "held by wz-capi-coop tests::dial_set::a_peer_opens_with_a_face_up_to_each_endpoint_it_dials"
 "C1k :: wz-runtime-tokio|src/lib.rs|scouting_static::tests::listen_and_connect_are_both_brought_up" = "held by wz-capi-pico files::listen_and_connect::a_session_that_states_listen_and_connect_listens_and_dials"
 "C1k :: wz-runtime-tokio|src/lib.rs|scouting_static::tests::one_undialable_member_refuses_the_whole_deploy" = "held by wz-capi-coop tests::dial_set::a_required_endpoint_dialled_beside_the_dial_role_that_refuses_fails_the_open"
+"C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_peer_faces::a_deploy_with_both_halves_holds_a_dialed_and_an_accepted_face" = "wz-capi-pico files::listen_and_connect::a_session_that_states_listen_and_connect_listens_and_dials proves it"
+"C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_peer_faces::a_peer_deploy_holds_every_configured_locator_at_once" = "wz-capi-coop tests::dial_set::a_peer_opens_with_a_face_up_to_each_endpoint_it_dials proves it"
 "C1o :: wz-keyexpr-match|src/lib.rs|tests::the_matchers_measured_on_the_shapes_a_router_meets" = "a measurement, now tests::benches of the same crate"
 "C1p :: wz-session-core|src/lib.rs|filter_verdicts::held::tests::held_puts_made_again_where_they_lay_read_none_of_what_was_kept" = "replaced by filter_verdicts::held::tests::puts_and_verdicts_at_zero_bytes_hold_none"
 "C1p :: wz-session-core|src/lib.rs|handed::tests::the_faces_up_are_read_once_for_each_change_of_the_links" = "replaced by handed::tests::the_faces_up_are_kept_until_the_count_of_the_links_changes_moves"
