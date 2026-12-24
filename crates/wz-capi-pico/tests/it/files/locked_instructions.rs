@@ -10,13 +10,34 @@
 //!
 //! The puts are made in an open batch window, so what is counted is what every message pays: the
 //! write of a batch, which reaches the program's transport and its lock, is outside them.
+//!
+//! A library of one thread is entered by one thread at a time, so one test of this file enters it.
 
-use super::*;
+// The two sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
+#![cfg(all(
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "single-thread",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 
 use std::arch::asm;
+use std::backtrace::Backtrace;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::ffi::c_void;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+use std::sync::Once;
 
-use wz_capi_pico::{zp_batch_start, zp_batch_stop};
+use wz_capi_pico::{z_session_loan, zp_batch_start, zp_batch_stop, Z_OK};
+
+use crate::heard_publisher::{on_a_heard_publisher, put, without_arguments, Heard, PUTS};
 
 /// The most locked instructions one put in an open window may cost: the count of the session's
 /// holders the put takes of its publisher's, and gives back.
@@ -110,15 +131,17 @@ fn stepped(f: impl FnOnce()) -> (usize, Vec<(usize, Option<Backtrace>)>) {
         // The handler keeps its places in memory taken here.
         locked.reserve(MOST_KEPT);
     });
-    // SAFETY: zeroed is a valid `sigaction`, whose handler is set to one of its kind.
-    let mut before: libc::sigaction = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-    action.sa_sigaction = trapped as *const () as usize;
-    action.sa_flags = libc::SA_SIGINFO;
-    // SAFETY: two actions of this frame; no other test of the process raises this signal.
-    let set = unsafe { libc::sigaction(libc::SIGTRAP, &action, &mut before) };
-    assert_eq!(set, 0, "the trap's handler is set");
+    // Set once and kept: another test's window may be open as this one ends.
+    static HANDLED: Once = Once::new();
+    HANDLED.call_once(|| {
+        // SAFETY: zeroed is a valid `sigaction`, whose handler is set to one of its kind.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = trapped as *const () as usize;
+        action.sa_flags = libc::SA_SIGINFO;
+        // SAFETY: an action of this frame, and no place for the one before it.
+        let set = unsafe { libc::sigaction(libc::SIGTRAP, &action, std::ptr::null_mut()) };
+        assert_eq!(set, 0, "the trap's handler is set");
+    });
     // SAFETY: the thread's flags are read, one bit of them set and written back, on its stack.
     unsafe {
         asm!("pushfq", "or qword ptr [rsp], {trap}", "popfq", trap = const TRAP);
@@ -128,9 +151,6 @@ fn stepped(f: impl FnOnce()) -> (usize, Vec<(usize, Option<Backtrace>)>) {
     unsafe {
         asm!("pushfq", "and qword ptr [rsp], {rest}", "popfq", rest = const !(TRAP as i64));
     }
-    // SAFETY: the action this function replaced.
-    let restored = unsafe { libc::sigaction(libc::SIGTRAP, &before, std::ptr::null_mut()) };
-    assert_eq!(restored, 0, "the handler before is back");
     let locked = LOCKED.with(|locked| std::mem::take(&mut *locked.borrow_mut()));
     (STEPS.with(Cell::get), locked)
 }
@@ -183,7 +203,7 @@ fn places(locked: &[(usize, Option<Backtrace>)]) -> String {
 fn a_window_counts_its_locked_instructions_alone() {
     let _program = crate::programs::admit();
     let word = AtomicUsize::new(1);
-    let small = std::sync::atomic::AtomicU16::new(1);
+    let small = AtomicU16::new(1);
     let (steps, locked) = stepped(|| {
         let _ = std::hint::black_box(word.fetch_add(2, Ordering::Relaxed));
         small.fetch_sub(1, Ordering::Relaxed);
@@ -211,7 +231,7 @@ fn a_put_locks_no_word_but_its_publishers_count() {
     let _program = crate::programs::admit();
     let (steps, locked) = on_a_heard_publisher(|pair| {
         let mut run = (0, Vec::new());
-        pair.until_heard(PUTS, || {
+        let puts = || {
             // SAFETY: the pair's session and publisher are live, on this thread.
             unsafe {
                 assert_eq!(zp_batch_start(z_session_loan(&**pair.sender)), Z_OK);
@@ -222,7 +242,8 @@ fn a_put_locks_no_word_but_its_publishers_count() {
                 });
                 assert_eq!(zp_batch_stop(z_session_loan(&**pair.sender)), Z_OK);
             }
-        });
+        };
+        pair.until_heard(PUTS, puts, Heard::sender_pass);
         run
     });
     let per_message = places(&locked);

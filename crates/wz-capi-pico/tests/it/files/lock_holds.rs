@@ -21,47 +21,15 @@
     feature = "time-base",
     feature = "session-step",
     feature = "config-drive",
-    any(feature = "multi-thread", feature = "single-thread")
+    feature = "multi-thread"
 ))]
 
 use std::backtrace::Backtrace;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::ffi::{c_void, CStr};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use wz_capi_pico::platform::z_bytes_from_static_buf;
-use wz_capi_pico::session_step::zext_session_step;
-use wz_capi_pico::{
-    z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default, z_config_loan_mut,
-    z_congestion_control_t, z_declare_publisher, z_declare_subscriber, z_loaned_sample_t,
-    z_owned_bytes_t, z_owned_config_t, z_owned_publisher_t, z_owned_subscriber_t, z_publisher_drop,
-    z_publisher_loan, z_publisher_move, z_publisher_options_default, z_publisher_options_t,
-    z_publisher_put, z_session_loan, z_subscriber_move, z_undeclare_subscriber,
-    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
-    Z_CONFIG_MODE_KEY, Z_OK,
-};
-
-use crate::streams::{delivering, Streams};
-use crate::world::{Node, World, TURN_MS};
-
-/// The key the sender puts on and the receiver hears.
-const KEY: &CStr = c"demo/put/holds";
-
-/// zenoh-pico's `Z_CONGESTION_CONTROL_BLOCK`
-/// (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @ `Z_CONGESTION_CONTROL_BLOCK = 1,`).
-const CONGESTION_BLOCK: z_congestion_control_t = 1;
-
-/// zenoh-pico's `Z_CONFIG_MULTICAST_SCOUTING_KEY`
-/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_MULTICAST_SCOUTING_KEY 0x45`).
-const MULTICAST_SCOUTING_KEY: u8 = 0x45;
-
-/// The puts that warm the path before any is counted: the first carries the declarations' answers.
-const WARM: usize = 4;
-/// The puts counted, and the gets.
-const PUTS: usize = 8;
-/// The most turns a put waits to be heard, or a get for its final.
-const TURNS: usize = 64;
+use crate::heard_publisher::{on_a_heard_publisher, put, without_arguments, PUTS};
+use crate::streams::delivering;
 
 /// The most holds one put may cost its sender: what it costs in every form the legs build this file
 /// in. A change that takes a hold off the path lowers it; one that adds a hold is red here.
@@ -104,83 +72,6 @@ fn counted<R>(whose: Counting, f: impl FnOnce() -> R) -> R {
     COUNTING.with(|on| on.set(whose));
     let out = f();
     COUNTING.with(|on| on.set(Counting::Off));
-    out
-}
-
-/// Step `node`'s session once, waiting for nothing.
-fn step(node: &Node) {
-    // SAFETY: a session of the world, on its drive thread, and no report.
-    let stepped = unsafe { zext_session_step(z_session_loan(&**node), 0, std::ptr::null_mut()) };
-    assert_eq!(stepped, Z_OK, "a step of a session of the world");
-}
-
-/// One pass of the program: the time moved on and told, then the sender stepped, both the
-/// sender's, then the receiver stepped.
-fn pass(world: &World, sender: &Node, receiver: &Node) {
-    counted(Counting::Sender, || {
-        world.advance_ms(TURN_MS);
-        step(sender);
-    });
-    step(receiver);
-}
-
-/// How many samples the receiver's subscriber was handed.
-unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, ctx: *mut c_void) {
-    // SAFETY: the context is the test's count, which outlives the subscriber.
-    unsafe { &*ctx.cast_const().cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
-}
-
-/// A config of a peer that scouts for nobody: its link is the one the streams carry.
-unsafe fn config() -> z_owned_config_t {
-    // SAFETY: a config of this frame, filled by the door.
-    unsafe {
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        let loaned = z_config_loan_mut(&mut cfg);
-        assert_eq!(
-            zp_config_insert(loaned, Z_CONFIG_MODE_KEY, c"peer".as_ptr()),
-            Z_OK
-        );
-        assert_eq!(
-            zp_config_insert(loaned, MULTICAST_SCOUTING_KEY, c"false".as_ptr()),
-            Z_OK
-        );
-        cfg
-    }
-}
-
-/// `name` without its generic arguments, which make a frame of this engine's types unreadable:
-/// a `<` after a name or a path separator opens arguments, dropped with their separator; one that
-/// opens a qualified path is kept.
-fn without_arguments(name: &str) -> String {
-    let mut out = String::new();
-    let mut depth = 0usize;
-    let mut kept = 0usize;
-    for ch in name.chars() {
-        match ch {
-            '<' if depth > 0 => depth += 1,
-            '<' if out.ends_with(|before: char| {
-                before.is_alphanumeric() || before == '_' || before == ':'
-            }) =>
-            {
-                if out.ends_with("::") {
-                    out.truncate(out.len() - 2);
-                }
-                depth = 1;
-            }
-            '>' if depth > 0 => depth -= 1,
-            '<' => {
-                kept += 1;
-                out.push(ch);
-            }
-            '>' if kept > 0 => {
-                kept -= 1;
-                out.push(ch);
-            }
-            _ if depth == 0 => out.push(ch),
-            _ => {}
-        }
-    }
     out
 }
 
@@ -233,135 +124,6 @@ fn sites(holds: &[Backtrace]) -> String {
         .join("\n")
 }
 
-/// The eight bytes each put carries, described where they lie, as a program puts a buffer of its
-/// own: no copy is made of them.
-static PAYLOAD: [u8; 8] = *b"wz-holds";
-
-/// A put of the publisher's.
-unsafe fn put(publisher: &z_owned_publisher_t) {
-    // SAFETY: a payload of this frame, filled by the door and moved into the put; the bytes are
-    // static; the publisher is the caller's, live.
-    unsafe {
-        let mut payload: z_owned_bytes_t = std::mem::zeroed();
-        assert_eq!(
-            z_bytes_from_static_buf(&mut payload, PAYLOAD.as_ptr(), PAYLOAD.len()),
-            Z_OK
-        );
-        assert_eq!(
-            z_publisher_put(
-                z_publisher_loan(publisher),
-                z_bytes_move(&mut payload),
-                std::ptr::null()
-            ),
-            Z_OK,
-            "the put is taken"
-        );
-    }
-}
-
-/// A publisher of one session of the world, which blocks for room, and a subscriber of another that
-/// hears its samples, both stepped by the test.
-struct Heard<'a> {
-    world: &'a World,
-    sender: &'a Node,
-    receiver: &'a Node,
-    publisher: &'a z_owned_publisher_t,
-    /// How many samples the subscriber was handed.
-    heard: &'a AtomicUsize,
-}
-
-impl Heard<'_> {
-    /// Run `puts`, which makes `count` puts, then the program's passes until the subscriber was
-    /// handed as many samples more, each once.
-    fn until_heard(&self, count: usize, puts: impl FnOnce()) {
-        let want = self.heard.load(Ordering::SeqCst) + count;
-        puts();
-        for _ in 0..TURNS {
-            if self.heard.load(Ordering::SeqCst) >= want {
-                break;
-            }
-            pass(self.world, self.sender, self.receiver);
-        }
-        assert_eq!(
-            self.heard.load(Ordering::SeqCst),
-            want,
-            "CONTROL: each put is heard once"
-        );
-    }
-}
-
-/// Run `f` between two sessions of the world, the publisher of one known to be heard by the
-/// subscriber of the other and warmed by `WARM` puts, and close both.
-fn on_a_heard_publisher<R>(f: impl FnOnce(&Heard<'_>) -> R) -> R {
-    let world = World::new();
-    let streams = Streams::new();
-    let heard = AtomicUsize::new(0);
-    // SAFETY: configs, sessions, a publisher and a subscriber of this frame, all let go of before
-    // it returns; the subscriber's context is `heard`, which outlives it.
-    unsafe {
-        let sender = streams.open_listening(&world, &mut config());
-        let mut key: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
-        let mut options: z_publisher_options_t = std::mem::zeroed();
-        z_publisher_options_default(&mut options);
-        options.congestion_control = CONGESTION_BLOCK;
-        let mut publisher: z_owned_publisher_t = std::mem::zeroed();
-        assert_eq!(
-            z_declare_publisher(
-                z_session_loan(&*sender),
-                &mut publisher,
-                z_view_keyexpr_loan(&key),
-                &options
-            ),
-            Z_OK
-        );
-
-        let receiver = streams.open_dialling(&world, &mut config());
-        let mut closure = std::mem::zeroed();
-        let ctx = std::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
-        assert_eq!(
-            z_closure_sample(&mut closure, Some(on_sample), None, ctx),
-            Z_OK
-        );
-        let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
-        assert_eq!(
-            z_declare_subscriber(
-                z_session_loan(&*receiver),
-                &mut subscriber,
-                z_view_keyexpr_loan(&key),
-                z_closure_sample_move(&mut closure),
-                std::ptr::null(),
-            ),
-            Z_OK
-        );
-
-        // Until the sender knows the subscriber: a put every 20 ms of the program's time.
-        world.every_until(
-            "the receiver hears the sender",
-            20,
-            || put(&publisher),
-            || heard.load(Ordering::SeqCst) > 0,
-        );
-        let pair = Heard {
-            world: &world,
-            sender: &sender,
-            receiver: &receiver,
-            publisher: &publisher,
-            heard: &heard,
-        };
-        for _ in 0..WARM {
-            pair.until_heard(1, || put(&publisher));
-        }
-        let out = f(&pair);
-
-        z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-        z_publisher_drop(z_publisher_move(&mut publisher));
-        world.close(receiver);
-        world.close(sender);
-        out
-    }
-}
-
 /// One put costs the session that sends it no more holds of the host's locks than
 /// [`MOST_PER_PUT`]: the put of a publisher that blocks for room, the time told once a pass and
 /// the sender's steps until the receiver hears it, as a program over its own transport pays them.
@@ -374,10 +136,12 @@ fn a_put_costs_its_sender_no_more_holds_than_it_did() {
     let (holds, per_put) = on_a_heard_publisher(|pair| {
         HOLDS.with(|holds| holds.borrow_mut().clear());
         for _ in 0..PUTS {
-            pair.until_heard(1, || {
+            pair.until_heard(
+                1,
                 // SAFETY: the pair's publisher is live.
-                counted(Counting::Sender, || unsafe { put(pair.publisher) });
-            });
+                || counted(Counting::Sender, || unsafe { put(pair.publisher) }),
+                |pair| counted(Counting::Sender, || pair.sender_pass()),
+            );
         }
         let holds = HOLDS.with(|holds| std::mem::take(&mut *holds.borrow_mut()));
         let per_put = sites(&holds);
@@ -396,22 +160,27 @@ fn a_put_costs_its_sender_no_more_holds_than_it_did() {
     );
 }
 
-/// What a put costs in locked instructions in a build of one thread, counted by the processor.
-#[cfg(all(feature = "single-thread", target_os = "linux", target_arch = "x86_64"))]
-mod locked;
-
 /// One get, asked of a queryable of the other session and answered by it, costs the two sessions no
 /// more holds of the host's locks than [`get::MOST_PER_GET`].
 #[cfg(all(feature = "query", feature = "queryable"))]
 mod get {
     use super::*;
 
+    use std::ffi::{c_void, CStr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use wz_capi_pico::platform::z_bytes_from_static_buf;
     use wz_capi_pico::{
-        z_closure_query, z_closure_query_move, z_closure_reply, z_closure_reply_move,
-        z_declare_queryable, z_get, z_loaned_query_t, z_loaned_reply_t, z_owned_closure_query_t,
-        z_owned_queryable_t, z_query_keyexpr, z_query_reply, z_queryable_move,
-        z_undeclare_queryable,
+        z_bytes_move, z_closure_query, z_closure_query_move, z_closure_reply, z_closure_reply_move,
+        z_declare_queryable, z_get, z_loaned_query_t, z_loaned_reply_t, z_owned_bytes_t,
+        z_owned_closure_query_t, z_owned_queryable_t, z_query_keyexpr, z_query_reply,
+        z_queryable_move, z_session_loan, z_undeclare_queryable, z_view_keyexpr_from_str,
+        z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
     };
+
+    use crate::heard_publisher::{config, step, TURNS, WARM};
+    use crate::streams::Streams;
+    use crate::world::{Node, World, TURN_MS};
 
     /// The most holds one get may cost the two sessions: what it costs in every form the legs
     /// build this file in. A change that takes a hold off the path lowers it; one that adds a
