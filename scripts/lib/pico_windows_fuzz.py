@@ -81,8 +81,13 @@ COVERAGE = ("-Cpasses=sancov-module", "-Cllvm-args=-sanitizer-coverage-level=4",
 BOUNDS = {f"wz_fuzz_{what}_{end}": f"__{end}___sancov_{section}"
           for what, section in (("counters", "cntrs"), ("pcs", "pcs")) for end in ("start", "stop")}
 BOUND_EXPORTS = tuple(f"-Clink-arg=/EXPORT:{name}={symbol},DATA" for name, symbol in BOUNDS.items())
+# The link drops no section and folds none, where rustc's own arguments ask for both: a function's
+# counters and the table of their addresses are sections of their own, and one of the two may be
+# dropped or folded without the other, as where the counters are written from a function theirs was
+# inlined in. The harness refuses an image whose counters and addresses are not as many.
+KEEP_SECTIONS = ("-Clink-arg=/OPT:NOREF,NOICF",)
 SANITIZER = "address"
-INSTRUMENT = Instrumentation.under_sanitizer(SANITIZER, COVERAGE + BOUND_EXPORTS)
+INSTRUMENT = Instrumentation.under_sanitizer(SANITIZER, COVERAGE + BOUND_EXPORTS + KEEP_SECTIONS)
 # libFuzzer, whose `main` drives the harness, given to cl as an option of its own beside the
 # sanitizer's: cl 14.52 takes one name a `/fsanitize`, and ignores a comma list as an unknown
 # option (D9002), so the link finds no entry (LNK1561).
@@ -307,6 +312,9 @@ def selftest() -> int:
                "__start___sancov_cntrs", "__start___sancov_pcs", "__stop___sancov_cntrs", "__stop___sancov_pcs"]
            and "-Clink-arg=/EXPORT:wz_fuzz_counters_start=__start___sancov_cntrs,DATA" in BOUND_EXPORTS,
            (sorted(declared), BOUND_EXPORTS))
+    expect("the instrumented link keeps every section, so each counter has its address",
+           "-Clink-arg=/OPT:NOREF,NOICF" in INSTRUMENT.rustflags(pwp.ARCHES["x64"][0]),
+           INSTRUMENT.rustflags(pwp.ARCHES["x64"][0]))
     work = pathlib.Path("w")
     args = harness_args([pathlib.Path("inc")], ["lib.lib"], work / "t.exe", work)
     expect("the harness compiles under the sanitizer and libFuzzer, against the DLL's import library and wz's "
