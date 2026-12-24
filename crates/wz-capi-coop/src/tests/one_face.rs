@@ -7,9 +7,9 @@
 //! (two nodes that dialled each other at once) the one the node with the lower zid dialled, which
 //! both ends read the same, so neither closes the link the other kept. The sessions are the engine
 //! against itself in the simulated world (`tests::sim`), each handed to the world and stepped by
-//! its turns, under each seed of its list: the seed draws the order the links complete in. Each
-//! session runs under its `link-admission` policy on, which upstream leaves off; a build whose
-//! domain holds no such value runs none of them.
+//! its turns, under each seed of its list: the seed draws the order the turns step the sessions
+//! in. Each session runs under its `link-admission` policy on, which upstream leaves off; a build
+//! whose domain holds no such value runs none of them.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -152,16 +152,56 @@ fn settle_on_one_face(sim: &Sim, a: &IpEngine, b: &IpEngine) {
     );
 }
 
+/// The two ends of the link the session on `host` dialled to `endpoint` last: the end it dialled,
+/// and the end the node there takes off its port.
+fn ends_of_the_dial(sim: &Sim, host: IpAddr, endpoint: &str) -> (SocketAddr, SocketAddr) {
+    let port: SocketAddr = endpoint
+        .strip_prefix("tcp/")
+        .expect("a stream endpoint")
+        .parse()
+        .expect("a bound address");
+    let dialled = sim
+        .dialled_from(host, port)
+        .expect("the node dialled the port");
+    (dialled, port)
+}
+
+/// Carry the handshakes of two links, dialled at once by two nodes to each other, so that at each
+/// node the link it took off its port completes before the link it dialled. `links` are the two
+/// ends of each link (`ends_of_the_dial`), neither node stepped since its dial. One message of
+/// each handshake is in flight at a time and the world rests between them, so both nodes answer
+/// the OpenSyn of the link they took before either reads the OpenAck of the link it dialled,
+/// whichever node the turns step first.
+fn complete_the_taken_links_first(sim: &Sim, links: [(SocketAddr, SocketAddr); 2]) {
+    let [(first_dialled, second_took), (second_dialled, first_took)] = links;
+    let (dialled, taken) = ([first_dialled, second_dialled], [first_took, second_took]);
+    let only_carry_to = |reading: [SocketAddr; 2], waiting: [SocketAddr; 2]| {
+        waiting.iter().for_each(|&end| sim.hold_input_at(end));
+        reading.iter().for_each(|&end| sim.carry_input_at(end));
+        sim.turns_to_rest();
+    };
+    // The InitSyns, then the InitAcks, then the OpenSyns; the OpenAcks once both ends carry.
+    only_carry_to(taken, dialled);
+    only_carry_to(dialled, taken);
+    only_carry_to(taken, dialled);
+    dialled.iter().for_each(|&end| sim.carry_input_at(end));
+}
+
 /// Two nodes that dial each other at the same moment keep one link between them, whichever of the
 /// two has the lower zid, and the link carries what each puts. Both dials are begun before either
-/// node is stepped again, and the seed draws the order the turns step the two nodes in, so each
-/// node sees the link it dialled and the link the other dialled complete in either order across
-/// the seeds; the lower zid is the first node's and then the second's under each seed.
+/// node is stepped again. The links complete as the turns the seed draws step the two nodes, and
+/// then in the order in which the two nodes see different links first
+/// (`complete_the_taken_links_first`); the lower zid is the first node's and then the second's.
+/// Turned red by an admission that refuses no second link in its handshake: in the second order
+/// each node holds the link it took and ends the one it dialled, which leaves the pair none. In
+/// the first order the turns bring the same link up first at both nodes, and each node's rule for
+/// two links that are up then keeps one, whatever the admission answered.
 #[test]
 fn two_nodes_that_dial_each_other_at_once_keep_one_link() {
     let policy = admitting();
     each_seed(|seed| {
-        for first_low in [true, false] {
+        for (first_low, taken_first) in [(true, false), (false, false), (true, true), (false, true)]
+        {
             let (low, high) = (0x10, 0xa0);
             let (first_id, second_id) = if first_low { (low, high) } else { (high, low) };
             let sim = Sim::new(seed);
@@ -180,6 +220,15 @@ fn two_nodes_that_dial_each_other_at_once_keep_one_link() {
             second
                 .attach_face(&first_at)
                 .expect("the second node dials");
+            if taken_first {
+                complete_the_taken_links_first(
+                    &sim,
+                    [
+                        ends_of_the_dial(&sim, host(3), &second_at),
+                        ends_of_the_dial(&sim, host(4), &first_at),
+                    ],
+                );
+            }
 
             settle_on_one_face(&sim, &first, &second);
             // The loser was refused in its handshake, so neither node saw a face come up and go
@@ -189,12 +238,12 @@ fn two_nodes_that_dial_each_other_at_once_keep_one_link() {
                 assert_eq!(
                     *first_faces.lock().unwrap(),
                     (1, 0),
-                    "first low {first_low}: the first node's faces (up, down)"
+                    "first low {first_low}, taken first {taken_first}: the first node's faces (up, down)"
                 );
                 assert_eq!(
                     *second_faces.lock().unwrap(),
                     (1, 0),
-                    "first low {first_low}: the second node's faces (up, down)"
+                    "first low {first_low}, taken first {taken_first}: the second node's faces (up, down)"
                 );
             }
             puts_and_is_heard(

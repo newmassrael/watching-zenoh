@@ -13,7 +13,7 @@
 //! or settled as such (`LinkOutcome::Aborted`), and a write's group that held no member is told so
 //! (`LinkReason::NoPeer`).
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 use wz_session_core::link_report::LinkReport;
 use wz_session_core::link_report::ReportRef;
 pub(super) use wz_session_core::link_report::{LinkOutcome, LinkRefusal};
