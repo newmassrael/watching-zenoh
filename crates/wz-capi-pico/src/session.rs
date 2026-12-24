@@ -2100,10 +2100,8 @@ fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
     // Four bytes of the id at a time, each from the two places its eight digits lie at.
     let digits = |at: usize| text.get(at..)?.first_chunk::<4>().copied();
     let mut bytes = [0u8; 16];
-    for (four, (high, low)) in bytes
-        .chunks_exact_mut(4)
-        .zip([(0, 4), (9, 14), (19, 24), (28, 32)])
-    {
+    let (fours, _) = bytes.as_chunks_mut::<4>();
+    for (four, (high, low)) in fours.iter_mut().zip([(0, 4), (9, 14), (19, 24), (28, 32)]) {
         let eight = u64::from(u32::from_le_bytes(digits(high)?))
             | u64::from(u32::from_le_bytes(digits(low)?)) << 32;
         four.copy_from_slice(&hex_bytes(eight)?.to_le_bytes());
@@ -2168,7 +2166,7 @@ mod zid_tests {
     /// it (`/`, `:`, `@`, `G`, `\``, `g`, one with the high bit) or a carry into the next place.
     #[test]
     fn eight_digits_are_read_as_each_alone_is() {
-        for around in [b'0', b'9', b'a', b'F'] {
+        for around in *b"09aF" {
             let beside = char::from(around).to_digit(16).expect("a digit") as u8;
             for place in 0..8 {
                 for byte in 0..=u8::MAX {
