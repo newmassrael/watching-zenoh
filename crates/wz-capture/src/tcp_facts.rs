@@ -642,7 +642,78 @@ pub struct TcpFacts {
     copies: crate::tcp::SegmentCopies,
 }
 
+impl Half {
+    /// Bytes the direction's facts hold on the heap.
+    fn allocated_bytes(&self) -> usize {
+        use wz_session_core::heap_account::vec_bytes;
+        // By name, so a list added to the facts is counted or does not compile.
+        let Self {
+            zero_spans,
+            events,
+            gaps,
+            bursts,
+            open,
+            pending,
+            sent,
+            resent,
+            saw_syn: _,
+            offered_scale: _,
+            mss: _,
+            zero_count: _,
+            window_full: _,
+            dup_acks: _,
+            folded_copies: _,
+            copies_given_up: _,
+            last_ack: _,
+            retransmits: _,
+            dsacked: _,
+            more: _,
+            gaps_more: _,
+            burst_count: _,
+            bursts_more: _,
+            flight_mark: _,
+            sent_data: _,
+            last_data_ns: _,
+            next_seq: _,
+            ack: _,
+            window: _,
+            zero_open: _,
+            dup_run: _,
+            dup_last_ns: _,
+        } = self;
+        let first = match open {
+            OpenBurst::First(burst) => vec_bytes(&burst.flights),
+            OpenBurst::No | OpenBurst::Listed | OpenBurst::Unlisted => 0,
+        };
+        vec_bytes(zero_spans)
+            + vec_bytes(events)
+            + vec_bytes(gaps)
+            + vec_bytes(bursts)
+            + bursts
+                .iter()
+                .map(|burst| vec_bytes(&burst.flights))
+                .sum::<usize>()
+            + first
+            + pending.capacity() * core::mem::size_of::<(u32, u64)>()
+            + sent.capacity() * core::mem::size_of::<(u32, u32, u64)>()
+            + resent.capacity() * core::mem::size_of::<Resent>()
+    }
+}
+
 impl TcpFacts {
+    /// Bytes the facts hold on the heap: every list of them, each bounded.
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        use wz_session_core::heap_account::vec_bytes;
+        self.halves.iter().map(Half::allocated_bytes).sum::<usize>()
+            + vec_bytes(&self.attempts)
+            + self
+                .attempts
+                .iter()
+                .map(|attempt| vec_bytes(&attempt.syn_gaps_ns))
+                .sum::<usize>()
+            + self.copies.allocated_bytes()
+    }
+
     /// Direction `a`'s facts, then `b`'s.
     pub fn halves(&self) -> &[Half; 2] {
         &self.halves

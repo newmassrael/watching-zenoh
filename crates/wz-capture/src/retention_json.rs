@@ -43,10 +43,8 @@
 //! handed their records out: a drain reads the lists and removes nothing, so
 //! this is not the count of records still to drain and it is not the count of
 //! bytes anything holds. `scouting` is the same for scouting datagrams, which
-//! a record door also hands out one record each. The reassembled stream is the
-//! one place this library holds BYTES, and `stream_bytes` is those; a datagram
-//! flow holds decoded messages only, and this document does not invent a byte
-//! figure for them. Under a message ceiling (`frames_per_flow`, `frames_total`)
+//! a record door also hands out one record each. `stream_bytes` is the
+//! reassembled TCP streams' bytes. Under a message ceiling (`frames_per_flow`, `frames_total`)
 //! the stream is released behind the oldest held message, so `stream_bytes`
 //! follows `frames` and fills toward `stream_bytes_per_direction` only for a flow
 //! whose held messages span that much.
@@ -95,6 +93,12 @@
 //! it ([`crate::ContainersReleased`]), so the group is the whole of what the
 //! release took and not the messages alone.
 //!
+//! Since retention revision 9 `body_bytes` is every byte held that a message is
+//! read from, in whichever list, stream or plaintext it is kept: the figure to
+//! read against `stream_bytes_total`. A message list holds a unit's bytes from
+//! the moment its stream lets go of them, so `stream_bytes` alone no longer says
+//! what the bodies cost.
+//!
 //! # Not in it
 //!
 //! `scout_askers`: the set that ceiling bounds is private to the scouting
@@ -124,6 +128,9 @@ pub struct Retention {
     pub skipped: usize,
     /// Reassembled bytes retained, over both directions of every TCP flow.
     pub stream_bytes: usize,
+    /// The bytes held that messages are read from, wherever they are kept: what
+    /// `stream_bytes_total` bounds. [`Self::stream_bytes`] is a part of them.
+    pub body_bytes: usize,
     /// TCP flows in the stream table.
     pub stream_flows: usize,
     /// Datagram flows in the datagram table.
@@ -204,6 +211,7 @@ impl Retention {
             serial_frames: d.serial_frames().len(),
             skipped: d.skipped().len(),
             stream_bytes: directions().sum(),
+            body_bytes: d.total_held_bytes(),
             stream_flows: d.flows().len(),
             datagram_flows: d.datagram_flows().len(),
             fullest_window_messages,
@@ -228,7 +236,7 @@ pub fn retention_json(d: &Dissection) -> String {
     let _ = write!(
         out,
         ",\"held\":{{\"frames\":{},\"scouting\":{},\"serial_frames\":{},\
-         \"skipped\":{},\"stream_bytes\":{},\"stream_flows\":{},\
+         \"skipped\":{},\"stream_bytes\":{},\"body_bytes\":{},\"stream_flows\":{},\
          \"datagram_flows\":{},\"fullest_window\":{{\"messages\":{},\
          \"stream_bytes\":{}}},\"oldest_ts_ns\":",
         held.frames,
@@ -236,6 +244,7 @@ pub fn retention_json(d: &Dissection) -> String {
         held.serial_frames,
         held.skipped,
         held.stream_bytes,
+        held.body_bytes,
         held.stream_flows,
         held.datagram_flows,
         held.fullest_window_messages,
@@ -318,15 +327,15 @@ mod tests {
         let doc = retention_json(&Dissection::new());
         assert_eq!(
             doc,
-            "{\"document\":{\"name\":\"retention\",\"revision\":8},\
+            "{\"document\":{\"name\":\"retention\",\"revision\":9},\
              \"held\":{\"frames\":0,\"scouting\":0,\"serial_frames\":0,\"skipped\":0,\
-             \"stream_bytes\":0,\"stream_flows\":0,\"datagram_flows\":0,\
+             \"stream_bytes\":0,\"body_bytes\":0,\"stream_flows\":0,\"datagram_flows\":0,\
              \"fullest_window\":{\"messages\":0,\"stream_bytes\":0},\"oldest_ts_ns\":null},\
              \"released_with_containers\":{\"containers\":0,\"messages\":0,\"scouting\":0,\
              \"segments\":0,\"segment_bytes\":0,\"records\":0,\"stream_bytes\":0,\
              \"plaintext_bytes\":0},\
              \"dropped_by_limits\":{\"frames\":0,\"stream_bytes\":0,\"skipped\":0,\"flows\":0,\
-             \"scouting\":0,\"scout_askers\":0,\"caps\":{\"frames_per_flow\":null,\
+             \"scouting\":0,\"scout_askers\":0,\"bodies\":0,\"body_bytes\":0,\"caps\":{\"frames_per_flow\":null,\
              \"frames_total\":null,\"stream_bytes_per_direction\":null,\
              \"stream_bytes_total\":null,\"chain_bytes\":65536,\"skipped_packets\":null,\
              \"max_flows_per_table\":null,\"max_scout_askers\":null}}}"
@@ -978,7 +987,7 @@ mod tests {
         assert_eq!(held(&d), 1, "the keep-alive carried in packet 1");
         let stream = &d.datagram_flows()[0].quic_streams[0];
         assert_eq!(
-            stream.plaintext[0].from,
+            stream.plaintext[0].from(),
             2 * keepalive.len() + init.len(),
             "the plaintext before the message held went"
         );
