@@ -823,16 +823,16 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// stands for everything a bare put's door would judge (the session open and started, the
     /// entity's word saying nothing more than its row's `facts`), so a door asks for it before it
     /// judges the write, and sends one that finds none through [`Self::publish_filtered`]. The
-    /// provided answer is `None`: an engine that keeps no plan. `own` is what the put rides by
-    /// where it states levels of its own ([`crate::FilteredWrite::Bare`]): it goes from the same
-    /// plan, which stays as the entity's levels made it.
+    /// payload is read where it lies, in however many pieces. `own` is what the write brings of its
+    /// own ([`crate::FilteredWrite::Bare`]): it goes from the same plan, which stays as the
+    /// entity's levels made it. The provided answer is `None`: an engine that keeps no plan.
     #[cfg(feature = "push")]
     fn publish_kept(
         &self,
         filter: FilterId,
-        payload: &[u8],
+        payload: &wz_session_core::byte_run::RunRef<'_>,
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: wz_session_core::qos::OwnLevels,
+        own: wz_session_core::publish_options::WriteOwn<'_>,
     ) -> Option<Result<usize, crate::FanoutError>> {
         let _ = (filter, payload, facts, own);
         None

@@ -10783,7 +10783,9 @@ mod matching_aggregate_tests {
         // The row's way rides by the entity's levels: a write of its own is sent with options.
         let facts = wz_session_core::session_tables::FilterFacts::zero();
         let bare = |own| {
-            let own = wz_session_core::qos::OwnLevels::of(own);
+            let own = wz_session_core::publish_options::WriteOwn::riding(
+                wz_session_core::qos::OwnLevels::of(own),
+            );
             let write = wz_capi_port::FilteredWrite::Bare(&facts, own);
             wz_capi_port::SessionApi::publish_filtered(&shared, filter, b"x", write)
         };

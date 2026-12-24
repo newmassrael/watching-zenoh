@@ -26559,9 +26559,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn publish_kept(
         &self,
         filter: FilterId,
-        payload: &[u8],
+        payload: &wz_session_core::byte_run::RunRef<'_>,
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: wz_session_core::qos::OwnLevels,
+        own: wz_session_core::publish_options::WriteOwn<'_>,
     ) -> Option<Result<usize, wz_capi_port::FanoutError>> {
         Session::publish_kept(self, filter, payload, facts, own)
     }

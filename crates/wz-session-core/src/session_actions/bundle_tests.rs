@@ -3588,9 +3588,14 @@ mod egress_gate {
             let kept = parts.kept_head(key).expect("the key's own head");
             let before = written(&link);
             assert_eq!(
-                KeptPut::lend(key, kept, crate::byte_run::RunRef::of(b"v"), SEND, |put| {
-                    actions.send_kept(put, PushAsk::Send(EgressAsk::Admission))
-                }),
+                KeptPut::lend(
+                    key,
+                    kept,
+                    crate::byte_run::RunRef::of(b"v"),
+                    None,
+                    SEND,
+                    |put| { actions.send_kept(put, PushAsk::Send(EgressAsk::Admission)) }
+                ),
                 Some(Ok(Probed::Sent)),
                 "{text}"
             );
@@ -5177,10 +5182,11 @@ mod lent_frame_refusal {
         }
     }
 
-    /// A head is kept only where the one judgement of a Push's form writes the Push from it: a
-    /// plain Put whose head names its key by the declaration alone and carries its QoS byte. A
-    /// Del, a Put that carries more than its QoS, a head of another declaration, a head of
-    /// another QoS where the build carries one, and no head are kept none. Turned red by a kept head that skips any of the
+    /// A head is kept only where the one judgement of a Push's form writes the Push from it: one
+    /// whose head names its key by the declaration alone and carries its QoS byte, a Del and a Put
+    /// with fields in its body among them where the build writes those from their parts. A head of
+    /// another declaration, a head of another QoS where the build carries one, a Push that starts a
+    /// timestamp stack, which lies before the body, and no head are kept none. Turned red by a kept head that skips any of the
     /// form's tests (`PushParts::form`).
     #[cfg(feature = "storage-profile")]
     #[test]
@@ -5209,9 +5215,29 @@ mod lent_frame_refusal {
             parts(SampleKind::Put, &plain, own).kept_head(key).is_some(),
             "CONTROL: a plain Put of its own head"
         );
+        for (name, kind, meta) in [
+            ("a Del", SampleKind::Del, &plain),
+            ("an attachment", SampleKind::Put, &attached),
+        ] {
+            assert_eq!(
+                parts(kind, meta, own).kept_head(key).is_some(),
+                cfg!(feature = "transport-tx-lend"),
+                "{name}"
+            );
+        }
+        #[cfg(feature = "pubsub-ts-stack")]
+        {
+            let stacked = crate::metadata::PushMetadata {
+                ts_stack: Some(crate::ts_stack::TsStack::new(1)),
+                ..Default::default()
+            };
+            assert_eq!(
+                parts(SampleKind::Put, &stacked, own).kept_head(key),
+                None,
+                "a timestamp stack"
+            );
+        }
         for (name, kind, meta, head) in [
-            ("a Del", SampleKind::Del, &plain, own),
-            ("an attachment", SampleKind::Put, &attached, own),
             (
                 "another declaration",
                 SampleKind::Put,
@@ -5289,7 +5315,7 @@ mod lent_frame_refusal {
             let before = runs();
             assert_eq!(
                 one_frame(&|actions| {
-                    KeptPut::lend(key, kept, parts.value, send, |put| {
+                    KeptPut::lend(key, kept, parts.value, None, send, |put| {
                         actions.send_kept(put, PushAsk::Send(EgressAsk::Admission))
                     })
                     .map(|sent| sent.map(|_| ()))
@@ -5308,6 +5334,130 @@ mod lent_frame_refusal {
                 "the parts' writer, qos {raw:#04x}, id {id}, {} bytes",
                 value.len()
             );
+        }
+    }
+
+    /// A write that brings a body, sent from the head its link kept, leaves as the frame its parts
+    /// make with no head: a stamp, an encoding, an attachment, a payload in two pieces, a Del, and
+    /// all of them at once, with a QoS byte that rides and the one that does not. The CONTROL is
+    /// that each frame differs from the bare Put's. Turned red by a kept write that leaves a field
+    /// out, sizes the message without its body, or sends the bare Put (`KeptPut::lend`).
+    #[cfg(all(feature = "storage-profile", feature = "transport-tx-lend"))]
+    #[test]
+    fn a_kept_write_with_a_body_is_the_frame_its_parts_make() {
+        use crate::byte_run::{Pieces, Rest, RunRef};
+        use crate::publish_options::WriteBody;
+        use crate::sample::{EncodingRef, SampleKind, TimestampHint};
+        use crate::session_actions::{EgressAsk, KeptPut, PushAsk};
+        let send = super::super::SendAs {
+            reliable: true,
+            express: false,
+            priority: Priority::DEFAULT,
+        };
+        let id = crate::wire_key::MappedId::new(7).expect("not zero");
+        let key = crate::named_key::NamedKey::under(
+            "home/head",
+            crate::named_key::Prefix::of(id, "home/head"),
+        )
+        .expect("a key under its declaration");
+        let none = WriteBody {
+            kind: SampleKind::Put,
+            timestamp: None,
+            encoding: None,
+            source_info: None,
+            attachment: None,
+        };
+        let stamped = WriteBody {
+            timestamp: TimestampHint::new(42, &[7; 16]),
+            ..none.clone()
+        };
+        let encoded = WriteBody {
+            encoding: Some(EncodingRef {
+                packed_id: 6,
+                schema: Some(b"x"),
+            }),
+            ..none.clone()
+        };
+        let attached = WriteBody {
+            attachment: Some(b"attached"),
+            ..none.clone()
+        };
+        let all = WriteBody {
+            timestamp: stamped.timestamp.clone(),
+            encoding: encoded.encoding,
+            ..attached.clone()
+        };
+        let del = WriteBody {
+            kind: SampleKind::Del,
+            timestamp: stamped.timestamp.clone(),
+            ..none.clone()
+        };
+        let pieces = Pieces(&[b"cd", b"ef"]);
+        let rest = Rest::walked(&pieces);
+        let (one, two) = (
+            RunRef::of(b"v"),
+            RunRef::along(b"ab", &rest).expect("a put's run lends its rest"),
+        );
+        for qos in [
+            crate::sample::QosLevel::DEFAULT,
+            crate::sample::QosLevel::from_raw(0x1a),
+        ] {
+            let bare = one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+            for (name, body, value, rides) in [
+                (
+                    "a stamp",
+                    Some(&stamped),
+                    one,
+                    cfg!(feature = "pubsub-timestamp"),
+                ),
+                (
+                    "an encoding",
+                    Some(&encoded),
+                    one,
+                    cfg!(feature = "pubsub-encoding"),
+                ),
+                (
+                    "an attachment",
+                    Some(&attached),
+                    one,
+                    cfg!(feature = "pubsub-attachment"),
+                ),
+                ("two pieces", None, two, true),
+                ("a Del", Some(&del), one, true),
+                ("all of them", Some(&all), two, true),
+            ] {
+                let meta = body.unwrap_or(&none).metadata(Some(qos));
+                let parts = super::super::PushParts {
+                    kind: body.map_or(SampleKind::Put, |body| body.kind),
+                    value,
+                    meta: &meta,
+                    head: crate::lent_push::PutHead::new(7, qos),
+                };
+                let Some(kept) = parts.kept_head(key) else {
+                    // A build that carries no QoS writes every head at the default one.
+                    assert!(!cfg!(feature = "pubsub-qos"), "{name}: a head is kept");
+                    continue;
+                };
+                let want = one_frame(&|actions| {
+                    actions.send_push_qos(
+                        key,
+                        super::super::PushParts {
+                            head: None,
+                            ..parts
+                        },
+                        send,
+                        EgressAsk::Admission,
+                    )
+                });
+                let got = one_frame(&|actions| {
+                    KeptPut::lend(key, kept, value, body, send, |put| {
+                        actions.send_kept(put, PushAsk::Send(EgressAsk::Admission))
+                    })
+                    .map(|sent| sent.map(|_| ()))
+                });
+                assert_eq!(got, want, "{name}, qos {:#04x}", qos.raw);
+                assert_eq!(got != bare, rides, "CONTROL: {name}");
+            }
         }
     }
 
@@ -5339,7 +5489,7 @@ mod lent_frame_refusal {
         };
         let kept = parts.kept_head(key).expect("the key's own head");
         let plain = one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
-        KeptPut::lend(key, kept, parts.value, send, |put| {
+        KeptPut::lend(key, kept, parts.value, None, send, |put| {
             for link in ["the first link", "the second link"] {
                 assert_eq!(
                     one_frame(&|actions| actions
@@ -5542,8 +5692,9 @@ mod lent_frame_refusal {
         );
     }
 
-    /// A Del handed its publisher's head is written as a Del from its parts, not as the Put the
-    /// head begins. Turned red by a send that takes the head for a Push that is no plain Put. The
+    /// A Del handed its publisher's head is the Del its parts make, not the Put the head begins:
+    /// written after the envelope the head keeps where the build writes a publication from its
+    /// parts. Turned red by a send that writes the head's Put header for a Push that is a Del. The
     /// network counters leave a publication to the owned send, which this link does not take.
     #[cfg(not(feature = "transport-stats"))]
     #[test]
@@ -5569,7 +5720,22 @@ mod lent_frame_refusal {
             head: Some(head),
         };
         let del = push(crate::sample::SampleKind::Del);
-        assert!(!del.takes_head(key), "a Del is no plain Put");
+        assert_eq!(del.takes_head(key), cfg!(feature = "transport-tx-lend"));
+        assert_eq!(
+            one_frame(&|actions| actions.send_push_qos(
+                key,
+                super::super::PushParts { head: None, ..del },
+                send,
+                crate::session_actions::EgressAsk::Admission
+            )),
+            one_frame(&|actions| actions.send_push_qos(
+                key,
+                del,
+                send,
+                crate::session_actions::EgressAsk::Admission
+            )),
+            "the Del its parts make"
+        );
         assert!(push(crate::sample::SampleKind::Put).takes_head(key));
         assert_ne!(
             one_frame(&|actions| actions.send_push_qos(

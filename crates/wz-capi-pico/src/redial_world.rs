@@ -626,6 +626,220 @@ fn a_bare_put_of_a_publisher_is_sent_from_its_plan_and_spends_its_payload() {
     world.end([dialling, listening]);
 }
 
+/// What the subscriber of the test below heard of a write: its kind, its payload, its time, the
+/// length of its attachment and its encoding's text.
+type HeardWrite = (
+    crate::pubsub::z_sample_kind_t,
+    Vec<u8>,
+    Option<u64>,
+    Option<usize>,
+    String,
+);
+
+/// Keep what a sample carries in the test's list.
+unsafe extern "C" fn keep_write(
+    sample: *const crate::pubsub::z_loaned_sample_t,
+    context: *mut core::ffi::c_void,
+) {
+    // SAFETY: the context is the test's list, which outlives the subscriber, and the sample is
+    // loaned for the call, with everything read of it.
+    unsafe {
+        let payload = crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample));
+        let payload = payload.and_then(|bytes| bytes.flat()).unwrap_or_default();
+        let ts = crate::pubsub::z_sample_timestamp(sample);
+        let time = (!ts.is_null()).then(|| crate::pubsub::z_timestamp_ntp64_time(ts));
+        let attached = crate::bytes::bytes_ref(crate::pubsub::z_sample_attachment(sample));
+        let mut text: crate::abi::z_owned_string_t = core::mem::zeroed();
+        let named = crate::encoding::z_encoding_to_string(
+            crate::pubsub::z_sample_encoding(sample),
+            &mut text,
+        );
+        assert_eq!(named, Z_OK);
+        let loaned = crate::bytes::z_string_loan(&text);
+        let encoding = core::slice::from_raw_parts(
+            crate::bytes::z_string_data(loaned).cast::<u8>(),
+            crate::bytes::z_string_len(loaned),
+        );
+        let heard = &*context.cast::<std::sync::Mutex<Vec<HeardWrite>>>();
+        heard.lock().unwrap().push((
+            crate::pubsub::z_sample_kind(sample),
+            payload.to_vec(),
+            time,
+            attached.map(|bytes| bytes.len()).filter(|len| *len > 0),
+            String::from_utf8(encoding.to_vec()).unwrap(),
+        ));
+        crate::bytes::z_string_drop(core::ptr::from_mut(&mut text).cast());
+    }
+}
+
+/// Every write of a publisher that brings its body alone is sent from the plan the first of them,
+/// a stamped put, made: a put with a stamp, with an attachment, with an encoding, with a payload of
+/// two pieces, with all of them, and a delete with none and with a stamp; each is heard once, in
+/// order, with everything it brought, and what it moved in is spent. The CONTROL is the first,
+/// which no plan stands for. Turned red by a door that sends such a write the general way, by one
+/// that leaves a field out, or by one that keeps what was moved in.
+#[test]
+fn every_write_of_a_publisher_is_sent_from_its_plan_with_what_it_brings() {
+    use crate::pubsub::send_rows::kept;
+    use crate::pubsub::{Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT};
+    let heard = std::sync::Mutex::new(Vec::<HeardWrite>::new());
+    let world = World::new();
+    let listening = world.listening();
+    let dialling = world.dialling();
+    world.turns_until("the link to come up", || {
+        faces_up(&dialling) == 1 && faces_up(&listening) == 1
+    });
+    // SAFETY: every pointer is to a live value of this frame or of a session of the world's; each
+    // moved value is moved once; the publisher is let go of before the sessions, and those before
+    // the list.
+    unsafe {
+        let mut key: z_view_keyexpr_t = core::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut key, c"demo/a".as_ptr()), Z_OK);
+        let mut closure = crate::pubsub::z_moved_closure_sample_t {
+            _this: crate::pubsub::z_owned_closure_sample_t {
+                context: core::ptr::from_ref(&heard).cast_mut().cast(),
+                call: Some(keep_write),
+                drop: None,
+            },
+        };
+        assert_eq!(
+            crate::z_declare_background_subscriber(
+                z_session_loan(listening.place()),
+                z_view_keyexpr_loan(&key),
+                &mut closure,
+                core::ptr::null(),
+            ),
+            Z_OK
+        );
+        let mut publisher: crate::pubsub::z_owned_publisher_t = core::mem::zeroed();
+        assert_eq!(
+            crate::pubsub::z_declare_publisher(
+                z_session_loan(dialling.place()),
+                &mut publisher,
+                z_view_keyexpr_loan(&key),
+                core::ptr::null(),
+            ),
+            Z_OK
+        );
+        let loaned = crate::pubsub::z_publisher_loan(&publisher);
+        let mut ts: crate::pubsub::z_timestamp_t = core::mem::zeroed();
+        assert_eq!(
+            crate::pubsub::z_timestamp_new(&mut ts, z_session_loan(dialling.place())),
+            Z_OK
+        );
+        let time = Some(crate::pubsub::z_timestamp_ntp64_time(&ts));
+        let mut put = |stamped: bool, attached: bool, encoded: bool, pieces: bool| {
+            let mut options = core::mem::zeroed::<crate::pubsub::z_publisher_put_options_t>();
+            crate::pubsub::z_publisher_put_options_default(&mut options);
+            if stamped {
+                options.timestamp = &mut ts;
+            }
+            let mut attachment = moved(b"attached");
+            if attached {
+                options.attachment = &mut attachment;
+            }
+            let mut encoding: crate::encoding::z_owned_encoding_t = core::mem::zeroed();
+            assert_eq!(
+                crate::encoding::z_encoding_from_str(&mut encoding, c"text/plain;x".as_ptr()),
+                Z_OK
+            );
+            if encoded {
+                options.encoding = core::ptr::from_mut(&mut encoding).cast();
+            }
+            let mut payload = moved(b"ab");
+            if pieces {
+                let mut writer: crate::serde::z_owned_bytes_writer_t = core::mem::zeroed();
+                assert_eq!(crate::serde::z_bytes_writer_empty(&mut writer), Z_OK);
+                let into = crate::serde::z_bytes_writer_loan_mut(&mut writer);
+                for piece in [&mut payload, &mut moved(b"cd")] {
+                    assert_eq!(crate::serde::z_bytes_writer_append(into, piece), Z_OK);
+                }
+                crate::serde::z_bytes_writer_finish(
+                    core::ptr::from_mut(&mut writer).cast(),
+                    &mut payload._this,
+                );
+                let held = crate::bytes::bytes_ref(core::ptr::from_ref(&payload._this).cast());
+                assert_eq!(held.map(|bytes| bytes.pieces()), Some(2), "two pieces");
+            }
+            let answer = crate::pubsub::z_publisher_put(loaned, &mut payload, &options);
+            assert!(payload._this.handle.is_null(), "the payload is spent");
+            assert_eq!(attachment._this.handle.is_null(), attached, "and it alone");
+            crate::bytes::z_bytes_drop(&mut attachment);
+            crate::encoding::z_encoding_drop(core::ptr::from_mut(&mut encoding).cast());
+            answer
+        };
+        let before = kept();
+        world.turns_until("a stamped put from its plan", || {
+            assert_eq!(put(true, false, false, false), Z_OK);
+            kept() > before
+        });
+        world.turns_until("the puts before it", || {
+            let before = heard.lock().unwrap().len();
+            world.turn();
+            heard.lock().unwrap().len() == before
+        });
+        heard.lock().unwrap().clear();
+
+        let sent = kept();
+        let rows = [
+            (true, false, false, false),
+            (false, true, false, false),
+            (false, false, true, false),
+            (false, false, false, true),
+            (true, true, true, true),
+        ];
+        for (stamped, attached, encoded, pieces) in rows {
+            assert_eq!(put(stamped, attached, encoded, pieces), Z_OK);
+        }
+        assert_eq!(
+            crate::pubsub::z_publisher_delete(loaned, core::ptr::null()),
+            Z_OK
+        );
+        let mut options = core::mem::zeroed::<crate::pubsub::z_publisher_delete_options_t>();
+        crate::pubsub::z_publisher_delete_options_default(&mut options);
+        options.timestamp = &mut ts;
+        assert_eq!(crate::pubsub::z_publisher_delete(loaned, &options), Z_OK);
+        assert_eq!(kept(), sent + 7, "each from the plan");
+        world.turns_until("every write", || heard.lock().unwrap().len() >= 7);
+        world.turn();
+
+        let heard = heard.lock().unwrap().clone();
+        let default = heard[0].4.clone();
+        let mut want: Vec<HeardWrite> = rows
+            .iter()
+            .map(|&(stamped, attached, encoded, pieces)| {
+                (
+                    Z_SAMPLE_KIND_PUT,
+                    if pieces {
+                        b"abcd".to_vec()
+                    } else {
+                        b"ab".to_vec()
+                    },
+                    time.filter(|_| stamped),
+                    attached.then_some(b"attached".len()),
+                    if encoded {
+                        "text/plain;x".into()
+                    } else {
+                        default.clone()
+                    },
+                )
+            })
+            .collect();
+        for stamp in [None, time] {
+            want.push((
+                Z_SAMPLE_KIND_DELETE,
+                Vec::new(),
+                stamp,
+                None,
+                default.clone(),
+            ));
+        }
+        assert_eq!(heard, want);
+        crate::pubsub::z_publisher_drop(crate::pubsub::z_publisher_move(&mut publisher));
+    }
+    world.end([dialling, listening]);
+}
+
 /// A session, a peer or a client, that dialled the listening session and put to its subscriber
 /// loses its stream to each fault of its own program's stack, the connection under the listener
 /// standing with nothing told to it, as a program whose own layer fails a link and leaves the

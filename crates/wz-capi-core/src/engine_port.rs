@@ -608,8 +608,8 @@ impl wz_capi_port::SessionApi for SharedSession {
         // A bare write rides as the plain way the session's filter entry keeps, which its send
         // reads where it decides how it waits.
         match write {
-            // Its kept way rides by the entity's levels alone.
-            FilteredWrite::Bare(_, own) if own.get().is_some() => FilteredPut::NotPlain,
+            // Its kept way carries a payload alone and rides by the entity's levels alone.
+            FilteredWrite::Bare(_, own) if !own.is_none() => FilteredPut::NotPlain,
             FilteredWrite::Bare(..) => {
                 // A link that names keys its own way is sent no bare write the plain way.
                 #[cfg(feature = "shared-key-ids")]

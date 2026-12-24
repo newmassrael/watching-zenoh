@@ -699,6 +699,25 @@ const PIECE: usize = core::mem::size_of::<ByteBuf>();
 unsafe impl Send for ByteBuf {}
 unsafe impl Sync for ByteBuf {}
 
+/// The pieces of a payload, each a payload of one piece, as a run of bytes walks them
+/// ([`ByteBuf::lend_run`]).
+struct PieceWalk<'a>(&'a [ByteBuf]);
+
+impl wz_session_core::byte_run::RunWalk for PieceWalk<'_> {
+    fn len(&self) -> usize {
+        // The pieces of one payload, whose size is their sum.
+        self.0
+            .iter()
+            .fold(0, |sum: usize, piece| sum.saturating_add(piece.size()))
+    }
+
+    fn each(&self, mut f: wz_session_core::byte_run::WalkBytes<'_>) {
+        for piece in self.0 {
+            f.call(piece.one());
+        }
+    }
+}
+
 /// What one walk of a payload's pieces reads ([`ByteBuf::read`]): it passes `skip` pieces, or
 /// `skip` bytes, then copies up to `max` bytes to `out` piece after piece, or, with no `out`,
 /// finds the piece it starts in (`whole`) or the `max` bytes it starts at where they lie in one
@@ -1002,6 +1021,23 @@ impl ByteBuf {
             None if self.size() == 0 => &[],
             None => core::slice::from_ref(self),
         }
+    }
+
+    /// Lend `f` the payload as one run read where its pieces lie, joining none of them.
+    #[inline(always)]
+    pub(crate) fn lend_run<R>(
+        &self,
+        f: impl FnOnce(&wz_session_core::byte_run::RunRef<'_>) -> R,
+    ) -> R {
+        use wz_session_core::byte_run::{Rest, RunRef};
+        // One piece is lent with no walker made of it.
+        if let Some(bytes) = self.flat() {
+            return f(&RunRef::of(bytes));
+        }
+        let walk = PieceWalk(self.piece_bufs());
+        let rest = Rest::walked(&walk);
+        // A put's run holds a rest in every build (`PUT_REST`).
+        f(&RunRef::along(&[], &rest).unwrap_or(RunRef::EMPTY))
     }
 
     /// How many bytes the payload is, over all its pieces (pico `z_bytes_len`).

@@ -2808,6 +2808,13 @@ pub struct PushParts<'a> {
 enum PushForm<'a> {
     /// A plain Put written from its publisher's head.
     Head(&'a crate::lent_push::PutHead),
+    /// A Put or a Del with fields in its body, written after the envelope its publisher's head keeps.
+    #[cfg(feature = "transport-tx-lend")]
+    HeadBody(
+        &'a crate::lent_push::PutHead,
+        crate::sample::SampleKind,
+        &'a crate::metadata::PushMetadata<'a>,
+    ),
     /// A plain Put written from its key, its QoS and its payload.
     Plain,
     /// A Put or a Del written with its metadata's fields.
@@ -2821,33 +2828,46 @@ enum PushForm<'a> {
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 impl PushParts<'_> {
     /// The form the Push is written in on `key`: from its publisher's head where the head names
-    /// `key` by its declaration alone and carries the Put's QoS byte, from its key and its QoS for
-    /// any other plain Put, and with its metadata's fields for the rest. `None` where the build
-    /// writes no publication from its parts (no `transport-tx-lend`), which its sender then sends
-    /// as the owned message.
+    /// `key` by its declaration alone and carries the Push's QoS byte, the fields of its body after
+    /// it where it has any; else from its key and its QoS for a plain Put, and with its metadata's
+    /// fields for the rest, a Push that starts a timestamp stack among them, which lies in the
+    /// envelope. `None` where the build writes no publication from its parts (no
+    /// `transport-tx-lend`), which its sender then sends as the owned message.
     fn form(&self, key: crate::named_key::NamedKey<'_>) -> Option<PushForm<'_>> {
+        let head = self
+            .head
+            .as_ref()
+            .filter(|head| head.names(key.wire()) && head.qos() == push_qos(self.meta.qos));
         if self.kind != crate::sample::SampleKind::Put || !self.meta.is_plain_apart_from_qos() {
             #[cfg(feature = "transport-tx-lend")]
-            return Some(PushForm::Publication(self.kind, self.meta));
+            return Some(match head.filter(|_| self.meta.carries_no_ts_stack()) {
+                Some(head) => PushForm::HeadBody(head, self.kind, self.meta),
+                None => PushForm::Publication(self.kind, self.meta),
+            });
             #[cfg(not(feature = "transport-tx-lend"))]
             return None;
         }
-        Some(match &self.head {
-            Some(head) if head.names(key.wire()) && head.qos() == push_qos(self.meta.qos) => {
-                PushForm::Head(head)
-            }
-            _ => PushForm::Plain,
-        })
+        Some(head.map_or(PushForm::Plain, PushForm::Head))
+    }
+
+    /// The head `form` writes the Push from, if it does.
+    fn head_of(form: PushForm<'_>) -> Option<&crate::lent_push::PutHead> {
+        match form {
+            PushForm::Head(head) => Some(head),
+            #[cfg(feature = "transport-tx-lend")]
+            PushForm::HeadBody(head, ..) => Some(head),
+            _ => None,
+        }
     }
 
     /// Whether the Push is written from its publisher's head on `key`
     /// ([`SessionLinkActions::send_push_qos`]).
     pub fn takes_head(&self, key: crate::named_key::NamedKey<'_>) -> bool {
-        matches!(self.form(key), Some(PushForm::Head(_)))
+        self.form(key).and_then(Self::head_of).is_some()
     }
 
-    /// The head the Push is written from on `key`, kept for every plain Put of its publisher
-    /// there ([`SessionLinkActions::send_kept`]): what the one judgement of its form
+    /// The head the Push is written from on `key`, kept for every write of its publisher there
+    /// that brings no more than its body ([`SessionLinkActions::send_kept`]): what the one judgement of its form
     /// ([`Self::form`]) answers, the same over every link. `None` for a Push not written from its
     /// head. A session that rewrites the keys it originates
     /// ([`SessionLinkActions::rewrites_originated_keys`]) writes none from it, which its caller
@@ -2856,10 +2876,9 @@ impl PushParts<'_> {
         &self,
         key: crate::named_key::NamedKey<'_>,
     ) -> Option<crate::lent_push::KeptHead> {
-        match self.form(key)? {
-            PushForm::Head(head) => Some(crate::lent_push::KeptHead(*head)),
-            _ => None,
-        }
+        self.form(key)
+            .and_then(Self::head_of)
+            .map(|head| crate::lent_push::KeptHead(*head))
     }
 }
 
@@ -2941,6 +2960,10 @@ impl PushWire<'_> {
         let (mapping_id, suffix) = self.named;
         match self.form {
             PushForm::Head(head) => head.write(out, self.value),
+            #[cfg(feature = "transport-tx-lend")]
+            PushForm::HeadBody(head, kind, fields) => {
+                head.write_body(out, kind, self.value, fields)
+            }
             PushForm::Plain => {
                 crate::lent_push::write_plain_put(out, mapping_id, suffix, self.value, self.qos)
             }
@@ -2973,24 +2996,65 @@ struct KeptParts<'a> {
     #[cfg(wz_egress_gate)]
     head: crate::lent_push::KeptHead,
     value: crate::byte_run::RunRef<'a>,
+    body: Option<&'a crate::publish_options::WriteBody<'a>>,
+}
+
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[cfg(any(wz_egress_gate, feature = "transport-stats"))]
+impl<'a> KeptParts<'a> {
+    /// The write's kind and its metadata, sent with `qos`.
+    fn read(
+        &self,
+        qos: Option<crate::sample::QosLevel>,
+    ) -> (crate::sample::SampleKind, crate::metadata::PushMetadata<'a>) {
+        match self.body {
+            Some(body) => (body.kind, body.metadata(qos)),
+            None => (
+                crate::sample::SampleKind::Put,
+                crate::metadata::PushMetadata {
+                    qos,
+                    ..Default::default()
+                },
+            ),
+        }
+    }
 }
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 impl KeptPut<'_> {
-    /// Lend `f` the Put of `value` on `key` from the head [`PushParts::kept_head`] kept, sent as
-    /// `send` says.
+    /// The write `body` says, of `value`, after the envelope `head` keeps.
+    // Out of line: its fields lie in no frame of a put that brings none.
+    #[inline(never)]
+    fn write_body(
+        head: &crate::lent_push::PutHead,
+        out: &mut crate::tx_buf::Layout<'_>,
+        value: &crate::byte_run::RunRef<'_>,
+        body: &crate::publish_options::WriteBody<'_>,
+    ) -> Result<(), CodecError> {
+        head.write_body(out, body.kind, value, &body.metadata(None))
+    }
+
+    /// Lend `f` the Put of `value` on `key` from the head [`PushParts::kept_head`] kept, or the
+    /// write `body` says where there is one, sent as `send` says.
     #[inline(always)]
     pub fn lend<R>(
         key: crate::named_key::NamedKey<'_>,
         head: crate::lent_push::KeptHead,
         value: crate::byte_run::RunRef<'_>,
+        body: Option<&crate::publish_options::WriteBody<'_>>,
         send: SendAs,
         f: impl FnOnce(&KeptPut<'_>) -> R,
     ) -> R {
         let crate::lent_push::KeptHead(head) = head;
+        let write = move |out: &mut crate::tx_buf::Layout<'_>| match body {
+            None => head.write(out, &value),
+            Some(body) => Self::write_body(&head, out, &value, body),
+        };
         // The link lends a slot of this size, which the writer fills in its one pass.
-        let size = crate::transport_tx::size_hint(|| head.len_with(&value));
-        let write = move |out: &mut crate::tx_buf::Layout<'_>| head.write(out, &value);
+        let size = crate::transport_tx::size_hint(|| match body {
+            None => head.len_with(&value),
+            Some(_) => crate::tx_buf::encoded_len(crate::tx_buf::WireWriter::new(&write)),
+        });
         #[cfg(not(any(wz_egress_gate, feature = "transport-stats")))]
         let _ = key;
         f(&KeptPut {
@@ -3010,6 +3074,7 @@ impl KeptPut<'_> {
                 #[cfg(wz_egress_gate)]
                 head: crate::lent_push::KeptHead(head),
                 value,
+                body,
             },
         })
     }
@@ -14913,7 +14978,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 crate::lent_push::plain_put_len(mapping_id, suffix, value, qos)
             }
             #[cfg(feature = "transport-tx-lend")]
-            PushForm::Publication(..) => crate::tx_buf::encoded_len(encode),
+            PushForm::HeadBody(..) | PushForm::Publication(..) => {
+                crate::tx_buf::encoded_len(encode)
+            }
         });
         let message = crate::transport_tx::OutboundMessage::publication(
             send.priority,
@@ -15041,12 +15108,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(wz_egress_gate)]
         {
             let crate::lent_push::KeptHead(head) = put.parts.head;
-            let meta = crate::metadata::PushMetadata {
-                qos: Some(head.qos()),
-                ..Default::default()
-            };
+            let (kind, meta) = put.parts.read(Some(head.qos()));
             let parts = PushParts {
-                kind: crate::sample::SampleKind::Put,
+                kind,
                 value: put.parts.value,
                 meta: &meta,
                 head: Some(head),
@@ -15061,12 +15125,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(all(not(wz_egress_gate), feature = "transport-stats"))]
         {
-            let class = self.push_class(
-                put.parts.key,
-                crate::sample::SampleKind::Put,
-                put.parts.value.len(),
-                &crate::metadata::PushMetadata::default(),
-            );
+            let (kind, meta) = put.parts.read(None);
+            let class = self.push_class(put.parts.key, kind, put.parts.value.len(), &meta);
             let message = crate::transport_tx::OutboundMessage {
                 count: crate::transport_tx::TxCount::new(class),
                 ..put.message

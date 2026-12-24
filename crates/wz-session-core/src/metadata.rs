@@ -53,7 +53,7 @@ pub struct PushMetadata<'a> {
 impl PushMetadata<'_> {
     /// `true` when the metadata starts no timestamp stack, which a build without
     /// `pubsub-ts-stack` has no slot for.
-    fn carries_no_ts_stack(&self) -> bool {
+    pub(crate) fn carries_no_ts_stack(&self) -> bool {
         #[cfg(feature = "pubsub-ts-stack")]
         {
             self.ts_stack.is_none()

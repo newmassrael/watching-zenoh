@@ -746,7 +746,7 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
         let put = || {
             let bare = FilteredWrite::Bare(
                 crate::tests::facts_of(levels),
-                wz_session_core::qos::OwnLevels::NONE,
+                wz_session_core::publish_options::WriteOwn::NONE,
             );
             engine.put_as_door(filter, b"v", bare)
         };
@@ -820,7 +820,10 @@ fn a_bare_put_whose_levels_change_before_its_take_is_not_plain() {
                             session.publish_filtered(
                                 filter,
                                 b"v",
-                                FilteredWrite::Bare(&facts, wz_session_core::qos::OwnLevels::NONE),
+                                FilteredWrite::Bare(
+                                    &facts,
+                                    wz_session_core::publish_options::WriteOwn::NONE,
+                                ),
                             )
                         });
                         while session.takes.rides.load(Ordering::SeqCst) < judged {
@@ -867,7 +870,12 @@ fn a_put_judged_by_other_levels_than_its_plans_is_left_to_a_take() {
             engine.keep_write_filter_plain(filter, Some((levels_under(kept), wire.declared())));
             let put = |congestion| {
                 let facts = crate::tests::facts_of(levels_under(congestion));
-                engine.publish_kept(filter, b"v", facts, wz_session_core::qos::OwnLevels::NONE)
+                engine.publish_kept(
+                    filter,
+                    &b"v".into(),
+                    facts,
+                    wz_session_core::publish_options::WriteOwn::NONE,
+                )
             };
             assert_eq!(put(kept), None, "no plan is kept yet");
             assert_eq!(
@@ -876,7 +884,7 @@ fn a_put_judged_by_other_levels_than_its_plans_is_left_to_a_take() {
                     b"v",
                     wz_capi_port::FilteredWrite::Bare(
                         crate::tests::facts_of(levels_under(kept)),
-                        wz_session_core::qos::OwnLevels::NONE
+                        wz_session_core::publish_options::WriteOwn::NONE
                     )
                 ),
                 FilteredPut::Sent(Ok(0)),
@@ -927,7 +935,12 @@ fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
                     engine.put_as_door(
                         filter,
                         b"v",
-                        FilteredWrite::Bare(facts, wz_session_core::qos::OwnLevels::of(states))
+                        FilteredWrite::Bare(
+                            facts,
+                            wz_session_core::publish_options::WriteOwn::riding(
+                                wz_session_core::qos::OwnLevels::of(states)
+                            )
+                        )
                     ),
                     FilteredPut::Sent(Ok(0)),
                     "{key}: {states:?}"
@@ -1272,9 +1285,9 @@ fn a_plan_is_read_at_the_puts_door_alone() {
         let kept = || {
             engine.publish_kept(
                 filter,
-                b"v",
+                &b"v".into(),
                 super::bare_facts(),
-                wz_session_core::qos::OwnLevels::NONE,
+                wz_session_core::publish_options::WriteOwn::NONE,
             )
         };
         let taken_bare = || engine.publish_filtered(filter, b"v", super::bare());
@@ -1303,6 +1316,92 @@ fn a_plan_is_read_at_the_puts_door_alone() {
         );
         sim.reads_until(&engine, "the router to receive the three puts", || {
             router.seen(|s| s.pushes) == 3
+        });
+    });
+}
+
+/// A write that brings its body alone is planned and sent from its plan as a bare put is: the first
+/// of a publisher that sends nothing else, a stamped put, takes the session and keeps the plan, and
+/// each after it, a stamped put, a put of two pieces, a delete and a bare put, is sent from that
+/// plan with nothing taken, once. One its codec refuses is answered as refused from the plan too,
+/// and reaches the router never. Turned red by a plan made for bare puts alone
+/// (`Session::keep_plan`), by a body the plain way drops, or by a refusal answered as a send.
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_write_that_brings_a_body_is_sent_from_its_plan() {
+    use wz_session_core::byte_run::{Rest, RunRef, RunWalk, WalkBytes};
+    use wz_session_core::publish_options::{WriteBody, WriteOwn};
+    use wz_session_core::sample::{SampleKind, TimestampHint};
+    struct Two;
+    impl RunWalk for Two {
+        fn len(&self) -> usize {
+            4
+        }
+        fn each(&self, mut f: WalkBytes<'_>) {
+            f.call(b"cd");
+            f.call(b"ef");
+        }
+    }
+    let of = |kind, zid: [u8; 16]| WriteBody {
+        kind,
+        timestamp: TimestampHint::new(7, &zid),
+        encoding: None,
+        source_info: None,
+        attachment: None,
+    };
+    let (put, del) = (of(SampleKind::Put, [1; 16]), of(SampleKind::Del, [1; 16]));
+    let unnamed = of(SampleKind::Put, [0; 16]);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let kept = |payload: RunRef<'_>, own: WriteOwn<'_>| {
+            engine.publish_kept(filter, &payload, super::bare_facts(), own)
+        };
+        assert_eq!(
+            kept(b"v".into(), super::brings(&put)),
+            None,
+            "no plan stands yet"
+        );
+        let taken = takes(&engine);
+        assert_eq!(
+            engine.publish_filtered(
+                filter,
+                b"v",
+                wz_capi_port::FilteredWrite::Bare(super::bare_facts(), super::brings(&put)),
+            ),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(takes(&engine) - taken, 1, "the first takes the session");
+
+        let (taken, ready) = (takes(&engine), prepared(&engine));
+        let rest = Rest::walked(&Two);
+        let two = RunRef::along(b"ab", &rest).expect("a put's run lends its rest");
+        assert_eq!(
+            kept(b"v".into(), super::brings(&put)),
+            Some(Ok(0)),
+            "a stamped put"
+        );
+        assert_eq!(kept(two, WriteOwn::NONE), Some(Ok(0)), "a put of pieces");
+        assert_eq!(
+            kept(RunRef::EMPTY, super::brings(&del)),
+            Some(Ok(0)),
+            "a delete"
+        );
+        assert_eq!(kept(b"v".into(), WriteOwn::NONE), Some(Ok(0)), "a bare put");
+        assert_eq!(takes(&engine), taken, "none takes the session");
+        assert_eq!(prepared(&engine) - ready, 4, "each is sent from the plan");
+        let refused = kept(b"v".into(), super::brings(&unnamed));
+        assert!(matches!(refused, Some(Err(_))), "{refused:?}");
+
+        assert_eq!(
+            kept(b"v".into(), WriteOwn::NONE),
+            Some(Ok(0)),
+            "a put after it"
+        );
+        sim.reads_until(&engine, "the router to receive every write sent", || {
+            router.seen(|s| s.pushes) == 6
         });
     });
 }
@@ -2834,7 +2933,7 @@ mod searches {
                         b"v",
                         wz_capi_port::FilteredWrite::Bare(
                             facts,
-                            wz_session_core::qos::OwnLevels::NONE
+                            wz_session_core::publish_options::WriteOwn::NONE
                         )
                     ),
                     FilteredPut::Sent(Ok(0))

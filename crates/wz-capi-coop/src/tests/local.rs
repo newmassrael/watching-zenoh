@@ -1731,7 +1731,7 @@ fn a_filter_is_changed_under_one_hold_of_the_session() {
             crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
                 &params,
             )),
-            wz_session_core::qos::OwnLevels::NONE,
+            wz_session_core::publish_options::WriteOwn::NONE,
         );
         assert!(
             matches!(engine.put_as_door(filter, b"v", bare), FilteredPut::Sent(_)),
