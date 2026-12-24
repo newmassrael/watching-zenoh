@@ -405,7 +405,22 @@ fn derived(target: &str, captures: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
             captures
                 .iter()
                 .enumerate()
-                .map(|(n, c)| joined(&[(n % 2) as u8, (n % 6) as u8, 0, 128, 1, 1, 0, 0x44], c))
+                .map(|(n, c)| {
+                    let declaration = (1 + n / 6 % 7) as u8;
+                    joined(
+                        &[
+                            (n % 2) as u8,
+                            (n % 6) as u8,
+                            0,
+                            128,
+                            1,
+                            declaration,
+                            0,
+                            0x44,
+                        ],
+                        c,
+                    )
+                })
                 .collect(),
         );
     }
@@ -965,6 +980,17 @@ mod tests {
             ),
         ];
         files.into_iter().map(|(p, b)| (p.to_string(), b)).collect()
+    }
+
+    /// Each round of the six ways of opening a handle comes under the next declaration, the empty
+    /// first one left out. Turned red by a head that names one declaration for every capture.
+    #[test]
+    fn fuzz_seeds_takes_the_live_declarations_in_turn() {
+        let captures: [&[u8]; 48] = [b""; 48];
+        let seeds = derived("live", &captures).unwrap();
+        let named: Vec<u8> = seeds.iter().step_by(6).map(|seed| seed[5]).collect();
+        assert_eq!(named, [1, 2, 3, 4, 5, 6, 7, 1]);
+        assert_eq!(seeds[13], [1, 1, 0, 128, 1, 3, 0, 0x44]);
     }
 
     #[test]

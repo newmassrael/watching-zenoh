@@ -57,6 +57,27 @@ fn a_peer_opens_with_a_face_up_to_each_endpoint_it_dials() {
     });
 }
 
+/// The first call a program makes once its open returned reaches every peer the open dialled: a
+/// get asked with nothing stepped between is asked of both, as one asked of a session whose faces
+/// come up after its open returns would complete with no query sent. Turned red by an open that
+/// returns before a peer it dialled has its face.
+#[cfg(feature = "query")]
+#[test]
+fn a_get_asked_as_the_open_returns_reaches_each_peer_it_dialled() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = sim.open(both(&sim, DialSet::Every));
+        let (issued, _leg) =
+            super::get::ask(&engine, "demo/first/call", &super::get::remote_get(), None);
+        assert_eq!(issued, Ok(2), "seed {seed:#x}: asked of both");
+        sim.reads_until(&engine, "each peer to be asked", || {
+            first.seen(|s| s.queries) == 1 && second.seen(|s| s.queries) == 1
+        });
+    });
+}
+
 /// Alternatives open to the first that answers and dial no other, whatever the session steps
 /// after: the CONTROL of the test above, and a client's endpoints. Turned red by alternatives
 /// dialled as peers of their own.

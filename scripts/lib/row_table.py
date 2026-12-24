@@ -91,6 +91,10 @@ of each from git (`undriven`): two lanes that each added a row to a table nobody
 as a text conflict, which returned the item behind, and nothing had said that the table lacked its
 driver. `merge_drivers.py --check` holds each path `.gitattributes` names to the integrator's list.
 
+The reasons of `REASONS` are merged by keys as the other tables are, for a row goes again when its
+test is listed again and a union would bring it back; but two sides that give one test other words
+are no conflict, since both say that it went, and `_pick_reason` keeps one of the two.
+
 A pending file of test names (`PENDING_ROWS`) is named by its rows, so the copies two items carry
 under one name hold the same rows: `merge_pending` compares them without the comment lines, which
 once named the run each came from, and keeps the copy that says less.
@@ -228,6 +232,8 @@ UNKEYED_TSV = {
 }
 #: What git calls this module's merge in a session's clone (`.gitattributes`).
 DRIVER = "wz-row-table"
+#: The reasons the recorded tests that went are given (test_sets.py): a row's value is prose for a reader.
+REASONS = "deploy/test-sets/removed.toml"
 #: Where the files of rows a landing is owed lie, each named by its rows (test_sets.py, `pending_name`).
 PENDING_ROWS = "deploy/test-sets/pending/"
 #: The header line of a table no person writes: a row of it is set right where it is derived from.
@@ -654,6 +660,17 @@ def _pick(what: str, base: object, ours: object, theirs: object) -> object:
     raise Refused(f"{what} was changed on both sides, differently")
 
 
+def _pick_reason(base: object, ours: str, theirs: str) -> str:
+    """The reason a row of `REASONS` keeps: the one side's that moved it, or, where both sides gave one,
+    the shorter, whichever side it is on. Two lanes that each say why one test went agree that it
+    went, which is all a reader of the table judges."""
+    if ours == base:
+        return theirs
+    if theirs == base:
+        return ours
+    return min(ours, theirs, key=lambda text: (len(text), text))
+
+
 def _insertions(base: tuple[str, ...], side: tuple[str, ...]) -> list[list[str]] | None:
     """The lines `side` inserted before each line of `base` and after the last, or None where it
     changed or removed one."""
@@ -852,7 +869,8 @@ def merge_tables(base_text: str, ours_text: str, theirs_text: str, path: str | N
         if copies[1] is not None and copies[2] is not None:
             # A row both sides hold, or both added: its value as one fact, its comments as notes.
             base_value, base_comments = copies[0] if copies[0] is not None else (None, ())
-            value = _pick(f"the row {key!r}", base_value, copies[1][0], copies[2][0])
+            value = (_pick_reason(base_value, copies[1][0], copies[2][0]) if path == REASONS
+                     else _pick(f"the row {key!r}", base_value, copies[1][0], copies[2][0]))
             comments = _comments(f"the comments of the row {key!r}", base_comments, copies[1][1], copies[2][1])
             merged.append(Row(key, value, comments))
             continue
@@ -1206,6 +1224,22 @@ def selftest() -> int:
                        table(p, ("off_axis p g", "`g` gates y")), SURFACE_TABLE)
     expect("two clauses for one package merge as two rows", got == table(
         p, ("off_axis p f", "`f` gates x"), ("off_axis p g", "`g` gates y")), got)
+    # Red if a test two lanes let go with other words is a conflict, if the reason kept is the side's
+    # and not the words', or if a row one side took back (its test is listed again) comes back.
+    gone = (table(b), table(b, ("L :: p|t|x", "replaced by y")), table(b, ("L :: p|t|x", "held by y"), ("L :: p|t|z", "w")))
+    got = merge_tables(*gone, REASONS)
+    expect("one test two lanes let go keeps one reason, whichever side holds it",
+           got == merge_tables(gone[0], gone[2], gone[1], REASONS)
+           == table(b, ("L :: p|t|x", "held by y"), ("L :: p|t|z", "w")), got)
+    expect("a reason one side reworded is that side's",
+           merge_tables(gone[1], gone[1], table(b, ("L :: p|t|x", "replaced by another test")), REASONS)
+           == table(b, ("L :: p|t|x", "replaced by another test")))
+    expect("a row one side took back stays away beside the other's new row",
+           merge_tables(gone[1], table(b), table(b, ("L :: p|t|x", "replaced by y"), ("L :: p|t|z", "w")), REASONS)
+           == table(b, ("L :: p|t|z", "w")))
+    refused_merge("a reason one side reworded and the other took back", "both sides",
+                  gone[1], table(b), table(b, ("L :: p|t|x", "other")), path=REASONS)
+    refused_merge("two values of a table that is no list of reasons", "both sides", *gone, path=SURFACE_TABLE)
     # Red if the text merge a refused merge leaves is not written at the marker size git asked for
     # (%L): the inner merge of a history's two merge bases asks for markers two longer than the
     # outer merge's, and its conflicts stay inside the outer region only at that size.
