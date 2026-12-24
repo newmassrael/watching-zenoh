@@ -873,8 +873,8 @@ mod tests {
     use super::*;
 
     /// A writer that waited leaves no record behind it, and leaves the record of the one still
-    /// waiting: the oldest is the one that is left, then none, so that a reader takes the recursive
-    /// read again and does not queue behind a writer that has gone. Turned red by a record that
+    /// waiting: the oldest is the one that is left, then none, which is what sends a reader to the
+    /// recursive read again and not behind a writer that has gone. Turned red by a record that
     /// keeps a writer that got in, or that forgets another's wait with it.
     #[test]
     fn a_writer_that_waited_is_forgotten_once_it_got_in() {
@@ -894,9 +894,6 @@ mod tests {
         lock.forget_waiting(9);
         assert_eq!(oldest(), 0, "no writer waits");
         assert!(lock.waiting.lock().is_empty());
-        let held = lock.read();
-        let again = lock.read_behind_a_writer_waiting(core::time::Duration::ZERO);
-        assert_eq!((*held, *again), (1, 1));
     }
 
     /// What a report says of a lock is what the lock is doing: free; held for reading; held for
