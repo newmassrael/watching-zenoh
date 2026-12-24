@@ -304,15 +304,46 @@ fn text_refusal(
 ) -> Option<TextRefusal> {
     // A text that is a part of the endpoint is judged where the ABI keeps it, and a made one where
     // it is made.
-    let mut row = LocatorText::new();
-    let made = endpoint.made();
-    let kept = if !made && endpoint.fits(MAX_LOCATOR_LEN) {
-        endpoint.text
-    } else if made && endpoint.write(&mut row) {
-        row.as_str()
-    } else {
+    if endpoint.made() {
+        return made_refusal(
+            endpoint,
+            #[cfg(feature = "link-settings")]
+            batch,
+        );
+    }
+    if endpoint.text.len() > MAX_LOCATOR_LEN {
         return Some(TextRefusal::TooLong);
-    };
+    }
+    value_refusal(
+        endpoint.text,
+        #[cfg(feature = "link-settings")]
+        batch,
+    )
+}
+
+/// [`text_refusal`] of a text its row holds made (`RowText::made`), made here to be judged.
+// Out of line: few endpoints are made, and the row's room would stand in the frame that judges
+// every other.
+#[cold]
+#[inline(never)]
+fn made_refusal(
+    endpoint: RowText<'_>,
+    #[cfg(feature = "link-settings")] batch: u16,
+) -> Option<TextRefusal> {
+    let mut row = LocatorText::new();
+    if !endpoint.write(&mut row) {
+        return Some(TextRefusal::TooLong);
+    }
+    value_refusal(
+        row.as_str(),
+        #[cfg(feature = "link-settings")]
+        batch,
+    )
+}
+
+/// Whether `kept`, a text as its row holds it, states a value its reader refuses.
+#[inline(always)]
+fn value_refusal(kept: &str, #[cfg(feature = "link-settings")] batch: u16) -> Option<TextRefusal> {
     // A batch the endpoint states past `batch`, the bytes each link of the session is lent, one
     // that is no batch, or a word its key does not take, is a value of the text its reader
     // refuses, here before any link reads it (`LinkSettings::read_endpoint_config`).
@@ -1010,6 +1041,44 @@ mod tests {
             first(EndpointRole::Listen, 0)
         );
         assert_eq!(judge(written(&dial[..1], &dial[..1])), JudgedTexts(None));
+    }
+
+    /// A text its row holds made is judged as it is made: the keys of its material take no room of
+    /// the row, a made text past the row is too long, and a value of its config its link refuses
+    /// refuses it. Turned red by an endpoint with material judged as it is written, or one admitted
+    /// with its config unread.
+    #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
+    #[test]
+    fn a_made_text_is_judged_as_its_row_holds_it() {
+        use super::TextRefusal;
+        let why = |endpoint: &str| {
+            let judged = written(&[endpoint], &[]).endpoints().judge(
+                #[cfg(feature = "link-settings")]
+                2048,
+            );
+            judged.0.map(|first| first.why)
+        };
+        let path = "p".repeat(MAX_LOCATOR_LEN);
+        assert_eq!(
+            why(&format!("tls/10.0.0.1:7447#connect_certificate={path}")),
+            None,
+            "its material is no part of the row"
+        );
+        assert_eq!(
+            why(&format!(
+                "tls/{}:7447#enable_mtls=1",
+                "h".repeat(MAX_LOCATOR_LEN)
+            )),
+            Some(TextRefusal::TooLong)
+        );
+        #[cfg(feature = "link-settings")]
+        for (endpoint, refused) in [
+            ("tls/10.0.0.1:7447#enable_mtls=1;batch_size=4096", true),
+            ("tls/10.0.0.1:7447#enable_mtls=1;batch_size=1024", false),
+        ] {
+            let refused = refused.then_some(TextRefusal::ValueRefused);
+            assert_eq!(why(endpoint), refused, "{endpoint}");
+        }
     }
 
     /// A text past the rows the plan counts for its role is refused under the limit of the role's

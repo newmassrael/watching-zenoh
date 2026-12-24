@@ -788,17 +788,29 @@ impl LinkSettings {
     /// time of wz's own that is no number above 0. The open judges each endpoint by it before anything is
     /// bound or dialled, so a link never offers a batch past the buffers it was lent, a value is
     /// never cut to fit, and none is read as the session's.
+    #[inline(always)]
     pub fn admit_endpoint_config(
         endpoint: &str,
         session: u16,
     ) -> Result<(), crate::locator_grammar::BadStreamBuffer<'_>> {
-        use crate::locator_grammar::{
-            endpoint_config, read_link_config, BadStreamBuffer, LinkKey, PairRule, BATCH_SIZE_KEY,
-        };
-        let config = endpoint_config(endpoint);
+        let config = crate::locator_grammar::endpoint_config(endpoint);
         if config.is_empty() {
             return Ok(());
         }
+        Self::admit_stated_config(config, session)
+    }
+
+    /// [`Self::admit_endpoint_config`] of `config`, the span an endpoint states.
+    // Out of line: most endpoints state none, and the reading's room would stand in the frame that
+    // judges each of them.
+    #[inline(never)]
+    fn admit_stated_config(
+        config: &str,
+        session: u16,
+    ) -> Result<(), crate::locator_grammar::BadStreamBuffer<'_>> {
+        use crate::locator_grammar::{
+            read_link_config, BadStreamBuffer, LinkKey, PairRule, BATCH_SIZE_KEY,
+        };
         let read = read_link_config(config, Self::ENDPOINT_KEYS, PairRule::OF_THE_BUILD);
         if let Some(bad) = read.bad {
             return Err(bad);

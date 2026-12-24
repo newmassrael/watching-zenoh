@@ -816,6 +816,10 @@ fn scouted_address(locator: &UdpEndpoint<'_>) -> (core::net::IpAddr, u16) {
 /// scout on finds nobody, and the open answers `_Z_ERR_SCOUT_NO_RESULTS` at once, as zenoh-pico's
 /// open answers a lookup that returned no Hello (`vendor/zenoh-pico/src/net/session.c` @
 /// `ret = _Z_ERR_SCOUT_NO_RESULTS;`).
+// Out of line: only a config that names no locator is opened on a lookup, and the place its group's
+// locator is read into would stand in the open's frame of every other.
+#[cold]
+#[inline(never)]
 pub(crate) fn look_ask(
     cfg: &ConfigState,
     policy: &SessionPolicy,
