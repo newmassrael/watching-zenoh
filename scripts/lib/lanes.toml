@@ -284,6 +284,13 @@ tier = "postsubmit"
 cadence = "change"
 
 [[lane]]
+id = "C1zen"
+fn = "layer_c1zen_zenoh_shard"
+class = "D"
+tier = "postsubmit"
+cadence = "change"
+
+[[lane]]
 id = "C1b"
 fn = "layer_c1b_cargo_test_alloc"
 class = "D"
