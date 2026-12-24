@@ -1440,6 +1440,7 @@ impl ReadFacts {
         established: true,
         holds_input: false,
         waits_for_buffer: false,
+        waits_for_place: false,
         waits_for_room: false,
         reads_stopped: false,
         close_word: 0,
