@@ -162,9 +162,8 @@ no count: its plan job reads the file of the commit it judges (`--census-shards 
 the shards as a JSON list) and the census job takes its matrix from that output and its
 `WZ_CENSUS_SHARDS` from its own rows (`strategy.job-total`), so a change that moves the count moves
 the file alone, which the landing queue derives on every candidate that moves the legs, the crate rows
-or a record. A tree that carries timings not filed yet states the count of the tree before them, and
-`--check` holds the count of one that carries none to that rule, and the workflow's census job to that form
-and to the timeout the budget is of. A commit is asked it only of a count it writes itself (`--check --tree :`):
+or a record. `--check` holds the file to that rule and the workflow's census job to that form and to
+the timeout the budget is of. A commit is asked it only of a count it writes itself (`--check --tree :`):
 until 2026-12-24 a commit that added a leg had to state the count too, which a lane may not write, and the
 queue ran the action for pending files alone.
 
@@ -1260,10 +1259,7 @@ def census_shard_findings(files: dict[str, str], owed: bool = False) -> list[str
     derived = census_shards_of(files)
     if isinstance(derived, str):
         findings.append(f"{_SHARDS_FILE}: {derived}")
-    elif not any(rel.startswith(f"deploy/test-sets/pending/times/{CENSUS_LAYER}.") for rel in files):
-        # With timings pending the count is the filing's to write (`--file-pending`), of the tree they are
-        # filed on: the author of the commit that carries them read none of them, and an item ahead or main
-        # may move the count again before then.
+    else:
         want, heaviest, units = derived
         if want != count and not owed:
             findings.append(f"{_SHARDS_FILE}: states {count} census job(s), and the record and the legs "
@@ -2655,16 +2651,6 @@ def selftest() -> int:
                     _SHARDS_FILE: render_shards(5), ".github/workflows/n.yml": workflow}
     expect("a census count its derivation keeps, stated alike by its one job, is no finding",
            census_shard_findings(census_files) == [], census_shard_findings(census_files))
-    # Red if the commit that carries a run's timings is refused for the count their filing writes, or if any
-    # other pending file excuses a count the legs no longer derive.
-    late_unit = render_times({f"{CENSUS_TIER}/wz-c:population": "2026-12-24T07:00:00Z 99999"})
-    moved = {_SHARDS_FILE: render_shards(4)}
-    pending_times = "deploy/test-sets/pending/times"
-    excused = [census_shard_findings({**census_files, **change}) for change in (
-        {f"{pending_times}/{CENSUS_LAYER}.ab.txt": late_unit}, {**moved, f"{pending_times}/{CENSUS_LAYER}.ab.txt": late_unit},
-        {**moved, f"{pending_times}/C1z.ab.txt": late_unit}, {**moved, f"deploy/test-sets/pending/{CENSUS_LAYER}.ab.txt": ""})]
-    expect("a count is not held while timings that move it are pending, and is while none are",
-           [len(found) for found in excused] == [0, 0, 1, 1], excused)
     expect("a tree with no census count and no job that states one has nothing to hold",
            census_shard_findings({LEGS_TABLE: legs_text}) == [])
     # Red if the workflow may state the count again (a literal count or shard list, the copy two
