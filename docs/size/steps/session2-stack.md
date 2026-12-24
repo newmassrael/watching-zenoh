@@ -730,28 +730,46 @@ dispatches this one. A sink says it takes one (`EventSink::takes_asks`); the C l
 slot profile's do. A publication sent as a Request is handed as its view, off which its subscribers
 are lent it, and so is a Request whose key is a group member's literal, lent for the hand alone.
 
-The chain of the form of one thread at its peak, main `9abbb284680` **M**, whole frames, against what
-each step leaves of it **E**. The judged peak is painted from 560 B under the program's call.
+The chain of the form of one thread at its peak, a query answered in its callback, whole frames of
+main `eae609a9fac` **M**, against what each step leaves of it **E**. The judged peak is painted from
+560 B under the program's call: 7,896 on the main of 2026-12-24 **M**, against 5,656 of the library
+compared.
 
 | frame | now | S2Q-7 | the call after the receive | S2Q-2b |
 | --- | ---: | ---: | ---: | ---: |
+| the reply's send, 16 frames under `reply_query` | 2,088 | 2,088 | 2,088 | 2,088 |
 | `reply_query` | 832 | 832 | 832 | 832 |
-| `send_reply` of the ABI | 480 | 480 | 480 | 480 |
+| `send_reply` of the ABI, and the callback | 560 | 560 | 560 | 560 |
 | `run_peer_queryable` | 704 | 704 | 704 | 704 |
 | `hand` | 400 | 400 | 400 | 400 |
 | `call_pinned` | 416 | 416 | 416 | 416 |
-| `DirectSink::request` | 768 | 768 | 768 | about 512 |
+| `DirectSink::request` | 768 | 768 | 768 | 512 |
+| the hand of a Query left | 0 | 0 | 96 | 96 |
 | `lend_view` | 816 | 0 | 0 | 0 |
-| `walk_lending_requests` | 176 | 176 and the ask | 0 | 0 |
+| `walk_lending_requests`, the ask in it from S2Q-7 | 176 | 432 | 0 | 0 |
 | `OnUnit` | 368 | 368 | 0 | 0 |
 | `receive` | 320 | 320 | 0 | 0 |
 | `take_held` | 192 | 192 | 0 | 0 |
-| judged peak | 7,768 **M** | about 6,950 and the ask | about 5,900 and the ask | about 5,640 and the ask |
+| `walk_read`, the ask in it from the call after the receive | 192 | 192 | 448 | 448 |
+| `row_turn`, `read_direct`, `zp_spin_once` | 592 | 592 | 592 | 592 |
+| the step takes | | -560 | -960 | -256 |
+| judged peak | 7,896 | 7,336 | 6,376 | 6,120 |
 
-The target is 5,272, so 370 B and the ask are to be found in the first five rows: the parts of a
-reply held in `reply_query` and again in the ABI's `send_reply`, and the two frames of a walk's call,
-`hand` and `call_pinned`, which are one call. The step that calls after the receive names them with the
-bytes of each.
+The ask is 256 B: `walk_lending_requests` reads 176 before S2Q-7 and 432 after it in the nostd image
+**M**. S2Q-7 takes 560 and not the 816 of `lend_view`.
+
+**The three steps end 464 B over 5,656.** The rest has to come from the rows above
+`walk_lending_requests`, whose values are held twice **R**:
+
+| what is held twice | where | to look for |
+| --- | --- | ---: |
+| the Query as an ask and again as a pinned query, which copies its slices and source info | `walk_read` and `request` | about 130 |
+| a reply's parts, as the ABI reads them and as the engine sends them | `send_reply` and `reply_query` | not read |
+| one call of a walk, by two frames | `call_pinned` and `hand` | not read |
+| the query as the engine lends it and as the ABI shows it | `hand` and `run_peer_queryable` | not read |
+
+Each is read from its layout in the step of the call after the receive, which states the bytes it
+takes before S2 is judged.
 
 The images of S2Q-7 with S2Q-6b, at `c9d27351b0f` against main `9abbb284680` **M**: nostd +896, pdef
 +1,144, api +1,528, ship +1,448, static RAM 0 in each. S2Q-3 and S2Q-6 read -144, -504, -104 and -168 on the

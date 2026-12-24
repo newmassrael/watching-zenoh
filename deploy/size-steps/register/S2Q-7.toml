@@ -8,8 +8,8 @@ families = ["query", "inbound"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "s2stack-1222"
 # The step called A3b in the design of the answer. The frames it moves, read of the one-thread form on
-# main 9abbb284680, a query answered in its callback, whose judged peak is 7,768 B against 5,272:
-# lend_view 816 to 0, off the chain; what is asked lies in walk_lending_requests, 176, instead.
+# main 9abbb284680, a query answered in its callback, whose judged peak is 7,768 B: lend_view 816 to 0,
+# off the chain; what is asked, 256 B, lies in walk_lending_requests, 176 to 432 as nostd reads it.
 # Read at c9d27351b0f with S2Q-6b, S2Q-6 and S2Q-3 in it, against main 9abbb284680: nostd +896, pdef
 # +1144, api +1528, ship +1448, static RAM 0 in each. Those under it read -144, -504, -104, -168 on the
 # same main, so S2Q-7, S2Q-6b and the answer's read at bd7116ca3f2 are +1040, +1648, +1632, +1616.
