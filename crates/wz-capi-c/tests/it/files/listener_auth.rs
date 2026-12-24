@@ -170,7 +170,7 @@ fn access_control_entries(port: u16, policies: &str) -> Vec<(&'static str, Strin
 /// Access control a node cannot compile is not one it may start without: zenoh refuses to start
 /// on a policy that names a rule or subject that does not exist, and so does this open, where
 /// the alternative is a node its operator believes protected and that is not. Whether a policy
-/// that DOES compile is enforced is `tests/interceptors.rs`'s claim; the control here is that it
+/// that DOES compile is enforced is `coop_engine/tests/interceptors.rs`'s; the control here is that it
 /// opens at all, so the refusal is the policy and not every config that mentions the key.
 /// Upstream's open fails as its interceptors are made
 /// (`zenoh/src/net/routing/interceptor/mod.rs` @

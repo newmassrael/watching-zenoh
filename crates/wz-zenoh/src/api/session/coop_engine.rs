@@ -1198,7 +1198,7 @@ impl CoopSession {
     /// Take the changes of the liveliness tokens for what `subscription` says, the tokens already
     /// alive first where it asks for its history, until [`Self::undeclare_subscriber`] is called
     /// with the id returned, as the API undeclares every subscriber. A key is told once however
-    /// many faces hold a token on it (`port_glue::liveliness_legs`).
+    /// many faces hold a token on it (`port_glue::liveliness_sink`).
     pub(super) fn declare_liveliness_subscriber(
         &self,
         subscription: LivelinessSubscription<'_>,
@@ -1221,9 +1221,7 @@ impl CoopSession {
             None,
             wz_capi_port::ListenerAsk::liveliness_subscriber(
                 history,
-                wz_capi_port::LivelinessSink::per_leg(port_glue::liveliness_legs(
-                    callback, notifier,
-                )),
+                port_glue::liveliness_sink(callback, notifier),
             ),
         )
         .map_err(|refused| zerror!("the engine refused a liveliness subscriber: {refused}"))?;
@@ -1657,6 +1655,13 @@ mod tests {
         feature = "time-base"
     ))]
     mod interceptors;
+    #[cfg(all(
+        feature = "unstable",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod known_tokens;
     #[cfg(all(
         feature = "app-transport",
         feature = "program-driver",

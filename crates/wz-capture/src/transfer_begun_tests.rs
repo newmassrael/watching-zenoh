@@ -384,7 +384,7 @@ fn a_row_that_could_not_be_read_leaves_the_beginning_unknown() {
 
     let mut play = Play::new(Link::Tcp, segment_rules(""));
     play.wire.d = Dissection::with_limits(DissectionLimits {
-        stream_bytes_per_direction: Some(64),
+        stream_bytes_total: Some(64),
         ..DissectionLimits::default()
     });
     play.put(LARGE, &segment(1, 1, 0..4))

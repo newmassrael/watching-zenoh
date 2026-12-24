@@ -1239,31 +1239,48 @@ pub unsafe extern "C" fn zc_config_from_file_substr(
 /// `this_` must be valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn zc_config_from_env(this_: *mut z_owned_config_t) -> ZResult {
-    guarded(|| {
-        if this_.is_null() {
-            return Z_ENULL;
-        }
-        // SAFETY: the caller's contract.
-        unsafe { *this_ = z_owned_config_t::null_value() };
-        // The host's own copy of the environment, read in place: a value that is not text is
-        // unset, as upstream's `std::env::var` reads it. The path is copied out so the file is
-        // read with the environment let go.
-        let path = wz_host_sync::env_var(c"ZENOH_CONFIG", |value| {
-            value
-                .and_then(|value| core::str::from_utf8(value).ok())
-                .map(heap_text_copy)
-        });
-        let Some(Some(path)) = path else {
-            // Unset, not text, or no room for the path's copy: no file to read.
-            return Z_EIO;
-        };
-        // SAFETY: `this_` is valid, as checked above and by the caller's contract.
-        match unsafe { install_file(this_, &path) } {
-            Z_OK => Z_OK,
-            // Whatever kept the file from reading as a config, the config stays a gravestone.
-            _ => Z_EIO,
-        }
+    // SAFETY: the caller's contract, delegated.
+    guarded(|| unsafe {
+        // The host's own copy of the environment, read in place.
+        config_from_variable(this_, |name, read| wz_host_sync::env_var(name, read))
     })
+}
+
+/// [`zc_config_from_env`] over the environment `variable` reads: handed the name of the variable
+/// that names the file, it calls what it is handed with the variable's value, `None` for one that
+/// is not set.
+///
+/// # Safety
+/// As [`zc_config_from_env`].
+unsafe fn config_from_variable(
+    this_: *mut z_owned_config_t,
+    variable: impl FnOnce(&core::ffi::CStr, PathOf) -> Option<String>,
+) -> ZResult {
+    if this_.is_null() {
+        return Z_ENULL;
+    }
+    // SAFETY: the caller's contract.
+    unsafe { *this_ = z_owned_config_t::null_value() };
+    let Some(path) = variable(c"ZENOH_CONFIG", path_of) else {
+        // Unset, not text, or no room for the path's copy: no file to read.
+        return Z_EIO;
+    };
+    // SAFETY: `this_` is valid, as checked above and by the caller's contract.
+    match unsafe { install_file(this_, &path) } {
+        Z_OK => Z_OK,
+        // Whatever kept the file from reading as a config, the config stays a gravestone.
+        _ => Z_EIO,
+    }
+}
+
+/// What reads a variable's value as a path: [`path_of`]'s type.
+type PathOf = fn(Option<&[u8]>) -> Option<String>;
+
+/// The path a variable's value names, copied out so the file is read with the environment let go:
+/// `None` for a variable that is unset or not text, as upstream's `std::env::var` reads it, and for
+/// no room for the copy.
+fn path_of(value: Option<&[u8]>) -> Option<String> {
+    heap_text_copy(core::str::from_utf8(value?).ok()?)
 }
 
 /// Read a json5 DOCUMENT into a fresh state and install it, or leave the
@@ -2485,8 +2502,8 @@ mod tests {
     /// unset or not text (`zenoh/src/api/config.rs` @ `let path = env::var(Self::DEFAULT_CONFIG_PATH_ENV)?;`)
     /// and one for a path, the empty one among them, that reads no document
     /// (`zenoh/src/api/config.rs` @ `Ok(Config(zenoh_config::Config::from_file(Path::new(&path))?))`).
-    /// Turned red by a door that gives the default config for an unset or empty variable, or
-    /// answers another code.
+    /// Turned red by a door that gives the default config for an unset or empty variable, answers
+    /// another code, or reads another variable.
     #[test]
     #[cfg_attr(
         miri,
@@ -2494,26 +2511,34 @@ mod tests {
                   keeps from its run"
     )]
     fn the_environment_s_config_path_is_read_and_every_failure_is_an_io_error() {
-        let mut missing = z_owned_config_t::null_value();
-        let mut empty = z_owned_config_t::null_value();
-        let mut unset = z_owned_config_t::null_value();
-        std::env::set_var("ZENOH_CONFIG", "/no-such-directory/zenoh.json5");
-        // SAFETY: a writable owned config.
-        let missing_rc = unsafe { zc_config_from_env(&mut missing) };
-        std::env::set_var("ZENOH_CONFIG", "");
-        // SAFETY: as above.
-        let empty_rc = unsafe { zc_config_from_env(&mut empty) };
-        std::env::remove_var("ZENOH_CONFIG");
-        // SAFETY: as above.
-        let unset_rc = unsafe { zc_config_from_env(&mut unset) };
-        for (rc, config, what) in [
-            (missing_rc, &missing, "a path that reads nothing"),
-            (empty_rc, &empty, "an empty path"),
-            (unset_rc, &unset, "no variable"),
+        let document = tempfile::NamedTempFile::new().expect("a file of the test's own");
+        std::fs::write(document.path(), "{ mode: \"client\" }").expect("the document");
+        let named = document.path().to_str().expect("a path that is text");
+        for (value, answer, what) in [
+            (Some(named.as_bytes()), Z_OK, "CONTROL: a document"),
+            (
+                Some(b"/no-such-directory/zenoh.json5".as_slice()),
+                Z_EIO,
+                "a path that reads nothing",
+            ),
+            (Some(b"".as_slice()), Z_EIO, "an empty path"),
+            (Some(b"\xff".as_slice()), Z_EIO, "a value that is not text"),
+            (None, Z_EIO, "no variable"),
         ] {
-            assert_eq!(rc, Z_EIO, "{what}");
-            // SAFETY: an owned config the door wrote.
-            assert!(!unsafe { z_internal_config_check(config) }, "{what}");
+            let mut config = z_owned_config_t::null_value();
+            // SAFETY: a writable owned config.
+            let rc = unsafe {
+                config_from_variable(&mut config, |name, read| {
+                    assert_eq!(name, c"ZENOH_CONFIG");
+                    read(value)
+                })
+            };
+            assert_eq!(rc, answer, "{what}");
+            // SAFETY: an owned config the door wrote, dropped once here.
+            unsafe {
+                assert_eq!(z_internal_config_check(&config), answer == Z_OK, "{what}");
+                z_config_drop((&mut config as *mut z_owned_config_t).cast());
+            }
         }
     }
 

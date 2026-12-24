@@ -9,7 +9,7 @@
     feature = "peer",
     feature = "query",
     feature = "queryable",
-    feature = "liveliness"
+    feature = "liveliness-get"
 ))]
 
 use crate::opened::Opened;

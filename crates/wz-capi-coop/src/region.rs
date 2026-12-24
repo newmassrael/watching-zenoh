@@ -4,11 +4,11 @@
 //! The state of a session whose shape the build fixes, as one struct: the session's registry (the
 //! application's tables and its one face's), the rows each lays out beside it and the state of the
 //! key space their keys lie in, whose blocks are a row of the session's arena past every row the
-//! open writes (`ArenaPlan::lay_keys`). Its
+//! open writes (`registry::placed::AfterArena`). Its
 //! size is its `size_of` and its layout its fields' offsets; the open takes it zeroed, the state of
 //! the session's image (`crate::image::take_with_arena`), every table of it empty
 //! (`ZeroEmpty`), and `StateRegion::place` opens its key space, lends the application's half its
-//! rows, the bytes after the image's head its half's own description sizes, by the
+//! rows, the bytes after the image's arena its half's own description sizes, by the
 //! writes that description folds to, and hands its tables the key space
 //! (`RegistryRegion::open`); a face's set lends its tables their rows where the region keeps them
 //! as it is built (the face sets' build), so nothing is planned for the state at the open.
@@ -104,7 +104,7 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StateRegio
     /// Open the key space of the zeroed region at `region`, its state in the region and its blocks
     /// at `blocks`, its keys at most `limits` long and together at most the `KEY_ARENA_BYTES`
     /// `limits` states, hand it to the registry's application's tables and hand it back. Every table is empty at its zero bytes; the application's half is lent its rows here,
-    /// `rows`, the bytes the session's image lays out after its head for them
+    /// `rows`, the bytes the session's image lays out after its arena for them
     /// (`crate::image::take_with_arena`), as `RegistryRegion::open` asks them, and held to the
     /// session's limits as it is bound (`RegistryRegion::bind`).
     ///

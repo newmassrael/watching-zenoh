@@ -1589,11 +1589,13 @@ pub const REVISABLE_ROW_CELLS: &[&str] = &[
 /// A consumer that already holds the row keeps a true row: the bytes were the
 /// message's when it was written. What it must not do is re-request the row and
 /// treat a `declined` where it holds a walk as a correction. A datagram row is
-/// re-read from the capture container the caller holds and is not subject to it.
+/// re-read from the capture container the caller holds and is subject to it only
+/// where it completed a message joined out of others.
 pub const RETIRABLE_ROW_CELLS: &[&str] = &[
     "/above_transport",
     "/carried",
     "/declined",
+    "/declined_by",
     "/fields",
     "/first_byte",
     "/l2",
@@ -3253,7 +3255,7 @@ fn push_stream_flow<W: DocOut>(
             Err(why) => {
                 declined = true;
                 pieces_unread(declarations);
-                push_declined(&why, w)
+                push_declined(&why, frame.body.is_let_go().then_some(crate::RETIRED), w)
             }
             Ok(bytes) => push_walk(
                 RowWalk {
@@ -3487,7 +3489,11 @@ fn push_datagram_flow<W: DocOut>(
             if declarations.is_some_and(|d| d.has_segment_rules()) {
                 let datagram = reread
                     .and_then(|file| reread_datagram(file, flow, frame.direction, index).ok());
-                match datagram.as_ref().and_then(|d| datagram_message(frame, d)) {
+                match datagram
+                    .as_ref()
+                    .filter(|_| !joined_let_go(frame))
+                    .and_then(|d| datagram_message(frame, d))
+                {
                     Some(message) => judge_unwritten_row(RowWalk {
                         bytes: message,
                         space: MidSpace::of_frame(frame),
@@ -3552,25 +3558,33 @@ fn push_datagram_flow<W: DocOut>(
         w.uint(index as u64);
         push_coordinates(tags.list_id, index as u64, frame.batch_index as u64, seq, w);
         push_selected(tags.selection, &row, w);
-        push_walk(
-            RowWalk {
-                bytes: message,
-                // The space the session read the unit in, as the stream
-                // producer takes it: a lowlatency datagram IS its network
-                // message, and read in the transport space its MID names no
-                // transport message (`0x1e` is a `Declare`, not an unknown).
-                space: MidSpace::of_frame(frame),
-                direction: frame.direction,
-                framed: &message_name(frame),
-                spaces,
-                declarations,
-                carried: Some(&frame.carried),
-                e2e,
-                closes: RowCloses::of(&tags, tags.requests, &row),
-                trees: tags.trees,
-            },
-            w,
-        );
+        // The packet still has the row's own bytes and nothing has the message
+        // joined out of the others.
+        let declined = joined_let_go(frame);
+        if declined {
+            pieces_unread(declarations);
+            push_declined(crate::LET_GO, Some(crate::RETIRED), w);
+        } else {
+            push_walk(
+                RowWalk {
+                    bytes: message,
+                    // The space the session read the unit in, as the stream
+                    // producer takes it: a lowlatency datagram IS its network
+                    // message, and read in the transport space its MID names no
+                    // transport message (`0x1e` is a `Declare`, not an unknown).
+                    space: MidSpace::of_frame(frame),
+                    direction: frame.direction,
+                    framed: &message_name(frame),
+                    spaces,
+                    declarations,
+                    carried: Some(&frame.carried),
+                    e2e,
+                    closes: RowCloses::of(&tags, tags.requests, &row),
+                    trees: tags.trees,
+                },
+                w,
+            );
+        }
         push_session_row(&session_row, w);
         push_first_byte(
             // A decompressed message has no byte in the packet to point at.
@@ -3583,7 +3597,7 @@ fn push_datagram_flow<W: DocOut>(
             w,
         );
         w.close_map();
-        tags.record_row(seq, w.written_since(row_start), false);
+        tags.record_row(seq, w.written_since(row_start), declined);
         if revising {
             tags.keep_revised(seq, again.finish());
         }
@@ -4019,7 +4033,7 @@ fn push_walk<W: DocOut>(row: RowWalk<'_>, out: &mut W) {
         Err(err) => {
             let mut why = String::from("the field walker refused these bytes: ");
             why.push_str(&err);
-            push_declined(&why, out);
+            push_declined(&why, None, out);
         }
         // Only the scouting walker gives this answer, and only for a byte
         // outside its space — which the first pass, having put these bytes in
@@ -4029,7 +4043,7 @@ fn push_walk<W: DocOut>(row: RowWalk<'_>, out: &mut W) {
             let mut why = String::from("the session read these bytes as ");
             why.push_str(framed);
             why.push_str(" and the field walker names no message in their MID space");
-            push_declined(&why, out);
+            push_declined(&why, None, out);
         }
         Ok(Some(field)) => {
             if walk_agrees(&field.name, framed) {
@@ -4056,7 +4070,7 @@ fn push_walk<W: DocOut>(row: RowWalk<'_>, out: &mut W) {
                     ", so the coordinate this row was sliced at does not name \
                      the message the session framed",
                 );
-                push_declined(&why, out);
+                push_declined(&why, None, out);
             }
         }
     }
@@ -4357,9 +4371,23 @@ fn pieces_unread(declarations: Option<&Declarations<'_>>) {
     }
 }
 
-fn push_declined<W: DocOut>(why: &str, out: &mut W) {
+/// Whether `frame` completed a message joined out of fragments whose bytes were
+/// let go of since.
+fn joined_let_go(frame: &PassiveFrame) -> bool {
+    frame.body.is_let_go()
+        && matches!(
+            frame.carried,
+            wz_session_core::passive::Carried::Reassembled { .. }
+        )
+}
+
+/// Why a row has no walk: `why` in words, and in `declined_by` the name of the
+/// one cause a reader can act on, [`crate::RETIRED`], or `null`.
+fn push_declined<W: DocOut>(why: &str, by: Option<&'static str>, out: &mut W) {
     out.key("declined");
     out.text(why);
+    out.key("declined_by");
+    out.opt_text(by);
 }
 
 /// The `payload_decode` key of ONE walked message, or nothing.
@@ -13839,6 +13867,9 @@ pub(crate) mod tests {
         // And the documents that carry `payload_size` (revision 55) under each
         // of its three words, `at_most_bytes` among them.
         rendered.extend(crate::payload_size_tests::pin_documents());
+        // And the documents that carry `declined` and `declined_by` (revision
+        // 104), which only a row whose body went has.
+        rendered.extend(crate::let_go_tests::pin_documents());
         let states = PayloadDecoding::all();
         assert_eq!(
             states.len(),
@@ -14029,7 +14060,7 @@ pub(crate) mod tests {
         // against a rename and against each other and against NOTHING a
         // consumer could read.
         let mut failures: Vec<String> = Vec::new();
-        let live: [(&str, &str, Vec<&'static str>); 132] = [
+        let live: [(&str, &str, Vec<&'static str>); 135] = [
             // The node a `payload` range is the span of: the walk over the
             // closed set its writer's word comes from.
             (
@@ -14048,6 +14079,15 @@ pub(crate) mod tests {
                 crate::field_values::state_names(),
             ),
             // On what grounds a session parameter's value is known.
+            // Why a content a document would have read is not there: the one
+            // constant every writer of the word takes it from.
+            (rev::FIELDS, "declined_by", alloc::vec![crate::RETIRED]),
+            (rev::SELECTION, "undecided_by", alloc::vec![crate::RETIRED]),
+            (
+                rev::SELECTION_SINCE,
+                "undecided_by",
+                alloc::vec![crate::RETIRED],
+            ),
             (rev::FIELDS, "basis", BasisWord::names()),
             // The session's per-frame verdicts, each held to the
             // walk its emitter's exhaustive match is bound to.
@@ -15326,6 +15366,8 @@ pub(crate) mod tests {
         closes_docs.extend(crate::payload_size_tests::datagram_pin_documents());
         // Revision 63 — a flow's `ended_chains`, with two of its endings.
         closes_docs.extend(crate::unresolved_chain_tests::ended_chain_documents());
+        // Revision 104 — the rows whose body went, on both links.
+        closes_docs.extend(crate::let_go_tests::pin_documents());
         let mut fields_docs: Vec<&String> = alloc::vec![
             &with,
             &without,
@@ -15573,7 +15615,12 @@ pub(crate) mod tests {
         // The description document, over a schema with every type word, label
         // and syntax, and one of each shape of refusal.
         let describe_docs = crate::proto_describe_tests::documents_for_the_carries_gate();
-        let since_docs = crate::selection_json::tests::since_documents_for_the_gates();
+        let mut since_docs = crate::selection_json::tests::since_documents_for_the_gates();
+        // The rows that are undecided because their body went, in both the
+        // documents that say so.
+        let [verdict, since] = crate::let_go_tests::selection_documents_for_the_gates();
+        verdict_docs.push(verdict);
+        since_docs.push(since);
         let field_list = crate::filter::selector_fields_json();
         let transfer_docs = crate::transfers_tests::documents_for_the_gates();
         // The values document, one per record state.
@@ -16208,7 +16255,12 @@ pub(crate) mod tests {
     fn a_row_the_stream_cannot_supply_is_declined_with_the_reason() {
         let mut stream = Vec::new();
         for _ in 0..40 {
-            stream.extend_from_slice(&framed_keepalive());
+            let unit = crate::datagram_tests::frame_carrying(&crate::datagram_tests::push(
+                crate::datagram_tests::sender_space(0, Some("demo/a")),
+                &[7u8; 64],
+            ));
+            stream.extend_from_slice(&(unit.len() as u16).to_le_bytes());
+            stream.extend_from_slice(&unit);
         }
         let packet = tcp_packet(1000, &stream);
         let file = crate::pcap::write(1, &[(0, 0, packet.as_slice())]);
@@ -16216,14 +16268,17 @@ pub(crate) mod tests {
         // Keep far fewer bytes than the stream holds, so the early messages'
         // bytes are gone while their frames remain.
         let limits = crate::DissectionLimits {
-            stream_bytes_per_direction: Some(16),
+            stream_bytes_total: Some(400),
             ..Default::default()
         };
         let d = crate::Dissection::from_capture_bounded(&file, limits).expect("the capture reads");
 
         let json = fields_json(&d, &file, None, None);
         assert!(
-            json.contains("\"declined\":\"bytes discarded to stay inside the retained stream"),
+            json.contains(&alloc::format!(
+                "\"declined\":\"{}\",\"declined_by\":\"retired\"",
+                crate::LET_GO
+            )),
             "a message whose bytes were trimmed must be DECLINED with the \
              reason -- not dropped, and not walked from whatever happens to sit \
              at that offset now: {json}"
@@ -16233,7 +16288,7 @@ pub(crate) mod tests {
         // declined everything, which is the same vacuity in the other
         // direction.
         assert!(
-            json.contains("\"fields\":{\"name\":\"KeepAlive\""),
+            json.contains("\"fields\":{\"name\":\"Frame\""),
             "the messages still inside the retained window must still walk: {json}"
         );
     }

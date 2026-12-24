@@ -9,8 +9,9 @@
 //! A part's bytes run to the next part of its level, its padding included. Fields a test build
 //! alone has are named so, as they move what follows them. A measurement, read with
 //! `--ignored --nocapture`: it asserts only that each part lies inside its level. Where the open
-//! lays the session's tables out in the block (a region), the application's rows and the arena
-//! follow the head ([`block_parts`]), and `tests::arena_host` prints the arena's rows by page.
+//! lays the session's tables out in the block (a region), the arena follows the head and the
+//! application's rows the arena ([`block_parts`]), and `tests::arena_host` prints the arena's rows
+//! by page.
 
 use super::*;
 use core::mem::{offset_of, size_of};
@@ -45,18 +46,18 @@ const TEST_ONLY: [&str; 13] = [
     "group_places_made",
 ];
 
-/// The parts of the block of a session whose open lays its tables out in it, with an arena of
-/// `reserved` bytes, as `image::take_with_arena` lays them: the head's bytes, where the
-/// application's rows start, where the arena starts (the block's last `reserved` bytes) and the
-/// block's bytes.
+/// The parts of the block of a session whose open lays its tables out in it by a plan of `reserved`
+/// bytes, as `image::take_with_arena` lays them: the head's
+/// bytes, where the arena starts, where it ends, from which the application's rows start within a
+/// page (`AfterArena`), and the block's bytes, the keys' blocks past those rows.
 #[cfg(not(wz_on_use))]
 pub(crate) fn block_parts(reserved: usize) -> [usize; 4] {
-    let block = image_block_layout::<Links, Clock, Abi>(reserved)
+    let block = image_block_layout::<Links, Clock, Abi>(reserved, &SessionLimits::BUILD)
         .expect("the block lies within the address space")
         .size();
     let head = size_of::<crate::image::ImageHead<Own, Engine>>();
-    let rows_at = wz_session_core::bounded::Arena::span(head).expect("the head is spanned");
-    [head, rows_at, block - reserved, block]
+    let arena_at = wz_session_core::bounded::Arena::span(head).expect("the head is spanned");
+    [head, arena_at, arena_at + reserved, block]
 }
 
 /// Print the parts of one level, which starts `start` bytes into the image and is `bytes` long,
@@ -423,16 +424,28 @@ fn print_the_parts_of_a_sessions_image() {
     );
 }
 
-/// The prepared puts lie at the engine's end, so no field the open writes lies on the pages they
-/// span: only the engine's padding follows them. Turned red by a field declared after them.
-#[cfg(wz_prepared_puts)]
+/// The tables of a row for each write filter, which the open does not write, end the engine one
+/// right after another, so no field the open writes lies past the first of them: only the engine's
+/// padding does. Turned red by a field declared after or between them.
 #[test]
-fn the_prepared_puts_lie_last_in_the_engine() {
-    let end = offset_of!(Engine, prepared) + size_of::<PreparedPuts>();
-    assert!(
-        size_of::<Engine>() - end < core::mem::align_of::<Engine>(),
-        "the engine's {} bytes end {} bytes past its prepared puts",
-        size_of::<Engine>(),
-        size_of::<Engine>() - end,
-    );
+fn the_tables_of_the_write_filters_end_the_engine() {
+    let tables = [
+        (offset_of!(Engine, verdicts), size_of::<FilterVerdicts>()),
+        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+        (offset_of!(Engine, ways), size_of::<FilterWays>()),
+        #[cfg(wz_prepared_puts)]
+        (offset_of!(Engine, prepared), size_of::<PreparedPuts>()),
+    ];
+    let ends = tables
+        .iter()
+        .skip(1)
+        .map(|(at, _)| *at)
+        .chain([size_of::<Engine>()]);
+    for ((at, bytes), next) in tables.iter().zip(ends) {
+        assert!(
+            next - (at + bytes) < core::mem::align_of::<Engine>(),
+            "{} bytes lie between the table at {at} and what follows it at {next}",
+            next - (at + bytes),
+        );
+    }
 }

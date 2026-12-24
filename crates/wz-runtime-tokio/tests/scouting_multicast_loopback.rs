@@ -44,6 +44,9 @@ use wz_session_core::scout_params::ScoutParams;
 fn loopback_on() -> McastSocketConfig<'static> {
     McastSocketConfig {
         loopback: MulticastLoopback::On,
+        // A scouting socket is not a link, which is all the policy governs
+        // (`scouting_fanout` binds its own the same way).
+        link_requires_iface: false,
         ..McastSocketConfig::of_policy(&wz_runtime_tokio::policy::SessionPolicy::defaults())
     }
 }
