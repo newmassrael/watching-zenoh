@@ -1,0 +1,7 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"P :: wz-integration-tests|tests/it/main.rs|files::zenoh_c_throughput_diff::capi_c_throughput_examples_measured_on_libzenohc_and_on_wz" = ""
