@@ -495,7 +495,7 @@ mod tests {
         let report = HookGradedSurface.selftest(&cx);
         assert_eq!(
             report.stdout,
-            "  hook-surface: selftest passed (24 cases, both verdicts)\n"
+            "  hook-surface: selftest passed (28 cases, both verdicts)\n"
         );
     }
 
