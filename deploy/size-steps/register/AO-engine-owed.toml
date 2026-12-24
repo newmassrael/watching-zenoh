@@ -10,7 +10,10 @@ owner = "ao-1222"
 # The third part of AO-engine-tail. The store of the replies made and not sent is the session
 # core's (`unsent_replies`), over rows and bytes the open lends it and does not write. The engine
 # keeps 72 B of the 2,224 (the test build's form).
+# The three images at 6fa19fd3757 against main 1c4cd2d0555, AO-const-plan, AO-engine-rows and
+# ST-RX3-1 to ST-RX3-3 with this step: nostd +32, pdef -736, api -824 and no byte of RAM. ST-RX3's own
+# row records nostd +80 of its three. ship was not measured, nor what this step moved alone.
 # Pages are not measured. The memory report's copy, 672 B, still parts the engine's written fields.
 estimate = [-128, 128]
 deletes = ["the empty heads of the replies held and their hand-kept count", "the mark that the replies' bytes were written and the unsafe reads it stood for"]
-after = ["AO-engine-rows", "ST-RX3"]
+after = ["AO-engine-rows", "ST-RX3-3"]

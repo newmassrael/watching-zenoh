@@ -1201,37 +1201,41 @@ binds is the run's, 12,288 B, and the shares under it are to be set by what each
 
 ### 8.17 What the open of two sessions holds, by place, and when the cell is done
 
-The cell counts the pages a process holds once a listening and a dialling session are up, the two
-together. Three steps are left to it, and none of them alone, nor any two, brings it to its end.
+The cell counts the pages a process writes while a listening and a dialling session come up, the two
+together. Read of `3e2bf7d371b` in the form of one thread, page by page with the code that first wrote
+each: 42 pages, of which 36 are the engine's and 6 are static data and the program's own. The bytes
+in the 36 that are not zero are 7,265, under two pages' worth: the open does not write too much, it
+writes it apart.
 
-The pages by place, in the form of one thread. **This is not a reading of today's code**: it groups
-the pages a reading of `cbb475cae40` named at the end of a run, 47 of its 51, and the steps landed
-since have taken some of them. A reading at the open of the code with `AO-engine-rows`, 41 pages, is
-asked for and replaces the table.
+| place | pages, listening and dialling | bytes not zero |
+|---|---:|---:|
+| the process's pools: their record, the log's, the clock's registration | 3 | 629 |
+| the block's head | 1 and 1 | 80 and 82 |
+| the state's region, a bit of the faces a get asked | 0 and 1 | 2 |
+| the seam and the engine, pages 7 to 10 | 4 and 4 | 1,099 and 1,075 |
+| the arena's first rows: the planes' values, the faces' rows, their locks and links, pages 12 to 16 | 5 and 4 | 1,883 and 1,675 |
+| the records of the lent byte cells | 2 and 0 | 133 |
+| the rows of the link table | 3 and 1 | 272 and 51 |
+| a list of free places | 0 and 1 | 10 |
+| the keys' arena: the head of its free blocks, and the first key | 2 and 2 | 94 and 180 |
+| the queues of the program's link | 1 and 1 | the bytes received |
+| all of the engine's | 36 | |
 
-| place | pages, listening and dialling | pages after | the step |
-|---|---:|---:|---|
-| the process's pools, five records a page each | 5 | 2 | (c) the pools' records together |
-| the block's head and the state's region | 2 and 4 | 3 and 3, with the next line | (b) `AO-image-hot` |
-| the seam and the engine | 4 and 4 | | (b) `AO-image-hot` |
-| the arena's first rows | 2 and 2 | 2 and 2, with the next six lines | (a) the rows an open writes in one run |
-| the faces' rows, their locks and links | 4 and 3 | | (a) |
-| the byte cells' records | 2 and 0 | | (a) |
-| the link table's rows | 3 and 2 | | (a) |
-| the lists of free places | 1 and 1 | | (a) |
-| the replies' hold | 2 and 0 | | (a) |
-| the keys' arena | 2 and 2 | | (a) |
-| the queues of the program's link | 1 and 1 | 1 and 1 | none |
-| all | 47 | 14 | |
+**The sum.** The queues stay as they are, 2 pages, and the 6 that are not the engine's are not this
+note's. The pools come to 1 page with their three records together. Then a session has **two pages**,
+8,192 B, for the block's head, the state, the engine, the first row of every table an open writes and
+the head of the keys: 1 and 2 and 4 are 7 of the engine's, 13 in all.
 
-(a) is the open's lane's, and the largest: 26 of the 47. (b) stands on `AO-engine-tail` with the
-report's copy gone, and takes the 14 pages of the head and the engine to 6: the three pages a
-session of section 8.16's run. (c) is the open's lane's too.
+The three pages a session of section 8.16's run do not do: they come to 15. That run counts what the
+open writes with zeros in it, 12,288 B, where a session's bytes that are not zero are 3,561 and
+3,075. So a field the open writes with the zeros the block came with is either not written or stands
+outside the two pages, and the run's assertion becomes 8,192.
 
-**Completion:** 14 pages for the two sessions, all three steps landed. Fourteen is what the cell
-needs and leaves almost no room: one new table whose first row an open writes on a page of its own
-can take the cell back. So the step that lands last brings a test that opens the two sessions in the
-library's form and holds the pages **of each place** to the last column, and names the place that
-grew. A test of the sum alone would let one place's gain hide another's growth. The `after` column is
-an estimate from the bytes of sections 8.13 and 8.16, and the four pages the old reading did not name are
-in none of its lines.
+**Completion:** 13 pages for the two sessions. Nothing is spare in it: one table whose first row an
+open writes on a page of its own takes the cell back. So the step that lands last brings a test that
+opens the two sessions in the library's form, holds the pages **of each place** and names the place
+that grew. A test of the sum alone would let one place's gain hide another's growth.
+
+The steps are the open's rows in one run (the open's lane), `AO-image-hot` once the report's copy has
+left the engine, and the pools' records together. None of them alone, nor any two, brings the cell to
+its end.
