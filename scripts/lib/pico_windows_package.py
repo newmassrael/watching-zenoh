@@ -24,6 +24,10 @@ width of Windows: x64 and x86.
     pico_windows_package.py --size-plan ZIP PLAN
     pico_windows_package.py --size-judge ZIP READING-DIR
     pico_windows_package.py --size-features READING-DIR
+    pico_windows_package.py --size-libraries ARCH I/N OUT
+    pico_windows_package.py --size-wanted ARCH TEXTS-DIR WANTED
+    pico_windows_package.py --size-recorded WANTED I/N OUT
+    pico_windows_package.py --size-join ARCH TEXTS-DIR RECORDED-DIR
     pico_windows_package.py --pinned-toolchain
     pico_windows_package.py --source [--clean]
     pico_windows_package.py --verify DIR|ZIP [--license-grants PATH]
@@ -290,6 +294,13 @@ ends, so a run ended at its reservation says what the builds before it took. Eac
 kept in the user cache by what it was built from (`library_key`), so a run of the same sources takes
 it from there and builds the ones it lacks.
 
+The same verdict in parts, for a host that gives a job less time than the libraries take: `--size-libraries`
+builds part I of N of them on a Windows host, with zenoh-pico beside them, and leaves their texts in
+`OUT/texts.json` (`TEXTS_FILE`); `--size-wanted` joins the parts, on any host with git, and lists the
+libraries of earlier commits their rows are to be read beside, printing how many; `--size-recorded`
+builds part I of N of those on a Windows host of the same compiler; and `--size-join` grades the rows
+from the texts alone. A library is in one part, and the parts are refused unless they are the whole.
+
 `--pinned-toolchain` holds a Windows host to the MSVC toolset and the CMake every build this lane
 grades is made with (`MSVC_TOOLSET`, `CMAKE_VERSION`): a Visual Studio installation whose default
 toolset is the pin, of the newest major version installed, beside whatever other installations the
@@ -528,6 +539,8 @@ ARM_READS = {
         "crates/**/Cargo.toml",
         "crates/.cargo/*.toml",
         ".github/actions/pico-windows-package/action.yml",
+        ".github/actions/pico-windows-toolchain/action.yml",
+        ".github/workflows/platform.yml",
         "crates/wz-app-frame/catalog/synthetic.json5",
         "crates/wz-capi-c/include/wz_capi_c.h",
         "crates/wz-capi-c/src/lib.rs",
@@ -666,6 +679,7 @@ HOSTED_CHECKOUT = r"D:\a\watching-zenoh\watching-zenoh"
 NOSTD_DIR = "pico-nostd"
 SPLIT_DIR = "pico-split"
 PACKAGE_ACTION = ROOT / ".github" / "actions" / "pico-windows-package" / "action.yml"
+TOOLCHAIN_ACTION = ROOT / ".github" / "actions" / "pico-windows-toolchain" / "action.yml"
 # The size gate's client on Windows (`--measure`): (case, the ABI crate's features, cargo's profile
 # arguments), the features and profile of `capability_cost_gate.py`'s `pico-client-coop-nostd`.
 SIZE_CASES = (
@@ -4021,11 +4035,11 @@ def kept_library_dir(library: tuple[str, ...]) -> str:
     return "+".join((LIKE_PROFILE, *library))
 
 
-def kept_after(red: set[tuple[str, ...]]) -> set[tuple[str, ...]]:
+def kept_after(red: set[str]) -> set[str]:
     """The libraries `--size-features` keeps once every row is graded: each a red row reads, and the
-    like-for-like twin (`()`) whatever it read, whose DLL and PDB the Platform job uploads on every
+    like-for-like twin whatever it read, whose DLL and PDB the Platform job uploads on every
     run, so the twin is read by area (`size_ledger_gate.py --explain --dll`) without a build."""
-    return set(red) | {()}
+    return set(red) | {kept_library_dir(())}
 
 
 def build_width(libraries: int, env: Mapping[str, str], given: wz_jobs.Limits) -> tuple[int, int]:
@@ -4208,7 +4222,7 @@ class LibraryCache:
                         path.unlink()
 
 
-def explain_lines(case: str, base: tuple[str, ...], over: tuple[str, ...]) -> list[str]:
+def explain_lines(case: str, base: str, over: str) -> list[str]:
     """The runs that read where the bytes of the row `case` are, from the libraries `--size-features`
     kept (`SIZE_LIBRARIES`, relative to the reading directory): `size_ledger_gate.py --explain
     --dll` of the base `base`, then of the library `over` it read the feature in, both under the
@@ -4216,7 +4230,7 @@ def explain_lines(case: str, base: tuple[str, ...], over: tuple[str, ...]) -> li
     twin's row, read over no base, is one run."""
     libraries = (base,) if base == over else (base, over)
     return [f"python3 scripts/lib/size_ledger_gate.py --explain --dll "
-            f"{SIZE_LIBRARIES}/{kept_library_dir(library)}/{LIBRARY}.dll {case}"
+            f"{SIZE_LIBRARIES}/{library}/{LIBRARY}.dll {case}"
             for library in libraries]
 
 
@@ -4774,7 +4788,7 @@ def git(*args: str) -> str:
 SOURCE_ENV = "WZ_BUILD_SOURCE"
 SOURCE_RE = re.compile(r"commit=([0-9a-f]{40}),clean=(yes|no),date=([0-9]{1,12}),zenoh-pico=([0-9a-f]{40})")
 #: The functions that ask git, each with an answer for a tree that has none; the selftest refuses another.
-GIT_READERS = ("derivation_drift", "git", "git_source", "pico_pin", "read_recorded")
+GIT_READERS = ("build_reference", "commit_tree", "derivation_drift", "git", "git_source", "pico_pin")
 
 
 @dataclass(frozen=True)
@@ -6820,19 +6834,19 @@ def recorded_wanted(points: Mapping[str, dict], rows: dict) -> dict[tuple[str, s
     return wanted
 
 
-def recorded_readings(points: Mapping[str, dict], reading_dir: pathlib.Path, compiler: str, where: str,
-                      read: Callable[..., dict[str, dict]], clock: Callable[[], float]) -> dict[str, dict]:
+def recorded_readings(points: Mapping[str, dict], compiler: str, where: str, read: Callable[..., dict[str, dict]],
+                      clock: Callable[[], float]) -> dict[str, dict]:
     """The reading of each case of `points` that is graded beside its recorded commit
-    (`recorded_wanted`), that commit and its own reference built here by `compiler` for the width of
-    the plan in `reading_dir`, by `read` (`read_recorded`), timed on `clock`. A commit that could not be built or read
-    is said, and its cases have no reading, which their grade is a finding of."""
+    (`recorded_wanted`), given by `read` of the commit, its package's profile and the cases, and
+    timed on `clock`. A commit that could not be read is said, and its cases have no reading, which
+    their grade is a finding of."""
     out: dict[str, dict] = {}
     for (commit, profile), cases in recorded_wanted(points, ceiling.ceiling_rows(ceiling.load_ceiling())).items():
-        say(f"{where}: {len(cases)} rows have no reading by {compiler}: building commit {commit[:12]}, which "
-            f"they measure, with it")
+        say(f"{where}: {len(cases)} rows have no reading by {compiler}: they are read beside commit "
+            f"{commit[:12]}, which they measure, built by it")
         began = clock()
         try:
-            got = read(commit, profile, cases, reading_dir, compiler)
+            got = read(commit, profile, cases)
         except (Refusal, OSError, subprocess.CalledProcessError) as err:
             say(f"{where}: commit {commit[:12]} was not read: {err}")
             got = {}
@@ -6843,64 +6857,372 @@ def recorded_readings(points: Mapping[str, dict], reading_dir: pathlib.Path, com
     return out
 
 
-def read_recorded(commit: str, profile: str | None, cases: list[str], reading_dir: pathlib.Path,
-                  compiler: str) -> dict[str, dict]:
-    """What `cases` read at `commit`, by that commit's own size lane (`pico_windows_recorded.py`) in a
-    checkout of it outside this one, with a target directory of its own: its package of `profile`
-    first, for a case of the all-doors DLL, then its reference by its own `size_ceiling.ps1`, since
-    a commit whose build asks zenoh-pico for other switches is a same build of no other reference."""
+#: Short, since the deepest file a build writes lies about 200 characters below it (`path_budget_refusal`).
+COMMIT_TREE_PREFIX = "z"
+
+
+class CommitTree:
+    """A checkout of an earlier commit outside this one (`commit_tree`), with a target directory of its
+    own: its root `tree`, a directory `base` for what is made of it, and the commands run in it."""
+
+    def __init__(self, commit: str, base: pathlib.Path) -> None:
+        self.commit, self.base, self.tree = commit, base, base / "w"
+        # What the commit's lane prints for its own job is not this job's summary.
+        self.env = {name: value for name, value in os.environ.items() if name != "GITHUB_STEP_SUMMARY"}
+        self.env["CARGO_TARGET_DIR"] = str(base / "t")
+
+    def step(self, words: list[str], cwd: pathlib.Path | None = None) -> None:
+        trace(words)
+        done = subprocess.run(words, cwd=cwd or self.tree, env=self.env)
+        if done.returncode != 0:
+            raise Refusal(f"`{' '.join(words[:4])}` at commit {self.commit[:12]} ended {done.returncode}")
+
+    def asked(self, command: str, out: str, *rest: str, whole: bool = True) -> dict:
+        """What the commit's own size lane answers `command` of `pico_windows_recorded.py`: the file
+        `out` it wrote, refused where it ended on a finding and its answer must be `whole`."""
+        path = self.base / out
+        words = [sys.executable, str(ROOT / "scripts" / "lib" / "pico_windows_recorded.py"), command, str(self.tree),
+                 str(path), *rest]
+        trace(words)
+        done = subprocess.run(words, cwd=self.tree, env=self.env)
+        if not path.is_file() or (whole and done.returncode != 0):
+            raise Refusal(f"its own size lane ended {done.returncode} at {command}")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def submodules(self) -> None:
+        """Check out what its builds read beside its own files. An absolute `-C` after this
+        repository's is the one git runs in."""
+        self.step(git_command("-C", str(self.tree), "submodule", "update", "--init", "--recursive", "--depth", "1"))
+
+    def reference(self, compiler: str, package: str, arch: str) -> pathlib.Path:
+        """The reading of its own zenoh-pico, built by `compiler` by its own `size_ceiling.ps1`: a
+        commit whose build asks zenoh-pico for other switches is a same build of no other's."""
+        self.asked("--plan", "plan.json", compiler, package, arch)
+        return build_reference(self.tree, self.base, self.step, lambda cmd: run(cmd, self.tree, self.env))
+
+
+@contextlib.contextmanager
+def commit_tree(commit: str) -> Iterator[CommitTree]:
+    """The files of `commit` checked out for as long as the block runs."""
     if not holds_git(ROOT):
         raise Refusal("this tree has no git to check the commit out of")
-    base = pathlib.Path(tempfile.mkdtemp(prefix="wzr", dir=os.environ.get("RUNNER_TEMP")))
-    tree = base / "w"
-    # What the commit's lane prints for its own job is not this job's summary.
-    env = {name: value for name, value in os.environ.items() if name != "GITHUB_STEP_SUMMARY"}
-    env["CARGO_TARGET_DIR"] = str(base / "t")
-
-    def step(words: list[str], cwd: pathlib.Path) -> None:
-        trace(words)
-        done = subprocess.run(words, cwd=cwd, env=env)
-        if done.returncode != 0:
-            raise Refusal(f"`{' '.join(words[:4])}` at the commit ended {done.returncode}")
-
+    made = CommitTree(commit, pathlib.Path(tempfile.mkdtemp(prefix=COMMIT_TREE_PREFIX, dir=os.environ.get("RUNNER_TEMP"))))
     try:
         if subprocess.run(git_command("cat-file", "-e", f"{commit}^{{commit}}"), capture_output=True).returncode != 0:
-            step(git_command("fetch", "--no-tags", "--depth", "1", "origin", commit), ROOT)
-        step(git_command("worktree", "add", "--detach", str(tree), commit), ROOT)
-        # An absolute `-C` after this repository's is the one git runs in.
-        step(git_command("-C", str(tree), "submodule", "update", "--init", "--recursive", "--depth", "1"), tree)
-        package = "-"
-        arch = json.loads((reading_dir / SIZE_PLAN).read_text(encoding="utf-8"))["arch"]
-        if profile is not None:
-            step([sys.executable, str(tree / "scripts" / "lib" / "pico_windows_package.py"), "--build", str(base / "p"),
-                  "--profile", profile, "--arch", arch, "--form", "single", *RECORDED_LICENCE], tree)
-            made = sorted((base / "p").glob("*.zip"))
-            if len(made) != 1:
-                raise Refusal(f"the commit's build left {len(made)} packages, not one")
-            package = str(made[0])
-        reader = [sys.executable, str(ROOT / "scripts" / "lib" / "pico_windows_recorded.py")]
-        step([*reader, "--plan", str(tree), str(base / "plan.json"), compiler, package, arch], tree)
-        host = re.search(r"^host: (\S+)$", run(["rustc", "-vV"], tree, env), re.MULTILINE).group(1)
-        linker = pathlib.Path(run(["rustc", "--print", "sysroot"], tree, env).strip()) / "lib" / "rustlib" / host / \
-            "bin" / "gcc-ld" / "lld-link.exe"
-        # As the size action gives it: the pinned tree in an archive, which holds no untracked file.
-        source = base / "zenoh-pico.zip"
-        step(git_command("-C", str(tree / "vendor" / "zenoh-pico"), "archive", "--format=zip", "--prefix=zenoh-pico/",
-                         "-o", str(source), "HEAD"), tree)
-        step(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-              str(tree / "scripts" / "host-bench" / "windows" / "size_ceiling.ps1"), "-Plan", str(base / "plan.json"),
-              "-PicoSource", str(source), "-Linker", str(linker), "-Work", str(base / "b"),
-              "-Out", str(base / "r")], tree)
-        out = base / "readings.json"
-        words = [*reader, "--read", str(tree), str(out), compiler, package, str(base / "r"), *cases]
-        trace(words)
-        done = subprocess.run(words, cwd=tree, env=env)
-        if not out.is_file():
-            raise Refusal(f"its own size lane ended {done.returncode} with no reading")
-        return json.loads(out.read_text(encoding="utf-8"))
+            made.step(git_command("fetch", "--no-tags", "--depth", "1", "origin", commit), ROOT)
+        made.step(git_command("worktree", "add", "--detach", str(made.tree), commit), ROOT)
+        yield made
     finally:
-        subprocess.run(git_command("worktree", "remove", "--force", "--force", str(tree)), capture_output=True)
-        shutil.rmtree(base, ignore_errors=True)
+        subprocess.run(git_command("worktree", "remove", "--force", "--force", str(made.tree)), capture_output=True)
+        shutil.rmtree(made.base, ignore_errors=True)
+
+
+def build_reference(tree: pathlib.Path, base: pathlib.Path, step: Callable[[list[str]], None],
+                    answer: Callable[[list[str]], str]) -> pathlib.Path:
+    """Build zenoh-pico as the plan `base/plan.json` asks by `tree`'s own `size_ceiling.ps1`, from its
+    pinned tree in an archive, which holds no untracked file, and linked by the toolchain's own
+    linker: the directory of the reading. `step` runs a command and `answer` gives what one prints."""
+    if not holds_git(tree / "vendor" / "zenoh-pico"):
+        raise Refusal("this tree has no git to read zenoh-pico's pinned files from")
+    source, reading = base / "zenoh-pico.zip", base / "reading"
+    step(git_command("-C", str(tree / "vendor" / "zenoh-pico"), "archive", "--format=zip", "--prefix=zenoh-pico/",
+                     "-o", str(source), "HEAD"))
+    host = re.search(r"^host: (\S+)$", answer(["rustc", "-vV"]), re.MULTILINE).group(1)
+    linker = pathlib.Path(answer(["rustc", "--print", "sysroot"]).strip()) / "lib" / "rustlib" / host / "bin" / \
+        "gcc-ld" / "lld-link.exe"
+    step(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+          str(tree / "scripts" / "host-bench" / "windows" / "size_ceiling.ps1"), "-Plan", str(base / "plan.json"),
+          "-PicoSource", str(source), "-Linker", str(linker), "-Work", str(base / "build"), "-Out", str(reading)])
+    return reading
+
+
+def read_recorded(commit: str, profile: str | None, cases: list[str], arch: str, compiler: str) -> dict[str, dict]:
+    """What `cases` read at `commit`, its libraries and its reference built here by `compiler` and read
+    by its own size lane: from its package of `profile` for a case of the all-doors DLL, and from the
+    libraries `--size-features` builds for the others."""
+    with commit_tree(commit) as at:
+        at.submodules()
+        if profile is None:
+            pairs = at.asked("--cases", "cases.json", *cases)
+            return library_points(read_libraries(at, compiler, arch, pairs, case_libraries(pairs)), lambda _: None)[0]
+        at.step([sys.executable, str(at.tree / "scripts" / "lib" / "pico_windows_package.py"), "--build",
+                 str(at.base / "p"), "--profile", profile, "--arch", arch, "--form", "single", *RECORDED_LICENCE])
+        made = sorted((at.base / "p").glob("*.zip"))
+        if len(made) != 1:
+            raise Refusal(f"the commit's build left {len(made)} packages, not one")
+        reading = at.reference(compiler, str(made[0]), arch)
+        return at.asked("--release", "readings.json", compiler, str(made[0]), str(reading), *cases)
+
+
+def read_libraries(at: CommitTree, compiler: str, arch: str, cases: dict[str, list[list[str]]],
+                   names: list[str]) -> dict:
+    """The texts (`texts_record`) of the libraries `names` of the commit `at`, built by `compiler` with
+    its own reference, `cases` the ones they are read in."""
+    said = at.asked("--libraries", "libraries.json", compiler, str(at.reference(compiler, "-", arch)), *names,
+                    whole=False)
+    return texts_record(arch, at.commit, compiler, said["toolchain"], said["date"], said["pin"], said["pico_text"],
+                        names, said["texts"], cases)
+
+
+# ---------------------------------------------------------------------------
+# The texts of the libraries `--size-features` builds, and what is read from them
+# ---------------------------------------------------------------------------
+# One build of the like-for-like library and the features over it is about a hundred and twenty libraries,
+# more than one hosted job holds, so jobs build them in parts and another grades them. What passes
+# between them is a record of texts (`texts_record`), and one process that builds them all grades the
+# same record, so a row is read by one body however its libraries were built.
+
+TEXTS_SCHEMA = "wz-pico-size-texts/1"
+WANTED_SCHEMA = "wz-pico-size-wanted/1"
+#: The file a job of a part leaves its record in, named by nothing of the part: each lies in its artifact's
+#: own directory, and `read_records` finds every one.
+TEXTS_FILE = "texts.json"
+#: The most libraries a part holds. A library took 65 s on x64 and 70 s on x86 built one at a time on a
+#: hosted runner (Platform run 48194602401, 92 libraries in 99 min and 108 min), so this many end
+#: within an hour, half of what the job is given.
+PART_LIBRARIES = 50
+
+
+def texts_record(arch: str, commit: str, compiler: str, toolchain: str, date: str, pin: str, pico_text: int,
+                 libraries: list[str], texts: Mapping[str, int], cases: dict[str, list[list[str]]]) -> dict:
+    """The texts of `libraries`, by their names (`kept_library_dir`), of the width `arch` at `commit`:
+    those built whole in `texts`, zenoh-pico's own `pico_text` at `pin`, the compiler of each side,
+    and `cases`, each case with the pairs (base, over) it is read over."""
+    return {"schema": TEXTS_SCHEMA, "arch": arch, "commit": commit, "compiler": compiler, "toolchain": toolchain,
+            "date": date, "pin": pin, "pico_text": pico_text, "libraries": list(libraries), "texts": dict(texts),
+            "cases": cases}
+
+
+def own_cases(arch: str, bases: dict[str, list[tuple[str, ...]]]) -> dict[str, list[list[str]]]:
+    """Each case of `FEATURE_CASES` of the width `arch` with the pairs of library names it is read
+    over: the twin over itself, a feature over each of its bases (`bases`, from `case_bases`)."""
+    return {case: [[kept_library_dir(()), kept_library_dir(())]] if feature is None else
+            [[kept_library_dir(base), kept_library_dir(with_feature(base, feature))] for base in bases[feature]]
+            for case, (width, feature) in FEATURE_CASES.items() if width == arch}
+
+
+def case_libraries(cases: Mapping[str, list[list[str]]]) -> list[str]:
+    """The names of the libraries `cases` are read over, each once."""
+    return sorted({name for pairs in cases.values() for pair in pairs for name in pair})
+
+
+def part_of(items: list, at: int, of: int) -> list:
+    """The part `at` (from 1) of `items` cut in `of`, each item in one part. A part with none is
+    refused: a job with nothing to build would pass having judged nothing."""
+    if not 1 <= at <= of:
+        raise Refusal(f"part {at}/{of} is no part")
+    mine = items[at - 1::of]
+    if not mine:
+        raise Refusal(f"part {at}/{of} of {len(items)} holds none")
+    return mine
+
+
+def part_selection(word: str) -> tuple[int, int]:
+    """The part `I/N` names."""
+    found = re.fullmatch(r"(\d{1,3})/(\d{1,3})", word)
+    if found is None:
+        raise Refusal(f"`{word}` names no part: give I/N")
+    return int(found.group(1)), int(found.group(2))
+
+
+def read_records(directory: pathlib.Path, arch: str) -> list[dict]:
+    """The records of the width `arch` under `directory`, each of its schema."""
+    out = []
+    for path in sorted(directory.rglob(TEXTS_FILE)):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        for one in record if isinstance(record, list) else [record]:
+            if one.get("schema") != TEXTS_SCHEMA:
+                raise Refusal(f"{path} is no record of schema {TEXTS_SCHEMA}")
+            if one["arch"] == arch:
+                out.append(one)
+    return out
+
+
+def joined_texts(records: list[dict], libraries: list[str]) -> dict:
+    """The record the parts `records` make together, refused unless they are of one commit, one
+    compiler and one zenoh-pico and hold `libraries` between them, each in one part."""
+    if not records:
+        raise Refusal("no part of the libraries was read")
+    first = records[0]
+    alike = ("arch", "commit", "compiler", "toolchain", "pin", "pico_text", "cases")
+    differ = sorted({key for record in records for key in alike if record[key] != first[key]})
+    if differ:
+        raise Refusal(f"the parts differ in {', '.join(differ)}, so no row is read from them together")
+    held = [name for record in records for name in record["libraries"]]
+    twice = sorted({name for name in held if held.count(name) > 1})
+    missing, strange = sorted(set(libraries) - set(held)), sorted(set(held) - set(libraries))
+    if twice or missing or strange:
+        raise Refusal("the parts are not the whole of the libraries: "
+                      + "; ".join(f"{word} {', '.join(names)}" for word, names in
+                                  (("no part holds", missing), ("two hold", twice), ("no case reads", strange)) if names))
+    return {**first, "libraries": sorted(held), "date": min(record["date"] for record in records),
+            "texts": {name: text for record in records for name, text in record["texts"].items()}}
+
+
+def library_points(record: dict, tell: Callable[[str], None]) -> tuple[dict[str, dict], dict[str, list[str]], bool]:
+    """What each case of `record` reads: the twin on its own text, a feature on the most it adds over
+    any of its bases, the text of the library it adds that much in. The readings, the pair each was
+    read over, and whether one could not be, for a library not built whole; `tell` is told each."""
+    texts, points, pairs_read, whole = record["texts"], {}, {}, True
+    for case, pairs in record["cases"].items():
+        feature = FEATURE_CASES[case][1] if case in FEATURE_CASES else case.partition("-with-")[2] or None
+        unread = sorted({name for pair in pairs for name in pair if name not in texts})
+        if unread:
+            tell(f"{case}: FAIL: it is read over {', '.join(unread)}, which this run did not build whole")
+            whole = False
+            continue
+        read = [(texts[over] - texts[base], texts[over], base, over) for base, over in pairs]
+        if feature is not None:
+            for adds, _, base, _ in read:
+                tell(f"{case}: {feature} adds {adds:+d} bytes of text to {base}, and nothing "
+                     f"to zenoh-pico, which has no switch of it")
+        adds, wz_text, base, over = max(read)
+        if len(read) > 1:
+            tell(f"{case}: {feature} adds at most {adds:+d} bytes of text, over {base}; its row is graded on it")
+        # A door's budget is the bytes it adds over its base, built beside it; a behaviour's row is
+        # a ratchet of its ratio alone, so its reading states none.
+        points[case] = ceiling.ceiling_reading(wz_text, record["pico_text"], record["pin"], record["toolchain"],
+                                               record["date"], adds if feature in RELEASE_DOORS else None,
+                                               commit=record["commit"], wz_compiler=record["compiler"])
+        pairs_read[case] = [base, over]
+    return points, pairs_read, whole
+
+
+def grade_libraries(record: dict, where: str, read: Callable[..., dict[str, dict]],
+                    clock: Callable[[], float]) -> tuple[bool, set[str]]:
+    """Grade each case of `record` by its row of the ceiling table, the commits rows of an earlier
+    compiler measure given by `read`, each asked for once for all of them: whether every row holds,
+    and the names of the libraries a failed one reads."""
+    points, pairs, whole = library_points(record, lambda line: say(f"{where}: {line}"))
+    recorded = recorded_readings(points, record["compiler"], where, read, clock)
+    remeasure = f"`pico_windows_package.py --size-features` on a reading of {record['arch']}"
+    red: set[str] = set()
+    for case, point in points.items():
+        graded, notes = ceiling_grade(case, point, f"{where}: {case}", remeasure, recorded)
+        for note in notes:
+            say(f"{where}: {case}: {note}")
+        for finding in graded:
+            say(f"{where}: {case}: FAIL: {finding}")
+        if graded:
+            red.update(pairs[case])
+            for line in explain_lines(case, *pairs[case]):
+                say(f"{where}: {case}: where its bytes are, read from the libraries this run kept: {line}")
+            whole = False
+    return whole, red
+
+
+def library_places(decl: dict) -> dict[str, list[tuple[str, ...]]]:
+    """The bases each feature held apart is read over, as this tree declares them (`case_bases`)."""
+    return case_bases(decl["caps"], {feature: hosts for feature, hosts in riders(decl).items() if feature in HELD_APART})
+
+
+def size_libraries(arch: str, part: str, out: pathlib.Path) -> int:
+    """Build part `part` of the libraries of `--size-features` for the width `arch` in `out`, with the
+    zenoh-pico of this tree beside them, and leave their texts in `out`/`TEXTS_FILE` for
+    `--size-join` (`--size-libraries`): 1 when one was not built whole. It grades nothing."""
+    import pico_windows_recorded  # noqa: PLC0415 -- it reads this module's plan as it does a commit's
+
+    names = part_of([kept_library_dir(library) for library in feature_builds(library_places(wz_config.load_decl()))],
+                    *part_selection(part))
+    out.mkdir(parents=True, exist_ok=True)
+    lane = sys.modules[__name__]
+    (out / "plan.json").write_text(json.dumps(pico_windows_recorded.own_plan(lane, arch, None)), encoding="utf-8")
+
+    def step(words: list[str]) -> None:
+        trace(words)
+        subprocess.run(words, cwd=ROOT, check=True)
+
+    made = build_libraries(build_reference(ROOT, out, step, lambda cmd: run(cmd, ROOT)), names)
+    if made is None:
+        return 1
+    record, red = made
+    (out / TEXTS_FILE).write_text(json.dumps(record), encoding="utf-8")
+    say(f"pico-size-ceiling on Windows {arch}: part {part}: {len(record['texts'])} of {len(names)} libraries read")
+    return 1 if red or len(record["texts"]) != len(names) else 0
+
+
+def own_record(directory: pathlib.Path, arch: str) -> dict:
+    """The record the parts of this tree's libraries under `directory` make together."""
+    bases = library_places(wz_config.load_decl())
+    record = joined_texts(read_records(directory, arch), [kept_library_dir(library) for library in feature_builds(bases)])
+    if record["cases"] != own_cases(arch, bases):
+        raise Refusal("the parts were built for other cases than this tree declares")
+    return record
+
+
+def size_wanted(arch: str, texts: pathlib.Path, out: pathlib.Path) -> int:
+    """Write to `out` the libraries of earlier commits the rows of the texts under `texts` are to be read
+    beside (`--size-wanted`), and print how many: 0 where the table has a reading by this run's
+    compiler for every row that asks for one."""
+    record = own_record(texts, arch)
+    points, _, _ = library_points(record, lambda _: None)
+    commits: dict[str, dict] = {}
+    for (commit, _), cases in recorded_wanted(points, ceiling.ceiling_rows(ceiling.load_ceiling())).items():
+        with commit_tree(commit) as at:
+            commits[commit] = at.asked("--cases", "cases.json", *cases)
+    out.write_text(json.dumps({"schema": WANTED_SCHEMA, "arch": arch, "compiler": record["compiler"],
+                               "commits": commits}), encoding="utf-8")
+    print(len(wanted_libraries(commits)))
+    return 0
+
+
+def wanted_libraries(commits: Mapping[str, dict]) -> list[tuple[str, str]]:
+    """The libraries `commits` (commit -> its cases) are read over, each with its commit."""
+    return [(commit, name) for commit in sorted(commits) for name in case_libraries(commits[commit])]
+
+
+def size_recorded(wanted: pathlib.Path, part: str, out: pathlib.Path) -> int:
+    """Build part `part` of the libraries `wanted` lists (`--size-wanted`) by the compiler it names,
+    and leave their texts in `out`/`TEXTS_FILE` for `--size-join` (`--size-recorded`). Of fewer
+    libraries than parts, one each is given to the first of them and the others say so; the join
+    holds the parts to the whole list."""
+    said = json.loads(wanted.read_text(encoding="utf-8"))
+    if said.get("schema") != WANTED_SCHEMA:
+        raise Refusal(f"{wanted.name} is not of schema {WANTED_SCHEMA}")
+    arch, compiler, commits = said["arch"], said["compiler"], said["commits"]
+    where = f"pico-size-ceiling on Windows {arch}: earlier commits, part {part}"
+    here = cl_banner(vs_root(), ARCHES[arch][1])
+    if commits and here != compiler:
+        raise Refusal(f"this host compiles by {here}, and the libraries they are compared with by {compiler}")
+    whole, (at, of) = wanted_libraries(commits), part_selection(part)
+    mine = [] if at > len(whole) else part_of(whole, at, min(of, len(whole)))
+    if not mine:
+        say(f"{where}: {len(whole)} libraries are asked for, none of them of this part")
+    records, failed = [], False
+    for commit in sorted({commit for commit, _ in mine}):
+        names, began = [name for of_commit, name in mine if of_commit == commit], time.monotonic()
+        with commit_tree(commit) as tree:
+            tree.submodules()
+            records.append(read_libraries(tree, compiler, arch, commits[commit], names))
+        read = len(records[-1]["texts"])
+        failed = failed or read != len(names)
+        say(f"{where}: commit {commit[:12]} gave {read} of {len(names)} libraries in {time.monotonic() - began:.0f} s")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / TEXTS_FILE).write_text(json.dumps(records), encoding="utf-8")
+    return 1 if failed else 0
+
+
+def recorded_points(records: list[dict], commit: str, cases: list[str]) -> dict[str, dict]:
+    """What `cases` read at `commit`, from the parts of its libraries among `records`."""
+    of_commit = [record for record in records if record["commit"] == commit]
+    if not of_commit:
+        raise Refusal("no part of its libraries was read")
+    points = library_points(joined_texts(of_commit, case_libraries(of_commit[0]["cases"])), lambda _: None)[0]
+    return {case: point for case, point in points.items() if case in cases}
+
+
+def size_join(arch: str, texts: pathlib.Path, recorded: pathlib.Path) -> int:
+    """Grade the rows of the libraries the parts under `texts` read, beside the earlier commits' under
+    `recorded` (`--size-join`): 0 when each holds, 1 on a finding."""
+    where = f"pico-size-ceiling on Windows {arch}"
+    record = own_record(texts, arch)
+    earlier = read_records(recorded, arch) if recorded.is_dir() else []
+    if any(one["compiler"] != record["compiler"] for one in earlier):
+        raise Refusal("the earlier commits were built by another compiler than this tree's libraries")
+    holds, _ = grade_libraries(record, where, lambda commit, _, cases: recorded_points(earlier, commit, cases),
+                               time.monotonic)
+    say(f"{where}: the like-for-like library and the features over it: {'PASS' if holds else 'FAIL'}")
+    return 0 if holds else 1
 
 
 def ceiling_grade(case: str, point: dict, where: str, remeasure: str,
@@ -6963,7 +7285,9 @@ def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
                                         commit=manifest["built_from"]["commit"], wz_compiler=wz_compiler)
         graded, more = ceiling_grade(case, point, where,
                                      f"`pico_windows_package.py --size-judge` on a reading of {arch}",
-                                     recorded_readings({case: point}, reading_dir, wz_compiler, where, read_recorded,
+                                     recorded_readings({case: point}, wz_compiler, where,
+                                                       lambda commit, profile, cases:
+                                                       read_recorded(commit, profile, cases, arch, wz_compiler),
                                                        time.monotonic))
         findings += graded
         notes += more
@@ -6976,11 +7300,32 @@ def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
 
 
 def size_features(reading_dir: pathlib.Path) -> int:
+    """Build the like-for-like library and every library the doors and behaviours are read over
+    (`build_libraries`), and grade each case against the reading's zenoh-pico by its row of the ceiling
+    table (`--size-features`), each feature's bytes over each of its bases printed: 0 when every row
+    holds, 1 on a finding."""
+    made = build_libraries(reading_dir)
+    if made is None:
+        return 1
+    record, red = made
+    arch, compiler = record["arch"], record["compiler"]
+    where = f"pico-size-ceiling on Windows {arch}"
+    holds, read_red = grade_libraries(record, where, lambda commit, profile, cases:
+                                      read_recorded(commit, profile, cases, arch, compiler), time.monotonic)
+    # The libraries a failed row reads: their DLLs and PDBs stay kept, every other library's go.
+    for name in set(record["libraries"]) - kept_after(red | read_red):
+        shutil.rmtree(reading_dir / SIZE_LIBRARIES / name, ignore_errors=True)
+    holds = holds and not red
+    say(f"{where}: the like-for-like library and the features over it: {'PASS' if holds else 'FAIL'}")
+    return 0 if holds else 1
+
+
+def build_libraries(reading_dir: pathlib.Path, only: list[str] | None = None) -> tuple[dict, set[str]] | None:
     """Build the like-for-like library, each base a door or a behaviour is read over and each base
-    with it (`feature_builds`, `case_bases`) for the width of the reading `size_ceiling.ps1` left
-    in `reading_dir`, each as the all-doors DLL is built, and grade each case against that reading's
-    zenoh-pico by its row of the ceiling table (`--size-features`), each feature's bytes over each
-    of its bases printed: 0 when every row holds, 1 on a finding. The reading is the all-doors DLL's (`--size-plan` makes its plan from
+    with it (`feature_builds`, `case_bases`), or of them the ones `only` names, for the width of the
+    reading `size_ceiling.ps1` left in `reading_dir`, each as the all-doors DLL is built: the record of
+    their texts (`texts_record`) and the names of the ones found at fault, each library's DLL and PDB
+    kept under `SIZE_LIBRARIES`, or None where the profiles do not hold what is read apart. The reading is the all-doors DLL's (`--size-plan` makes its plan from
     the package), so it is a same build of each library only while no feature held apart turns a
     switch of zenoh-pico's on, which is held here library by library."""
     if sys.platform != "win32":
@@ -7020,7 +7365,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
         for finding in findings:
             say(f"{where}: FAIL: {finding}")
         say(f"{where}: the like-for-like library and the features over it: FAIL")
-        return 1
+        return None
     pico_image = (reading_dir / REFERENCE_DLL).read_bytes()
     header = (reading_dir / REFERENCE_HEADER).read_text(encoding="utf-8")
     pin = str(plan.get("reference_pin", ""))[:12]
@@ -7033,7 +7378,10 @@ def size_features(reading_dir: pathlib.Path) -> int:
     target_root = pathlib.Path(metadata["target_directory"])
     release_dirs = [profile_dir(dict(NOSTD_BUILDS)["release"])]
     env = {**os.environ, **like_plan["env"], **DEBUG_INFO_ENV, **toolset_env(instances)}
-    libraries = feature_builds(bases)
+    libraries = [library for library in feature_builds(bases) if only is None or kept_library_dir(library) in only]
+    unknown = sorted(set(only or ()) - {kept_library_dir(library) for library in libraries})
+    if unknown:
+        raise Refusal(f"no feature is read over {', '.join(unknown)}")
     # What this process holds is not counted against the builds, which are programs of their own.
     width, jobs = build_width(len(libraries), os.environ, wz_jobs.limits(room=lambda: None))
     places = Places(build_places(target_root / NOSTD_DIR, width))
@@ -7042,15 +7390,12 @@ def size_features(reading_dir: pathlib.Path) -> int:
     sources = sources_digest(ROOT, target_root)
     built_by = run(["rustc", "-vV"], CRATES, env) + str(toolchain)
     cache = LibraryCache(library_cache_root(os.environ, pathlib.Path.home()), LIBRARY_CACHE_LIMIT)
-    # The text of each library built whole over the like-for-like one, by its name (`held_closure`):
-    # the twin's, each base a feature is read over and each base with its feature.
-    texts: dict[tuple[str, ...], int] = {}
-    remeasure = f"`pico_windows_package.py --size-features` on a reading of {arch}"
-    failed = False
+    # The text of each library built whole over the like-for-like one: the twin's, each base a
+    # feature is read over and each base with its feature.
+    texts: dict[str, int] = {}
     kept = reading_dir / SIZE_LIBRARIES
     shutil.rmtree(kept, ignore_errors=True)
-    # The libraries a failed row reads: their DLLs and PDBs stay kept, every other library's go.
-    red: set[tuple[str, ...]] = set()
+    red: set[str] = set()
     like_limits = statement_limits(like_plan["statement"], f"{LIKE_PROFILE}'s build statement")
     facts = {library: reference_facts(arch, like + list(library), table, decl, like_limits)
              for library in libraries}
@@ -7095,13 +7440,13 @@ def size_features(reading_dir: pathlib.Path) -> int:
             if differs[library]:
                 say(f"{said}: FAIL: its zenoh-pico differs from the reading's in {', '.join(differs[library])}, "
                     f"so the reading is no same build of it")
-                failed = True
+                red.add(kept_library_dir(library))
                 continue
             try:
                 reused += builds[library].result()
             except Refusal as err:
                 say(f"{said}: FAIL: {err}")
-                failed = True
+                red.add(kept_library_dir(library))
                 continue
             image = (kept / kept_library_dir(library) / f"{LIBRARY}.dll").read_bytes()
             found, notes = size_findings(facts[library], image, pico_image, header, reference_cache)
@@ -7113,64 +7458,15 @@ def size_features(reading_dir: pathlib.Path) -> int:
             for finding in found:
                 say(f"{said}: FAIL: {finding}")
             if found:
-                red.add(library)
-                failed = True
+                red.add(kept_library_dir(library))
                 continue
-            texts[library] = wz_text
+            texts[kept_library_dir(library)] = wz_text
     print(f"{where}: {reused} of {len(libraries)} libraries are of an earlier run of the same sources", flush=True)
     for line in memory_lines(memory):
         print(f"{where}: {line}", flush=True)
-    # Each case read once every library it is of is built: the twin on its own text, a feature on
-    # the most it adds over any of its bases, the text of the library it adds that much in.
-    points: dict[str, dict] = {}
-    over_base: dict[str, tuple[str, ...]] = {}
-    for case, (width, feature) in FEATURE_CASES.items():
-        if width != arch:
-            continue
-        said = f"{where}: {case}"
-        pairs = [((), ())] if feature is None else \
-            [(base, with_feature(base, feature)) for base in bases[feature]]
-        unread = [library_name(library) for pair in pairs for library in pair if library not in texts]
-        if unread:
-            say(f"{said}: FAIL: it is read over {', '.join(sorted(set(unread)))}, which this run did not "
-                f"build whole")
-            failed = True
-            continue
-        read = [(texts[over] - texts[base], texts[over], base) for base, over in pairs]
-        if feature is not None:
-            for adds, _, base in read:
-                say(f"{said}: {feature} adds {adds:+d} bytes of text to {library_name(base)}, and nothing "
-                    f"to zenoh-pico, which has no switch of it")
-        adds, wz_text, base = max(read)
-        if len(read) > 1:
-            say(f"{said}: {feature} adds at most {adds:+d} bytes of text, over {library_name(base)}; its "
-                f"row is graded on it")
-        # A door's budget is the bytes it adds over its base, built in this run; a behaviour's row is
-        # a ratchet of its ratio alone, so its reading states none.
-        point = ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date,
-                                        adds if feature in RELEASE_DOORS else None,
-                                        commit=commit, wz_compiler=wz_compiler)
-        points[case], over_base[case] = point, base
-    # Graded once each is read, so a commit rows of an earlier compiler measure is built once for all.
-    recorded = recorded_readings(points, reading_dir, wz_compiler, where, read_recorded, time.monotonic)
-    for case, point in points.items():
-        said, feature, base = f"{where}: {case}", FEATURE_CASES[case][1], over_base[case]
-        graded, notes = ceiling_grade(case, point, said, remeasure, recorded)
-        for note in notes:
-            say(f"{said}: {note}")
-        for finding in graded:
-            say(f"{said}: FAIL: {finding}")
-        if graded:
-            over = base if feature is None else with_feature(base, feature)
-            red.update((base, over))
-            for line in explain_lines(case, base, over):
-                say(f"{said}: where its bytes are, read from the libraries this run kept: {line}")
-        failed = failed or bool(graded)
-    for library in libraries:
-        if library not in kept_after(red):
-            shutil.rmtree(kept / kept_library_dir(library), ignore_errors=True)
-    say(f"{where}: the like-for-like library and the features over it: {'FAIL' if failed else 'PASS'}")
-    return 1 if failed else 0
+    names = [kept_library_dir(library) for library in libraries]
+    return texts_record(arch, commit, wz_compiler, toolchain, date, pin, pico_text, names, texts,
+                        own_cases(arch, bases)), red
 
 
 # ---------------------------------------------------------------------------
@@ -12272,13 +12568,13 @@ def selftest() -> int:
            and recorded_wanted({case: committed_rows[case]["reading"] for case in asked_points}, committed_rows) == {})
     asked_of: list[tuple] = []
 
-    def stand_in(commit: str, profile: str | None, cases: list[str], *_: object) -> dict[str, dict]:
+    def stand_in(commit: str, profile: str | None, cases: list[str]) -> dict[str, dict]:
         asked_of.append((commit, profile))
         if profile is not None:
             raise Refusal("its build ended 1")
         return {case: read_by_other(case, 10) for case in cases}
 
-    beside = recorded_readings(asked_points, pathlib.Path("."), by_other, "selftest", stand_in, lambda: 0.0)
+    beside = recorded_readings(asked_points, by_other, "selftest", stand_in, lambda: 0.0)
     grown_code, _ = ceiling_grade(twin_case, read_by_other(twin_case, 14), "selftest", "", beside)
     by_the_compiler, _ = ceiling_grade(twin_case, read_by_other(twin_case, 10), "selftest", "", beside)
     not_read, _ = ceiling_grade(all_case, asked_points[all_case], "selftest", "", beside)
@@ -12288,6 +12584,66 @@ def selftest() -> int:
     expect("a case the new compiler made a tenth larger passes at its recorded commit's size, and one the "
            "library grew over it fails",
            by_the_compiler == [] and len(grown_code) == 1 and "over its ratchet" in grown_code[0])
+    # The libraries read in parts: the lane's own jobs, then the rows graded from their texts alone.
+    places_read = library_places(wz_config.load_decl())
+    every = [kept_library_dir(library) for library in feature_builds(places_read)]
+    lane_parts = re.search(r"^  pico-size-libraries:\n(?:.*\n)*?        part: \[([\d, ]+)\]$",
+                           (ROOT / ".github/workflows/platform.yml").read_text(encoding="utf-8"), re.MULTILINE)
+    parts = [int(word) for word in lane_parts.group(1).split(",")] if lane_parts else [1]
+    cut = [part_of(every, at, len(parts)) for at in parts]
+    expect("the lane's parts are the whole of the libraries, each in one, and none is longer than a job's half",
+           parts == list(range(1, len(parts) + 1)) and sorted(sum(cut, [])) == sorted(every)
+           and max(map(len, cut)) <= PART_LIBRARIES)
+
+    def refuses(call: Callable[[], object]) -> bool:
+        try:
+            call()
+        except Refusal:
+            return True
+        return False
+
+    expect("a part that holds nothing, or is none of the parts, is refused",
+           refuses(lambda: part_of(every, len(every) + 1, len(every) + 1)) and refuses(lambda: part_of(every, 0, 3))
+           and refuses(lambda: part_of(every, 4, 3)) and refuses(lambda: part_selection("1of3")))
+    twin_row = committed_rows[twin_case]["reading"]
+    door_case = f"{twin_case}-with-udp-listen"
+
+    def part_record(names: list[str], grown: int = 100, **moved: object) -> dict:
+        return {**texts_record("x64", "e" * 40, by_other, read_by_other(twin_case)["toolchain"], "2026-12-24",
+                               str(twin_row["pico_pin"]), twin_row["pico_text"], names,
+                               {name: twin_row["wz_text"] * grown // 100 + len(name) for name in names},
+                               own_cases("x64", places_read)), **moved}
+
+    halves = [part_record(part_of(every, at, 2)) for at in (1, 2)]
+    whole = joined_texts(halves, every)
+    expect("the parts join to the texts of every library, and not with one missing, one held twice, one no case "
+           "reads or one of another compiler",
+           sorted(whole["texts"]) == sorted(every)
+           and refuses(lambda: joined_texts([], every)) and refuses(lambda: joined_texts(halves[:1], every))
+           and refuses(lambda: joined_texts([*halves, halves[0]], every))
+           and refuses(lambda: joined_texts(halves, every[1:]))
+           and refuses(lambda: joined_texts([halves[0], {**halves[1], "compiler": by_other.replace(other_build, one_build)}],
+                                             every)))
+    read_points, read_pairs, all_read = library_points(whole, lambda _: None)
+    short = {**whole, "texts": {name: text for name, text in whole["texts"].items() if name != read_pairs[door_case][1]}}
+    short_points, _, short_read = library_points(short, lambda _: None)
+    expect("a case reads the text of its library, a door its bytes over its base too, and a case over a library "
+           "not built whole reads nothing",
+           all_read and set(read_points) == set(whole["cases"])
+           and read_points[twin_case]["wz_text"] == whole["texts"][LIKE_PROFILE]
+           and ceiling.DOOR_BYTES not in read_points[twin_case]
+           and read_points[door_case][ceiling.DOOR_BYTES] > 0
+           and not short_read and door_case not in short_points and twin_case in short_points)
+    of_commit = twin_row[ceiling.COMMIT]
+    earlier_names = case_libraries({twin_case: whole["cases"][twin_case]})
+    earlier = part_record(earlier_names, 110, commit=of_commit, cases={twin_case: whole["cases"][twin_case]})
+    expect("an earlier commit's rows are read from its parts, and one no part read, or read in part, is refused",
+           recorded_points([earlier], of_commit, [twin_case])[twin_case]["wz_text"] == earlier["texts"][LIKE_PROFILE]
+           and refuses(lambda: recorded_points([earlier], "f" * 40, [twin_case]))
+           and refuses(lambda: recorded_points([{**earlier, "libraries": []}], of_commit, [twin_case])))
+    expect("the libraries of earlier commits asked for are each named with its commit, once",
+           wanted_libraries({"b": {"c": [["x", "y"], ["x", "z"]]}, "a": {"c": [["x", "x"]]}})
+           == [("a", "x"), ("b", "x"), ("b", "y"), ("b", "z")])
     expect("each door's committed row states the budget the owner approved for its width, or none",
            set(approved) <= set(RELEASE_DOORS)
            and all(committed_rows[case].get("budget")
@@ -12569,17 +12925,18 @@ def selftest() -> int:
            == f"{LIKE_PROFILE}+switch-doors+keyexpr-on-links")
     expect("a red row of a feature is read from its base's kept DLL and then its own library's, both "
            "under the row's id, and the twin's from its one library",
-           explain_lines("c", (), ("x",)) == [
+           explain_lines("c", LIKE_PROFILE, f"{LIKE_PROFILE}+x") == [
                f"python3 scripts/lib/size_ledger_gate.py --explain --dll {SIZE_LIBRARIES}/"
                f"{LIKE_PROFILE}/{LIBRARY}.dll c",
                f"python3 scripts/lib/size_ledger_gate.py --explain --dll {SIZE_LIBRARIES}/"
                f"{LIKE_PROFILE}+x/{LIBRARY}.dll c"]
-           and explain_lines("t", (), ()) == [
+           and explain_lines("t", LIKE_PROFILE, LIKE_PROFILE) == [
                f"python3 scripts/lib/size_ledger_gate.py --explain --dll {SIZE_LIBRARIES}/"
                f"{LIKE_PROFILE}/{LIBRARY}.dll t"])
     expect("the twin's library is kept whatever its rows read, beside each library a red row reads, "
            "and no other",
-           kept_after(set()) == {()} and kept_after({("x",), ("x", "y")}) == {(), ("x",), ("x", "y")})
+           kept_after(set()) == {LIKE_PROFILE}
+           and kept_after({kept_library_dir(("x",))}) == {LIKE_PROFILE, f"{LIKE_PROFILE}+x"})
     looped = {**caps, "switch-doors": {"implies": ["keyexpr-on-links"]}}
     expect("a feature that what it implies implies again is a finding, as is a host not held apart",
            len(base_findings(case_bases(looped, {}))) == 2
@@ -13169,10 +13526,11 @@ def selftest() -> int:
            cmake_builders({("a-sys", "1.0.0"), ("b", "1.0.0"), ("c-sys", "1.0.0")}, cmake_metadata) == ["a-sys"])
     action = PACKAGE_ACTION.read_text(encoding="utf-8")
     exported = re.search(r'^\s*run: echo "CARGO_TARGET_DIR=\$\(cygpath -w "\$RUNNER_TEMP/([^"]+)"\)" '
-                         r'>> "\$GITHUB_ENV"$', action, re.M)
+                         r'>> "\$GITHUB_ENV"$', TOOLCHAIN_ACTION.read_text(encoding="utf-8"), re.M)
+    named_at = action.find("uses: ./.github/actions/pico-windows-toolchain")
     builds_at = action.find("python scripts/lib/pico_windows_package.py --build")
     expect("the package action names the job's cargo target directory among its temporary files before it builds",
-           exported is not None and 0 <= builds_at and exported.start() < builds_at)
+           exported is not None and 0 <= named_at < builds_at)
     # The workspace's own crates, read by cargo as a build reads them (a target's build
     # dependencies included), and judged by the rule the build's own graph is.
     expect("every reading of a workspace is held to its lock, so a stale lock fails it and is not written",
@@ -13190,6 +13548,11 @@ def selftest() -> int:
                      for leg in (NOSTD_DIR, SPLIT_DIR) for triple, _ in ARCHES.values()), key=len)
         expect(f"the deepest path a hosted package build writes, {worst} ({len(worst)} characters), keeps "
                f"{PATH_MARGIN} below Windows' limit of {PATH_LIMIT}", len(worst) <= PATH_LIMIT - PATH_MARGIN)
+        beside = CommitTree("0" * 40, pathlib.PureWindowsPath(HOSTED_RUNNER_TEMP, COMMIT_TREE_PREFIX + "x" * 8))
+        worst = max((str(deepest_build_path(str(pathlib.PureWindowsPath(beside.env["CARGO_TARGET_DIR"], NOSTD_DIR)),
+                                            triple, nostd_dirs, builders)) for triple, _ in ARCHES.values()), key=len)
+        expect(f"the deepest path a hosted build of an earlier commit writes, {worst} ({len(worst)} characters), is "
+               f"within that limit", len(worst) <= PATH_LIMIT)
 
     notes_scratch.cleanup()
     for failure in failures:
@@ -13272,6 +13635,14 @@ def main(argv: list[str]) -> int:
             return size_judge(pathlib.Path(argv[2]), pathlib.Path(argv[3]))
         if len(argv) == 3 and argv[1] == "--size-features":
             return size_features(pathlib.Path(argv[2]))
+        if len(argv) == 5 and argv[1] == "--size-libraries" and argv[2] in ARCHES:
+            return size_libraries(argv[2], argv[3], pathlib.Path(argv[4]).resolve())
+        if len(argv) == 5 and argv[1] == "--size-wanted" and argv[2] in ARCHES:
+            return size_wanted(argv[2], pathlib.Path(argv[3]), pathlib.Path(argv[4]).resolve())
+        if len(argv) == 5 and argv[1] == "--size-recorded":
+            return size_recorded(pathlib.Path(argv[2]), argv[3], pathlib.Path(argv[4]).resolve())
+        if len(argv) == 5 and argv[1] == "--size-join" and argv[2] in ARCHES:
+            return size_join(argv[2], pathlib.Path(argv[3]), pathlib.Path(argv[4]))
         if len(argv) == 2 and argv[1] == "--pinned-toolchain":
             return pinned_toolchain()
         if argv[1:] in (["--source"], ["--source", "--clean"]):

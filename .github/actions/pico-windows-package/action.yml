@@ -81,41 +81,9 @@ runs:
         WZ_PACKAGE_WITH: ${{ inputs.with }}
       run: echo "directory=${RUNNER_TEMP}/pico-package-${WZ_PACKAGE_ARCH}-${WZ_PACKAGE_FORM}-${WZ_PACKAGE_PROFILE:-${WZ_PACKAGE_ARM}}${WZ_PACKAGE_PRESET:+-${WZ_PACKAGE_PRESET}}${WZ_PACKAGE_WITH:+-with-${WZ_PACKAGE_WITH//,/-}}" >> "$GITHUB_OUTPUT"
 
-    # Every cargo build of the job writes under one short directory among the job's temporary files,
-    # not under the checkout: the deepest file a build writes, the MSBuild state of a CMake check under
-    # the OUT_DIR of a crate that builds C with CMake (wz-tls-mbedtls), lies about 200 characters below
-    # the target directory, and MSBuild cannot write a path past Windows' limit of 260 (FTK1011). A
-    # pinning repository's own target directory, nested in this checkout, passed it. The job's later
-    # steps build in it too, so the size readings reuse the package's build. pico_windows_package.py
-    # refuses a target directory past the limit before it builds, and its selftest holds this one to a
-    # margin below it.
-    - name: the cargo target directory of the job
-      shell: bash
-      run: echo "CARGO_TARGET_DIR=$(cygpath -w "$RUNNER_TEMP/cargo")" >> "$GITHUB_ENV"
-
-    - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-      shell: bash
-      run: bash scripts/lib/rust-toolchain-pinned.sh
-
-    - name: Set up Python (the packager and the configuration reader are python)
-      uses: actions/setup-python@v5
-      with:
-        python-version-file: .github/python-version
-
-    # The packager resolves the profile with the pinned Kconfig interpreter.
-    - name: The pinned Kconfig interpreter
-      uses: ./.github/actions/kconfig-interpreter
-
-    # Every build of the package and of the size readings after it is made with one MSVC toolset and
-    # one CMake (pico_windows_package.py MSVC_TOOLSET, CMAKE_VERSION). The compiler of that toolset is the
-    # image's, which moves on its own: both sides of a size reading are compiled by it, and a ceiling
-    # row is compared with a reading of the same one. The CMake is installed by version and hash ahead of the image's on PATH; the image's default MSVC
-    # toolset is held to the pin, since the C a crate's build script compiles uses the default one.
-    - name: the pinned CMake and MSVC toolset
-      shell: bash
-      run: |
-        python -m pip install --require-hashes --no-deps -r scripts/requirements-cmake-windows.txt
-        python scripts/lib/pico_windows_package.py --pinned-toolchain
+    # The target directory, the Rust toolchain, the interpreters and the pinned CMake and MSVC toolset.
+    - name: the toolchain of a Windows build of the library
+      uses: ./.github/actions/pico-windows-toolchain
 
     # The transports example joins a group on the adapter of the default route, as the C ABI
     # examples job does: the loopback adapter of Windows carries no group.
