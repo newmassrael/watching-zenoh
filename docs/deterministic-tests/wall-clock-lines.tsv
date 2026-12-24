@@ -31,7 +31,6 @@ crates/wz-capi-coop/src/tests/dial_set.rs	2
 crates/wz-capi-coop/src/tests/direct_receive_host.rs	2
 crates/wz-capi-coop/src/tests/driven_host.rs	9
 crates/wz-capi-coop/src/tests/group.rs	28
-crates/wz-capi-coop/src/tests/group_congested.rs	8
 crates/wz-capi-coop/src/tests/host_app.rs	23
 crates/wz-capi-coop/src/tests/host_dtls.rs	3
 crates/wz-capi-coop/src/tests/host_group.rs	6

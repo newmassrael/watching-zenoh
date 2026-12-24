@@ -93,6 +93,8 @@ use wz_capi_port::WireKey;
 use wz_capi_port::{DriveHandle, DrivenOwner, DrivenTurn};
 pub(super) use wz_host_test_support::seeds::each_seed;
 use wz_host_test_support::seeds::{run_seeds, splitmix};
+#[cfg(feature = "group")]
+use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
@@ -398,6 +400,18 @@ pub(super) struct DialCount {
     pub(super) after_made: usize,
 }
 
+/// A socket that sends to a multicast group: the group, and what the socket does with a datagram
+/// it has no room for.
+#[cfg(feature = "group")]
+#[derive(Clone, Copy)]
+struct GroupSends {
+    group: SocketAddr,
+    /// The link over the socket keeps what it refuses: a send is refused at once, as a host's
+    /// non-blocking send is. A socket of no such link holds its sender until it takes the
+    /// datagram, as a host's blocking send does.
+    refuses: bool,
+}
+
 /// The network's state: the datagrams waiting at each bound end, the handle each end is waited
 /// on by, what was sent to each address, bound or not, and the peers the datagram ends' writes to
 /// which are lost (`Sim::lose_writes_to`); its streams: the ends of each connection, the
@@ -411,6 +425,15 @@ struct NetState {
     ends: BTreeMap<usize, SocketAddr>,
     /// The ends each multicast group's datagrams reach (`SimUdpSocket::receive_group`).
     members: BTreeMap<SocketAddr, BTreeSet<SocketAddr>>,
+    /// The sockets that send to a group (`SimUdpSocket::send_to_group_of`), by handle.
+    #[cfg(feature = "group")]
+    senders: BTreeMap<usize, GroupSends>,
+    /// The groups whose senders' sockets are full (`Sim::fill_group`).
+    #[cfg(feature = "group")]
+    full_groups: BTreeSet<SocketAddr>,
+    /// The datagrams each group's senders sent, whoever received them (`Sim::sent_to_group`).
+    #[cfg(feature = "group")]
+    sent_to_groups: BTreeMap<SocketAddr, usize>,
     streams: BTreeMap<usize, StreamEnd>,
     listeners: BTreeMap<usize, Listening>,
     /// How often the network has moved: a datagram sent or taken, a connection made, taken or
@@ -678,6 +701,10 @@ impl NetState {
         let WaitOn::Socket(id) = on else {
             return true;
         };
+        #[cfg(feature = "group")]
+        if let Some(sender) = self.senders.get(&id) {
+            return !self.full_groups.contains(&sender.group);
+        }
         self.streams.get(&id).is_none_or(|end| {
             self.failed_writes.contains(&end.local)
                 || (!self.withheld(end.peer) && self.unread_room(end.other) > 0)
@@ -1103,6 +1130,8 @@ impl NetState {
     fn release(&mut self, id: usize, at: SocketAddr) {
         self.queues.remove(&at);
         self.ends.remove(&id);
+        #[cfg(feature = "group")]
+        self.senders.remove(&id);
         for members in self.members.values_mut() {
             members.remove(&at);
         }
@@ -1801,6 +1830,16 @@ fn give_way_in_a_wait() {
     wz_host_sync::yield_now();
 }
 
+/// Spend `us` of the clock of this thread's world, then give the sockets that send to `group` their
+/// room back, where no borrow of the simulation reaches: inside what a test set beside a wait
+/// (`Sim::beside_withheld_room`), as a network card that drains while a sender waits.
+#[cfg(feature = "group")]
+pub(super) fn group_room_after(group: SocketAddr, us: u64) {
+    let net = WORLD.with(World::net);
+    net.spend_us(us);
+    net.state().full_groups.remove(&group);
+}
+
 /// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
 fn run_beside_withheld_room() {
     let beside = WORLD.with(|world| world.beside.borrow_mut().take());
@@ -2497,6 +2536,16 @@ pub(super) struct SimUdpSocket {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AddressHeld;
 
+/// Why a call of a socket of the world's network was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SocketRefused {
+    /// The address it was to bind is not to be had.
+    Address(AddressHeld),
+    /// It has no room for the datagram now, of which nothing was sent.
+    #[cfg(feature = "group")]
+    NoRoom,
+}
+
 impl SimUdpSocket {
     /// A socket of the world's network bound to `at`. Port 0 is given a port of the dynamic range
     /// nobody holds, as a host's stack gives one.
@@ -2513,39 +2562,73 @@ impl SimUdpSocket {
     }
 
     /// Receive the datagrams sent to `group` from here on, until the socket is let go of.
-    #[cfg(all(
-        feature = "group",
-        feature = "multicast-beside-unicast",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads",
-        feature = "push"
-    ))]
+    #[cfg(feature = "group")]
     pub(super) fn receive_group(&self, group: SocketAddr) {
         uncounted(|| {
             let mut state = self.net.state();
             state.members.entry(group).or_default().insert(self.local);
         });
     }
+
+    /// The socket sends to `group` from here on, and `refuses` a datagram it has no room for
+    /// where its link keeps it ([`GroupSends`]).
+    #[cfg(feature = "group")]
+    pub(super) fn send_to_group_of(&self, group: SocketAddr, refuses: bool) {
+        uncounted(|| {
+            let mut state = self.net.state();
+            state.senders.insert(self.id, GroupSends { group, refuses });
+        });
+    }
+
+    /// Whether the socket takes a datagram for its group now. A socket that holds its sender runs
+    /// what was set beside a wait for room withheld (`Sim::beside_withheld_room`) and then spends
+    /// the world's clock until the group has room.
+    #[cfg(feature = "group")]
+    fn takes_for_group(&self) -> bool {
+        let Some(sender) = self.net.state().senders.get(&self.id).copied() else {
+            return true;
+        };
+        let full = || self.net.state().full_groups.contains(&sender.group);
+        if full() {
+            if sender.refuses {
+                return false;
+            }
+            run_beside_withheld_room();
+            let mut waits = 0;
+            while full() {
+                self.net.spend_us(1_000);
+                waits += 1;
+                assert!(waits < SPINS, "nothing gave the group its room back");
+            }
+        }
+        uncounted(|| {
+            let mut state = self.net.state();
+            *state.sent_to_groups.entry(sender.group).or_default() += 1;
+        });
+        true
+    }
 }
 
 impl DatagramSocket for SimUdpSocket {
-    type Error = AddressHeld;
+    type Error = SocketRefused;
     type Carried = wz_runtime_coop::erased_socket::Present;
 
     // The world a socket is made in is the thread's, so a stack holds no value of it.
     type Net = ();
 
-    fn bind(_net: &(), at: SocketAddr) -> Result<Self, AddressHeld> {
-        Self::bind(at)
+    fn bind(_net: &(), at: SocketAddr) -> Result<Self, SocketRefused> {
+        Self::bind(at).map_err(SocketRefused::Address)
     }
 
     fn local(&self) -> SocketAddr {
         self.local
     }
 
-    fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), AddressHeld> {
+    fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), SocketRefused> {
+        #[cfg(feature = "group")]
+        if !self.takes_for_group() {
+            return Err(SocketRefused::NoRoom);
+        }
         self.net.deliver(self.local, to, bytes);
         Ok(())
     }
@@ -2557,16 +2640,39 @@ impl DatagramSocket for SimUdpSocket {
         false
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, AddressHeld> {
+    #[cfg(feature = "group")]
+    fn lost_datagram(error: &SocketRefused) -> Option<DatagramLoss> {
+        (*error == SocketRefused::NoRoom).then_some(DatagramLoss::NoRoom)
+    }
+
+    // Room its group has not is a wait that spends its whole bound and finds none, after what the
+    // test set beside it; asked with no bound, a look.
+    #[cfg(all(feature = "group", feature = "multicast-send-hold"))]
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        let room = || self.net.state().has_room(WaitOn::Socket(self.id));
+        if room() {
+            return (true, 0);
+        }
+        if timeout_us > 0 {
+            run_beside_withheld_room();
+            if room() {
+                return (true, 0);
+            }
+        }
+        self.net.spend_us(timeout_us);
+        (false, timeout_us)
+    }
+
+    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketRefused> {
         self.try_recv(buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, AddressHeld> {
+    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketRefused> {
         Ok(self.net.take(self.local, buf))
     }
 
-    fn address_in_use(error: &AddressHeld) -> bool {
-        *error == AddressHeld
+    fn address_in_use(error: &SocketRefused) -> bool {
+        *error == SocketRefused::Address(AddressHeld)
     }
 
     #[cfg(feature = "fragment-pacing")]
@@ -2585,6 +2691,12 @@ impl DatagramSocket for SimUdpSocket {
 
         fn input_wait(&self) -> Option<WaitOn> {
             Some(WaitOn::Socket(self.id))
+        }
+
+        #[cfg(all(feature = "group", feature = "multicast-send-hold"))]
+        fn send_wait(&self) -> Option<WaitOn> {
+            let sends = self.net.state().senders.contains_key(&self.id);
+            sends.then_some(WaitOn::Socket(self.id))
         }
     }
 }
@@ -4552,6 +4664,36 @@ impl Sim {
     #[cfg(wz_owes_answers)]
     pub(super) fn give_datagram_room(&self, peer: SocketAddr) {
         self.net.state().withheld_datagrams.remove(&peer);
+    }
+
+    /// From now on no socket that sends to `group` has room for a datagram, as a host's whose send
+    /// buffer is full, until the group is given its room back.
+    #[cfg(feature = "group")]
+    pub(super) fn fill_group(&self, group: SocketAddr) {
+        self.net.state().full_groups.insert(group);
+    }
+
+    /// Give the sockets that send to `group` the room back [`Self::fill_group`] took.
+    #[cfg(all(feature = "group", feature = "multicast-send-hold"))]
+    pub(super) fn drain_group(&self, group: SocketAddr) {
+        self.net.state().full_groups.remove(&group);
+    }
+
+    /// The datagrams the sockets that send to `group` took since the simulation began.
+    #[cfg(feature = "group")]
+    pub(super) fn sent_to_group(&self, group: SocketAddr) -> usize {
+        let state = self.net.state();
+        state.sent_to_groups.get(&group).copied().unwrap_or(0)
+    }
+
+    /// The sockets that receive what is sent to `group`.
+    #[cfg(all(feature = "group", feature = "multicast-send-hold"))]
+    pub(super) fn receivers_of_group(&self, group: SocketAddr) -> usize {
+        self.net
+            .state()
+            .members
+            .get(&group)
+            .map_or(0, BTreeSet::len)
     }
 
     /// Run `beside` once, on this thread, inside the next receive of a datagram end that leaves it

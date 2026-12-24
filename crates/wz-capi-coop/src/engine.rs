@@ -16917,7 +16917,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The waits for room a publish that finds the session held asks. Compiled where its
-    /// readers are: the tests of a full group's stage over the program's transport, in both forms
+    /// readers are: the tests of a full group's stage, in both forms
     /// of the engine's calls, where a held session waits for room on a group whose driver holds
     /// the frame its socket refused (`tests::group_congested`, under `tx-held-wait` and
     /// `multicast-send-hold`).
@@ -16925,7 +16925,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         test,
         feature = "std",
         feature = "group",
-        feature = "app-transport",
         wz_held_waits,
         feature = "multicast-send-hold"
     ))]
@@ -16936,7 +16935,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How many messages the session put on its groups were dropped for want of room on the group's
     /// link: `None` in a build whose links count none (`transport-stats`). Compiled where its
     /// readers are, as [`Self::rooms`] is.
-    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    #[cfg(all(test, feature = "std", feature = "group"))]
     pub(crate) fn group_congestion_drops(&self) -> Option<usize> {
         #[cfg(feature = "transport-stats")]
         {
