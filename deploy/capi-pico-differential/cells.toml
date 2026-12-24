@@ -8,6 +8,7 @@
 # its cells, "<function> 0 scene-<name>".
 
 "Z_CONSOLIDATION_MODE_LATEST 0 scene" = "compared crates/wz-integration-tests/tests/it/files/pico_reply_consolidation_twice_and_diff.rs::reply_consolidation_delivers_identically_on_wz_and_libzenohpico"
+
 # A reply with no timestamp breaks no promise of the mode. After a stamped one it is handed on where
 # consolidation-tie is `first`, this ABI's own, as zenoh-pico does, and dropped under `last`, as zenoh does.
 "Z_CONSOLIDATION_MODE_MONOTONIC 0 scene" = "pico-defect `vendor/zenoh-pico/src/session/query.c` @ `if (pen_qry->_consolidation != Z_CONSOLIDATION_MODE_LATEST) {` against `vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @ `ts2 > ts1. It optimizes latency.` by crates/wz-integration-tests/tests/it/files/pico_reply_consolidation_twice_and_diff.rs::reply_consolidation_delivers_identically_on_wz_and_libzenohpico"
