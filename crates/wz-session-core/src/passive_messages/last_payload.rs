@@ -166,7 +166,7 @@ impl Index {
                     at: begins.saturating_sub(from),
                     unit,
                     produced,
-                    from: at + from.saturating_sub(begins),
+                    from: at.checked_add(from.saturating_sub(begins))?,
                 });
             }
             begins = ends;
@@ -189,7 +189,7 @@ impl Index {
         for first in [at.saturating_add(HEAD), usize::MAX] {
             let (bytes, whole) = self.plain_unit(unit, produced, source, first)?;
             if let Some(piece) = crate::passive::piece_at(&bytes, at) {
-                let from = bytes.len() - piece.len();
+                let from = bytes.len().checked_sub(piece.len())?;
                 return Some((from, whole.checked_sub(from)?));
             }
         }
@@ -240,7 +240,7 @@ impl<'a> LastPayload<'a> {
         };
         let piece = pieces.get(pieces.partition_point(|p| p.at <= at).checked_sub(1)?)?;
         let (bytes, _) = index.plain_unit(&piece.unit, piece.produced, source, usize::MAX)?;
-        let from = piece.from.checked_add(at - piece.at)?;
+        let from = piece.from.checked_add(at.checked_sub(piece.at)?)?;
         match bytes {
             Cow::Borrowed(bytes) => bytes.get(from..).map(Cow::Borrowed),
             Cow::Owned(mut bytes) => {

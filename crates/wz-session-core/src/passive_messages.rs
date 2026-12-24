@@ -1290,9 +1290,10 @@ impl MessageList {
             // that stopped inside the piece says how much it left of the message
             // alone ([`PassiveFrame::payload_unread`]).
             crate::passive::Carried::Reassembled { joined, .. } => {
-                ((joined.len() + frame.payload_unread) as u64).saturating_sub(offset)
+                let message = joined.len().saturating_add(frame.payload_unread);
+                (message as u64).saturating_sub(offset)
             }
-            _ => (payload.len() + frame.payload_unread) as u64,
+            _ => payload.len().saturating_add(frame.payload_unread) as u64,
         };
         Some(ChainFact {
             outcome: row.outcome,
