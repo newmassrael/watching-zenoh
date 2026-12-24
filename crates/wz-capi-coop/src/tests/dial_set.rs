@@ -612,3 +612,213 @@ fn a_port_held_elsewhere_is_listened_on_again_while_the_retry_lasts() {
     assert_eq!(engine.faces_up(), 1);
     freed.join().expect("the port was let go of");
 }
+
+/// The key an endpoint states a first wait of none between its tries by.
+#[cfg(feature = "link-times")]
+const NO_WAIT: &str = "#retry_period_init_ms=0";
+
+/// How a session of a mixed list holds its endpoints: a peer each as a peer of its own, a client as
+/// alternatives, and one that holds the endpoint it retries.
+#[cfg(feature = "link-times")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lists {
+    Peer,
+    Client,
+    #[cfg(feature = "connect-holds-endpoint")]
+    HoldingClient,
+}
+
+#[cfg(feature = "link-times")]
+impl Lists {
+    const EACH: &'static [Self] = &[
+        Self::Peer,
+        Self::Client,
+        #[cfg(feature = "connect-holds-endpoint")]
+        Self::HoldingClient,
+    ];
+
+    /// The session that dials `to` behind its open on `dials`.
+    fn open(
+        self,
+        sim: &Sim,
+        to: Vec<String>,
+        dials: &Dials,
+    ) -> crate::EngineHold<super::sim::DialEngine> {
+        let (dial_set, whatami) = match self {
+            Self::Peer => (DialSet::Every, WhatAmI::Peer),
+            _ => (DialSet::FirstAnswering, WhatAmI::Client),
+        };
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                dial_set,
+                whatami,
+                open_timeout_ms: 50,
+                persistence: OpenPersistence {
+                    connect: OpenRetry::Behind,
+                    ..config.persistence
+                },
+                ..config
+            })
+            .dial(to);
+        #[cfg_attr(not(feature = "connect-holds-endpoint"), allow(unused_mut))]
+        let mut policy = crate::engine::resolve_policy(&config);
+        #[cfg(feature = "connect-holds-endpoint")]
+        policy
+            .select_client_connect_holds_endpoint(if self == Self::HoldingClient {
+                wz_session_core::policy::ClientConnectHoldsEndpoint::On
+            } else {
+                wz_session_core::policy::ClientConnectHoldsEndpoint::Off
+            })
+            .expect("a value of the policy");
+        sim.spend_idle_waits();
+        sim.open_dialling_under(
+            config,
+            wz_session_core::link_settings::LinkStatements::new(),
+            policy,
+            dials,
+        )
+        .expect("an open that waits for no link")
+    }
+}
+
+/// The instants, in milliseconds from the first, at which `dials` counted a dial while the session
+/// ran for a second of its clock, or until it ended.
+#[cfg(feature = "link-times")]
+fn dialled_in_a_second(
+    sim: &Sim,
+    engine: &crate::Session<super::sim::DialLinks, super::sim::SetClock>,
+    dials: &Dials,
+) -> Vec<u64> {
+    let began = sim.clock().now_us();
+    let mut at = Vec::new();
+    for _ in 0..200 {
+        while at.len() < dials.count() {
+            at.push((sim.clock().now_us() - began) / 1_000);
+        }
+        sim.advance_ms(5);
+        if wz_capi_port::SessionDrive::step_once(engine, 0).is_err() {
+            break;
+        }
+    }
+    at
+}
+
+/// An endpoint that states no first wait is dialled once until a link is up, wherever it stands in
+/// the list and whatever the endpoint beside it waits, as zenoh's connect dials it, whether that one
+/// answers or not. A client that settled on, or holds, the endpoint before it never comes to it.
+/// The CONTROLs are the same lists of two endpoints that both wait, dialled again at their pace.
+/// Turned red by a retry the endpoints of a list share (`LinkData::tries_row_once`), by a round
+/// that dials it again (`UnicastLink::bound_dial`'s answer unread), or by a face given it beside
+/// the dial role that had dialled it (`Besides::had_its_dial`).
+#[cfg(feature = "link-times")]
+#[test]
+fn an_endpoint_that_states_no_first_wait_is_dialled_once_beside_one_that_waits() {
+    let count = |lists: Lists, stated: &str, stated_first: bool, answers: bool| {
+        let sim = Sim::new(0x5eed_d1a8);
+        let _answering = answers.then(|| sim.stand_in(CatchAll::None));
+        let dials = Dials::new();
+        dials.plan_to(Locator::udp(SECOND_AT), DialPlan::HeldThenRefused(0));
+        let mut to = vec![
+            format!("udp/{SECOND_AT}{stated}"),
+            format!("udp/{STAND_IN_AT}"),
+        ];
+        if !stated_first {
+            to.reverse();
+        }
+        let engine = lists.open(&sim, to, &dials);
+        let dialled = dialled_in_a_second(&sim, &engine, &dials).len();
+        assert_eq!(engine.faces_up(), usize::from(answers), "{lists:?}");
+        dialled
+    };
+    for lists in Lists::EACH.iter().copied() {
+        for stated_first in [true, false] {
+            for answers in [true, false] {
+                let case = format!("{lists:?}, first {stated_first}, answered {answers}");
+                #[cfg(feature = "connect-holds-endpoint")]
+                let held = lists == Lists::HoldingClient;
+                #[cfg(not(feature = "connect-holds-endpoint"))]
+                let held = false;
+                let passed = !stated_first && (held || (answers && lists != Lists::Peer));
+                assert_eq!(
+                    count(lists, NO_WAIT, stated_first, answers),
+                    usize::from(!passed),
+                    "{case}"
+                );
+                if held {
+                    continue;
+                }
+                let control = match (lists, stated_first, answers) {
+                    (Lists::Peer, true, true) => 5,
+                    (_, true, true) => 1,
+                    (Lists::Client, false, true) => 0,
+                    _ => 4,
+                };
+                assert_eq!(
+                    count(lists, "", stated_first, answers),
+                    control,
+                    "CONTROL: {case}"
+                );
+            }
+        }
+    }
+}
+
+/// An endpoint that waits is dialled again at its own waits, and no sooner for one beside it that
+/// states none: with every dial refused at once, the list's dials are the first of each endpoint
+/// and then the waiting one's alone, 100, 300 and 700 ms on. The CONTROL is a list that both wait,
+/// whose rounds dial both at those instants. Turned red by a round that comes again at the wait of
+/// an endpoint dialled no more (`LinkData::leave_row`).
+#[cfg(feature = "link-times")]
+#[test]
+fn an_endpoint_that_waits_keeps_its_waits_beside_one_that_states_none() {
+    for lists in Lists::EACH.iter().copied() {
+        for (first, second, at) in [
+            (NO_WAIT, "", vec![0, 0, 100, 300, 700]),
+            ("", NO_WAIT, vec![0, 0, 100, 300, 700]),
+            ("", "", vec![0, 0, 100, 100, 300, 300, 700, 700]),
+            (NO_WAIT, NO_WAIT, vec![0, 0]),
+        ] {
+            #[cfg(feature = "connect-holds-endpoint")]
+            if lists == Lists::HoldingClient && first.is_empty() {
+                // Its first endpoint is the one it holds: it comes to no other.
+                continue;
+            }
+            let sim = Sim::new(0x5eed_d1a9);
+            let dials = Dials::new();
+            dials.plan(DialPlan::HeldThenRefused(0));
+            let to = vec![
+                format!("udp/{SECOND_AT}{first}"),
+                format!("udp/{STAND_IN_AT}{second}"),
+            ];
+            let engine = lists.open(&sim, to, &dials);
+            assert_eq!(
+                dialled_in_a_second(&sim, &engine, &dials),
+                at,
+                "{lists:?}: {first:?} beside {second:?}"
+            );
+        }
+    }
+}
+
+/// A port that states no first wait is listened on once whatever the ports beside it wait, as
+/// zenoh binds it: refused, it has no next try under a retry without end. The CONTROL waits. Turned
+/// red by a retry the ports of a list share (`OpenPersistence::listen_next`).
+#[cfg(feature = "link-times")]
+#[test]
+fn a_port_that_states_no_first_wait_is_listened_on_once() {
+    use wz_session_core::link_life::PaceRule;
+    use wz_session_core::link_settings::LinkSettings;
+
+    let persistence = OpenPersistence {
+        listen: OpenRetry::Endless,
+        ..OpenPersistence::default()
+    };
+    let next = |endpoint: &str| {
+        let mut stated = LinkSettings::default();
+        stated.read_endpoint_config(endpoint);
+        persistence.listen_next(PaceRule::PICO.of_endpoint(&stated), &mut None, 0)
+    };
+    assert_eq!(next("udp/10.0.0.2:7447#retry_period_init_ms=0"), None);
+    assert_eq!(next("udp/10.0.0.2:7447"), Some(100_000), "CONTROL");
+}

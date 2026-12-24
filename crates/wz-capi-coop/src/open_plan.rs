@@ -426,12 +426,12 @@ impl PlannedOpen {
                 connect: if dials_behind {
                     OpenRetry::Behind
                 } else {
-                    retry_of(connect.policy.budget, connect.schedule, &plan.connect)
+                    retry_of(connect.policy.budget)
                 },
                 connect_required: connect.policy.exit_on_failure,
-                listen: retry_of(listen.policy.budget, listen.schedule, &plan.listen),
+                listen: retry_of(listen.policy.budget),
                 listen_required: listen.policy.exit_on_failure,
-                connect_pace: redial_pace(connect.schedule),
+                connect_pace: connect_pace(connect.schedule, &plan.connect),
                 listen_pace: PaceRule::of(listen.schedule),
             },
             whatami: plan.role,
@@ -743,23 +743,12 @@ fn autoconnects(plan: &OpenPlan) -> bool {
                 .is_some_and(wz_open_plan::scouting_plan::ScoutingPlan::scouts))
 }
 
-/// How long the engine dials or listens on `endpoints` again under `budget`: once for upstream's
-/// `0`, without end for its `-1`, and until the budget has passed for any other; the tries are
-/// paced by the phase's `retry` schedule (`OpenPersistence::connect_pace`, `listen_pace`).
-///
-/// Endpoints that each state no first wait, by `schedule` or their own tail over it, are tried
-/// once whatever the budget, as zenoh tries them (`zenoh/src/net/runtime/orchestrator.rs` @
-/// `if retry_config.timeout().is_zero() || self.get_global_connect_timeout().is_zero() {`). The
-/// engine runs one retry for a phase, so one of them beside an endpoint that waits is tried again
-/// with it.
-fn retry_of(budget: PhaseBudget, schedule: RetryPolicy, endpoints: &[String]) -> OpenRetry {
-    let none_waits = !endpoints.is_empty()
-        && endpoints
-            .iter()
-            .all(|endpoint| endpoint_schedule(schedule, endpoint).period_init_ms == 0);
-    if none_waits {
-        return OpenRetry::Once;
-    }
+/// How long the engine dials or listens on a phase's endpoints again under `budget`: once for
+/// upstream's `0`, without end for its `-1`, and until the budget has passed for any other; the
+/// tries are paced by the phase's `retry` schedule (`OpenPersistence::connect_pace`,
+/// `listen_pace`), under which the engine tries an endpoint that states no first wait once
+/// whatever the budget (`PaceRule::tries_once`).
+fn retry_of(budget: PhaseBudget) -> OpenRetry {
     match budget.deadline() {
         Some(deadline) => OpenRetry::For {
             ms: millis(deadline),
@@ -861,19 +850,21 @@ fn engine_count(endpoints: &[String]) -> Counted {
 /// no wait, every round, whatever the factor (`commons/zenoh-config/src/connection_retry.rs` @
 /// `if self.conf.period_init_ms == 0 {`, slept by `zenoh/src/net/runtime/orchestrator.rs` @
 /// `let wait_time = period.next_duration();`). The engine counts this wait in whole milliseconds
-/// and holds none of 0, so such a schedule waits the smallest it counts, which [`redial_pace`]
-/// keeps from growing.
+/// and holds none of 0, so such a schedule waits the smallest it counts, which a rule of no first
+/// wait keeps from growing (`wz_session_core::link_life`).
 fn redial_wait(period_init_ms: u64) -> NonZeroU64 {
     NonZeroU64::new(period_init_ms).unwrap_or(NonZeroU64::MIN)
 }
 
 /// The rule the waits of the connect phase grow by, which the rounds of a session that dials
-/// again grow by too: the schedule's own, but one whose first period is 0 holds every wait at its
-/// first, as zenoh does whatever the factor, so the re-dial raised to the smallest wait
-/// ([`redial_wait`]) stays there. The open's own retries wait 0 under either rule.
-fn redial_pace(schedule: RetryPolicy) -> PaceRule {
-    if schedule.period_init_ms == 0 {
-        PaceRule::of(RetryPolicy::constant(0))
+/// again grow by too: the schedule's own. A session that states no endpoint dials the node it
+/// looks up, for each answer and not by the schedule in zenoh
+/// (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `if self.connect(&hello.zid, &hello.locators).await {`), so a first period of 0 is no reason to
+/// dial that node once: it waits the smallest wait the engine counts.
+fn connect_pace(schedule: RetryPolicy, endpoints: &[String]) -> PaceRule {
+    if schedule.period_init_ms == 0 && endpoints.is_empty() {
+        PaceRule::of(RetryPolicy::constant(redial_wait(0).get()))
     } else {
         PaceRule::of(schedule)
     }
@@ -1591,64 +1582,68 @@ mod tests {
         );
         assert_eq!(open.config.persistence.connect, OpenRetry::For { ms: 2500 });
         assert!(!open.config.persistence.connect_required);
-        let of = |budget| retry_of(budget, RetryPolicy::ZENOH_DEFAULT, &[]);
-        assert_eq!(of(PhaseBudget::UNBOUNDED), OpenRetry::Endless);
-        assert_eq!(of(PhaseBudget::NO_RETRY), OpenRetry::Once);
+        assert_eq!(retry_of(PhaseBudget::UNBOUNDED), OpenRetry::Endless);
+        assert_eq!(retry_of(PhaseBudget::NO_RETRY), OpenRetry::Once);
         assert_eq!(
-            of(PhaseBudget::from_ms(-5)),
+            retry_of(PhaseBudget::from_ms(-5)),
             OpenRetry::Endless,
             "every negative is upstream's unbounded"
         );
     }
 
-    /// Endpoints that state no first wait are dialled once whatever the connect's budget, by the
-    /// document's schedule or by their own tail, as zenoh dials them. The CONTROLs wait: a stated
-    /// first period, an endpoint's own over a document's 0, and one beside an endpoint of none.
-    /// Turned red by a retry read from the budget alone, which dials an endpoint that refuses
-    /// again every millisecond and never ends the open (`retry_of`).
+    /// A document's schedule reaches the engine as stated, a first period of 0 with it, by which the
+    /// engine tries an endpoint or a port once whatever the phase's budget
+    /// (`PaceRule::tries_once`), and an endpoint's own first wait over it grows by the document's
+    /// factor. A client that states no endpoint dials the node it looks up under no such rule.
+    /// Turned red by a phase's budget read for its schedule (`retry_of`), a factor dropped with the
+    /// first period, or a looked-up node dialled once (`connect_pace`).
     #[test]
-    fn endpoints_that_state_no_first_wait_are_dialled_once_whatever_the_budget() {
-        let connect = |timeout_ms: i64, period_init_ms: u64, endpoints: &[&str]| {
-            let document = format!(
-                r#"{{ mode: "client", connect: {{ timeout_ms: {timeout_ms},
-                     retry: {{ period_init_ms: {period_init_ms} }} }} }}"#
-            );
-            opened(&document, Some("client"), endpoints)
-                .config
-                .persistence
-                .connect
+    fn a_first_period_of_none_reaches_the_engine_with_its_schedule() {
+        let zero = |phase: &str| {
+            format!(
+                r#"{phase}: {{ timeout_ms: -1, retry: {{ period_init_ms: 0, period_max_ms: 4000,
+                     period_increase_factor: 2 }} }}"#
+            )
         };
-        const NONE: &str = "tcp/127.0.0.1:7447#retry_period_init_ms=0";
-        const WAITS: &str = "tcp/127.0.0.1:7448#retry_period_init_ms=250";
-        assert_eq!(connect(-1, 0, ROUTER), OpenRetry::Once);
-        assert_eq!(connect(2500, 0, ROUTER), OpenRetry::Once);
-        assert_eq!(connect(-1, 500, &[NONE]), OpenRetry::Once, "by its tail");
-        assert_eq!(connect(-1, 500, ROUTER), OpenRetry::Endless, "CONTROL");
-        assert_eq!(connect(-1, 0, &[WAITS]), OpenRetry::Endless, "CONTROL");
+        let schedule = RetryPolicy {
+            period_init_ms: 0,
+            period_max_ms: 4000,
+            period_increase_factor: 2.0,
+        };
+        let client = format!(r#"{{ mode: "client", {} }}"#, zero("connect"));
+        let stated = opened(&client, Some("client"), ROUTER).config.persistence;
         assert_eq!(
-            connect(-1, 500, &[NONE, WAITS]),
-            OpenRetry::Endless,
-            "CONTROL: one retry for the phase"
+            (stated.connect, stated.connect_pace),
+            (OpenRetry::Endless, PaceRule::of(schedule))
         );
+        assert!(stated.connect_pace.tries_once());
+        let mut own = wz_session_core::link_settings::LinkSettings::default();
+        own.read_endpoint_config("tcp/127.0.0.1:7447#retry_period_init_ms=250");
+        assert_eq!(
+            stated.connect_pace.of_endpoint(&own),
+            PaceRule::of(RetryPolicy {
+                period_init_ms: 250,
+                ..schedule
+            })
+        );
+        let looked_up = opened(&client, Some("client"), &[]).config.persistence;
+        assert!(!looked_up.connect_pace.tries_once());
     }
 
-    /// Ports that state no first wait are listened on once whatever the listen's budget, as
-    /// zenoh binds them; the CONTROL states one. Turned red by a retry read from the budget alone.
+    /// [`a_first_period_of_none_reaches_the_engine_with_its_schedule`], of the ports.
     #[cfg(feature = "listen")]
     #[test]
-    fn ports_that_state_no_first_wait_are_listened_on_once_whatever_the_budget() {
+    fn a_listen_period_of_none_reaches_the_engine() {
         let listen = |period_init_ms: u64| {
             let document = format!(
                 r#"{{ mode: "peer", listen: {{ endpoints: ["tcp/127.0.0.1:0"], timeout_ms: -1,
                      retry: {{ period_init_ms: {period_init_ms} }} }} }}"#
             );
-            opened(&document, Some("peer"), ROUTER)
-                .config
-                .persistence
-                .listen
+            let persistence = opened(&document, Some("peer"), ROUTER).config.persistence;
+            (persistence.listen, persistence.listen_pace.tries_once())
         };
-        assert_eq!(listen(0), OpenRetry::Once);
-        assert_eq!(listen(500), OpenRetry::Endless, "CONTROL");
+        assert_eq!(listen(0), (OpenRetry::Endless, true));
+        assert_eq!(listen(500), (OpenRetry::Endless, false), "CONTROL");
     }
 
     /// A client that states where to go dials what it states and redials it after a loss, and
@@ -1892,26 +1887,30 @@ mod tests {
     }
 
     /// A re-dial schedule whose first period is 0, which zenoh dials again with no wait every
-    /// round whatever its factor, waits the smallest wait the engine counts, 1 ms, held there
-    /// round after round; the open's own retries wait 0 under that rule as under the schedule's.
-    /// A first period of 0 in an endpoint's tail is its link's, which holds it so too
+    /// round whatever its factor, waits the smallest wait the engine counts, 1 ms, which its rule
+    /// holds round after round (`wz_session_core::link_life`). A first period of 0 in an endpoint's tail is its link's, which holds it so too
     /// (`wz_session_core::link_life`), and leaves the session's as they are. The CONTROL is a first period
     /// above 0, the first wait as stated, grown by the schedule. Turned red by a first period of
-    /// 0 read as no re-dial (`redial_wait`), or by rounds that grow from the raised wait
-    /// (`redial_pace` answering the schedule's rule).
+    /// 0 read as no re-dial (`redial_wait`), or by a rule other than the schedule's.
     #[cfg(feature = "reconnect-pace")]
     #[test]
     fn a_redial_schedule_with_no_first_wait_waits_the_smallest_one_each_round() {
         let stated =
             |document: &str, connect: &[&str]| opened(document, Some("client"), connect).config;
-        let held = PaceRule::of(RetryPolicy::constant(0));
         let zero = stated(
             r#"{ mode: "client",
                  connect: { retry: { period_init_ms: 0, period_max_ms: 4000, period_increase_factor: 2 } } }"#,
             ROUTER,
         );
         assert_eq!(zero.redial_ms, Some(NonZeroU64::MIN));
-        assert_eq!(zero.persistence.connect_pace, held);
+        assert_eq!(
+            zero.persistence.connect_pace,
+            PaceRule::of(RetryPolicy {
+                period_init_ms: 0,
+                period_max_ms: 4000,
+                period_increase_factor: 2.0,
+            })
+        );
         let tail = stated(
             r#"{ mode: "client" }"#,
             &["tcp/127.0.0.1:7447#retry_period_init_ms=0"],

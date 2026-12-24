@@ -3707,8 +3707,21 @@ impl Sim {
         statements: wz_session_core::link_settings::LinkStatements,
         dials: &Dials,
     ) -> Result<EngineHold<DialEngine>, crate::OpenError> {
-        opening(&config);
         let policy = crate::engine::resolve_policy(&config);
+        self.open_dialling_under(config, statements, policy, dials)
+    }
+
+    /// [`Self::open_dialling_stating`] under `policy`, the snapshot of the session's policies a test
+    /// selected.
+    #[cfg(feature = "link-times")]
+    pub(super) fn open_dialling_under(
+        &self,
+        config: crate::tests::Stated,
+        statements: wz_session_core::link_settings::LinkStatements,
+        policy: wz_session_core::policy::SessionPolicy,
+        dials: &Dials,
+    ) -> Result<EngineHold<DialEngine>, crate::OpenError> {
+        opening(&config);
         let engine = Session::open_made_in(
             self.dial_links(dials),
             self.clock(),

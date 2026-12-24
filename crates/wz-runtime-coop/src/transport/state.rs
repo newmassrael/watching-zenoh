@@ -916,6 +916,17 @@ impl<T: TransportFaces> TransportState<T> {
         session.of_endpoint(&self.link_settings_for(self.endpoints.listen_text(row), None))
     }
 
+    /// The rule the tries of the endpoint to dial in `row` are paced by, where the session's
+    /// connects' is `session`, as [`Self::port_pace`] is a port's.
+    #[cfg(all(feature = "link-times", feature = "listen"))]
+    pub fn dial_pace(
+        &self,
+        row: usize,
+        session: wz_session_core::link_life::PaceRule,
+    ) -> wz_session_core::link_life::PaceRule {
+        session.of_endpoint(&self.link_settings_for(self.endpoints.dial_text(row), None))
+    }
+
     /// What the life of a link dialled to `endpoint` or taken on it, as the config writes it, reads
     /// of its statement (`link-settings`), the statement of `node`, the node it is dialled for,
     /// read inside it.
