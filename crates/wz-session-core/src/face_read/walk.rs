@@ -1061,7 +1061,6 @@ mod tests {
                 |rx| rx,
                 |count| count.as_mut().map(Tally),
                 |hand, step| step(hand),
-                |_| (),
             )
         };
         assert_eq!(serve(&mut read), Some(Walked::Done));
@@ -1085,7 +1084,6 @@ mod tests {
                 0,
                 |rx| rx,
                 |count| count.as_mut().map(Tally),
-                |_| (),
             )
         };
         assert_eq!(serve(&mut read), Some(Walked::Done));
@@ -1550,7 +1548,6 @@ mod tests {
                 step(&mut wrap);
                 seen = wrap.seen;
             },
-            |_| (),
         );
         assert_eq!(walked, Some(Walked::Done));
         assert_eq!(read.taken(), 1, "the wrapping hand reads no further unit");
