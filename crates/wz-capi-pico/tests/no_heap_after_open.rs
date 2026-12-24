@@ -7165,6 +7165,12 @@ impl TlsHeld {
                 move || feed_puts(&feed, dialler)
             })
             .expect("the putting thread starts");
+        // The thread's own start takes a block of the heap for its name, which is no part of what
+        // the rounds are counted for: past its first put it has taken it.
+        assert!(
+            wait_for(WAIT_BOUND, || feed.taken.load(Ordering::SeqCst) > 0),
+            "the putting thread took no put within {WAIT_BOUND:?}"
+        );
         Self {
             pair,
             feed,
