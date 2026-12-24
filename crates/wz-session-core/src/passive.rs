@@ -2063,7 +2063,7 @@ impl PassiveFrame {
                 next_message_at: None,
             }
         }
-        let mut content = match &mut self.frame {
+        let content = match &mut self.frame {
             Ok(InboundFrame::Frame { payload, .. }) => {
                 let len = payload.len();
                 *payload = Vec::new().into();
@@ -2078,15 +2078,19 @@ impl PassiveFrame {
             }
             Ok(_) => 0,
         };
-        match &mut self.carried {
-            Carried::Batch(batch) => *batch = emptied(),
+        let content = match &mut self.carried {
+            Carried::Batch(batch) => {
+                *batch = emptied();
+                content
+            }
+            // The joined message, whose last piece the frame above held.
             #[cfg(feature = "reassembly")]
             Carried::Reassembled { batch, joined, .. } => {
-                content = core::mem::take(joined).len();
                 *batch = emptied();
+                core::mem::take(joined).len()
             }
-            _ => {}
-        }
+            _ => content,
+        };
         if let Some(own) = &mut self.decompressed {
             *own = Vec::new();
         }

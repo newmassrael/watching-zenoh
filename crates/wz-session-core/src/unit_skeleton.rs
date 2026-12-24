@@ -167,6 +167,7 @@ pub(crate) fn bodies_of_message(
 
 /// Where the bodies of a run of network messages stand: `payload` is the run,
 /// and `base` its first byte's place in what the ranges are counted in.
+#[cfg(any(feature = "reassembly", not(feature = "dissect")))]
 pub(crate) fn bodies_of_batch(payload: &[u8], base: usize, bodies: &mut Vec<Range<usize>>) {
     #[cfg(feature = "dissect")]
     {
