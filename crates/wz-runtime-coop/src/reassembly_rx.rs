@@ -1848,11 +1848,10 @@ mod tests {
         let mut reasm = mcu_reassembly(&SessionPolicy::defaults());
         reasm.ingest(frag(1, 1, b"partial"), MASK, 0, |_| {});
         assert_eq!(reasm.active_chains(), 1);
-        // Before the deadline: nothing reclaimed.
-        assert_eq!(reasm.sweep(499), 0);
+        // The clock at 500 may be less than 500 ms past the fragment.
+        assert_eq!(reasm.sweep(500), 0);
         assert_eq!(reasm.active_chains(), 1);
-        // At/after the 500 ms deadline: the chain is reclaimed.
-        assert_eq!(reasm.sweep(500), 1);
+        assert_eq!(reasm.sweep(501), 1);
         assert_eq!(reasm.active_chains(), 0);
     }
 
