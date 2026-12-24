@@ -110,6 +110,28 @@ fn documents(d: &Dissection, file: &[u8]) -> Vec<(String, String)> {
     said
 }
 
+/// `by_fronts` is `whole`; the first place it is not, otherwise.
+fn assert_says(by_fronts: &str, whole: &str, what: &str) {
+    if by_fronts == whole {
+        return;
+    }
+    let same = by_fronts
+        .bytes()
+        .zip(whole.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let around = |text: &str| -> String {
+        let bytes = text.as_bytes();
+        let shown = &bytes[same.saturating_sub(200)..bytes.len().min(same + 300)];
+        String::from_utf8_lossy(shown).into_owned()
+    };
+    panic!(
+        "{what}:\nby fronts: {}\nwhole: {}",
+        around(by_fronts),
+        around(whole)
+    );
+}
+
 /// Hold every document of `d`, whose packets are `file`'s, to what it says with
 /// every row read whole, and answer how many rows the fronts cut.
 pub(crate) fn assert_documents_read_by_fronts(what: &str, d: &Dissection, file: &[u8]) -> usize {
@@ -119,7 +141,11 @@ pub(crate) fn assert_documents_read_by_fronts(what: &str, d: &Dissection, file: 
     for head in [0, 11, 26, 40, 80] {
         with_head(head, || {
             for ((name, by_fronts), (_, whole)) in documents(d, file).iter().zip(&whole) {
-                assert_eq!(by_fronts, whole, "{what}: the {name}, {head} bytes in");
+                assert_says(
+                    by_fronts,
+                    whole,
+                    &format!("{what}: the {name}, {head} bytes in"),
+                );
             }
             cut += d
                 .message_lists()
@@ -150,7 +176,7 @@ fn a_large_payload_is_read_by_its_front_and_says_what_it_says_whole() {
         let file = wire.file();
         let whole = with_head(WHOLE, || documents(&wire.d, &file));
         for ((name, by_fronts), (_, whole)) in documents(&wire.d, &file).iter().zip(&whole) {
-            assert_eq!(by_fronts, whole, "{link:?}: the {name}");
+            assert_says(by_fronts, whole, &format!("{link:?}: the {name}"));
         }
         let cut: Vec<usize> = wire
             .d
