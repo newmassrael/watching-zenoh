@@ -302,7 +302,7 @@ wz-capi-coop:tests::listen_host::a_gets_report_names_the_link_that_refused_its_s
 wz-capi-coop:tests::listen_host::in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn:7319437c 1  # WZ_COOP_VALUE_LOCKS=off wz-capi-coop --features <6> tests::listen_host::in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn
 wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb 0  # wz-capi-coop --features <5> tests::listen_host::path_task_dispatch
 wz-capi-coop:tests::listen_locators:::7142bed0 0  # wz-capi-coop --features <1> tests::listen_locators::
-wz-capi-coop:tests::listen_names:::7b827df2 0  # wz-capi-coop --features <2> tests::listen_names::
+wz-capi-coop:tests::listen_names:::8a695cb7 0  # wz-capi-coop --features <2> tests::listen_names::
 wz-capi-coop:tests::local:::89862d80 0  # wz-capi-coop --features <4> tests::local::
 wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb 0  # wz-capi-coop --features <2> tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer
 wz-capi-coop:tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer:b3ceb5d2 0  # wz-capi-coop --features <2> tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer
