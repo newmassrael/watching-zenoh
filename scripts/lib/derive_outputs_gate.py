@@ -100,6 +100,7 @@ import crossimpl_links  # noqa: E402
 import derived_merge  # noqa: E402
 import gate_provenance_lint  # noqa: E402
 import opcount_lowered  # noqa: E402
+import sce_feature_model  # noqa: E402
 import size_register_gate  # noqa: E402
 import test_sets  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
@@ -115,6 +116,7 @@ FILE_ROUND_RUN = "bash scripts/file-round.sh"
 ABI_FILE_RUN = "bash scripts/abi-file.sh"
 TEST_SETS_RUN = re.compile(r"python3 -I scripts/lib/test_sets\.py --file-pending (\S+)")
 CENSUS_COUNT_RUN = test_sets.COUNT_RUN
+FEATURE_MODELS_RUN = sce_feature_model.WRITE_RUN
 SIZE_VIEW_RUN = size_register_gate.WRITE_VIEW_RUN
 SIZE_FILE_RUN = size_register_gate.FILE_LANDED_RUN
 CROSSIMPL_RUN = crossimpl_links.FILE_RUN
@@ -287,6 +289,8 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
         return test_sets_writes(run)
     if run.strip() == CENSUS_COUNT_RUN:
         return writes([(f"{rel(test_sets.SHARDS_DIR)}/{test_sets.CENSUS_LAYER}.txt", WHOLE)])
+    if run.strip() == FEATURE_MODELS_RUN:
+        return writes([(path, WHOLE) for path in sce_feature_model.MODELS.values()])
     if run.strip() == SIZE_VIEW_RUN:
         return writes([(size_register_gate.VIEW.as_posix(), WHOLE)])
     if run.strip() == SIZE_FILE_RUN:
@@ -587,6 +591,12 @@ def selftest() -> int:
     expect("the landing derives the census's count from the legs, a pending file or none",
            len(count) == 1 and "when" not in count[0] and {test_sets.LEGS_TABLE, test_sets.CENSUS_WEIGHTS}
            <= set(count[0]["inputs"]), count)
+    modelled = [tree_decl["actions"][name] for name in tree_decl["land"]["derive"]
+                if tree_decl["actions"][name].get("run", "").strip() == FEATURE_MODELS_RUN]
+    # Red if a crate joins MODELS and the action, which then ends for want of its manifest, is not told.
+    expect("the landing writes every feature model from its crate's own manifest",
+           len(modelled) == 1 and {f"crates/{crate}/Cargo.toml" for crate in sce_feature_model.MODELS}
+           == {i for i in modelled[0]["inputs"] if i.startswith("crates/")}, modelled)
     view = writes_of(SIZE_VIEW_RUN, read)
     # Red if the view is read as a file an item edits the rest of: it is the register rendered,
     # written whole, so a conflict there is settled by deriving it again.

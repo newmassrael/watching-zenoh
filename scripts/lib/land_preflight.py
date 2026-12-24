@@ -56,8 +56,9 @@ before submission: nothing of them has to wait for the integrator.
      tool of scripts/lib the item changes has its memory budget and holds itself to it
      (`tool_memory_gate.py --range`, gate `tools`); whether
      the lanes declare what the item's workspaces hold, where it moves a manifest, a lock, the
-     declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether the feature models are
-     those its crates' manifests give (`sce_feature_model`, gate `model`); and what
+     declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether the landing
+     can write the feature models its crates' manifests give (`sce_feature_model.py --owed`, gate `model`,
+     which says those it writes); and what
      the item adds to the findings of the C ABIs' pending records (`abi_register.py --added`, gate
      `abi`), whose words the landing files into rows that never change; the lines it adds to the
      list of pico functions not compared with zenoh-pico for a function the item's drawing of
@@ -179,6 +180,8 @@ COMMITS_SHOWN = 6
 PATHS_SHOWN = 4
 #: How many of its last lines a gate that refuses is told by.
 GATE_LINES_SHOWN = 20
+#: How a gate that passes says of a file the item leaves behind that the landing's derive writes it.
+LANDING_WRITES = "the landing writes "
 #: How many seconds the gates, which run side by side, and the merges are each given. What has not
 #: ended by then is said and refuses nothing: the integrator judges it again.
 GATE_SECS = 15.0
@@ -229,8 +232,7 @@ class TipGate:
     what judges the item where the gate did not: for a gate of the hook, the integrator. `each_merge`,
     where the gate makes each merge of the item again, is the seconds it is given for each of them
     beside what every gate is given. `waited` says the gate is waited for to its end: it ends by itself in
-    seconds, and what it lets past is charged to the items behind this one. `without_binary` is the command
-    that gives the same answer where the binary is not kept; a gate with none is not run there."""
+    seconds, and what it lets past is charged to the items behind this one."""
 
     name: str
     script: str
@@ -241,12 +243,10 @@ class TipGate:
     judge: str = "the integrator judges it"
     each_merge: float = 0.0
     waited: bool = False
-    without_binary: tuple[str, ...] = ()
 
-    def argv(self, base: str, range_: str, head: str, kept: bool = True) -> list[str]:
+    def argv(self, base: str, range_: str, head: str) -> list[str]:
         start = range_.partition("..")[0]
-        return [word.format(base=base, start=start, range=range_, head=head)
-                for word in (self.command if kept else self.without_binary)]
+        return [word.format(base=base, start=start, range=range_, head=head) for word in self.command]
 
 
 #: What gate `lanes` is asked over: every workspace's manifest and lock, which say what package a name is, and
@@ -288,14 +288,14 @@ TIP_GATES = (
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.
     TipGate("lanes", "scripts/lib/lanes_gate.py", ("python3", "-I", "-B", "scripts/lib/lanes_gate.py", "--check"),
             clean=(".",), reads=LANES_READS, judge="Layer C0 judges it after the landing"),
-    # No gate of the hook: the feature models the state machines are gated by, each generated from its
-    # crate's manifest. An item that adds a feature to a manifest and leaves its model as it was makes
-    # main's models stale, which the lanes say only after the landing. The refusal names the command that
-    # writes them. Without the binary the script that writes the models says whether they are the ones it
-    # would write, which is the gate's question.
-    TipGate("model", WZ_VERIFY, ("bash", WZ_VERIFY, "sce_feature_model", "--check"), clean=("crates", "sources/features"),
-            reads=(":(glob)crates/*/Cargo.toml", "sources/features"), binary=True, judge="the lanes judge it after the landing",
-            waited=True, without_binary=("python3", "-I", "-B", "scripts/lib/sce_feature_model.py", "--check")),
+    # No gate of the hook: the feature models the state machines are gated by, each written by the landing
+    # from its crate's manifest (the action `feature-models`). One the item leaves behind its manifest is
+    # said and refuses nothing; a manifest the landing could write no model from is refused, since every
+    # item after it would meet the action's failure.
+    TipGate("model", "scripts/lib/sce_feature_model.py", ("python3", "-I", "-B", "scripts/lib/sce_feature_model.py", "--owed"),
+            clean=("crates", "sources/features"),
+            reads=(":(glob)crates/*/Cargo.toml", "sources/features", "scripts/lib/sce_feature_model.py"),
+            judge="the lanes judge it after the landing", waited=True),
     # No gate of the hook: the arms of the gate modules the item changes, or that declare they read
     # a path it changes, each an arm that builds nothing (changed_gate_selftests.py). Without it a
     # table changed by one commit met the module that reads it only in a lane after the landing.
@@ -934,13 +934,13 @@ class Gates:
                                   f"{head[:12]}'s")
                 continue
             why = no_binary(root) if gate.binary else ""
-            if why and not gate.without_binary:
+            if why:
                 self.notes.append(f"gate {gate.name} was not run: {why}; {gate.judge}")
                 continue
             # A file, so a gate that says much is not held by a pipe nobody reads yet.
             said = tempfile.TemporaryFile()
             try:
-                run = subprocess.Popen(gate.argv(base, range_, head, not why), cwd=root, stdin=subprocess.DEVNULL,
+                run = subprocess.Popen(gate.argv(base, range_, head), cwd=root, stdin=subprocess.DEVNULL,
                                        stdout=said, stderr=subprocess.STDOUT, start_new_session=True)
             except OSError as err:
                 said.close()
@@ -965,9 +965,12 @@ class Gates:
                 self.notes.append(f"gate {gate.name} did not end in {self.seconds(gate):.0f} s and refuses nothing here: "
                                   f"{gate.judge}")
                 continue
-            if status == 0:
-                continue
             said.seek(0)
+            if status == 0:
+                # What the landing writes on the candidate refuses nothing, and is not left unsaid.
+                self.notes += [line for line in said.read().decode("utf-8", "replace").splitlines()
+                               if line.startswith(LANDING_WRITES)]
+                continue
             shown = said.read().decode("utf-8", "replace").strip().splitlines()[-GATE_LINES_SHOWN:]
             if status == 2 or status >= 126 or status < 0:
                 self.notes.append(f"gate {gate.name} could not judge it (rc {status}): {' | '.join(shown[-2:])}")
@@ -1708,33 +1711,32 @@ def selftest() -> int:
         got, _ = tip_gates(root, judged, with_verify, (
             TipGate("1g", WZ_VERIFY, ("bash", "-c", "exit 1"), binary=True),))
         expect("and its gate is run", [g.name for g, _ in got] == ["1g"], got)
-        # Gate `model`, its binary's part played by a script that holds a manifest's names to its model.
-        named, model_of = "crates/app/Cargo.toml", "sources/features/app.scxml"
+        # Gate `model`, its script's part played by one that holds a manifest's names to its model.
+        named, model_of, writer = "crates/app/Cargo.toml", "sources/features/app.scxml", "scripts/lib/sce_feature_model.py"
         with_model = fx.commit({
             named: "[features]\na = []\n", model_of: "a\n",
-            WZ_VERIFY: verify.read_text(encoding="utf-8").replace('[ "$1" = --entry ] || exit 9\n', (
-                'if [ "$1" != --entry ]; then\n  [ "$1 $2" = "sce_feature_model --check" ] || exit 9\n'
-                f"  for name in $(sed -n 's/ = .*//p' {named}); do\n"
-                f'    grep -qx "$name" {model_of} || {{ echo "stale: sce_feature_model.py --write"; exit 1; }}\n'
-                "  done\n  exit 0\nfi\n"))})
+            writer: "import re, sys\nfrom pathlib import Path\nassert sys.argv[1:] == ['--owed']\n"
+                    f"text = Path({named!r}).read_text()\n"
+                    "if 'loop' in text:\n    print('sce-feature-model FAIL: a cycle')\n    sys.exit(1)\n"
+                    f"if re.findall(r'^(\\w+) =', text, re.M) != Path({model_of!r}).read_text().split():\n"
+                    f"    print('the landing writes {model_of}')\nprint('beside it')\n"})
         model_gate = tuple(g for g in TIP_GATES if g.name == "model")
         got, said = tip_gates(root, with_verify, with_model, model_gate, 600.0)
         expect("CONTROL: an item whose manifest and model agree passes gate model",
                len(model_gate) == 1 and got == [] and said == [], (got, said))
+        looped = fx.commit({named: "[features]\nloop = []\n"})
+        got, said = tip_gates(root, with_model, looped, model_gate, 0.0)
+        # Red when a manifest the landing's action would end on is submitted, and stops the queue there.
+        expect("an item whose manifest gives no model is refused",
+               [(g.name, text) for g, text in got] == [("model", "sce-feature-model FAIL: a cycle")] and said == [],
+               (got, said))
+        at(with_model)
         unmodelled = fx.commit({named: "[features]\na = []\nb = []\n"})
         got, said = tip_gates(root, with_model, unmodelled, model_gate, 600.0)
-        # Red when a crate's manifest is not what the gate is asked over, or the gate is not among TIP_GATES.
-        expect("an item that gives a manifest a feature its model lacks is refused, and told the command",
-               [(g.name, text) for g, text in got] == [("model", "stale: sce_feature_model.py --write")] and said == [],
-               (got, said))
-        # Where the binary is not kept, the script that writes the models is asked.
-        store.unlink()
-        by_script = fx.commit({named: "[features]\na = []\nb = []\nc = []\n", "scripts/lib/sce_feature_model.py":
-                               "import sys\nprint('the script:', *sys.argv[1:])\nsys.exit(1)\n"})
-        got, said = tip_gates(root, unmodelled, by_script, model_gate, 0.0)
-        # Red when a machine that keeps no binary lets a stale model past with a note.
-        expect("without the binary the models are still judged, by the script that writes them",
-               [(g.name, text) for g, text in got] == [("model", "the script: --check")] and said == [], (got, said))
+        # Red when a crate's manifest is not what the gate is asked over, or when a lane that adds a feature
+        # is refused for the model the landing writes, or is not told of it.
+        expect("an item that gives a manifest a feature its model lacks passes, and what the landing writes is said",
+               got == [] and said == [f"the landing writes {model_of}"], (got, said))
         at(unmodelled)
         beside = fx.commit({"b.txt": edit(body, 9, "beside a model")})
         got, said = tip_gates(root, unmodelled, beside, model_gate, 600.0)

@@ -1458,6 +1458,26 @@ inputs = [
 outputs = ["out/**"]
 cache = true
 
+# THE FEATURE MODELS the state machines are gated by (sources/features/, scripts/lib/sce_feature_model.py):
+# each is a function of its crate's `[features]`, so a commit that adds a feature carries the manifest
+# alone and the landing queue writes the model on the candidate. Until 2026-12-24 the item had to carry
+# it, and one that did not was refused before its landing. Of the workspace the run reads the manifests
+# of its MODELS alone (derive_outputs_gate.py holds the list to them), so an item that moves another
+# crate's Cargo.toml does not call it. Its output is an input of `regen-codegen`, the machines importing
+# the model: bx runs this first and calls that one for the manifest too (bx RFC 0024, 4.5d).
+#
+# `cache = true`: it is in the chain of every action that reads `sources/**`.
+[actions.feature-models]
+run = "python3 -I scripts/lib/sce_feature_model.py --write"
+inputs = [
+    "crates/wz-session-core/Cargo.toml",
+    "scripts/lib/sce_feature_model.py",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
+]
+outputs = ["sources/features/wz-session-core.scxml"]
+cache = true
+
 # The transport chart's TLA+ modules (docs/formal/transport) written by the sce-codegen of the SCE
 # revision wz pins: `bx --action formal-transport-models`, in the commit that moves the pin, since
 # the judge refuses a module written at another revision. The inputs are the document and what it
@@ -2118,6 +2138,8 @@ local = "never"
 # nothing reads what it writes, so it has no order with them; `opcount-file` has none either.
 # `census-shards` reads the timings `test-sets` files, so it runs after it.
 #
+# `feature-models` writes the models the machines import, so `regen-codegen` runs after it.
+#
 # `crossimpl-links` writes the foreign witnesses' rows, which no other derive reads or writes.
 #
 # `window_max` is 1, so the integrator does not speculate: the hook is heavy and the workstation's
@@ -2170,7 +2192,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 remote         = "origin"
 ref            = "main"
 derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "census-shards", "size-file", "size-view",
-                  "opcount-file", "regen-codegen", "crossimpl-links"]
+                  "opcount-file", "feature-models", "regen-codegen", "crossimpl-links"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"

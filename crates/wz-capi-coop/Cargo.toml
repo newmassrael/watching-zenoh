@@ -1517,10 +1517,10 @@ liveliness = [
 liveliness-get = ["liveliness", "query", "wz-session-core/liveliness-get"]
 # The session's own tokens told to its own liveliness subscribers and answering its own liveliness
 # gets, as zenoh's session tells and answers them, where the ABI states it
-# (`CoopConfig::liveliness_to_self`): with `liveliness-get`, a snapshot holds a leg on the session
+# (`CoopConfig::liveliness_to_self`), its liveliness subscribers told of keys: with `liveliness-get`, a snapshot holds a leg on the session
 # beside its legs to the peers (the cfg `wz_own_snapshot`, `build.rs`). zenoh-pico's session tells
 # and asks its peers alone, so the pico ABI names none and its engine carries neither.
-liveliness-to-self = ["liveliness"]
+liveliness-to-self = ["liveliness", "wz-session-core/liveliness-by-key"]
 # The Push: what a put or a delete writes and what a subscriber reads, and the put pipeline that
 # writes it (`engine::put`). A build that only asks, answers and keeps tokens leaves both out.
 push = [

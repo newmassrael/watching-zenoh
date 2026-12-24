@@ -402,8 +402,8 @@ impl Departed {
 
     /// The next token a face whose link was lost owes the liveliness subscribers, its row unbound
     /// and its `Delete` written into `news`, for a read that hands it to them one row at a time
-    /// with the session let go of: the leg of the face it came over ([`face_leg`]), none once no
-    /// face owes one. They go in the order of the sets `faces` walks
+    /// with the session let go of: the place of the face it came over, none once no face owes
+    /// one. They go in the order of the sets `faces` walks
     /// (`FaceSets::each_retracting`), each face's in ascending id. A face left owing none retracts
     /// no more.
     #[cfg(feature = "liveliness")]
@@ -412,12 +412,12 @@ impl Departed {
         matching: &MatchingRead,
         faces: &mut impl FaceSets,
         news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
-    ) -> Option<u64> {
+    ) -> Option<usize> {
         self.retractions_changed();
         let mut taken = None;
         faces.each_retracting(OnRetracting::new(&mut |at, set| {
             if set.peer.tokens_mut().take_lost(&mut *news) {
-                taken = Some(face_leg(at));
+                taken = Some(at);
                 false
             } else {
                 set.retracting = false;
@@ -916,7 +916,7 @@ impl Told {
     }
 
     /// Whether the face went, its place kept for what it still owes.
-    fn departed(&self) -> bool {
+    pub(super) fn departed(&self) -> bool {
         #[cfg(any(
             feature = "connectivity",
             all(feature = "liveliness", feature = "listen")
@@ -1498,18 +1498,15 @@ pub(super) struct HistoryCursor {
 #[cfg(feature = "liveliness-to-self")]
 pub(super) const LOCAL_FACE: FaceId = u64::MAX;
 
-/// The leg a liveliness subscriber is told a peer's token through
-/// (`wz_capi_port::PortLiveliness::hand_through`): the place of the face the token came over, so
-/// two faces' tokens under one id reach it as two. A later face takes a place again only once every
-/// token of the face before it there was told gone, so a leg never pairs two faces' tokens.
-#[cfg(feature = "liveliness")]
-pub(super) const fn face_leg(at: usize) -> u64 {
-    at as u64
-}
-
-/// The leg the session's own tokens are told through, which no face's place is.
+/// The token a piece of news tells of, as `EngineState::key_holders` passes it over.
 #[cfg(feature = "liveliness-to-self")]
-pub(super) const OWN_TOKENS_LEG: u64 = u64::MAX;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TokenAt {
+    /// The one the peer of the face at this place holds under this id.
+    Face(usize, u64),
+    /// The session's own of this id.
+    Own(u64),
+}
 
 /// What the application's tables hold on this engine: the heap profile's registrations, but for
 /// the session's own subscribers and queryables, which are rows of the session's one table set,
@@ -3298,7 +3295,7 @@ pub(super) fn next_history_token<'a, Abi: EngineCallbacks>(
     faces: &'a impl FaceSets,
     id: u64,
     cursor: HistoryCursor,
-) -> Option<(HistoryCursor, u64, u64, &'a str)> {
+) -> Option<(HistoryCursor, u64, &'a str)> {
     let mut face = match cursor.face {
         Some(face) => face,
         None => faces.next_id(None)?,
@@ -3329,7 +3326,7 @@ pub(super) fn next_history_token<'a, Abi: EngineCallbacks>(
                     face: Some(face),
                     after: Some(token),
                 };
-                return Some((next, face_leg(held.at()), token, key));
+                return Some((next, token, key));
             }
         }
         face = faces.next_id(Some(face))?;
@@ -3354,7 +3351,7 @@ pub(super) fn next_own_token<'a, Abi: EngineCallbacks>(
 }
 
 /// The token liveliness subscriber `id` is owed next by its history, the peers' first
-/// ([`next_history_token`]) and, `with_own`, the session's own after them ([`next_own_token`]),
+/// ([`next_history_token`]) and the session's own after them ([`next_own_token`]),
 /// those its pattern meets, read at [`LOCAL_FACE`] as no face's: what a history of a session
 /// whose own tokens are told to it is handed, as zenoh's history hands every token its session
 /// knows, its own among them (`zenoh/src/api/session.rs` @ `.remote_tokens`).
@@ -3364,14 +3361,10 @@ pub(super) fn next_history_or_own_token<'a, Abi: EngineCallbacks>(
     faces: &'a impl FaceSets,
     id: u64,
     cursor: HistoryCursor,
-    with_own: bool,
-) -> Option<(HistoryCursor, u64, u64, &'a str)> {
+) -> Option<(HistoryCursor, u64, &'a str)> {
     if cursor.face != Some(LOCAL_FACE) {
         if let Some(next) = next_history_token(app, faces, id, cursor) {
             return Some(next);
-        }
-        if !with_own {
-            return None;
         }
     }
     let after = cursor.after.filter(|_| cursor.face == Some(LOCAL_FACE));
@@ -3385,7 +3378,7 @@ pub(super) fn next_history_or_own_token<'a, Abi: EngineCallbacks>(
         face: Some(LOCAL_FACE),
         after: Some(token),
     };
-    Some((next, OWN_TOKENS_LEG, token, key))
+    Some((next, token, key))
 }
 
 /// Drop the application's tables: the one body every drop of their hold runs, whichever crate
