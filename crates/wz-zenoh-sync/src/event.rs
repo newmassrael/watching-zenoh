@@ -261,40 +261,69 @@ impl Waiter {
     /// Waits for the condition to be notified
     #[inline]
     pub fn wait(&self) -> Result<(), WaitError> {
-        while let Some(listener) = self.0.listen_unless_set()? {
-            listener.wait();
-        }
-        Ok(())
+        self.wait_within(|| None, heard_before)
+            .map_err(|_| WaitError)
     }
 
     /// Waits for the condition to be notified or returns an error when the deadline is reached
     #[inline]
     pub fn wait_deadline(&self, deadline: Instant) -> Result<(), WaitDeadlineError> {
-        while let Some(listener) = self
-            .0
-            .listen_unless_set()
-            .map_err(|WaitError| WaitDeadlineError::WaitError)?
-        {
-            if listener.wait_deadline(deadline).is_none() {
-                return Err(WaitDeadlineError::Deadline);
-            }
-        }
-        Ok(())
+        self.wait_within(|| Some(deadline), heard_before)
     }
 
     /// Waits for the condition to be notified or returns an error when the timeout is expired
     #[inline]
     pub fn wait_timeout(&self, timeout: Duration) -> Result<(), WaitTimeoutError> {
-        while let Some(listener) = self
-            .0
-            .listen_unless_set()
-            .map_err(|WaitError| WaitTimeoutError::WaitError)?
-        {
-            if listener.wait_timeout(timeout).is_none() {
-                return Err(WaitTimeoutError::Timeout);
+        self.wait_within(|| in_time(timeout), heard_before)
+            .map_err(|error| match error {
+                WaitDeadlineError::Deadline => WaitTimeoutError::Timeout,
+                WaitDeadlineError::WaitError => WaitTimeoutError::WaitError,
+            })
+    }
+
+    /// The one body of the blocking waits. `heard` waits for the listener it is handed until the
+    /// limit and says whether the listener heard a notification before it. The wait sets its
+    /// `limit` once, at its first listener: upstream's wait with a timeout starts the whole of it
+    /// again each time another waiter took the notification it was woken for, and lasts for as long
+    /// as that goes on.
+    fn wait_within<L: Copy>(
+        &self,
+        limit: impl FnOnce() -> L,
+        heard: impl Fn(EventListener, L) -> bool,
+    ) -> Result<(), WaitDeadlineError> {
+        let listen = || {
+            self.0
+                .listen_unless_set()
+                .map_err(|WaitError| WaitDeadlineError::WaitError)
+        };
+        let Some(mut listener) = listen()? else {
+            return Ok(());
+        };
+        let limit = limit();
+        while heard(listener, limit) {
+            match listen()? {
+                Some(next) => listener = next,
+                None => return Ok(()),
             }
         }
-        Ok(())
+        Err(WaitDeadlineError::Deadline)
+    }
+}
+
+/// The instant `timeout` from now, or `None` where the clock has none so late.
+fn in_time(timeout: Duration) -> Option<Instant> {
+    Instant::now().checked_add(timeout)
+}
+
+/// Wait for `listener` until `limit`, or for as long as it takes where there is none: whether it
+/// heard a notification.
+fn heard_before(listener: EventListener, limit: Option<Instant>) -> bool {
+    match limit {
+        Some(limit) => listener.wait_deadline(limit).is_some(),
+        None => {
+            listener.wait();
+            true
+        }
     }
 }
 
@@ -318,34 +347,24 @@ impl Drop for Waiter {
 }
 
 // Every test runs on one thread: a wait that would block is given no time or is polled, and what
-// another thread would do meanwhile is done where it would fall.
+// another thread would do meanwhile is done where it would fall. A wait of no limit is asked last,
+// once the waits given no time answered as it must, so a defect of what they share fails there and
+// leaves no test asleep.
 #[cfg(test)]
 mod tests {
-    use std::{
-        pin::pin,
-        sync::Arc,
-        task::Poll,
-        time::{Duration, Instant},
-    };
+    use std::{cell::Cell, pin::pin, sync::Arc, task::Poll, time::Duration};
 
     use event_listener::Listener;
     use wz_host_test_support::turns::{polled, Woken};
 
-    use super::{new, WaitDeadlineError, WaitError, WaitTimeoutError};
-
-    /// A deadline reached already when a wait is given it, so no wait waits for it.
-    fn passed() -> Instant {
-        Instant::now()
-    }
+    use super::{in_time, new, WaitDeadlineError, WaitError, WaitTimeoutError};
 
     /// A notification that finds no waiter is kept for the next wait, and two are kept as one.
     /// Turned red by a notification lost where nobody waits, or counted.
     #[test]
     fn a_notification_is_kept_for_the_next_wait_and_two_as_one() {
         let (notifier, waiter) = new();
-        let passed = passed();
-        notifier.notify().unwrap();
-        waiter.wait().unwrap();
+        let passed = in_time(Duration::ZERO).expect("now");
         for _ in 0..2 {
             notifier.notify().unwrap();
             notifier.notify().unwrap();
@@ -362,6 +381,42 @@ mod tests {
                 Err(WaitDeadlineError::Deadline)
             ));
         }
+        notifier.notify().unwrap();
+        waiter.wait().unwrap();
+    }
+
+    /// The limit of a wait is set once, as it begins to wait: one woken for a notification another
+    /// waiter took goes on with what is left of its time. A notification kept is taken with no limit
+    /// set, so with no reading of the clock. The clock here is a number the wait moves: it is woken
+    /// at 6 of 10, and its time is over at 12. Turned red by a wait that sets its limit again.
+    #[test]
+    fn a_wait_whose_notification_another_took_keeps_its_limit() {
+        let (notifier, waiter) = new();
+        let other = waiter.clone();
+        let (now, set) = (Cell::new(0), Cell::new(0));
+        let wait = || {
+            waiter.wait_within(
+                || {
+                    set.set(set.get() + 1);
+                    now.get() + 10
+                },
+                |listener, limit| {
+                    assert_eq!(limit, 10, "the limit of the wait that began at 0");
+                    now.set(now.get() + 6);
+                    if now.get() > limit {
+                        return false;
+                    }
+                    notifier.notify().unwrap();
+                    other.wait_timeout(Duration::ZERO).unwrap();
+                    listener.wait_timeout(Duration::ZERO).is_some()
+                },
+            )
+        };
+        assert!(matches!(wait(), Err(WaitDeadlineError::Deadline)));
+        assert_eq!((now.get(), set.get()), (12, 1));
+        notifier.notify().unwrap();
+        wait().unwrap();
+        assert_eq!((now.get(), set.get()), (12, 1), "one kept is taken at once");
     }
 
     /// Every wait ends with an error once the last notifier is gone, a notification kept or not,
@@ -377,13 +432,12 @@ mod tests {
         ));
         notifier.notify().unwrap();
         drop(notifier);
-        waiter.wait().unwrap_err();
         assert!(matches!(
             waiter.wait_timeout(Duration::ZERO),
             Err(WaitTimeoutError::WaitError)
         ));
         assert!(matches!(
-            waiter.wait_deadline(passed()),
+            waiter.wait_deadline(in_time(Duration::ZERO).expect("now")),
             Err(WaitDeadlineError::WaitError)
         ));
         let mut wait = pin!(waiter.wait_async());
@@ -391,6 +445,7 @@ mod tests {
             polled(wait.as_mut(), &Arc::default()),
             Poll::Ready(Err(WaitError))
         ));
+        waiter.wait().unwrap_err();
 
         let (notifier, waiter) = new();
         drop(waiter.clone());
@@ -410,7 +465,7 @@ mod tests {
         let listener = inner.listen_unless_set().unwrap().expect("CONTROL: unset");
         notifier.notify().unwrap();
         assert!(listener.wait_timeout(Duration::ZERO).is_some(), "CONTROL");
-        waiter.wait().unwrap();
+        waiter.wait_timeout(Duration::ZERO).unwrap();
 
         let taken = inner.listen_by(|| {
             notifier.notify().unwrap();

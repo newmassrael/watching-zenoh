@@ -1,0 +1,29 @@
+title = "a declaration told on the frames its telling needs"
+design = "docs/size/steps/stack-paths.md"
+section = "4.5"
+status = "branch"
+branch = "tell-frames-1224"
+change = "I316ff0cbed5fbdb489aa056c82368e2cc2b3053d"
+families = ["declare"]
+cases = ["*"]
+owner = "one-owner"
+# This step alone does not win the entities' stack: 4,536 B against 3,224 in the single-threaded
+# package form at 10b58cbeeeb. Estimated 1,200 less. Measured at b41e2d8ff96 against cbb475cae40, no
+# phase of either session deeper than before:
+#   single-threaded, entities 4,536 -> 3,816 and 4,712 -> 3,944, close of the listening session
+#   3,320 -> 2,776, the dialling session's peak 7,320 -> 7,240; the listening one's telling is no longer
+#   its deepest chain, which wins only at 3,528.
+#   single-threaded instructions of the dialling session: decl/sub 13,078 -> 12,867, decl/qbl
+#   13,237 -> 13,125, undecl/sub 10,983 -> 10,713, undecl/qbl 10,906 -> 10,734.
+#   multi-threaded: decl/sub 13,984 -> 13,797, decl/qbl 13,997 -> 13,909, undecl/sub 11,961 -> 11,720,
+#   undecl/qbl 11,723 -> 11,581, all the declarations 41,614 -> 41,190, the peak 8,056 -> 7,976.
+# Dearer, and each won all the same but the last: the listening session's decl/pub by 29 and 54, the
+# decision's own frame and the walk's, which a session that told no entity saves nothing against;
+# recover by 65 and 21; the multi-threaded open/call of the dialling session by 154, 40,638 -> 40,792
+# against 40,615, a cell RL-10w wins by more than that.
+# Images at ed6505228d6 against cbb475cae40: nostd -16, api -128, pdef -128, RAM 0.
+# No body goes: the values move from the frames above a send into frames that return before it.
+deletes = [
+    "the decision's values, the owed walk, a retraction's key and a due close held under every send",
+    "the walk of every entity told at each write of what a face is owed, made where none was withdrawn",
+]

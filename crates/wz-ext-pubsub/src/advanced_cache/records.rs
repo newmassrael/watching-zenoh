@@ -426,13 +426,18 @@ impl Record {
     /// Let go of what the record at `at` holds, before its place is given back.
     ///
     /// # Safety
-    /// As [`Self::view`]'s, the record read no more.
+    /// As [`Self::view`]'s, the record read no more and `at` a place that may be written.
     pub(crate) unsafe fn let_go(at: NonNull<Self>) {
         #[cfg(feature = "transport-shm")]
         // SAFETY: the caller's: the one drop of the handle the record holds.
         unsafe {
-            if let Some(handle) = Self::shared(at) {
-                core::ptr::drop_in_place(core::ptr::from_ref(handle).cast_mut());
+            if addr_of!((*at.as_ptr()).shape).read() & SHARED != 0 {
+                core::ptr::drop_in_place(
+                    at.cast::<u8>()
+                        .add(SHARED_AT)
+                        .cast::<ShmSendHandle>()
+                        .as_ptr(),
+                );
             }
         }
         #[cfg(not(feature = "transport-shm"))]

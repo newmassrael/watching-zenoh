@@ -4847,6 +4847,7 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
+ "wz-host-sync",
  "wz-own",
  "wz-platform",
  "wz-session-core",
@@ -5677,6 +5678,7 @@ dependencies = [
  "wz-runtime-core",
  "wz-session-core",
  "wz-session-core-test-support",
+ "wz-session-wire-fixtures",
  "wz-switchboard-schema",
  "zeroize",
  "zmij",

@@ -162,6 +162,9 @@ wz-own = { path = "../wz-own" }
 # the kernel's functions, which an image links and a test binary does not: the platform's stand-ins
 # made of the test process's own `std` (`image-stand-in`).
 wz-platform = { path = "../wz-platform", default-features = false, features = ["image-stand-in"] }
+# The model checker (`model`): the cancellation token's lock and condition variable are its in a
+# test, which runs a cancel beside the drop it waits for under every schedule of the two.
+wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 # The tests state each statement a publish may make (`publish-statements`), its node's fallback to
 # its groups (`publish-fallback`) and a report of its sends (`link-report`), which the refusal of
 # an engine that honours none is read against; the library takes the session core without them. A

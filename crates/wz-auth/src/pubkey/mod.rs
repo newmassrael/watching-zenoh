@@ -550,13 +550,14 @@ mod tests {
     use super::*;
     use alloc::boxed::Box;
     use alloc::vec;
+    use rand::{rngs::StdRng, SeedableRng};
     use wz_codecs::ext_entry::ExtEntryOwned;
     use wz_session_core::auth_dispatch::AuthDispatch;
 
-    /// A fresh 512-bit RSA keypair — small for test speed (the wire is
-    /// key-size-agnostic; production keys are 2048+).
-    fn keypair() -> RsaPrivateKey {
-        RsaPrivateKey::new(&mut OsRng, 512).expect("512-bit test RSA key")
+    /// The 512-bit RSA keypair of `seed`, small for test speed (the wire is
+    /// key-size-agnostic; production keys are 2048+). Each seed is another node's.
+    fn keypair(seed: u64) -> RsaPrivateKey {
+        RsaPrivateKey::new(&mut StdRng::seed_from_u64(seed), 512).expect("512-bit test RSA key")
     }
 
     fn into_exts(ext: Option<ExtEntryOwned>) -> Vec<ExtEntryOwned> {
@@ -605,7 +606,7 @@ mod tests {
     /// InitAck.
     #[test]
     fn a_handshake_carries_no_chain_past_the_widest_key_a_peer_holds() {
-        let init = keypair();
+        let init = keypair(1);
         let bound = handshake_chains(&init);
         assert_eq!(
             bound,
@@ -617,8 +618,9 @@ mod tests {
             }
         );
         let mut open = AuthDispatch::new(vec![Box::new(PubKeyMethod::initiator(init)) as _]);
-        let mut accept =
-            AuthDispatch::new(vec![Box::new(PubKeyMethod::responder(keypair(), None)) as _]);
+        let mut accept = AuthDispatch::new(vec![
+            Box::new(PubKeyMethod::responder(keypair(2), None)) as _,
+        ]);
         accept.set_drawn_challenges(&[Some(u64::MAX)]);
         let mut carried = AuthChains::NONE;
         let init_syn = open.open_init_syn().expect("the initiator's key");
@@ -648,11 +650,11 @@ mod tests {
 
     #[test]
     fn mutual_auth_round_trip_authenticates() {
-        let init = keypair();
+        let init = keypair(3);
         let init_pub = RsaPublicKey::from(&init);
         let r = run_handshake(
             PubKeyMethod::initiator(init),
-            PubKeyMethod::responder(keypair(), Some(vec![init_pub])),
+            PubKeyMethod::responder(keypair(4), Some(vec![init_pub])),
             0x1122_3344_5566_7788,
         );
         assert_eq!(
@@ -666,8 +668,8 @@ mod tests {
     fn none_lookup_accepts_any_initiator_key() {
         // `None` lookup = accept any (zenoh's `disable_lookup` semantic).
         let r = run_handshake(
-            PubKeyMethod::initiator(keypair()),
-            PubKeyMethod::responder(keypair(), None),
+            PubKeyMethod::initiator(keypair(5)),
+            PubKeyMethod::responder(keypair(6), None),
             0x42,
         );
         assert_eq!(r, Ok(()), "a None lookup admits any initiator key");
@@ -680,8 +682,8 @@ mod tests {
         // the safe direction: `responder(key, Some(vec![]))` meant as lockdown
         // admits nobody (a bare-Vec "empty = accept any" would silently admit all).
         let r = run_handshake(
-            PubKeyMethod::initiator(keypair()),
-            PubKeyMethod::responder(keypair(), Some(Vec::new())),
+            PubKeyMethod::initiator(keypair(7)),
+            PubKeyMethod::responder(keypair(8), Some(Vec::new())),
             0x42,
         );
         assert_eq!(
@@ -694,10 +696,10 @@ mod tests {
     #[test]
     fn unauthorized_initiator_key_is_rejected() {
         // The responder's lookup holds some OTHER key, not the initiator's.
-        let other = RsaPublicKey::from(&keypair());
+        let other = RsaPublicKey::from(&keypair(9));
         let r = run_handshake(
-            PubKeyMethod::initiator(keypair()),
-            PubKeyMethod::responder(keypair(), Some(vec![other])),
+            PubKeyMethod::initiator(keypair(10)),
+            PubKeyMethod::responder(keypair(11), Some(vec![other])),
             0x42,
         );
         assert_eq!(
@@ -722,9 +724,9 @@ mod tests {
     /// driven through the dispatch rather than a transport manager.
     #[test]
     fn a_key_added_at_runtime_admits_a_handshake_that_already_holds_the_store() {
-        let init = keypair();
+        let init = keypair(12);
         let init_pub = RsaPublicKey::from(&init);
-        let responder_key = keypair();
+        let responder_key = keypair(13);
         let store = PubKeyLookup::gated(vec![]);
         let unauthorized = Err(AuthError::Rejected("pubkey: unauthorized public key"));
 
@@ -769,14 +771,14 @@ mod tests {
         // The initiator's lookup holds some OTHER key, not the responder's, so
         // the handshake must die at the initiator's InitAck check — zenoh
         // `recv_init_ack` bails "Unauthorized PubKey" (pubkey.rs:414-418).
-        let init = keypair();
+        let init = keypair(14);
         let init_pub = RsaPublicKey::from(&init);
-        let unrelated = RsaPublicKey::from(&keypair());
+        let unrelated = RsaPublicKey::from(&keypair(15));
         let r = run_handshake(
             PubKeyMethod::initiator_with_lookup(init, Some(vec![unrelated])),
             // The RESPONDER admits this initiator, so the only check that can
             // reject is the new initiator-side one.
-            PubKeyMethod::responder(keypair(), Some(vec![init_pub])),
+            PubKeyMethod::responder(keypair(16), Some(vec![init_pub])),
             0x42,
         );
         assert_eq!(
@@ -791,9 +793,9 @@ mod tests {
     fn an_authorized_responder_key_is_admitted_by_the_initiator() {
         // The positive arm the test above needs to mean anything: the SAME
         // shape with the responder's real key in the lookup authenticates.
-        let init = keypair();
+        let init = keypair(17);
         let init_pub = RsaPublicKey::from(&init);
-        let resp = keypair();
+        let resp = keypair(18);
         let resp_pub = RsaPublicKey::from(&resp);
         let r = run_handshake(
             PubKeyMethod::initiator_with_lookup(init, Some(vec![resp_pub])),
@@ -817,11 +819,11 @@ mod tests {
         // pubkey handshake it DIALS while rejecting every one it accepts — both
         // directions measured against the real router in
         // `wz-integration-tests/tests/pubkey_zenohd_interop.rs`.
-        let init = keypair();
+        let init = keypair(19);
         let init_pub = RsaPublicKey::from(&init);
         let r = run_handshake(
             PubKeyMethod::initiator_with_lookup(init, Some(Vec::new())),
-            PubKeyMethod::responder(keypair(), Some(vec![init_pub])),
+            PubKeyMethod::responder(keypair(20), Some(vec![init_pub])),
             0x42,
         );
         assert_eq!(
@@ -841,15 +843,36 @@ mod tests {
         // runs second it is "decryption error". A gate placed after the decrypt
         // would still reject this handshake, so outcome alone cannot see the
         // difference and only the reason string can.
-        let init = keypair();
-        let unrelated = RsaPublicKey::from(&keypair());
+        let init = keypair(21);
+        let unrelated = RsaPublicKey::from(&keypair(22));
         let mut initiator = PubKeyMethod::initiator_with_lookup(init, Some(vec![unrelated]));
-        let stranger = RsaPublicKey::from(&keypair());
+        let stranger = RsaPublicKey::from(&keypair(23));
         let body = encode_init_ack(&stranger, b"not a valid RSA ciphertext");
         assert_eq!(
             initiator.open_recv_init_ack(Some(AuthSubExt::Zbuf(body.as_slice()))),
             Err(AuthError::Rejected("pubkey: unauthorized responder key")),
             "the lookup must be consulted BEFORE the challenge decryption"
+        );
+    }
+
+    /// An InitSyn body that names a modulus five bytes long and carries none of them is no key: a
+    /// responder with lookup off, as a link of several is opened with, refuses it as unreadable
+    /// and holds none. CONTROL: a key it reads is held.
+    #[test]
+    fn a_responder_refuses_a_key_it_cannot_read() {
+        let mut responder = PubKeyMethod::responder(keypair(), None);
+        assert_eq!(
+            responder.accept_recv_init_syn(Some(AuthSubExt::Zbuf(&[0x05][..]))),
+            Err(AuthError::Decode)
+        );
+        assert_eq!(responder.captured_peer_key_bytes(), None);
+        let offered = RsaPublicKey::from(&keypair());
+        responder
+            .accept_recv_init_syn(Some(AuthSubExt::Zbuf(encode_init_syn(&offered).as_slice())))
+            .expect("CONTROL: a key it reads");
+        assert_eq!(
+            responder.captured_peer_key_bytes(),
+            Some(encode_pubkey(&offered))
         );
     }
 
@@ -859,9 +882,9 @@ mod tests {
         // that re-encrypts a DIFFERENT value (0xBBBB) — the decrypt succeeds but
         // the recovered bytes do not equal the issued challenge. Driven at the
         // method level so the forged OpenSyn is exact.
-        let resp_priv = keypair();
+        let resp_priv = keypair(24);
         let resp_pub = RsaPublicKey::from(&resp_priv);
-        let init_pub = RsaPublicKey::from(&keypair());
+        let init_pub = RsaPublicKey::from(&keypair(25));
         let mut responder = PubKeyMethod::responder(resp_priv, Some(vec![init_pub.clone()]));
         responder.set_challenge_nonce(0xAAAA);
         responder
@@ -880,7 +903,7 @@ mod tests {
 
     #[test]
     fn pubkey_codec_round_trips() {
-        let key = RsaPublicKey::from(&keypair());
+        let key = RsaPublicKey::from(&keypair(26));
         let bytes = encode_pubkey(&key);
         let mut cursor = SceCursor::new(&bytes);
         let decoded = read_pubkey(&mut cursor).expect("ZPublicKey round-trips");
@@ -892,7 +915,7 @@ mod tests {
     fn a_responder_rejects_an_initsyn_without_the_pubkey_offer() {
         // The accept side REQUIRES the initiator to present its key — a missing
         // offer is a reject, not a silent bypass (zenoh pubkey.rs:558).
-        let mut responder = PubKeyMethod::responder(keypair(), None);
+        let mut responder = PubKeyMethod::responder(keypair(27), None);
         assert_eq!(
             responder.accept_recv_init_syn(None),
             Err(AuthError::Rejected("pubkey: missing InitSyn offer"))

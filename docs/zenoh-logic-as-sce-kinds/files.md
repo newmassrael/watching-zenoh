@@ -364,7 +364,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/gap_after_sync.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_dtls.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-capi-coop/src/tests/host_guard.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listen_entries.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/mutual_room.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/path_lease.rs` | excluded: test | Test-only file by its name. |
@@ -870,6 +869,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/wipe.rs` | S9 | |
 | `crates/wz-host-sync/src/word.rs` | excluded: test | The words of the crate's own locks: `core`'s atomics re-exported in every build but the `model` feature's, whose wrappers tell the model checker (`model.rs`) of each access, a test build's alone; no logic of its own in a library a program links. |
 | `crates/wz-keyexpr-match/src/lib.rs` | S2, S6 | |
+| `crates/wz-keyexpr-match/src/tests/benches/mod.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-link-cause/src/lib.rs` | S9 | |
 | `crates/wz-link-lwip/src/datagram.rs` | S9 | |
 | `crates/wz-link-lwip/src/ethernet.rs` | S9 | |
@@ -1764,6 +1764,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/unit_ext.rs` | S1 | |
 | `crates/wz-session-core/src/unit_skeleton.rs` | S3 | |
 | `crates/wz-session-core/src/usrpwd_dictionary.rs` | S6 | |
+| `crates/wz-session-core/src/utf8_prefix.rs` | S3 | |
 | `crates/wz-session-core/src/vle.rs` | S3 | |
 | `crates/wz-session-core/src/wire.rs` | S1 | |
 | `crates/wz-session-core/src/wire_bincode.rs` | S1 | |

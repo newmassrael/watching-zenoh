@@ -1054,7 +1054,7 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         let wake = port.wake_id();
         port.with_state(|state| {
             let mut took_wake = false;
-            let found = crate::front_the_ready(on, |wait| {
+            let found = crate::front_the_ready(on, on.len(), |_, wait| {
                 let Some(key) = Self::key_of(port, wake, wait) else {
                     return true;
                 };

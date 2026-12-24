@@ -1902,7 +1902,7 @@ mod tests {
         use super::*;
         use std::cell::Cell;
         use wz_host_sync::atomic::AtomicBool;
-        use wz_host_sync::model::{check_with, Search};
+        use wz_host_sync::model::{check_with, switch_point, Search};
         use wz_host_sync::spawn_fn;
 
         /// Whether the first program went: a modelled atomic, so the reading that loads it is a
@@ -2106,170 +2106,134 @@ mod tests {
             });
             assert!(runs > 1, "the search reached one schedule only");
         }
-    }
 
-    /// A program's time that stands at five, its read holding memory of its own so a reading of it
-    /// after it went reads freed memory, and that counts how often its read was let go of.
-    #[cfg(feature = "threads")]
-    struct ReadsAndCounts {
-        now: Arc<AtomicU64>,
-        drops: Arc<AtomicUsize>,
-    }
-
-    #[cfg(feature = "threads")]
-    impl ProgramTime for ReadsAndCounts {
-        fn now_ns(&self) -> u64 {
-            self.now.load(Ordering::SeqCst)
-        }
-    }
-
-    #[cfg(feature = "threads")]
-    impl Drop for ReadsAndCounts {
-        fn drop(&mut self) {
-            self.drops.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    /// A session that reads its clock and closes on one thread while the program drops its own hold
-    /// on another: the session reads under the watch of its word, a hold, and lets the watch go
-    /// after its last reading, as an engine lets go of its word after every other part of its
-    /// state, so whichever drop is the last, no reading finds the program gone and the program's
-    /// read goes once. Under Miri a reading of the program after it went is an error of its own.
-    /// Turned red by a watch that holds no time base, or a session that lets its word go before it
-    /// reads.
-    #[cfg(feature = "threads")]
-    #[test]
-    fn a_session_closing_while_the_program_drops_its_hold_reads_no_program_gone() {
-        let rounds = if cfg!(miri) { 8 } else { 200 };
-        for _ in 0..rounds {
-            let drops = Arc::new(AtomicUsize::new(0));
-            let program = held(Box::new(ReadsAndCounts {
-                now: Arc::new(AtomicU64::new(5)),
-                drops: drops.clone(),
-            }));
-            let word = TimeBaseWatch::new(&program);
-            // SAFETY: the session's thread reads the reference only while its word, a hold, stands.
-            let clock = unsafe { program.time() };
-            let session = std::thread::spawn(move || {
-                let read = clock.now_ns();
-                drop(word);
-                read
+        /// A session that reads its clock and closes on one thread while the program drops its own
+        /// hold on another: the session reads under the watch of its word, a hold, and lets the
+        /// watch go after its last reading, as an engine lets go of its word after every other part
+        /// of its state, so whichever drop is the last, no reading finds the program gone and the
+        /// program's read goes once. Turned red by a watch that holds no time base, or a session
+        /// that lets its word go before it reads.
+        #[test]
+        fn a_session_closing_while_the_program_drops_its_hold_reads_no_program_gone() {
+            let runs = check_with(Search::default(), || {
+                FIRST_GONE.store(false, Ordering::SeqCst);
+                FIRST_NOW.store(9_000, Ordering::SeqCst);
+                let program = held(Box::new(First));
+                let word = TimeBaseWatch::new(&program);
+                // SAFETY: the session's thread reads the reference only while its word, a hold,
+                // stands, and the test's after both drops returned.
+                let clock = unsafe { program.time() };
+                let session = spawn_fn(move || {
+                    assert_eq!(clock.now_ns(), 9_000);
+                    drop(word);
+                })
+                .expect("a thread of the model");
+                drop(program);
+                session.join();
+                assert!(
+                    FIRST_GONE.load(Ordering::SeqCst),
+                    "the last hold let the program go"
+                );
+                assert_eq!(clock.now_ns(), u64::MAX, "no hold remains");
             });
-            drop(program);
-            assert_eq!(session.join().expect("the session's thread"), 5);
-            assert_eq!(
-                drops.load(Ordering::SeqCst),
-                1,
-                "the program's read went once"
-            );
-            assert_eq!(clock.now_ns(), u64::MAX, "no hold remains");
-        }
-    }
-
-    /// A waker that tells the test it is being woken, waits there until the test lets it go, and
-    /// then logs that its wake ended.
-    #[cfg(feature = "threads")]
-    struct Parks {
-        entered: StdMutex<std::sync::mpsc::Sender<()>>,
-        go: StdMutex<std::sync::mpsc::Receiver<()>>,
-        log: Arc<StdMutex<Vec<&'static str>>>,
-    }
-
-    #[cfg(feature = "threads")]
-    impl Wake for Parks {
-        fn wake(self: Arc<Self>) {
-            self.wake_by_ref();
+            assert!(runs > 1, "the search reached one schedule only");
         }
 
-        fn wake_by_ref(self: &Arc<Self>) {
-            self.entered.lock().unwrap().send(()).unwrap();
-            self.go.lock().unwrap().recv().unwrap();
-            self.log.lock().unwrap().push("wake ended");
-        }
-    }
+        /// A waker that logs its wake's beginning and its end, with a point between them where
+        /// another thread may run.
+        struct LogsItsWake(Arc<StdMutex<Vec<&'static str>>>);
 
-    /// What a thread logs as it lets go of a watch's waker with `let_go` while another thread's word
-    /// holds a clone of that waker, taken before and not yet woken: the order is forced, the waker
-    /// parking inside its wake and let go only once `let_go` has returned or waits in the wake
-    /// section. A watch `let_go` gives back is dropped after both threads ended.
-    #[cfg(feature = "threads")]
-    fn let_go_during_another_threads_wake(
-        let_go: impl FnOnce(Pin<Box<TimeBaseWatch>>) -> Option<Pin<Box<TimeBaseWatch>>> + Send + 'static,
-    ) -> Vec<&'static str> {
-        let (_now, hold) = time_at(0);
-        let (entered, entered_rx) = std::sync::mpsc::channel();
-        let (go, go_rx) = std::sync::mpsc::channel();
-        let log = Arc::new(StdMutex::new(Vec::new()));
-        let watch = watching(
-            &hold,
-            Waker::from(Arc::new(Parks {
-                entered: StdMutex::new(entered),
-                go: StdMutex::new(go_rx),
-                log: log.clone(),
-            })),
-        );
-        let base = hold.base;
-        let teller = hold.clone();
-        let waking = std::thread::spawn(move || teller.advanced());
-        entered_rx.recv().unwrap();
-        let returned = Arc::new(core::sync::atomic::AtomicBool::new(false));
-        let letting_go = {
-            let log = log.clone();
-            let returned = returned.clone();
-            std::thread::spawn(move || {
+        impl Wake for LogsItsWake {
+            fn wake(self: Arc<Self>) {
+                self.wake_by_ref();
+            }
+
+            fn wake_by_ref(self: &Arc<Self>) {
+                self.0.lock().unwrap().push("wake began");
+                switch_point();
+                self.0.lock().unwrap().push("wake ended");
+            }
+        }
+
+        /// The schedules of a thread that lets go of a watch's waker with `let_go` beside another
+        /// thread's word, by where `let_go` returned.
+        struct LetGo {
+            /// After a wake of the waker that ended before it.
+            after_a_wake: usize,
+            /// Before a wake of the waker ended, begun or not.
+            before_a_wake_ended: usize,
+        }
+
+        /// How `let_go` meets the wake of another thread's word. A watch it gives back is dropped
+        /// once it is counted as returned.
+        fn let_go_beside_a_wake(
+            let_go: impl Fn(Pin<Box<TimeBaseWatch>>) -> Option<Pin<Box<TimeBaseWatch>>>
+                + Copy
+                + Send
+                + Sync
+                + 'static,
+        ) -> LetGo {
+            use core::sync::atomic::AtomicUsize;
+            let counts = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+            let counted = Arc::clone(&counts);
+            check_with(Search::default(), move || {
+                let (_now, hold) = time_at(0);
+                let log = Arc::new(StdMutex::new(Vec::new()));
+                let watch = watching(&hold, Waker::from(Arc::new(LogsItsWake(log.clone()))));
+                let teller = hold.clone();
+                let waking = spawn_fn(move || teller.advanced()).expect("a thread of the model");
                 let kept = let_go(watch);
                 log.lock().unwrap().push("let go returned");
-                returned.store(true, Ordering::SeqCst);
-                kept
-            })
-        };
-        while !returned.load(Ordering::SeqCst) && base.waking.waiting.load(Ordering::SeqCst) == 0 {
-            std::thread::yield_now();
+                waking.join();
+                drop(kept);
+                let logged = log.lock().unwrap();
+                let at = |what| logged.iter().position(|line| *line == what);
+                let returned = at("let go returned").expect("it returned");
+                if let Some(ended) = at("wake ended") {
+                    counted[usize::from(returned < ended)].fetch_add(1, Ordering::Relaxed);
+                }
+            });
+            LetGo {
+                after_a_wake: counts[0].load(Ordering::Relaxed),
+                before_a_wake_ended: counts[1].load(Ordering::Relaxed),
+            }
         }
-        go.send(()).unwrap();
-        let kept = letting_go.join().unwrap();
-        waking.join().unwrap();
-        drop(kept);
-        let logged = log.lock().unwrap().clone();
-        logged
-    }
 
-    /// A watch dropped while another thread's word holds a clone of its waker returns only after
-    /// that wake ended: no clone outlives the drop. CONTROL: a thread that keeps the waker returns
-    /// while the wake parks. Turned red by a drop that only unlinks the waker (`TimeBaseWatch`'s
-    /// drop without its `pass`), or a batch taken before the section is entered.
-    #[cfg(feature = "threads")]
-    #[test]
-    fn an_unwatch_returns_after_another_threads_wake_of_its_waker_ended() {
-        assert_eq!(
-            let_go_during_another_threads_wake(Some),
-            vec!["let go returned", "wake ended"],
-            "CONTROL: the waker kept"
-        );
-        assert_eq!(
-            let_go_during_another_threads_wake(|watch| {
+        /// A watch dropped while another thread's word holds a clone of its waker returns only
+        /// after that wake ended: no clone outlives the drop. CONTROL: some schedule of a thread
+        /// that keeps the waker returns before the wake ended. Turned red by a drop that only
+        /// unlinks the waker (`TimeBaseWatch`'s drop without its `pass`), or a batch taken before
+        /// the section is entered.
+        #[test]
+        fn an_unwatch_returns_after_another_threads_wake_of_its_waker_ended() {
+            let kept = let_go_beside_a_wake(Some);
+            assert!(kept.before_a_wake_ended > 0, "CONTROL: the waker kept");
+            let dropped = let_go_beside_a_wake(|watch| {
                 drop(watch);
                 None
-            }),
-            vec!["wake ended", "let go returned"],
-            "the drop returned while another thread still woke its waker"
-        );
-    }
+            });
+            assert!(dropped.after_a_wake > 0, "CONTROL: some schedule woke it");
+            assert_eq!(
+                dropped.before_a_wake_ended, 0,
+                "the drop returned while another thread still woke its waker"
+            );
+        }
 
-    /// A watch given another waker while another thread's word holds a clone of the one it had
-    /// returns only after that wake ended, as a drop does. Turned red by a watch that replaces its
-    /// waker without passing the wake section.
-    #[cfg(feature = "threads")]
-    #[test]
-    fn a_watch_given_another_waker_returns_after_another_threads_wake_of_the_last_ended() {
-        assert_eq!(
-            let_go_during_another_threads_wake(|watch| {
+        /// A watch given another waker while another thread's word holds a clone of the one it had
+        /// returns only after that wake ended, as a drop does. Turned red by a watch that replaces
+        /// its waker without passing the wake section.
+        #[test]
+        fn a_watch_given_another_waker_returns_after_another_threads_wake_of_the_last_ended() {
+            let replaced = let_go_beside_a_wake(|watch| {
                 watch.as_ref().watch(wakes().1);
                 Some(watch)
-            }),
-            vec!["wake ended", "let go returned"],
-            "the waker replaced was still woken by another thread"
-        );
+            });
+            assert!(replaced.after_a_wake > 0, "CONTROL: some schedule woke it");
+            assert_eq!(
+                replaced.before_a_wake_ended, 0,
+                "the waker replaced was still woken by another thread"
+            );
+        }
     }
 
     /// A waker that drops its own watch when it is woken, and counts its wakes.

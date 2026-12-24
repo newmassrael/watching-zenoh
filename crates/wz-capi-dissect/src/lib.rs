@@ -533,6 +533,12 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
     // 73, for `wz_dissect_declarations_from_proto_many`: one declaration text
     // for a list of keys and root messages of one `.proto` schema, as the
     // `declarations_from_proto_many` document. The memory rule does not move.
+    // 74, for `wz_dissect_live_field_values_asked` and
+    // `wz_dissect_live_row_facts_limited`: the values and the row facts with at
+    // most a given number of bytes of each string and byte string, and the
+    // values asked for by questions that each name a key. The two documents
+    // gain `whole_bytes` and `cut` on a value of those doors; the memory rule
+    // does not move.
     WZ_DISSECT_ABI_REVISION
 }
 
@@ -550,7 +556,7 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
 /// It lives AFTER the function rather than above it on purpose: an item placed
 /// between a doc comment and the item it documents takes that doc, which is
 /// the doc-ownership defect the C1bz budget records.
-pub const WZ_DISSECT_ABI_REVISION: c_int = 73;
+pub const WZ_DISSECT_ABI_REVISION: c_int = 74;
 
 /// R2108 (open-debt item 525) — THE RECORD'S LAYOUT, reported by the artifact.
 ///
@@ -6180,8 +6186,18 @@ pub unsafe extern "C" fn wz_dissect_live_field_values_since(
     after_seq: u64,
     out: *mut *mut c_char,
 ) -> c_int {
-    // SAFETY: the caller contract above is the helper's.
-    unsafe { field_values_door(handle, declarations, selector, paths, after_seq, 0, out) }
+    // SAFETY: the caller contract above is that door's.
+    unsafe {
+        wz_dissect_live_field_values_since_window(
+            handle,
+            declarations,
+            selector,
+            paths,
+            after_seq,
+            0,
+            out,
+        )
+    }
 }
 
 /// (ABI 59) — [`wz_dissect_live_field_values_since`] FOR THE RECORDS OF AT MOST
@@ -6228,13 +6244,21 @@ pub unsafe extern "C" fn wz_dissect_live_field_values_since_window(
     max_rows: u64,
     out: *mut *mut c_char,
 ) -> c_int {
+    if paths.is_null() {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // SAFETY: caller contract above.
+    let Ok(paths) = unsafe { std::ffi::CStr::from_ptr(paths) }.to_str() else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
     // SAFETY: the caller contract above is the helper's.
     unsafe {
         field_values_door(
             handle,
             declarations,
             selector,
-            paths,
+            paths.into(),
+            wz_capture::value_limit::ValueLimit::NONE,
             after_seq,
             max_rows,
             out,
@@ -6242,33 +6266,147 @@ pub unsafe extern "C" fn wz_dissect_live_field_values_since_window(
     }
 }
 
-/// The body both values doors share, so a window of `0` cannot differ from the
-/// door that has none.
+/// One question of [`wz_dissect_live_field_values_asked`]: a payload field path,
+/// and the key it is asked about.
+///
+/// The C name is `wz_dissect_value_question`. The layout is two pointers in this
+/// order, laid down for good: a consumer fills it by offset. Pinned by
+/// `the_value_question_layout_is_pinned` and the C consumer's `offsetof` block.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct WzDissectValueQuestion {
+    /// NUL-terminated UTF-8: the path, as a decoded field's `path` writes it.
+    pub path: *const c_char,
+    /// NUL-terminated UTF-8: the key expression whose messages it is asked of,
+    /// or null for every message the selector picks.
+    pub keyexpr: *const c_char,
+}
+
+/// (ABI 74) — [`wz_dissect_live_field_values_since_window`] ASKED BY QUESTIONS
+/// THAT NAME THEIR KEYS, and with at most `max_value_bytes` bytes of each value.
+///
+/// # What a consumer was paying for
+///
+/// A message that carries one byte string of two megabytes beside a few numbers
+/// cost a call the whole string, base64 and all, for a cell that shows its first
+/// line. And a plot of one path under two keys had to ask twice, or ask once
+/// and be written both keys' messages under every path.
+///
+/// # The questions
+///
+/// Each names a `path` and, where `keyexpr` is not null, the key expression
+/// whose messages it is asked of: a value is written when its path was asked of
+/// its message's key. The key is the one the message is read under, so a
+/// message that came in pieces, or moved by a transfer, is asked about by its
+/// own key and not by the key its pieces came on. A message no question is of
+/// is not decoded and has no record. At most 64 questions; one asked twice is
+/// written once.
+///
+/// # The limit
+///
+/// At most `max_value_bytes` bytes of a string or byte string are written, and
+/// `0` is no limit. Under a limit every value carries `whole_bytes`, the size
+/// of the whole value (a string's in UTF-8, and `null` for a value of any other
+/// type), and `cut`, whether what is written is less than that. A cut string
+/// ends at a character. The decoder is given the limit, so a value whose format
+/// wrote its length first costs what is written of it
+/// ([`wz_capture::value_limit`] says which do not).
+///
+/// # Errors
+///
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null pointer, text that is not UTF-8, no
+/// question or more than 64, a path that is empty or has a control character or
+/// edge whitespace, and a `keyexpr` that is no key expression this build
+/// matches. Otherwise those of [`wz_dissect_live_field_values_since`].
 ///
 /// # Safety
-/// The contract of [`wz_dissect_live_field_values_since`].
-unsafe fn field_values_door(
+/// The contract of [`wz_dissect_live_field_values_since`], with `questions`
+/// pointing to `question_count` readable [`WzDissectValueQuestion`] values whose
+/// members are NUL-terminated C strings, `keyexpr` alone allowed to be null.
+/// `questions` may be null only when `question_count` is 0.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn wz_dissect_live_field_values_asked(
     handle: *mut live::LiveDissection,
     declarations: *const c_char,
     selector: *const c_char,
-    paths: *const c_char,
+    questions: *const WzDissectValueQuestion,
+    question_count: usize,
+    max_value_bytes: u64,
     after_seq: u64,
     max_rows: u64,
     out: *mut *mut c_char,
 ) -> c_int {
-    if handle.is_null()
-        || declarations.is_null()
-        || selector.is_null()
-        || paths.is_null()
-        || out.is_null()
-    {
+    // An empty list is refused with every other list that asks nothing.
+    if questions.is_null() || question_count == 0 {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // Before the list is read: a count that is not one would have it read far
+    // past what the caller meant.
+    if question_count > wz_capture::field_values::MAX_PATHS {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // SAFETY: caller contract above; non-null was checked just now.
+    let given = unsafe { core::slice::from_raw_parts(questions, question_count) };
+    let mut asked = Vec::with_capacity(given.len());
+    for question in given {
+        if question.path.is_null() {
+            return WZ_DISSECT_ERR_INVALID_ARG;
+        }
+        // SAFETY: caller contract above.
+        let Ok(path) = unsafe { std::ffi::CStr::from_ptr(question.path) }.to_str() else {
+            return WZ_DISSECT_ERR_INVALID_ARG;
+        };
+        let keyexpr = if question.keyexpr.is_null() {
+            None
+        } else {
+            // SAFETY: caller contract above.
+            match unsafe { std::ffi::CStr::from_ptr(question.keyexpr) }.to_str() {
+                Ok(keyexpr) => Some(keyexpr),
+                Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
+            }
+        };
+        asked.push(wz_capture::field_values::Question { path, keyexpr });
+    }
+    // SAFETY: the caller contract above is the helper's.
+    unsafe {
+        field_values_door(
+            handle,
+            declarations,
+            selector,
+            wz_capture::field_values::Asked::Questions(&asked),
+            wz_capture::value_limit::ValueLimit::at_most(max_value_bytes),
+            after_seq,
+            max_rows,
+            out,
+        )
+    }
+}
+
+/// The body the values doors share, so a window of `0` cannot differ from the
+/// door that has none, nor a limit of `0` from the door that takes none.
+///
+/// # Safety
+/// The contract of [`wz_dissect_live_field_values_since`], but for the paths,
+/// which its caller has read.
+#[allow(clippy::too_many_arguments)]
+unsafe fn field_values_door(
+    handle: *mut live::LiveDissection,
+    declarations: *const c_char,
+    selector: *const c_char,
+    asked: wz_capture::field_values::Asked<'_>,
+    limit: wz_capture::value_limit::ValueLimit,
+    after_seq: u64,
+    max_rows: u64,
+    out: *mut *mut c_char,
+) -> c_int {
+    if handle.is_null() || declarations.is_null() || selector.is_null() || out.is_null() {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
-    let (Ok(declarations), Ok(selector), Ok(paths)) = (
+    let (Ok(declarations), Ok(selector)) = (
         unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str(),
         unsafe { std::ffi::CStr::from_ptr(selector) }.to_str(),
-        unsafe { std::ffi::CStr::from_ptr(paths) }.to_str(),
     ) else {
         return WZ_DISSECT_ERR_INVALID_ARG;
     };
@@ -6281,7 +6419,8 @@ unsafe fn field_values_door(
         declarations,
         selector,
         &filter,
-        paths,
+        asked,
+        limit,
         after_seq,
         max_rows,
     ) {
@@ -6373,6 +6512,7 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since(
             max_rows,
             wz_capture::fields_json::Heads::Every,
             wz_capture::numbered_keys::Keys::Text,
+            wz_capture::value_limit::ValueLimit::NONE,
             out,
             cap,
             needed,
@@ -6444,6 +6584,60 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since_flagged(
     cap: usize,
     needed: *mut usize,
 ) -> c_int {
+    // SAFETY: the contract above is that door's.
+    unsafe {
+        wz_dissect_live_row_facts_limited(
+            handle,
+            bytes,
+            len,
+            declarations,
+            after_seq,
+            max_rows,
+            flags,
+            0,
+            out,
+            cap,
+            needed,
+        )
+    }
+}
+
+/// (ABI 74) — [`wz_dissect_live_row_facts_since_flagged`] WITH AT MOST
+/// `max_value_bytes` BYTES OF EACH VALUE: with `max_value_bytes` 0 it is that
+/// door, byte for byte, the older door being this one's body with no limit.
+///
+/// Under a limit every field of every `payload_decode` block carries
+/// `whole_bytes` and `cut`, as a value of
+/// [`wz_dissect_live_field_values_asked`] does and by the same rules, and its
+/// `value` and `typed_value` hold at most that many bytes of a string or byte
+/// string. The decoder is given the limit, so a row whose payload holds one
+/// value of two megabytes costs what is written of it to escape, to spell in
+/// base64 and to digest.
+///
+/// The handle's memory holds rows under one limit: a call under another begins
+/// it again, as another declaration text does, so that call writes every head.
+///
+/// # Errors
+///
+/// [`wz_dissect_live_row_facts_since_flagged`]'s.
+///
+/// # Safety
+/// [`wz_dissect_live_row_facts_since`]'s.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn wz_dissect_live_row_facts_limited(
+    handle: *mut live::LiveDissection,
+    bytes: *const u8,
+    len: usize,
+    declarations: *const c_char,
+    after_seq: u64,
+    max_rows: u64,
+    flags: u32,
+    max_value_bytes: u64,
+    out: *mut u8,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
     if flags & !ROW_FACTS_FLAGS != 0 {
         if !needed.is_null() {
             // SAFETY: non-null; a writable `size_t` by the caller contract.
@@ -6476,6 +6670,7 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since_flagged(
             max_rows,
             heads,
             keys,
+            wz_capture::value_limit::ValueLimit::at_most(max_value_bytes),
             out,
             cap,
             needed,
@@ -6483,7 +6678,7 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since_flagged(
     }
 }
 
-/// The body both row-facts since doors share, so a door with flags of 0 cannot
+/// The body the row-facts since doors share, so a door with flags of 0 cannot
 /// differ from the door that takes none.
 ///
 /// # Safety
@@ -6498,6 +6693,7 @@ unsafe fn row_facts_since_door(
     max_rows: u64,
     heads: wz_capture::fields_json::Heads,
     keys: wz_capture::numbered_keys::Keys,
+    limit: wz_capture::value_limit::ValueLimit,
     out: *mut u8,
     cap: usize,
     needed: *mut usize,
@@ -6524,6 +6720,7 @@ unsafe fn row_facts_since_door(
         handle.discard_row_facts();
         return WZ_DISSECT_ERR_DECLARATION;
     }
+    map.limit_values(limit);
     let capture: &[u8] = if len == 0 {
         &[]
     } else {
@@ -7740,6 +7937,8 @@ fn write_answer(answer: Option<String>, out: *mut *mut c_char) -> c_int {
 mod tests {
     use super::*;
 
+    mod benches;
+
     // `wz_dissect_transport_message_in` against the session document, in its
     // own file: the door's oracle is a whole built session and not a unit.
     mod message_in;
@@ -7764,6 +7963,10 @@ mod tests {
     // `wz_dissect_declarations_from_proto_many` across the boundary: the text it
     // writes is held in `wz-capture`.
     mod from_proto_many;
+
+    // The values and the row facts under a limit on each value, and the values
+    // asked for by questions that name their keys.
+    mod value_limit;
 
     /// How `document` opens: `{` and its envelope, at the revision its history
     /// names newest. The revision a consumer branches on is pinned as a literal
@@ -11898,7 +12101,12 @@ mod tests {
         // 73, for `wz_dissect_declarations_from_proto_many`: one symbol, a
         // `char*` released by `wz_dissect_string_free`, and a new struct it
         // takes, `wz_dissect_proto_binding`, read during the call.
-        assert_eq!(wz_dissect_abi_version(), 73);
+        // 74, for `wz_dissect_live_field_values_asked` and
+        // `wz_dissect_live_row_facts_limited`: two symbols, a `char*` released
+        // by `wz_dissect_string_free` and a buffer the caller owns, and a new
+        // struct the first takes, `wz_dissect_value_question`, read during the
+        // call.
+        assert_eq!(wz_dissect_abi_version(), 74);
     }
 
     /// R311y913 (unregistered item 435) — THE LINKED SURFACE CAN SAY WHAT IT
@@ -14492,7 +14700,11 @@ mod tests {
                 unsafe { wz_dissect_live_close(handle) };
                 wz_capture::cbor_of_json::json_of_cbor(&bytes).expect("the bytes are one item")
             })
-            .chain([row_facts_with_an_unchanged_head(), row_facts_numbered()])
+            .chain([
+                row_facts_with_an_unchanged_head(),
+                row_facts_numbered(),
+                value_limit::row_facts_document(),
+            ])
             .collect()
     }
 
@@ -14567,6 +14779,7 @@ mod tests {
             .collect();
         docs.push(field_values_of_pieces());
         docs.push(transfers::field_values_document());
+        docs.push(value_limit::values_document());
         docs
     }
 
@@ -20748,71 +20961,6 @@ mod tests {
         );
     }
 
-    /// (ABI 69) WHAT THE FLAG SAVES, on captures of many flows of which each step
-    /// gives two a row: the bytes of every document and the time of every call,
-    /// with no flag and with the flag, over the same steps. A measurement, not a
-    /// verdict: run with `--ignored --nocapture`, in release.
-    #[test]
-    #[ignore = "a measurement; run with --ignored --nocapture"]
-    fn what_leaving_out_the_unchanged_heads_saves() {
-        for flows in [64u16, 512] {
-            let packets = many_flows_packets(flows, 400);
-            let (every, changed) = (
-                open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens"),
-                open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens"),
-            );
-            let mut cursor = 0u64;
-            let mut steps = 0usize;
-            let mut cost = [(0usize, std::time::Duration::ZERO); 2];
-            for upto in (usize::from(flows)..=packets.len()).step_by(2) {
-                let file = pcap_prefix(&packets, upto);
-                for h in [every, changed] {
-                    assert_eq!(
-                        unsafe { wz_dissect_live_follow(h, file.as_ptr(), file.len()) },
-                        WZ_DISSECT_OK
-                    );
-                }
-                let started = std::time::Instant::now();
-                let whole = live_row_facts(every, &file, cursor, 1 << 24);
-                let whole_took = started.elapsed();
-                let started = std::time::Instant::now();
-                let left = live_row_facts_flagged(
-                    changed,
-                    &file,
-                    cursor,
-                    WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
-                    1 << 24,
-                );
-                let left_took = started.elapsed();
-                // The first document, which has every head either way, is not
-                // a step of the kind measured.
-                if upto > usize::from(flows) {
-                    cost[0].0 += whole.len();
-                    cost[0].1 += whole_took;
-                    cost[1].0 += left.len();
-                    cost[1].1 += left_took;
-                    steps += 1;
-                }
-                cursor = through_of_json(
-                    &wz_capture::cbor_of_json::json_of_cbor(&whole).expect("one item"),
-                );
-            }
-            unsafe {
-                wz_dissect_live_close(every);
-                wz_dissect_live_close(changed);
-            }
-            let per = |(bytes, time): (usize, std::time::Duration)| {
-                (bytes / steps, time.as_nanos() / steps as u128)
-            };
-            eprintln!(
-                "flows {flows}, {steps} steps of 2 new rows: no flag {:?} B/ns per step, \
-                 flag {:?} B/ns per step",
-                per(cost[0]),
-                per(cost[1])
-            );
-        }
-    }
-
     /// The head of the CBOR item at `at`: its major type, its argument and
     /// where what follows the head begins. Definite lengths only, which is all
     /// the row-facts writer writes.
@@ -21397,122 +21545,6 @@ mod tests {
             6 => decode(b, body),
             _ => (Decoded::Simple(b[at]), body),
         }
-    }
-
-    /// (ABI 70) WHERE A ROW'S BYTES GO, on a long TCP session that publishes
-    /// small samples under a declared key expression, stepped through the
-    /// flagged door with `WZ_DISSECT_ROW_FACTS_CHANGED_HEADS` many rows at a
-    /// time: per member path, bytes per row and share, and what each way of
-    /// writing less could take; then the same steps on a second handle with
-    /// `WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS` as well, its bytes, its door time
-    /// and a plain decode of each form, over a few passes on new handles, the
-    /// two forms taking turns to be asked first. A measurement, not a verdict:
-    /// run with `--ignored --nocapture`, in release.
-    #[test]
-    #[ignore = "a measurement; run with --ignored --nocapture"]
-    fn where_a_row_facts_rows_bytes_go() {
-        const PUSHES: usize = 20_000;
-        const PER_STEP: usize = 2_000;
-        let file = wz_capture::fixtures::declared_push_run_capture("demo/sensor/temp", PUSHES, 24);
-        // Where each record of the classic little-endian pcap ends.
-        let mut ends = Vec::new();
-        let mut at = 24usize;
-        while at < file.len() {
-            let len = u32::from_le_bytes(file[at + 8..at + 12].try_into().expect("4 bytes"));
-            at += 16 + len as usize;
-            ends.push(at);
-        }
-        let packets = ends.len();
-        const PASSES: usize = 5;
-        let mut bytes = RowBytes::default();
-        let mut example = None;
-        let mut digest = 0u64;
-        // Per pass and form: document bytes, door time, decode time.
-        let mut passes = Vec::new();
-        for pass in 0..PASSES {
-            let handles = [
-                open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens"),
-                open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens"),
-            ];
-            let flags = [
-                WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
-                WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
-            ];
-            let mut cost = [(0usize, std::time::Duration::ZERO, std::time::Duration::ZERO); 2];
-            let mut cursor = 0u64;
-            let mut upto = 4;
-            let mut step = 0usize;
-            while upto < packets {
-                upto = (upto + PER_STEP).min(packets);
-                let prefix = &file[..ends[upto - 1]];
-                for h in handles {
-                    assert_eq!(
-                        unsafe { wz_dissect_live_follow(h, prefix.as_ptr(), prefix.len()) },
-                        WZ_DISSECT_OK
-                    );
-                }
-                let mut docs = [Vec::new(), Vec::new()];
-                // Each form asked first on every other step, so neither is
-                // always the one that finds the caches warm.
-                for turn in 0..2 {
-                    let form = (turn + step) % 2;
-                    let started = std::time::Instant::now();
-                    let doc =
-                        live_row_facts_flagged(handles[form], prefix, cursor, flags[form], 1 << 26);
-                    cost[form].1 += started.elapsed();
-                    let started = std::time::Instant::now();
-                    let (tree, end) = decode(&doc, 0);
-                    cost[form].2 += started.elapsed();
-                    assert_eq!(end, doc.len());
-                    digest ^= tree.digest();
-                    cost[form].0 += doc.len();
-                    docs[form] = doc;
-                }
-                assert_eq!(expand_numbered(&docs[1], false), docs[0], "lossless");
-                let json = wz_capture::cbor_of_json::json_of_cbor(&docs[0]).expect("one item");
-                if pass == 0 {
-                    bytes.document(&docs[0]);
-                    if example.is_none() {
-                        example = json
-                            .find("\"messages\":[{")
-                            .map(|at| json[at..(at + 3000).min(json.len())].to_string());
-                    }
-                }
-                cursor = through_of_json(&json);
-                step += 1;
-            }
-            for h in handles {
-                unsafe { wz_dissect_live_close(h) };
-            }
-            passes.push(cost);
-        }
-        let rows = bytes.rows as f64;
-        let us = |d: std::time::Duration| d.as_nanos() as f64 / 1_000.0 / rows;
-        let mut lines = Vec::new();
-        for (form, name) in ["text keys", "numbered keys"].into_iter().enumerate() {
-            let doors: Vec<f64> = passes.iter().map(|p| us(p[form].1)).collect();
-            let reads: Vec<f64> = passes.iter().map(|p| us(p[form].2)).collect();
-            let range = |v: &[f64]| {
-                let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
-                let hi = v.iter().copied().fold(0.0, f64::max);
-                format!("{lo:.2} to {hi:.2}")
-            };
-            lines.push(format!(
-                "{name}: {:.1} B/row, door {} us/row, decode {} us/row over {PASSES} passes; \
-                 door by pass {doors:.2?}",
-                passes[0][form].0 as f64 / rows,
-                range(&doors),
-                range(&reads),
-            ));
-        }
-        let numbered_first: usize = passes.iter().filter(|p| p[1].1 <= p[0].1).count();
-        eprintln!(
-            "{}\nthe numbered door at or below the text door in {numbered_first} of {PASSES} \
-             passes\n(decode digest {digest:x})\n{}\none row: {}",
-            lines.join("\n"),
-            bytes.table(),
-            example.unwrap_or_default()
-        );
     }
 
     /// (ABI 41) A window of `0` is the door that has none, byte for byte, and the
@@ -23230,96 +23262,6 @@ mod tests {
         }
     }
 
-    /// MEASUREMENT, NOT A GATE (run with `--ignored --nocapture`): what each step of the
-    /// two since-doors costs as the handle grows, by the work counter and by the clock.
-    #[test]
-    #[ignore = "a measurement, printed"]
-    fn measure_since_step_cost_against_handle_size() {
-        let chains: usize = std::env::var("WZ_BENCH_CHAINS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(20_000);
-        let window: u64 = std::env::var("WZ_BENCH_WINDOW")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(4_096);
-        let file = wz_capture::fixtures::stream_chain_sequence_capture(chains);
-        let ends = pcap_record_ends(&file);
-
-        // The file-open door: the whole capture is in, and the windows are read in order.
-        let handle = open_live(WZ_DISSECT_LIMITS_NONE).expect("opens");
-        unsafe { (*handle).follow(&file).expect("follows") };
-        let (mut cursor, mut calls) = (0u64, 0usize);
-        let before = unsafe { (*handle).fields_work() };
-        let mut last = before;
-        let started = std::time::Instant::now();
-        loop {
-            let t = std::time::Instant::now();
-            let doc = live_fields_window(handle, &file, cursor, window);
-            let took = t.elapsed();
-            let next = through_seq_of(&doc);
-            let work = unsafe { (*handle).fields_work() };
-            if calls % 8 == 0 {
-                println!(
-                    "window {calls:>4} after_seq {cursor:>8} walked {:>8} restarted {} took {:?}",
-                    work.messages_walked - last.messages_walked,
-                    work.restarted - last.restarted,
-                    took
-                );
-            }
-            last = work;
-            calls += 1;
-            if next == cursor {
-                break;
-            }
-            cursor = next;
-        }
-        println!(
-            "FILE-OPEN: {calls} windows, {} rows, walked {} messages, restarted {}, {:?}",
-            cursor,
-            last.messages_walked,
-            last.restarted,
-            started.elapsed()
-        );
-        unsafe { wz_dissect_live_close(handle) };
-
-        // The live door: a packet or a few at a time, asked at the cursor of the last answer.
-        let handle = open_live(WZ_DISSECT_LIMITS_NONE).expect("opens");
-        let (mut cursor, mut steps) = (0u64, 0usize);
-        let mut last = unsafe { (*handle).fields_work() };
-        let stride = (ends.len() / 40).max(1);
-        let started = std::time::Instant::now();
-        for (i, &end) in ends.iter().enumerate() {
-            unsafe { (*handle).follow(&file[..end]).expect("follows") };
-            if i % 50 != 49 && i + 1 != ends.len() {
-                continue;
-            }
-            let t = std::time::Instant::now();
-            let doc = live_fields_since(handle, &file[..end], cursor);
-            let took = t.elapsed();
-            cursor = through_seq_of(&doc);
-            let work = unsafe { (*handle).fields_work() };
-            if steps % (stride / 50).max(1) == 0 {
-                println!(
-                    "step {steps:>5} packets {i:>7} rows {cursor:>8} walked {:>6} restarted {} took {:?}",
-                    work.messages_walked - last.messages_walked,
-                    work.restarted - last.restarted,
-                    took
-                );
-            }
-            last = work;
-            steps += 1;
-        }
-        println!(
-            "LIVE: {steps} steps, {} rows, walked {} messages, restarted {}, {:?}",
-            cursor,
-            last.messages_walked,
-            last.restarted,
-            started.elapsed()
-        );
-        unsafe { wz_dissect_live_close(handle) };
-    }
-
     /// THE SELECTION SINCE DOOR GOES ON FROM THE LAST CURSOR, through the handle's
     /// own numbering: a tap fed a few packets at a time and asked under one
     /// selector at the `through_seq` of its last answer writes the rows that
@@ -23470,73 +23412,6 @@ mod tests {
         unsafe { wz_dissect_live_close(handle) };
     }
 
-    /// MEASUREMENT, NOT A GATE (run with `--ignored --nocapture`): what one step of
-    /// the selection since door costs as the handle grows, asked under one selector
-    /// every `WZ_BENCH_STRIDE` packets at the cursor of its last answer, beside what
-    /// the selection door costs at the same size: the whole walk every since call
-    /// made before the planes were kept.
-    #[test]
-    #[ignore = "a measurement, printed"]
-    fn measure_selection_since_step_cost_against_handle_size() {
-        let env = |name: &str, default: usize| {
-            std::env::var(name)
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(default)
-        };
-        let (pushes, stride, every) = (
-            env("WZ_BENCH_PUSHES", 100_000),
-            env("WZ_BENCH_STRIDE", 100),
-            env("WZ_BENCH_REPORT", 10_000) as u64,
-        );
-        let file = wz_capture::fixtures::push_run_capture(
-            pushes,
-            wz_capture::fixtures::RunTransport::Datagram,
-        );
-        let ends = pcap_record_ends(&file);
-        // `WZ_BENCH_LIVE_TAP=1` opens the handle under the tap's ceilings, which
-        // trim the lists' fronts as the capture grows.
-        let limits = if env("WZ_BENCH_LIVE_TAP", 0) == 1 {
-            WZ_DISSECT_LIMITS_LIVE_TAP
-        } else {
-            WZ_DISSECT_LIMITS_NONE
-        };
-        let handle = open_live(limits).expect("opens");
-        let (mut cursor, mut report_at) = (0u64, every);
-        let (mut sum, mut max, mut steps) =
-            (std::time::Duration::ZERO, std::time::Duration::ZERO, 0u32);
-        for (i, &end) in ends.iter().enumerate() {
-            unsafe { (*handle).follow(&file[..end]).expect("follows") };
-            let last = i + 1 == ends.len();
-            if i % stride != stride - 1 && !last {
-                continue;
-            }
-            let t = std::time::Instant::now();
-            let doc = live_selection_since(handle, "kind == put", cursor).expect("answers");
-            let took = t.elapsed();
-            cursor = through_seq_of(&doc);
-            sum += took;
-            max = max.max(took);
-            steps += 1;
-            if cursor >= report_at || last {
-                let t = std::time::Instant::now();
-                let whole = live_selection(handle, "kind == put").expect("answers");
-                let walk = t.elapsed();
-                println!(
-                    "rows {cursor:>7}: since mean {:?} max {:?} over {steps} steps; \
-                     the whole walk {walk:?} ({} bytes)",
-                    sum / steps.max(1),
-                    max,
-                    whole.len()
-                );
-                (sum, max, steps) = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0);
-                report_at += every;
-            }
-        }
-        println!("WORK: {:?}", unsafe { (*handle).selection_work() });
-        unsafe { wz_dissect_live_close(handle) };
-    }
-
     /// The walk the retention figures stand in for: every message and scouting
     /// datagram held, counted, and the earliest instant among them.
     fn walk_every_message_held(d: &wz_capture::Dissection) -> (usize, Option<u64>) {
@@ -23554,200 +23429,6 @@ mod tests {
             }
         }
         (count, oldest)
-    }
-
-    /// MEASUREMENT, NOT A GATE (run in release with `--ignored --nocapture`): what
-    /// one beat of the census, retention and row-facts doors costs on a handle
-    /// holding `WZ_BENCH_HELD` messages under a ceiling that trims its front on
-    /// every beat once it is full, fed `WZ_BENCH_STRIDE` packets a beat. Beside
-    /// each door it prints what the census's work counter did, and two references
-    /// taken at the same state: the walk of every message held that the retention
-    /// figures stand in for, and the part of a row-facts call that is the
-    /// conversion of the writer's text to CBOR.
-    #[test]
-    #[ignore = "a measurement, printed"]
-    fn measure_live_door_costs_at_a_large_holding() {
-        let env = |name: &str, default: usize| {
-            std::env::var(name)
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(default)
-        };
-        let (held, beyond, stride) = (
-            env("WZ_BENCH_HELD", 100_000),
-            env("WZ_BENCH_BEYOND", 20_000),
-            env("WZ_BENCH_STRIDE", 2_000).max(1),
-        );
-        let file = wz_capture::fixtures::push_run_capture(
-            held + beyond,
-            wz_capture::fixtures::RunTransport::Datagram,
-        );
-        let ends = pcap_record_ends(&file);
-        let limits = wz_capture::DissectionLimits {
-            frames_per_flow: Some(held),
-            frames_total: Some(held),
-            ..wz_capture::DissectionLimits::for_live_tap()
-        };
-        let handle = Box::into_raw(Box::new(live::LiveDissection::new(limits)));
-        let mut cursor = 0u64;
-        let mut census_before = unsafe { (*handle).census_work() };
-        println!(
-            "held at most {held}, {} packets, a beat every {stride}",
-            ends.len()
-        );
-        for (i, &end) in ends.iter().enumerate() {
-            unsafe { (*handle).follow(&file[..end]).expect("follows") };
-            if i % stride != stride - 1 && i + 1 != ends.len() {
-                continue;
-            }
-            let t = std::time::Instant::now();
-            let census = call_live_census(handle, "").expect("the census renders");
-            let census_took = t.elapsed();
-            let census_work = unsafe { (*handle).census_work() };
-
-            let t = std::time::Instant::now();
-            let retention = live_retention(handle).expect("the retention renders");
-            let retention_took = t.elapsed();
-            let t = std::time::Instant::now();
-            let walked = walk_every_message_held(unsafe { (*handle).dissection() });
-            let walk_took = t.elapsed();
-            let kept = wz_capture::retention_json::Retention::of(unsafe { (*handle).dissection() });
-            assert_eq!(
-                (kept.frames + kept.scouting, kept.oldest_ns),
-                walked,
-                "the kept figures are the walk's"
-            );
-
-            let t = std::time::Instant::now();
-            let facts = live_row_facts(handle, &file[..end], cursor, 1 << 20);
-            let facts_took = t.elapsed();
-            let text =
-                wz_capture::cbor_of_json::json_of_cbor(&facts).expect("the document reads back");
-            let t = std::time::Instant::now();
-            let again = wz_capture::cbor_of_json::cbor_of_json(&text).expect("the text converts");
-            let convert_took = t.elapsed();
-            // The door writes CBOR itself; the conversion timed here is what it
-            // no longer pays, and its result is the door's bytes.
-            assert_eq!(
-                again, facts,
-                "the mapping of the door's own text is the door's bytes"
-            );
-            cursor = through_seq_of(&text);
-
-            println!(
-                "packets {:>7} held {:>7}: census {census_took:?} (folded {}, restarts {}, \
-                 {} B); retention {retention_took:?} (walk {walk_took:?}, {} B); row facts \
-                 {facts_took:?} for {} rows (conversion {convert_took:?}, {} B)",
-                i + 1,
-                walked.0,
-                census_work.messages_folded - census_before.messages_folded,
-                census_work.restarts - census_before.restarts,
-                census.len(),
-                retention.len(),
-                cbor_rows(&facts),
-                facts.len(),
-            );
-            census_before = census_work;
-        }
-        unsafe { wz_dissect_live_close(handle) };
-    }
-
-    /// MEASUREMENT, NOT A GATE (run with `--ignored --nocapture`): the live door over MANY
-    /// interleaved flows, asked every `WZ_BENCH_STRIDE` packets at the cursor of its last
-    /// answer; what one step costs as the handle grows.
-    #[test]
-    #[ignore = "a measurement, printed"]
-    fn measure_live_steps_over_many_flows() {
-        let env = |name: &str, default: usize| {
-            std::env::var(name)
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(default)
-        };
-        let (flows, rounds, stride) = (
-            env("WZ_BENCH_FLOWS", 40),
-            env("WZ_BENCH_ROUNDS", 500),
-            env("WZ_BENCH_STRIDE", 200),
-        );
-        let ceiling = env("WZ_BENCH_CEILING", 0);
-        // With `WZ_BENCH_E2E=1` the reader has registered an end-to-end profile and bound
-        // keys to it, as the analyzer's profile-aware reads do.
-        let declarations = if env("WZ_BENCH_E2E", 0) == 1 {
-            E2E_RULES
-        } else {
-            ""
-        };
-        let keepalive = [1u8, 0, 0x04];
-        let mut next: Vec<u32> = (0..flows).map(|f| 1000 + 10_000 * f as u32).collect();
-        let mut packets: Vec<Vec<u8>> = Vec::new();
-        for (f, seq) in next.iter_mut().enumerate() {
-            let init = framed_init(&[1, 2, 3, (f % 250) as u8]);
-            let mut p = tcp_packet(*seq, &init);
-            wz_packet_fixtures::set_tcp_source_port(&mut p, 2000 + f as u16);
-            *seq += init.len() as u32;
-            packets.push(p);
-        }
-        for _ in 0..rounds {
-            for (f, seq) in next.iter_mut().enumerate() {
-                let mut p = tcp_packet(*seq, &keepalive);
-                wz_packet_fixtures::set_tcp_source_port(&mut p, 2000 + f as u16);
-                *seq += keepalive.len() as u32;
-                packets.push(p);
-            }
-            packets.push(scout_to_group([192, 168, 1, 5], 43210));
-        }
-        let file = pcap_prefix(&packets, packets.len());
-        let ends = pcap_record_ends(&file);
-        println!(
-            "{} flows, {} packets, a step every {stride} packets, ceiling {ceiling}",
-            flows,
-            ends.len()
-        );
-
-        let handle = if ceiling == 0 {
-            open_live(WZ_DISSECT_LIMITS_NONE).expect("opens")
-        } else {
-            let limits = wz_capture::DissectionLimits {
-                frames_per_flow: Some(ceiling),
-                ..Default::default()
-            };
-            Box::into_raw(Box::new(live::LiveDissection::new(limits)))
-        };
-        let (mut cursor, mut steps) = (0u64, 0usize);
-        let mut last = unsafe { (*handle).fields_work() };
-        let report_every = (ends.len() / stride / 12).max(1);
-        let started = std::time::Instant::now();
-        for (i, &end) in ends.iter().enumerate() {
-            let t_follow = std::time::Instant::now();
-            unsafe { (*handle).follow(&file[..end]).expect("follows") };
-            let followed = t_follow.elapsed();
-            if i % stride != stride - 1 && i + 1 != ends.len() {
-                continue;
-            }
-            let t = std::time::Instant::now();
-            let doc = live_fields_since_declaring(handle, &file[..end], cursor, declarations);
-            let took = t.elapsed();
-            cursor = through_seq_of(&doc);
-            let work = unsafe { (*handle).fields_work() };
-            if steps % report_every == 0 {
-                println!(
-                    "step {steps:>5} packets {i:>7} rows {cursor:>8} walked {:>6} restarted {} follow {followed:?} fields_since {took:?} doc {} B",
-                    work.messages_walked - last.messages_walked,
-                    work.restarted - last.restarted,
-                    doc.len()
-                );
-            }
-            last = work;
-            steps += 1;
-        }
-        println!(
-            "LIVE-MANY: {steps} steps, {} rows, walked {} messages, restarted {}, {:?}",
-            cursor,
-            last.messages_walked,
-            last.restarted,
-            started.elapsed()
-        );
-        unsafe { wz_dissect_live_close(handle) };
     }
 
     // ── which cells of an issued row can differ at a later state ────────────────

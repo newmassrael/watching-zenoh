@@ -764,6 +764,23 @@
 "wz-capi-c:time_base:0a17fd74" = "wz-capi-c|hook|time_base|"
 "wz-capi-c:time_base:0a17fd74 time-base" = ""
 
+# The transfer endpoint through this ABI's doors, bound to sessions of the simulated world among
+# them (`transfer_endpoint::binding_tests`, which the world's drive and step build), without
+# zenoh-c's unstable API: the binding is wz's own and hears a closed transport from the engine.
+"wz-capi-c:transfer_endpoint:::5e5c7499" = "wz-capi-c|hook|transfer_endpoint::|"
+"wz-capi-c:transfer_endpoint:::5e5c7499 app-transport" = ""
+"wz-capi-c:transfer_endpoint:::5e5c7499 config-drive" = ""
+"wz-capi-c:transfer_endpoint:::5e5c7499 session-step" = ""
+"wz-capi-c:transfer_endpoint:::5e5c7499 transfer-endpoint" = ""
+"wz-capi-c:transfer_endpoint:::5e5c7499 zenoh-c-no-unstable-api" = ""
+
+# The same with zenoh-c's unstable API, as the crate's default has it.
+"wz-capi-c:transfer_endpoint:::ce1a8f8f" = "wz-capi-c|hook|transfer_endpoint::|"
+"wz-capi-c:transfer_endpoint:::ce1a8f8f app-transport" = ""
+"wz-capi-c:transfer_endpoint:::ce1a8f8f config-drive" = ""
+"wz-capi-c:transfer_endpoint:::ce1a8f8f session-step" = ""
+"wz-capi-c:transfer_endpoint:::ce1a8f8f transfer-endpoint" = ""
+
 # The engine's suite where one thread steps the session (no `threads`): the links, the handshake,
 # the reassembly and the waits a build with a read task states beside it. Scope `lane`: its tests
 # ran 112 s beside other runs on a 32-core host (2026-12-14). With `time-base`: a session on the
@@ -1677,6 +1694,19 @@
 "wz-capi-coop:searches:::ef0eca03 queryable" = ""
 "wz-capi-coop:searches:::ef0eca03 replay-cache" = ""
 "wz-capi-coop:searches:::ef0eca03 ticker" = ""
+
+# A listener whose links are the program's and tell what they hold, with no QUIC: the one form in
+# which a step answers at its door and turns the rows a mark names (`Session::stands_quiet`,
+# `Session::turn_marked`). The leg of the thread that steps a session alone turns QUIC on, whose
+# stack marks nothing, and the one-lock leg withholds the value locks. Scope `lane`: its tests ran
+# 69 s on a 32-core host (2026-12-24).
+"wz-capi-coop:tests:::3190dcc0" = "wz-capi-coop|lane|tests::|"
+"wz-capi-coop:tests:::3190dcc0 app-transport" = ""
+"wz-capi-coop:tests:::3190dcc0 connectivity" = ""
+"wz-capi-coop:tests:::3190dcc0 listen" = ""
+"wz-capi-coop:tests:::3190dcc0 query" = ""
+"wz-capi-coop:tests:::3190dcc0 queryable" = ""
+"wz-capi-coop:tests:::3190dcc0 udp-listen" = ""
 
 # The read task's threads started with what the program stated of them (`task-attributes`):
 # the CPU stated read back from the thread, and a value the host does not take refused. Run in
@@ -3505,6 +3535,19 @@
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 scout-answer" = ""
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 scout-autoconnect" = ""
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 threads" = ""
+
+# The clock and the start window of an open that scouts (`tests::scouting_clock`): the window held
+# on the session's clock, a session nobody reads yet stepped by its open until its link is up, and
+# what comes before the first turn of the driver it is handed to heard by it.
+"wz-capi-coop:tests::scouting_clock:::2594de11" = "wz-capi-coop|hook|tests::scouting_clock::|"
+"wz-capi-coop:tests::scouting_clock:::2594de11 driven-reader" = ""
+"wz-capi-coop:tests::scouting_clock:::2594de11 listen" = ""
+"wz-capi-coop:tests::scouting_clock:::2594de11 open-plan" = ""
+"wz-capi-coop:tests::scouting_clock:::2594de11 push" = ""
+"wz-capi-coop:tests::scouting_clock:::2594de11 query" = ""
+"wz-capi-coop:tests::scouting_clock:::2594de11 queryable" = ""
+"wz-capi-coop:tests::scouting_clock:::2594de11 read-team" = ""
+"wz-capi-coop:tests::scouting_clock:::2594de11 scout-autoconnect" = ""
 
 # The sends of a session whose faces share its send lock (`wz_send_lock`), in the form of the
 # answers' leg above (`tests::queryable::`): no other leg builds the listener's faces with
@@ -6566,7 +6609,7 @@
 # interceptions of a timestamp stack with, and its four tests (the identity of the stamp, a peer
 # that stamps no data, the `trusted-only` policy not refusing one, a node with no identity).
 # `event-ring` joins: the node's event log and its seven tests (a record's fields, a clock that
-# stamps and one that does not, the two full-ring policies, producers on four threads).
+# stamps and one that does not, the two full-ring policies, a producer that waits for the one that writes).
 # `time-base` joins: the time base a program supplies and its tests (among them a reading held
 # monotonic, a wait woken on the program's word, a wait already due, a dropped wait, the read
 # let go with the last hold, a thread let go by the word, a reference of an earlier lease, a
@@ -8316,6 +8359,37 @@
 # and let go of by an undeclaration from inside a call (`face_listener_rows::tests::`).
 "wz-session-core:face_listener_rows::tests:::ee502be6" = "wz-session-core|hook|face_listener_rows::tests::|"
 "wz-session-core:face_listener_rows::tests:::ee502be6 face-listener-rows" = ""
+
+# The unicast handshake driven through the session's own receive over the tests' runtime, clock and
+# link (`tests/it/files/handshake`), whose module asks for this whole form: both roles, the codecs of
+# the handshake and of what an established session reads, zenoh's sealed cookie, a node's south
+# partition and every extension two sessions negotiate. The default features beside them hold every
+# value of the policies the tests select.
+"wz-session-core:files::handshake:::0e26ada1" = "wz-session-core|hook|files::handshake::|"
+"wz-session-core:files::handshake:::0e26ada1 accept-cookie" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-close" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-declare" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-frame" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-init-body" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-keep-alive" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-open-body" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-push" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-request" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-response" = ""
+"wz-session-core:files::handshake:::0e26ada1 codec-response-final" = ""
+"wz-session-core:files::handshake:::0e26ada1 session-extcompression" = ""
+"wz-session-core:files::handshake:::0e26ada1 session-extqos" = ""
+"wz-session-core:files::handshake:::0e26ada1 session-extshm" = ""
+"wz-session-core:files::handshake:::0e26ada1 session-unicast" = ""
+"wz-session-core:files::handshake:::0e26ada1 session-unicast-accept" = ""
+"wz-session-core:files::handshake:::0e26ada1 session-unicast-open" = ""
+"wz-session-core:files::handshake:::0e26ada1 south-subregions" = ""
+"wz-session-core:files::handshake:::0e26ada1 transport-batching" = ""
+"wz-session-core:files::handshake:::0e26ada1 transport-fragmentation" = ""
+"wz-session-core:files::handshake:::0e26ada1 transport-keepalive" = ""
+"wz-session-core:files::handshake:::0e26ada1 transport-lowlatency" = ""
+"wz-session-core:files::handshake:::0e26ada1 transport-multilink" = ""
+"wz-session-core:files::handshake:::0e26ada1 transport-qos" = ""
 
 # A group endpoint's keys zenoh-pico's multicast link does not read left out
 # (`multicast-locator-keys`, a default of the crate), as the zenoh-pico preset builds the session
