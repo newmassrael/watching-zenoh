@@ -4135,6 +4135,20 @@ impl Drop for AsyncContext {
     }
 }
 
+/// Run `allocate` on a thread of its own, or answer that the host started none: the allocation is
+/// then not made, and its context is let go of as a refused one's is.
+fn on_a_thread_of_its_own(allocate: impl FnOnce() + Send + 'static) -> ZResult {
+    static ASYNC: ThreadRole = ThreadRole::new("zext-shmalloc");
+    #[cfg(not(test))]
+    let thread = ASYNC.spawn(allocate);
+    #[cfg(test)]
+    let thread = async_alloc_tests::spawn(&ASYNC, allocate);
+    match thread {
+        Ok(_detached) => Z_OK,
+        Err(_) => Z_EUNAVAILABLE,
+    }
+}
+
 /// The shared body of the two provider `_async` spellings.
 ///
 /// # Safety
@@ -4166,7 +4180,7 @@ unsafe fn provider_alloc_async(
         let backend = backend.clone();
         let out = AsyncOut(out_result);
         let callback = result_callback;
-        std::thread::spawn(move || {
+        on_a_thread_of_its_own(move || {
             let out = out;
             let context = result_context;
             let mut wide = z_buf_layout_alloc_result_t {
@@ -4193,8 +4207,7 @@ unsafe fn provider_alloc_async(
                 // SAFETY: as above; the context is the caller's own.
                 unsafe { callback(context.ptr, out.0) };
             }
-        });
-        Z_OK
+        })
     })
 }
 
@@ -4296,7 +4309,7 @@ pub unsafe extern "C" fn z_precomputed_layout_threadsafe_alloc_gc_defrag_async(
         let (size, alignment) = (state.size, state.alignment);
         let out = AsyncOut(out_result);
         let callback = result_callback;
-        std::thread::spawn(move || {
+        on_a_thread_of_its_own(move || {
             let out = out;
             let context = context;
             let mut narrow = z_buf_alloc_result_t {
@@ -4321,8 +4334,7 @@ pub unsafe extern "C" fn z_precomputed_layout_threadsafe_alloc_gc_defrag_async(
                 // SAFETY: as above.
                 unsafe { callback(context.ptr, out.0) };
             }
-        });
-        Z_OK
+        })
     })
 }
 
@@ -4606,6 +4618,109 @@ mod precomputed_layout_tests {
         unsafe { z_shm_provider_drop(&mut moved_p) };
         p = z_owned_shm_provider_t::null_value();
         let _ = p;
+    }
+}
+
+#[cfg(test)]
+mod async_alloc_tests {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    use super::*;
+
+    std::thread_local! {
+        /// Whether the calling thread's next spawn is refused, as a host out of threads refuses it.
+        static NO_THREAD: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// A thread of `role` that runs `allocate`, refused where the test said so.
+    pub(super) fn spawn(
+        role: &'static ThreadRole,
+        allocate: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<()> {
+        if NO_THREAD.take() {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        role.spawn(allocate).map(drop)
+    }
+
+    /// How often the callback of an allocation was called, and its context let go of.
+    #[derive(Default)]
+    struct Seen {
+        called: AtomicUsize,
+        over: AtomicUsize,
+    }
+
+    impl Seen {
+        fn context(&'static self) -> zc_threadsafe_context_t {
+            unsafe extern "C" fn over(ctx: *mut c_void) {
+                // SAFETY: the `Seen` the context was made of, which is never given back.
+                unsafe { &*ctx.cast::<Seen>() }.over.fetch_add(1, SeqCst);
+            }
+            zc_threadsafe_context_t {
+                context: zc_threadsafe_context_data_t {
+                    ptr: std::ptr::from_ref(self).cast_mut().cast(),
+                },
+                delete_fn: Some(over),
+            }
+        }
+    }
+
+    unsafe extern "C" fn on_result<T>(ctx: *mut c_void, _result: *mut T) {
+        // SAFETY: as in `Seen::context`.
+        unsafe { &*ctx.cast::<Seen>() }.called.fetch_add(1, SeqCst);
+    }
+
+    /// An allocation the host gives no thread is refused, by a provider's spelling and by a
+    /// layout's: the callback is not called, and the context is let go of in the call. Turned red
+    /// by a refused thread answered as one that runs, or as arguments that do not fit, and by a
+    /// context left with nobody.
+    #[test]
+    fn an_allocation_the_host_gives_no_thread_is_refused_with_its_context() {
+        let mut provider = z_owned_shm_provider_t::null_value();
+        let mut layout = z_owned_precomputed_layout_t::null_value();
+        // SAFETY: the provider and the layout are live locals, each dropped once at the end; the
+        // results are written by nobody once the call that names them returned.
+        unsafe {
+            assert_eq!(z_shm_provider_default_new(&mut provider, 4096), Z_OK);
+            assert_eq!(
+                z_alloc_layout_new(&mut layout, z_shm_provider_loan(&provider), 48),
+                Z_OK
+            );
+
+            let seen: &'static Seen = Box::leak(Box::default());
+            let mut wide: z_buf_layout_alloc_result_t = std::mem::zeroed();
+            NO_THREAD.set(true);
+            assert_eq!(
+                z_shm_provider_alloc_gc_defrag_async(
+                    &mut wide,
+                    z_shm_provider_loan(&provider),
+                    48,
+                    seen.context(),
+                    Some(on_result),
+                ),
+                Z_EUNAVAILABLE,
+                "by the provider"
+            );
+            assert_eq!((seen.called.load(SeqCst), seen.over.load(SeqCst)), (0, 1));
+
+            let mut narrow: z_buf_alloc_result_t = std::mem::zeroed();
+            NO_THREAD.set(true);
+            assert_eq!(
+                z_precomputed_layout_threadsafe_alloc_gc_defrag_async(
+                    &mut narrow,
+                    z_precomputed_layout_loan(&layout),
+                    seen.context(),
+                    Some(on_result),
+                ),
+                Z_EUNAVAILABLE,
+                "by the layout"
+            );
+            assert_eq!((seen.called.load(SeqCst), seen.over.load(SeqCst)), (0, 2));
+
+            z_precomputed_layout_drop(&mut z_moved_precomputed_layout_t { _this: layout });
+            z_shm_provider_drop(&mut z_moved_shm_provider_t { _this: provider });
+        }
     }
 }
 
