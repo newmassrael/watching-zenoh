@@ -7,9 +7,7 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_host_test_support::stall::until;
 use wz_runtime_coop::session_drive::{LinkListener, Locator, SessionDatagramLink, SessionLinks};
-use wz_runtime_posix::links::PosixLinks;
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::ws::{PosixWsLinks, PosixWsOpen};
+use wz_runtime_posix::host;
 use wz_session_core::link::{BoxedLinkDriver, LinkEndsText, LinkSendOutcome};
 use wz_session_core::reliability::Reliability;
 
@@ -21,9 +19,9 @@ const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 /// no time, or by a listener the dial cannot reach.
 #[test]
 fn a_dial_and_a_listener_upgrade_a_loopback_connection() {
-    let links = PosixWsLinks::new(
-        PosixLinks::new(LOOPBACK, PosixTcpDial::DEFAULT),
-        PosixWsOpen::DEFAULT,
+    let links = host::WsLinks::new(
+        host::Links::new(LOOPBACK, host::TcpDial::DEFAULT),
+        host::WsOpen::DEFAULT,
         1,
     );
     let listener = links

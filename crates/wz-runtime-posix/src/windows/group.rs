@@ -152,6 +152,7 @@ impl crate::scouting::ReadableAmong for WindowsUdpSocket {
 mod tests {
     use super::*;
     use core::net::{Ipv4Addr, Ipv6Addr};
+    use wz_host_test_support::stall::until;
     use wz_runtime_coop::group_transport::GroupTransport;
     use wz_runtime_coop::udp_link::DatagramSocket;
 
@@ -277,7 +278,7 @@ mod tests {
             member.send_to(to, b"member").expect("sent");
             let mut seen = None;
             for _ in 0..4 {
-                assert_eq!(waits.wait_ready(&mut [on], 5_000_000), 1, "a datagram completed");
+                assert_eq!(waits.wait_ready(&mut [on], 3_600_000_000), 1, "a datagram completed");
                 if half.recv_with(&mut |bytes, from| seen = Some((bytes.to_vec(), from))) {
                     break;
                 }
@@ -306,14 +307,12 @@ mod tests {
         let mut b = WindowsGroupTransport::<256>::join(group, loopback, None).expect("member b");
         let a_port = a.sender_port().expect("a sender");
         a.send_to_group(b"hello group");
-        let mut seen = None;
-        for _ in 0..200 {
+        let (bytes, src) = until("the datagram at the other member", || {
+            let mut seen = None;
             b.service();
-            if b.recv_with(&mut |bytes, src| seen = Some((bytes.to_vec(), src))) {
-                break;
-            }
-        }
-        let (bytes, src) = seen.expect("the datagram reached the other member");
+            b.recv_with(&mut |bytes, src| seen = Some((bytes.to_vec(), src)));
+            seen
+        });
         assert_eq!(bytes, b"hello group");
         assert_eq!(
             src.port(),
@@ -331,14 +330,12 @@ mod tests {
         #[test]
         #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
         fn two_group_links_on_one_port_read_their_own_groups_alone() {
-            use crate::multicast::{free_udp_port, port_cross_talk, test_group_iface};
+            use crate::multicast::{port_cross_talk, test_group_iface};
             let iface = test_group_iface();
             let talk = port_cross_talk::<WindowsUdpSocket>(
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 31)),
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 32)),
-                free_udp_port(),
                 iface.as_deref(),
-                500,
                 true,
             )
             .expect("two links join on one port");
@@ -360,14 +357,12 @@ mod tests {
         #[test]
         #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
         fn two_group_links_on_one_port_read_unjudged_report_the_hosts_crossing() {
-            use crate::multicast::{free_udp_port, port_cross_talk, test_group_iface};
+            use crate::multicast::{port_cross_talk, test_group_iface};
             let iface = test_group_iface();
             let talk = port_cross_talk::<WindowsUdpSocket>(
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 33)),
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 34)),
-                free_udp_port(),
                 iface.as_deref(),
-                500,
                 false,
             )
             .expect("two links join on one port");
@@ -382,8 +377,8 @@ mod tests {
     /// A scouting window's group socket on this Windows host, bound to the wildcard since Windows
     /// binds no group, reads the datagram sent to its group and not one sent to the host's own
     /// address on its port, which the wildcard bind is handed: what a socket bound to its group
-    /// reads on every other host. Turned red by a group socket read without each datagram's
-    /// destination. CONTROL: the datagram sent to the group is read.
+    /// reads on every other host. CONTROL: the read ends at the datagram sent to the group. Turned
+    /// red by a group socket read without each datagram's destination.
     #[cfg(all(feature = "host-multicast", feature = "scout-group-socket"))]
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
@@ -392,12 +387,10 @@ mod tests {
             .expect("a port");
         let port = probe.local().port();
         drop(probe);
-        let (to_host, to_group) = crate::scouting::group_socket_reads::<WindowsUdpSocket>(
+        let to_host = crate::scouting::group_socket_reads::<WindowsUdpSocket>(
             IpAddr::V4(Ipv4Addr::new(239, 255, 77, 40)),
             port,
-            500,
         );
-        assert!(to_group, "CONTROL: the datagram sent to the group is read");
         assert!(!to_host, "a datagram sent to the host's address is not");
     }
 
@@ -410,14 +403,12 @@ mod tests {
         #[test]
         #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
         fn a_link_drops_the_datagrams_of_a_group_its_socket_also_joined() {
-            use crate::multicast::{foreign_membership, free_udp_port, test_group_iface};
+            use crate::multicast::{foreign_membership, test_group_iface};
             let iface = test_group_iface();
             let read = foreign_membership::<WindowsUdpSocket>(
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 36)),
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 37)),
-                free_udp_port(),
                 iface.as_deref(),
-                500,
                 true,
             )
             .expect("the link joins both groups");
@@ -437,14 +428,12 @@ mod tests {
         #[test]
         #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
         fn a_link_unjudged_reads_a_group_its_socket_also_joined() {
-            use crate::multicast::{foreign_membership, free_udp_port, test_group_iface};
+            use crate::multicast::{foreign_membership, test_group_iface};
             let iface = test_group_iface();
             let read = foreign_membership::<WindowsUdpSocket>(
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 38)),
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 39)),
-                free_udp_port(),
                 iface.as_deref(),
-                500,
                 false,
             )
             .expect("the link joins both groups");

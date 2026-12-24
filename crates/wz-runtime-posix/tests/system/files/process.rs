@@ -5,30 +5,34 @@
 
 use wz_host_test_support::stall::until;
 use wz_runtime_coop::ClockSource;
-use wz_runtime_posix::{PosixClock, PosixEntropy, PosixEpoch};
+use wz_runtime_posix::host::{Clock, Entropy, Epoch};
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::epoch::EpochSource;
 
 /// Turned red by a clock that stands, or one that steps back between two readings.
 #[test]
 fn the_clock_does_not_step_back_and_moves() {
-    let first = PosixClock.now_us();
+    let first = Clock.now_us();
     let mut last = first;
     for _ in 0..1000 {
-        let now = PosixClock.now_us();
+        let now = Clock.now_us();
         assert!(now >= last, "a monotonic clock does not step back");
         last = now;
     }
-    until("the clock moves", || PosixClock.now_us() > first);
+    until("the clock moves", || Clock.now_us() > first);
 }
 
 #[test]
 fn entropy_fills_the_whole_buffer_and_differs_between_draws() {
-    let mut entropy = PosixEntropy;
+    let mut entropy = Entropy;
     let mut a = [0u8; 64];
     let mut b = [0u8; 64];
-    entropy.try_fill_bytes(&mut a).expect("getrandom works");
-    entropy.try_fill_bytes(&mut b).expect("getrandom works");
+    entropy
+        .try_fill_bytes(&mut a)
+        .expect("the system generator");
+    entropy
+        .try_fill_bytes(&mut b)
+        .expect("the system generator");
     assert_ne!(a, [0u8; 64], "64 zero bytes from a CSPRNG is not a draw");
     assert_ne!(a, b, "two draws of 64 bytes are not the same");
     // More than one call gives (`getrandom` on a small-limit kernel, `getentropy`'s 256 bytes
@@ -36,11 +40,16 @@ fn entropy_fills_the_whole_buffer_and_differs_between_draws() {
     let mut big = [0u8; 4096];
     entropy.try_fill_bytes(&mut big).expect("a large fill");
     assert_ne!(&big[..64], &[0u8; 64][..]);
+    assert_ne!(
+        &big[4032..],
+        &[0u8; 64][..],
+        "the end of a large fill is drawn too"
+    );
 }
 
 #[test]
 fn the_wall_clock_is_after_2020() {
-    let now = PosixEpoch.try_since_epoch().expect("a date");
+    let now = Epoch.try_since_epoch().expect("a date");
     assert!(now.secs > 1_577_836_800, "the host's date is after 2020");
     assert!(now.nanos < 1_000_000_000);
 }

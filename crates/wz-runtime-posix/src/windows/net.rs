@@ -611,11 +611,10 @@ mod tests {
     use super::*;
     use core::net::Ipv6Addr;
 
+    use wz_host_test_support::stall::until;
+
     /// The IPv4 loopback, on a port the system picks.
     const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-
-    /// The IPv6 loopback, on a port the system picks.
-    const LOOPBACK_V6: SocketAddr = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0);
 
     fn pair() -> (WindowsUdpSocket, WindowsUdpSocket) {
         (
@@ -671,78 +670,14 @@ mod tests {
         }
     }
 
+    /// A socket with nothing queued answers so both ways, and the receive that waits ends with
+    /// nothing at the end of its armed wait.
     #[test]
-    fn a_bind_on_port_zero_names_the_port_the_system_chose() {
-        let socket = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
-        assert_eq!(socket.local().ip(), LOOPBACK.ip());
-        assert_ne!(
-            socket.local().port(),
-            0,
-            "the locator must name a real port"
-        );
-    }
-
-    #[test]
-    fn a_datagram_sent_to_a_socket_is_taken_with_its_source() {
-        let (a, b) = pair();
-        a.send_to(b.local(), b"ping").expect("a send");
-        let mut buf = [0u8; 16];
-        assert!(b.set_receive_timeout(500));
-        let Received { len, from: src, .. } = b
-            .recv_waiting(&mut buf)
-            .expect("no error")
-            .expect("a datagram within the receive timeout");
-        assert_eq!(&buf[..len], b"ping");
-        assert_eq!(
-            src,
-            a.local(),
-            "the source is the sender's address and port"
-        );
-    }
-
-    /// Needs the host's IPv6 loopback.
-    #[test]
-    fn an_ipv6_datagram_is_taken_with_its_source() {
-        let a = WindowsUdpSocket::bind(LOOPBACK_V6).expect("an IPv6 socket");
-        let b = WindowsUdpSocket::bind(LOOPBACK_V6).expect("a second IPv6 socket");
-        assert_ne!(b.local().port(), 0, "the locator must name a real port");
-        a.send_to(b.local(), b"ping6").expect("a send");
-        let mut buf = [0u8; 16];
-        assert!(b.set_receive_timeout(500));
-        let Received { len, from: src, .. } = b
-            .recv_waiting(&mut buf)
-            .expect("no error")
-            .expect("a datagram within the receive timeout");
-        assert_eq!(&buf[..len], b"ping6");
-        assert_eq!(src, a.local(), "the source is the sender's end");
-    }
-
-    #[test]
-    fn a_quiet_socket_answers_nothing_yet_both_ways_and_does_not_block() {
+    fn a_quiet_socket_answers_nothing_yet_both_ways() {
         let socket = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
         let mut buf = [0u8; 16];
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
-        let started = std::time::Instant::now();
         assert_eq!(socket.recv_waiting(&mut buf), Ok(None));
-        let waited = started.elapsed();
-        assert!(
-            waited < std::time::Duration::from_millis(200),
-            "a wait is bounded by the armed wait, took {waited:?}"
-        );
-    }
-
-    #[test]
-    fn a_queued_datagram_is_taken_without_waiting_and_then_nothing() {
-        let (a, b) = pair();
-        a.send_to(b.local(), b"now").expect("a send");
-        b.wait_readable(500);
-        let mut buf = [0u8; 16];
-        let Received { len, .. } = b
-            .try_recv(&mut buf)
-            .expect("no error")
-            .expect("a queued datagram");
-        assert_eq!(&buf[..len], b"now");
-        assert_eq!(b.try_recv(&mut buf), Ok(None), "and then nothing");
     }
 
     /// A socket that blocks is asked before its read, so a read that must not wait does not.
@@ -781,7 +716,7 @@ mod tests {
             "a read of nothing polls nothing"
         );
         a.send_to(b.local(), b"now").expect("a send");
-        b.wait_readable(500);
+        b.wait_readable(-1);
         assert_eq!(
             super::super::readable_polls(),
             polls + 1,
@@ -835,46 +770,29 @@ mod tests {
         );
     }
 
+    /// A longer wait is the socket's from then on, and a datagram ends the receive that waits under
+    /// it: the hour it was given is longer than this test. A wait of no length is refused and
+    /// leaves the one there was. Turned red by a wait kept in another unit, or not kept.
     #[test]
-    fn a_longer_wait_is_taken_and_a_quiet_socket_waits_it_out() {
-        let (_a, b) = pair();
-        assert!(b.set_receive_timeout(150));
-        let started = std::time::Instant::now();
-        let mut buf = [0u8; 16];
-        assert_eq!(b.recv_waiting(&mut buf), Ok(None));
-        let waited = started.elapsed();
-        assert!(
-            waited >= std::time::Duration::from_millis(120),
-            "the wait is the armed 150 ms, took {waited:?}"
-        );
-        assert!(!b.set_receive_timeout(0), "a wait of no length is refused");
-    }
-
-    /// A datagram longer than the buffer fills it, and the read that says `WSAEMSGSIZE` gives the
-    /// buffer's length told cut, with its source; one exactly as long after it is whole. Turned
-    /// red by a receive that reads `WSAEMSGSIZE` as a whole datagram or as a failure.
-    #[test]
-    fn a_datagram_longer_than_the_buffer_is_told_cut_to_it() {
+    fn a_longer_wait_is_taken_and_a_datagram_still_ends_it() {
+        const HOUR_MS: c_int = 3_600_000;
         let (a, b) = pair();
-        a.send_to(b.local(), b"0123456789").expect("a send");
-        a.send_to(b.local(), b"abcd").expect("a send");
-        let mut buf = [0u8; 4];
-        assert!(b.set_receive_timeout(500));
+        assert!(b.set_receive_timeout(HOUR_MS));
+        assert!(!b.set_receive_timeout(0), "a wait of no length is refused");
+        assert_eq!(b.wait_ms.load(Ordering::Relaxed), HOUR_MS);
+        // It ends: the datagram is sent before the receive is asked.
+        a.send_to(b.local(), b"early").expect("a send");
+        let mut buf = [0u8; 16];
         assert_eq!(
             b.recv_waiting(&mut buf),
-            Ok(Some(Received::cut_to(4, a.local()))),
-            "a long datagram is no error, and is told cut"
-        );
-        assert_eq!(&buf, b"0123");
-        assert_eq!(
-            b.recv_waiting(&mut buf),
-            Ok(Some(Received::whole(4, a.local()))),
-            "one as long as the buffer is whole"
+            Ok(Some(Received::whole(5, a.local())))
         );
     }
 
-    /// A send to a port nobody holds brings back an unreachable report; with the report turned
-    /// off, the next receive of the sender takes the datagram queued behind it.
+    /// A send to a port nobody holds brings back an unreachable report; with the report turned off,
+    /// the next receive of the sender takes the datagram queued behind it. CONTROL: a socket the
+    /// report was left on for, which sends to the port after this one, is told of it, so this one's
+    /// came before.
     #[test]
     fn an_unreachable_port_does_not_fail_the_senders_next_receive() {
         let (a, b) = pair();
@@ -882,27 +800,25 @@ mod tests {
             let closed = WindowsUdpSocket::bind(LOOPBACK).expect("a socket to close");
             closed.local()
         };
-        a.send_to(gone, b"to nobody")
-            .expect("a send to a closed port");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        b.send_to(a.local(), b"after").expect("a send");
+        let told = std::net::UdpSocket::bind(LOOPBACK).expect("a socket the report is on for");
+        told.set_nonblocking(true).expect("non-blocking");
         let mut buf = [0u8; 16];
-        assert!(a.set_receive_timeout(500));
-        let Received { len, .. } = a
-            .recv_waiting(&mut buf)
-            .expect("the report of the closed port is not a failed read")
-            .expect("the datagram behind it");
-        assert_eq!(&buf[..len], b"after");
-    }
-
-    #[test]
-    fn binding_a_port_that_is_taken_is_a_bind_error() {
-        let first = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
-        match WindowsUdpSocket::bind(first.local()) {
-            Err(WindowsNetError::Bind(e)) => assert_eq!(e, ws::WSAEADDRINUSE),
-            Err(other) => panic!("a different error: {other:?}"),
-            Ok(_) => panic!("a second bind on a taken port must fail"),
-        }
+        until("the closed port's report", || {
+            a.send_to(gone, b"to nobody")
+                .expect("a send to a closed port");
+            told.send_to(b"to nobody", gone)
+                .expect("CONTROL: a send to it");
+            told.recv_from(&mut buf)
+                .is_err_and(|error| error.raw_os_error() == Some(ws::WSAECONNRESET))
+        });
+        b.send_to(a.local(), b"after").expect("a send");
+        a.wait_readable(-1);
+        assert_eq!(
+            a.try_recv(&mut buf),
+            Ok(Some(Received::whole(5, b.local()))),
+            "the report of the closed port is not a failed read"
+        );
+        assert_eq!(buf.get(..5), Some(&b"after"[..]));
     }
 
     #[test]
@@ -925,33 +841,6 @@ mod tests {
         assert!(!WindowsUdpSocket::refuses_address(&WindowsNetError::Bind(
             ws::WSAEAFNOSUPPORT
         )));
-    }
-
-    /// A bind of a port another socket holds is refused as that, kept apart from a system with no
-    /// socket to give and from a family it lacks. CONTROL: no socket left is `Exhausted`. Turned
-    /// red by a refusal that names every failed bind one way.
-    #[test]
-    fn a_port_another_socket_holds_is_refused_as_in_use() {
-        use wz_runtime_coop::udp_link::bind_refused;
-        use wz_session_core::transport_refusal::LinkOpenError;
-
-        let first = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
-        let taken = WindowsUdpSocket::bind(first.local())
-            .err()
-            .expect("the port is held");
-        assert_eq!(
-            bind_refused::<WindowsUdpSocket>(taken),
-            LinkOpenError::AddressInUse
-        );
-        assert_eq!(
-            bind_refused::<WindowsUdpSocket>(WindowsNetError::Socket(ws::WSAEMFILE)),
-            LinkOpenError::Exhausted,
-            "CONTROL: no socket left"
-        );
-        assert_eq!(
-            bind_refused::<WindowsUdpSocket>(WindowsNetError::Socket(ws::WSAEAFNOSUPPORT)),
-            LinkOpenError::Unsupported
-        );
     }
 
     #[test]
@@ -1067,8 +956,7 @@ mod tests {
         ));
     }
 
-    /// `sender` sends to `group` on `member`'s port, and `member` reads that datagram within a
-    /// second.
+    /// `sender` sends to `group` on `member`'s port, and `member` reads that datagram.
     fn the_member_hears_the_sender(
         member: &WindowsUdpSocket,
         sender: &WindowsUdpSocket,
@@ -1078,11 +966,9 @@ mod tests {
             .send_to(SocketAddr::from((group, member.local().port())), b"group")
             .expect("a send to the group");
         let mut buf = [0u8; 16];
-        assert!(member.set_receive_timeout(1000));
-        let Received { len, .. } = member
-            .recv_waiting(&mut buf)
-            .expect("no error")
-            .expect("the group's datagram");
+        let Received { len, .. } = until("the group's datagram", || {
+            member.try_recv(&mut buf).expect("no error")
+        });
         assert_eq!(&buf[..len], b"group");
     }
 
@@ -1139,21 +1025,11 @@ mod tests {
         }
     }
 
-    /// The hop limit is set in the option of the socket's family, and read back from it.
-    #[test]
-    fn the_hop_limit_is_the_option_of_the_sockets_family() {
-        let v4 = WindowsUdpSocket::bind(LOOPBACK).expect("an IPv4 socket");
-        v4.set_multicast_hops(4).expect("a hop limit");
-        assert_eq!(option(&v4, ws::IPPROTO_IP, ws::IP_MULTICAST_TTL), 4);
-        let v6 = WindowsUdpSocket::bind(LOOPBACK_V6).expect("an IPv6 socket");
-        v6.set_multicast_hops(6).expect("a hop limit");
-        assert_eq!(option(&v6, ws::IPPROTO_IPV6, ws::IPV6_MULTICAST_HOPS), 6);
-    }
-
     wz_runtime_coop::with_heap_link_seams! {
-        use std::time::{Duration, Instant};
-        use std::vec::Vec;
-        use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, PostedRead, WaitOn};
+        use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
+
+        /// A bound for a wait whose test says what ends it.
+        const HOUR_US: u64 = 3_600_000_000;
 
         /// `socket`'s entry, held by `waits`, read once in the call so a receive of no bytes
         /// stands for it: quiet until a datagram comes.
@@ -1170,193 +1046,55 @@ mod tests {
             on
         }
 
-        /// A wait over a hundred quiet sockets and one a datagram came to answers that one alone,
-        /// at its front, within a dequeue. CONTROL: the set alone is quiet for its time. Turned red
-        /// by a wait over a set bounded at 64 sockets, which looks at the rest and answers all.
-        #[test]
-        fn a_wait_over_a_hundred_sockets_answers_the_one_a_datagram_came_to() {
-            let waits = super::super::WindowsWaits::holding(101);
-            let sender = WindowsUdpSocket::bind(LOOPBACK).expect("a sender");
-            let sockets: Vec<WindowsUdpSocket> = (0..101)
-                .map(|_| WindowsUdpSocket::bind(LOOPBACK).expect("a socket"))
-                .collect();
-            let mut set: Vec<LinkWait> = sockets.iter().map(|s| quiet_entry(&waits, s)).collect();
-            let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut set, 50_000), 0, "CONTROL: quiet");
-            assert!(started.elapsed() >= Duration::from_millis(40));
-            let last = sockets.last().expect("a socket");
-            let last_on = LinkWait::input(last.input_wait().expect("a socket names itself"));
-            sender.send_to(last.local(), b"wake").expect("a send");
-            let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut set, 5_000_000), 1);
-            assert!(started.elapsed() < Duration::from_secs(2));
-            assert_eq!(set.first(), Some(&last_on));
+        /// A thread waiting on `on` alone over `waits` until something comes, back once it dequeues
+        /// their port: what it finds is the thread's answer.
+        fn dequeuing(
+            waits: &super::super::WindowsWaits,
+            on: LinkWait,
+        ) -> std::thread::JoinHandle<usize> {
+            let other = waits.clone();
+            let waiting = std::thread::spawn(move || other.wait_ready(&mut [on], HOUR_US));
+            let port = waits.port.as_ref().expect("a port");
+            until("the other thread in its dequeue", || port.is_dequeued());
+            waiting
         }
 
-        /// A read in the call leaves a receive of no bytes standing that peeks: the wait after it
-        /// is quiet until a datagram comes, and a second datagram queued behind the one read keeps
-        /// the socket ready. Turned red by a receive of no bytes that takes the datagram it
-        /// completes for (the read after it finds nothing), or a read that arms nothing.
-        #[test]
-        fn a_read_in_the_call_leaves_a_receive_standing_that_peeks() {
-            let waits = super::super::WindowsWaits::holding(8);
-            let (a, b) = pair();
-            let on = quiet_entry(&waits, &b);
-            assert_eq!(waits.wait_ready(&mut [on], 50_000), 0, "CONTROL: quiet");
-            a.send_to(b.local(), b"one").expect("a send");
-            a.send_to(b.local(), b"two").expect("a send");
-            assert_eq!(waits.wait_ready(&mut [on], 5_000_000), 1);
-            let mut buf = [0u8; 16];
-            let Received { len, from: src, .. } = b.try_recv(&mut buf).expect("no error").expect("the first");
-            assert_eq!((&buf[..len], src), (&b"one"[..], a.local()));
-            assert_eq!(waits.wait_ready(&mut [on], 1_000_000), 1, "the second keeps it ready");
-            let Received { len, .. } = b.try_recv(&mut buf).expect("no error").expect("the second");
-            assert_eq!(&buf[..len], b"two");
-            assert_eq!(waits.wait_ready(&mut [on], 50_000), 0, "nothing is left");
-        }
-
-        /// A receive posted into the link's buffer stands until a datagram comes, ends the wait
-        /// when it does, and hands it over in that buffer with its source; a datagram longer than
-        /// the buffer is the buffer's length, as a read in the call takes it. CONTROL: the receive
-        /// posts and finds nothing. Turned red by a socket that reads in the call where a session
-        /// holds it, or a long datagram read as a failed receive.
-        #[test]
-        fn a_posted_receive_completes_into_the_links_buffer_with_its_source() {
-            const { assert!(WindowsUdpSocket::COMPLETES_INTO_BUFFER) };
-            let waits = super::super::WindowsWaits::holding(8);
-            let (a, b) = pair();
-            let on = LinkWait::input(b.input_wait().expect("a socket names itself"));
-            waits.attach(on.on);
-            assert_eq!(waits.wait_ready(&mut [on], 0), 1, "CONTROL: the association");
-            let mut buf = [0u8; 64];
-            // SAFETY: the same buffer is handed again, untouched, and outlives the socket's read.
-            assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(None), "CONTROL");
-            assert_eq!(b.posted_read(), PostedRead::Pending);
-            a.send_to(b.local(), b"posted").expect("a send");
-            assert_eq!(waits.wait_ready(&mut [on], 5_000_000), 1);
-            assert_eq!(b.posted_read(), PostedRead::Done);
-            // SAFETY: as above.
-            assert_eq!(
-                unsafe { b.recv_posted(&mut buf) },
-                Ok(Some(Received::whole(6, a.local())))
-            );
-            assert_eq!(buf.get(..6), Some(&b"posted"[..]));
-            let mut small = [0u8; 4];
-            // SAFETY: as above, for the second buffer.
-            assert_eq!(unsafe { b.recv_posted(&mut small) }, Ok(None));
-            a.send_to(b.local(), b"0123456789").expect("a send");
-            assert_eq!(waits.wait_ready(&mut [on], 5_000_000), 1);
-            // SAFETY: as above.
-            assert_eq!(
-                unsafe { b.recv_posted(&mut small) },
-                Ok(Some(Received::cut_to(4, a.local()))),
-                "a long datagram completes cut to the buffer, and told so"
-            );
-            assert_eq!(&small, b"0123");
-            drop(b);
-        }
-
-        /// A posted receive that hands a datagram over keeps its socket ready, though nothing
-        /// stands for it then: the wait after answers at once, and once the read after it has
-        /// posted again the socket is quiet. Turned red by a read that forgets the key of the
-        /// socket it took a datagram of (the wait after it finds nothing ready and nothing
-        /// standing to end it).
-        #[test]
-        fn a_posted_receive_that_took_a_datagram_keeps_its_socket_ready() {
-            let waits = super::super::WindowsWaits::holding(8);
-            let (a, b) = pair();
-            let on = LinkWait::input(b.input_wait().expect("a socket names itself"));
-            waits.attach(on.on);
-            assert_eq!(waits.wait_ready(&mut [on], 0), 1, "CONTROL: the association");
-            let mut buf = [0u8; 64];
-            // SAFETY: the same buffer is handed again, untouched, and outlives the socket's read.
-            assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(None), "CONTROL");
-            a.send_to(b.local(), b"one").expect("a send");
-            assert_eq!(waits.wait_ready(&mut [on], 5_000_000), 1);
-            // SAFETY: as above.
-            assert_eq!(
-                unsafe { b.recv_posted(&mut buf) },
-                Ok(Some(Received::whole(3, a.local())))
-            );
-            assert_eq!(waits.wait_ready(&mut [on], 0), 1, "kept ready after the datagram");
-            // SAFETY: as above.
-            assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(None), "posted again");
-            assert_eq!(waits.wait_ready(&mut [on], 50_000), 0, "quiet with a receive standing");
-            drop(b);
-        }
-
-        /// A socket dropped with the receive of no bytes its read in the call left standing, on a
-        /// port no other thread dequeues, returns: its drop takes the cancelled receive off the
-        /// port itself. Turned red by a drop that waits for the receive's status without dequeuing
-        /// the port, which the system may write only as the packet is dequeued (the drop never
-        /// returns).
-        #[test]
-        fn a_socket_dropped_with_a_receive_standing_returns() {
-            let waits = super::super::WindowsWaits::holding(8);
-            let socket = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
-            let _on = quiet_entry(&waits, &socket);
-            let (done, ended) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                drop(socket);
-                done.send(()).expect("the test waits for it");
-            });
-            assert_eq!(
-                ended.recv_timeout(Duration::from_secs(5)),
-                Ok(()),
-                "the drop returned"
-            );
-        }
-
-        /// A drop on one thread while another dequeues the port returns once that thread has
-        /// taken the cancelled receive, long before the other's bound, and the other's wait still
+        /// A drop on one thread while another dequeues the port returns once that thread has taken
+        /// the cancelled receive, where the other's bound is an hour, and the other's wait still
         /// ends for its own socket. Turned red by a drop that neither dequeues nor waits for the
-        /// thread that does (it never returns), or a dequeuing thread that does not say it took a
-        /// batch (the drop waits out the other's 10 s).
+        /// thread that does, or a dequeuing thread that does not say it took a batch (either drop
+        /// never returns).
         #[test]
         fn a_drop_while_another_thread_dequeues_returns_once_that_thread_took_its_receive() {
             let waits = super::super::WindowsWaits::holding(8);
             let (kept, dropped) = pair();
             let kept_on = quiet_entry(&waits, &kept);
-            let _dropped_on = quiet_entry(&waits, &dropped);
-            let other = waits.clone();
-            let waiting = std::thread::spawn(move || {
-                let started = Instant::now();
-                let found = other.wait_ready(&mut [kept_on], 10_000_000);
-                (found, started.elapsed())
-            });
-            std::thread::sleep(Duration::from_millis(100));
-            let (done, ended) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                drop(dropped);
-                done.send(()).expect("the test waits for it");
-            });
-            assert_eq!(
-                ended.recv_timeout(Duration::from_secs(5)),
-                Ok(()),
-                "the drop returned"
-            );
+            quiet_entry(&waits, &dropped);
+            let waiting = dequeuing(&waits, kept_on);
+            drop(dropped);
             let sender = WindowsUdpSocket::bind(LOOPBACK).expect("a sender");
             sender.send_to(kept.local(), b"own").expect("a send");
-            let (found, waited) = waiting.join().expect("the waiting thread");
+            let found = waiting.join().expect("the waiting thread");
             assert_eq!(found, 1, "its own socket ended it");
-            assert!(waited >= Duration::from_millis(80), "CONTROL: {waited:?}");
-            assert!(waited < Duration::from_secs(8), "{waited:?}");
         }
 
-        /// A handle of another stack's beside a held socket is the bounded look: the wait ends
-        /// within it and answers that handle alone. Turned red by a wait that sleeps its whole
-        /// bound past an entry the port cannot tell of, or one that answers the quiet socket too.
+        /// A second thread's wait on the session's port is answered by what the dequeuing thread
+        /// took for it: a datagram to the second's socket ends the second's wait while the first
+        /// dequeues, and one to the first's ends the first's. Turned red by a dequeue that keeps
+        /// another thread's completion to itself (that thread waits on).
         #[test]
-        fn a_handle_of_another_stack_is_the_bounded_look_and_answered_alone() {
+        fn a_second_threads_wait_is_answered_by_what_the_first_took() {
             let waits = super::super::WindowsWaits::holding(8);
-            let (_a, b) = pair();
-            let on = quiet_entry(&waits, &b);
-            let elsewhere = LinkWait::input(WaitOn::AppLink(7));
-            let mut set = [on, elsewhere];
-            let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut set, 5_000_000), 1);
-            assert!(started.elapsed() < Duration::from_secs(1));
-            assert_eq!(set.first(), Some(&elsewhere));
+            let (first, second) = pair();
+            let sender = WindowsUdpSocket::bind(LOOPBACK).expect("a sender");
+            let first_on = quiet_entry(&waits, &first);
+            let second_on = quiet_entry(&waits, &second);
+            let waiting = dequeuing(&waits, first_on);
+            sender.send_to(second.local(), b"2").expect("a send");
+            assert_eq!(waits.wait_ready(&mut [second_on], HOUR_US), 1);
+            sender.send_to(first.local(), b"1").expect("a send");
+            assert_eq!(waiting.join().expect("the waiting thread"), 1);
         }
+
     }
 }

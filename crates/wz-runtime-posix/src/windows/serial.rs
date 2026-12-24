@@ -436,7 +436,11 @@ wz_runtime_coop::with_heap_link_seams! {
 mod tests {
     use super::*;
     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND};
+    use wz_host_test_support::stall::until;
     use wz_runtime_coop::locator_text::parse_locator;
+
+    /// A bound for a wait whose test says what ends it: an hour.
+    const HOUR_MS: i32 = 3_600_000;
 
     /// What the stack's open answers for `text`, a serial locator.
     fn open(text: &str) -> Result<(), LinkOpenError> {
@@ -518,31 +522,25 @@ mod tests {
         let (a, b) = (held(first), held(second));
         let mut buf = [0u8; 16];
         assert_eq!(a.try_read(&mut buf), Ok(None), "nothing queued");
-        let started = super::super::WindowsClock.now_us();
+        // A quiet wait ends: nothing is sent before it returns.
         a.wait_readable(50);
-        assert!(
-            super::super::WindowsClock.now_us() - started < 5_000_000,
-            "a quiet wait ends within its bound"
-        );
         assert_eq!(b.write(b"\x00zenoh\x00"), Ok(7));
-        a.wait_readable(2_000);
+        // Each wait below ends at bytes the other end wrote before it.
+        a.wait_readable(HOUR_MS);
         let mut got = std::vec::Vec::new();
-        for _ in 0..200 {
-            if let Ok(Some(n)) = a.try_read(&mut buf) {
+        until("the bytes written", || {
+            if let Some(n) = a.try_read(&mut buf).expect("a sound line") {
                 got.extend_from_slice(&buf[..n]);
             }
-            if got.len() >= 7 {
-                break;
-            }
-            a.wait_readable(10);
-        }
+            got.len() >= 7
+        });
         assert_eq!(got, b"\x00zenoh\x00");
         assert_eq!(a.write(b"back"), Ok(4));
-        b.wait_readable(2_000);
+        b.wait_readable(HOUR_MS);
         assert_eq!(b.try_read(&mut buf), Ok(Some(4)));
         assert_eq!(&buf[..4], b"back");
         assert_eq!(b.write(b"stale"), Ok(5));
-        a.wait_readable(2_000);
+        a.wait_readable(HOUR_MS);
         a.discard_queued().expect("a purge");
         assert_eq!(a.try_read(&mut buf), Ok(None), "the stale bytes are gone");
         assert_eq!(

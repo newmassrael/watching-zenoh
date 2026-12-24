@@ -10,29 +10,36 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
 use wz_host_test_support::stall::until;
+#[cfg(unix)]
 use wz_runtime_coop::erased_socket::OneStream;
+#[cfg(unix)]
 use wz_runtime_coop::link_body::LinkBody;
+#[cfg(unix)]
 use wz_runtime_coop::link_storage::TxRegion;
-#[cfg(feature = "ws")]
+#[cfg(all(unix, feature = "ws"))]
 use wz_runtime_coop::session_drive::LinkWait;
-use wz_runtime_coop::session_drive::{LinkWaits, SessionDatagramLink};
-#[cfg(any(feature = "ws", target_os = "linux"))]
+use wz_runtime_coop::session_drive::LinkWaits;
+#[cfg(unix)]
+use wz_runtime_coop::session_drive::SessionDatagramLink;
+#[cfg(any(feature = "stream-socket-buffers", target_os = "linux"))]
+use wz_runtime_coop::stream_link::DialPeer;
+#[cfg(any(all(unix, feature = "ws"), target_os = "linux"))]
 use wz_runtime_coop::stream_link::StreamFlow;
-use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, StreamSocket};
-#[cfg(any(feature = "ws", target_os = "linux"))]
+use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
+#[cfg(any(all(unix, feature = "ws"), target_os = "linux"))]
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 use wz_session_core::locator_grammar::StreamBuffers;
 use wz_session_core::policy::TcpKeepalive;
+#[cfg(unix)]
 use wz_session_core::policy_binding::PolicyValue;
-#[cfg(any(feature = "ws", target_os = "linux"))]
+#[cfg(any(all(unix, feature = "ws"), target_os = "linux"))]
 use wz_session_core::reliability::Reliability;
 #[cfg(any(feature = "stream-socket-buffers", target_os = "linux"))]
 use wz_session_core::transport_refusal::LinkOpenError;
 
-use wz_runtime_posix::net::{PosixNetError, PosixWaits};
-use wz_runtime_posix::stream::{PosixTcpDial, PosixTcpListener, PosixTcpSocket};
+use wz_runtime_posix::host;
 
-use super::{fd, option, LONG_US};
+use super::{codes, option, raw, sys, waits, Socket, LONG_US};
 
 const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
@@ -42,10 +49,10 @@ fn at(port: u16) -> SocketAddr {
 }
 
 /// A connection: this crate's socket, and the far end as std accepted it.
-fn pair() -> (PosixTcpSocket, TcpStream) {
+fn pair() -> (host::TcpSocket, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
     let port = listener.local_addr().expect("its port").port();
-    let near = PosixTcpSocket::connect(at(port)).expect("a connection");
+    let near = host::TcpSocket::connect(at(port)).expect("a connection");
     let (far, _) = listener.accept().expect("the far end");
     (near, far)
 }
@@ -56,8 +63,8 @@ fn std_connect(port: u16) -> TcpStream {
 }
 
 /// A listener on a port the kernel picked, and that port.
-fn listening() -> (PosixTcpListener, u16) {
-    let listener = PosixTcpListener::bind(at(0)).expect("a listener");
+fn listening() -> (host::TcpListener, u16) {
+    let listener = host::TcpListener::bind(at(0)).expect("a listener");
     let local = listener.local();
     assert_eq!(local.ip(), LOOPBACK);
     assert_ne!(local.port(), 0, "the kernel's choice is read back");
@@ -66,19 +73,19 @@ fn listening() -> (PosixTcpListener, u16) {
 
 /// The connection `listener` has waiting: one was dialled before the call, and the kernel hands
 /// it over once its handshake ends.
-fn accepted(listener: &PosixTcpListener) -> PosixTcpSocket {
+fn accepted(listener: &host::TcpListener) -> host::TcpSocket {
     until("a dialled connection", || {
         listener.accepted().expect("a sound listener")
     })
 }
 
 /// This end's address and the peer's, of a stream over IP.
-fn ip_ends(stream: &PosixTcpSocket) -> (SocketAddr, SocketAddr) {
+fn ip_ends(stream: &host::TcpSocket) -> (SocketAddr, SocketAddr) {
     stream.ends().ip().expect("a stream over IP")
 }
 
 /// Read until `want` bytes have come. Each wait ends: the far end wrote them, or ended its stream.
-fn read_exactly(socket: &PosixTcpSocket, want: usize) -> Vec<u8> {
+fn read_exactly(socket: &host::TcpSocket, want: usize) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buf = [0u8; 64];
     while out.len() < want {
@@ -94,7 +101,7 @@ fn read_exactly(socket: &PosixTcpSocket, want: usize) -> Vec<u8> {
 /// Write to `near`, whose peer reads nothing, until it takes no byte, names no room and `sees` it
 /// so too: how many bytes it took. Both stacks hold a bounded number, so it comes; bytes one of
 /// them moved on after a refused write are why it writes again.
-fn filled(near: &PosixTcpSocket, mut sees: impl FnMut() -> bool) -> usize {
+fn filled(near: &host::TcpSocket, mut sees: impl FnMut() -> bool) -> usize {
     let chunk = [0x5au8; 1024];
     let mut written = 0usize;
     until("a stream with no room", || {
@@ -111,6 +118,7 @@ fn filled(near: &PosixTcpSocket, mut sees: impl FnMut() -> bool) -> usize {
 }
 
 /// Whether `fd` is non-blocking.
+#[cfg(unix)]
 fn non_blocking(fd: c_int) -> bool {
     // SAFETY: plain system call with value arguments.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -118,44 +126,54 @@ fn non_blocking(fd: c_int) -> bool {
     flags & libc::O_NONBLOCK != 0
 }
 
-/// The socket buffer `name` (`SO_SNDBUF`, `SO_RCVBUF`) the kernel reports of `fd`.
-fn buffer(fd: c_int, name: c_int) -> c_int {
-    option(fd, libc::SOL_SOCKET, name)
+/// The socket buffer `name` (`SO_SNDBUF`, `SO_RCVBUF`) the system reports of `socket`.
+fn buffer(socket: Socket, name: c_int) -> c_int {
+    option(socket, sys::SOL_SOCKET, name)
 }
 
-/// Whether `TCP_NODELAY` is on for `fd`: any value but 0, as Darwin reads the option back as
+/// Whether `TCP_NODELAY` is on for `socket`: any value but 0, as Darwin reads the option back as
 /// the flag's own bit where Linux reads 1.
-fn nodelay(fd: c_int) -> bool {
-    option(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY) != 0
+fn nodelay(socket: Socket) -> bool {
+    option(socket, sys::IPPROTO_TCP, sys::TCP_NODELAY) != 0
 }
 
-/// Whether `SO_KEEPALIVE` is on for `fd`: any value but 0, as for `nodelay`.
-fn kept_alive(fd: c_int) -> bool {
-    option(fd, libc::SOL_SOCKET, libc::SO_KEEPALIVE) != 0
+/// Whether `SO_KEEPALIVE` is on for `socket`: any value but 0, as for `nodelay`.
+fn kept_alive(socket: Socket) -> bool {
+    option(socket, sys::SOL_SOCKET, sys::SO_KEEPALIVE) != 0
 }
 
-/// Set the socket buffer `option` (`SO_SNDBUF`, `SO_RCVBUF`) of `fd` to `bytes`.
-fn set_buffer(fd: c_int, option: c_int, bytes: c_int) {
+/// Set the socket buffer `option` (`SO_SNDBUF`, `SO_RCVBUF`) of `socket` to `bytes`.
+#[cfg(any(unix, feature = "stream-socket-buffers"))]
+fn set_buffer(socket: Socket, option: c_int, bytes: c_int) {
     // SAFETY: `bytes` is a live `c_int` and the length passed is its size.
     let rc = unsafe {
-        libc::setsockopt(
-            fd,
-            libc::SOL_SOCKET,
+        sys::setsockopt(
+            socket,
+            sys::SOL_SOCKET,
             option,
             (&bytes as *const c_int).cast(),
-            core::mem::size_of::<c_int>() as libc::socklen_t,
+            core::mem::size_of::<c_int>() as _,
         )
     };
-    assert_eq!(rc, 0, "the kernel takes a buffer size");
+    assert_eq!(rc, 0, "the system takes a buffer size");
 }
 
-/// A TCP socket of the kernel's own, set by nothing of this crate.
+/// What the system reports of a socket of its own, made by nothing of this crate, whose buffer
+/// `name` was asked to hold `bytes`.
 #[cfg(feature = "stream-socket-buffers")]
-fn plain_socket() -> c_int {
-    // SAFETY: plain system call with value arguments.
-    let made = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
-    assert!(made >= 0, "a TCP socket");
-    made
+fn reported_of(name: c_int, bytes: c_int) -> c_int {
+    #[cfg(unix)]
+    use std::os::fd::AsRawFd as _;
+    #[cfg(windows)]
+    use std::os::windows::io::AsRawSocket as _;
+
+    let plain = TcpListener::bind("127.0.0.1:0").expect("a socket of the system's own");
+    #[cfg(unix)]
+    let socket = plain.as_raw_fd();
+    #[cfg(windows)]
+    let socket = Socket::try_from(plain.as_raw_socket()).expect("a socket's number");
+    set_buffer(socket, name, bytes);
+    buffer(socket, name)
 }
 
 /// What the kernel says of the TCP socket `socket`; `None` for a descriptor that is not one.
@@ -186,7 +204,7 @@ fn tcp_info(socket: c_int) -> Option<libc::tcp_info> {
 /// `if (tp->t_state == TCPS_CLOSED) {`), and a connect to it waits out the kernel's time for
 /// an answer.
 struct RefusingPort {
-    _held: (PosixTcpSocket, TcpStream),
+    _held: (host::TcpSocket, TcpStream),
     port: u16,
 }
 
@@ -249,6 +267,7 @@ fn a_loopback_stream_is_on_the_loopback_nic() {
 /// A stream reads the MSS of its connection, as upstream's TCP link does on unix, and names its
 /// own address's family. Turned red by a stream left at the provided answer, or by one that
 /// does not read the option.
+#[cfg(unix)]
 #[test]
 fn a_stream_reads_the_mss_of_its_connection() {
     use wz_session_core::session_init_params::{TcpConnection, TcpMss};
@@ -264,9 +283,27 @@ fn a_stream_reads_the_mss_of_its_connection() {
     assert!(mss > 0, "the stack's MSS, got {mss}");
 }
 
+/// A stream names its connection with no MSS read, as upstream's TCP link reads none off a
+/// Windows socket, and its own address's family. Turned red by a stream left at the provided
+/// answer.
+#[cfg(windows)]
+#[test]
+fn a_stream_names_its_connection_with_no_mss_read() {
+    use wz_session_core::session_init_params::{TcpConnection, TcpMss};
+    let (near, _far) = pair();
+    assert_eq!(
+        near.tcp_connection(),
+        Some(TcpConnection {
+            v6: false,
+            mss: TcpMss::Unread,
+        })
+    );
+}
+
 /// The parts of a gathered write reach the peer as one run of bytes, in order, and the write
 /// answers every byte of them taken; no part answers none. Turned red by a write that sends
 /// the first part alone, or the parts out of order.
+#[cfg(unix)]
 #[test]
 fn a_gathered_write_sends_its_parts_in_order() {
     let (near, mut far) = pair();
@@ -285,7 +322,7 @@ fn a_gathered_write_sends_its_parts_in_order() {
 fn a_held_receive_buffer_is_the_one_the_kernel_reports() {
     const ASKED: c_int = 4096;
     let (near, _far) = pair();
-    let reported = |stream: &PosixTcpSocket| buffer(fd(stream.input_wait()), libc::SO_RCVBUF);
+    let reported = |stream: &host::TcpSocket| buffer(raw(stream.input_wait()), sys::SO_RCVBUF);
     assert!(
         reported(&near) > 2 * ASKED,
         "CONTROL: the stream began with a larger buffer"
@@ -302,6 +339,7 @@ fn a_held_receive_buffer_is_the_one_the_kernel_reports() {
 /// failure and not read as a full stream that took nothing; the write that waits for room
 /// reports it too, where it would wait for room that never comes. CONTROL: the same writes on
 /// an open stream deliver their bytes in order.
+#[cfg(unix)]
 #[test]
 fn a_write_to_a_shut_stream_is_refused_and_not_read_as_no_room() {
     let (near, mut far) = pair();
@@ -312,10 +350,10 @@ fn a_write_to_a_shut_stream_is_refused_and_not_read_as_no_room() {
     far.read_exact(&mut got).expect("the bytes");
     assert_eq!(&got, b"abcd");
     near.shutdown();
-    assert_eq!(near.write(b"late"), Err(PosixNetError::Write(libc::EPIPE)));
+    assert_eq!(near.write(b"late"), Err(host::NetError::Write(libc::EPIPE)));
     assert_eq!(
         near.write_all(b"late"),
-        Err(PosixNetError::Write(libc::EPIPE))
+        Err(host::NetError::Write(libc::EPIPE))
     );
 }
 
@@ -324,14 +362,14 @@ fn a_write_to_a_shut_stream_is_refused_and_not_read_as_no_room() {
 #[test]
 fn an_ipv6_connection_and_listener_name_their_ends_in_their_family() {
     let far = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).expect("an IPv6 listener");
-    let near = PosixTcpSocket::connect(far.local_addr().unwrap()).expect("a connection");
+    let near = host::TcpSocket::connect(far.local_addr().unwrap()).expect("a connection");
     let (taken, from) = far.accept().expect("the far end");
     assert_eq!(ip_ends(&near).1, far.local_addr().unwrap());
     assert_eq!(ip_ends(&near).0, from);
     assert_eq!(taken.local_addr().unwrap(), ip_ends(&near).1);
 
     let listener =
-        PosixTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).expect("a listener");
+        host::TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).expect("a listener");
     assert!(listener.local().is_ipv6());
     assert_ne!(listener.local().port(), 0);
     let dialler = TcpStream::connect(listener.local()).expect("a connection");
@@ -343,6 +381,7 @@ fn an_ipv6_connection_and_listener_name_their_ends_in_their_family() {
 /// A stream whose peer does not read stops being writable once the stacks hold all they
 /// will, and is writable again once the peer reads: the room a sender of the cooperative
 /// engine waits for. Each read of the peer's finds bytes, since a stream with no room holds some.
+#[cfg(unix)]
 #[test]
 fn a_stream_the_peer_does_not_read_stops_being_writable_until_it_reads() {
     let (near, mut far) = pair();
@@ -389,26 +428,27 @@ fn a_write_that_does_not_wait_takes_what_the_stream_has_room_for() {
 /// at once on every host, where macOS's send waits for room on a blocking descriptor whatever
 /// flag it passes. Turned red by a connect, a made connect or an accept that leaves the
 /// descriptor blocking.
+#[cfg(unix)]
 #[test]
 fn a_dialled_a_made_and_an_accepted_stream_never_block() {
     let (near, _far) = pair();
-    assert!(non_blocking(fd(near.input_wait())), "a dialled stream");
+    assert!(non_blocking(raw(near.input_wait())), "a dialled stream");
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
-    let mut made = PosixTcpSocket::connect_started(listener.local_addr().expect("its port"))
+    let mut made = host::TcpSocket::connect_started(listener.local_addr().expect("its port"))
         .expect("a connect begun");
     until("a made connect", || {
         made.connected().expect("the connect is not refused")
     });
     assert!(
-        non_blocking(fd(made.input_wait())),
+        non_blocking(raw(made.input_wait())),
         "a stream made from a connect begun"
     );
 
     let (listening, port) = listening();
     let _dialler = std_connect(port);
     assert!(
-        non_blocking(fd(accepted(&listening).input_wait())),
+        non_blocking(raw(accepted(&listening).input_wait())),
         "an accepted stream"
     );
 }
@@ -416,6 +456,7 @@ fn a_dialled_a_made_and_an_accepted_stream_never_block() {
 /// A timed wait for room says whether it found some and how long it waited: room on an empty
 /// stream is found, and a stream the peer does not read is waited on for the time asked.
 /// Turned red by a wait that ends before its time with no room, or reports no time of it.
+#[cfg(unix)]
 #[test]
 fn a_timed_wait_for_room_reports_the_time_it_took() {
     use std::os::fd::AsRawFd;
@@ -423,8 +464,8 @@ fn a_timed_wait_for_room_reports_the_time_it_took() {
     let (near, far) = pair();
     // Small buffers at both ends, so the stacks are full after a few writes: a loopback
     // connection grows them to megabytes otherwise.
-    set_buffer(fd(near.input_wait()), libc::SO_SNDBUF, 4096);
-    set_buffer(far.as_raw_fd(), libc::SO_RCVBUF, 4096);
+    set_buffer(raw(near.input_wait()), sys::SO_SNDBUF, 4096);
+    set_buffer(far.as_raw_fd(), sys::SO_RCVBUF, 4096);
     assert!(near.wait_writable(LONG_US).0, "an empty stream takes bytes");
     let mut took_us = 0;
     filled(&near, || {
@@ -438,6 +479,7 @@ fn a_timed_wait_for_room_reports_the_time_it_took() {
 /// A link its stack set to be waited on by its owner, over a TCP stream, names that
 /// stream's descriptor to its owner. Turned red by a stream of this type whose
 /// `input_wait` names nothing, whose link then stays waited for in its own loop.
+#[cfg(unix)]
 #[test]
 fn a_stream_link_its_owner_waits_for_names_the_streams_wait() {
     let (near, _far) = pair();
@@ -447,7 +489,7 @@ fn a_stream_link_its_owner_waits_for_names_the_streams_wait() {
         "CONTROL: an opened stream names its descriptor"
     );
     let tx: TxRegion = TxRegion::heap(2, 2048);
-    let link: LinkBody<OneStream<PosixTcpSocket>> = wz_runtime_coop::stream_link::link_over(
+    let link: LinkBody<OneStream<host::TcpSocket>> = wz_runtime_coop::stream_link::link_over(
         near,
         wz_runtime_coop::link_storage::RxRegion::own(vec![0u8; 4096]),
         tx,
@@ -466,19 +508,12 @@ fn a_stream_link_its_owner_waits_for_names_the_streams_wait() {
 #[cfg(feature = "stream-socket-buffers")]
 #[test]
 fn a_dial_and_a_port_size_their_sockets_as_the_endpoint_states() {
-    const SEND: c_int = 8192;
-    const RECEIVE: c_int = 16384;
-    let control = plain_socket();
-    set_buffer(control, libc::SO_SNDBUF, SEND);
-    set_buffer(control, libc::SO_RCVBUF, RECEIVE);
     let (send, receive) = (
-        buffer(control, libc::SO_SNDBUF),
-        buffer(control, libc::SO_RCVBUF),
+        reported_of(sys::SO_SNDBUF, 8192),
+        reported_of(sys::SO_RCVBUF, 16384),
     );
-    // SAFETY: the control socket is this test's own and closed once.
-    unsafe { libc::close(control) };
 
-    let port = PosixTcpListener::bind_sized(
+    let port = host::TcpListener::bind_sized(
         at(0),
         wz_runtime_coop::stream_link::endpoint_buffers(
             "tcp/127.0.0.1:0#so_sndbuf=8192;so_rcvbuf=16384",
@@ -486,43 +521,46 @@ fn a_dial_and_a_port_size_their_sockets_as_the_endpoint_states() {
         .expect("the endpoint's buffers"),
     )
     .expect("a sized port");
-    assert_eq!(buffer(fd(port.input_wait()), libc::SO_RCVBUF), receive);
+    assert_eq!(buffer(raw(port.input_wait()), sys::SO_RCVBUF), receive);
     let to = port.local();
     let text = format!("tcp/127.0.0.1:{}#so_rcvbuf=16384;so_sndbuf=8192", to.port());
-    let near = PosixTcpDial::DEFAULT
+    let near = host::TcpDial::DEFAULT
         .dial_for(to, DialPeer::of(&text))
         .expect("a sized dial");
-    assert_eq!(buffer(fd(near.input_wait()), libc::SO_SNDBUF), send);
-    assert_eq!(buffer(fd(near.input_wait()), libc::SO_RCVBUF), receive);
-    let far = accepted(&port);
+    assert_eq!(buffer(raw(near.input_wait()), sys::SO_SNDBUF), send);
+    assert_eq!(buffer(raw(near.input_wait()), sys::SO_RCVBUF), receive);
+    #[cfg(unix)]
     assert_eq!(
-        buffer(fd(far.input_wait()), libc::SO_RCVBUF),
+        buffer(raw(accepted(&port).input_wait()), sys::SO_RCVBUF),
         receive,
         "an accepted connection takes the port's"
     );
 
-    let plain = PosixTcpDial::DEFAULT
+    let plain = host::TcpDial::DEFAULT
         .dial_for(to, DialPeer::of(&format!("tcp/{to}")))
         .expect("CONTROL: a dial of an endpoint that states no buffer");
     assert_ne!(
-        buffer(fd(plain.input_wait()), libc::SO_RCVBUF),
+        buffer(raw(plain.input_wait()), sys::SO_RCVBUF),
         receive,
         "CONTROL: the kernel's own buffer differs"
     );
     assert_eq!(
-        PosixTcpDial::DEFAULT
+        host::TcpDial::DEFAULT
             .dial_for(to, DialPeer::of(&format!("tcp/{to}#so_rcvbuf=big")))
             .err(),
         Some(LinkOpenError::Unsupported)
     );
-    let listened = PosixTcpDial::DEFAULT
+    let listened = host::TcpDial::DEFAULT
         .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=16384")
         .expect("a sized port through the dial");
-    let to = listened.local();
-    let _near = std_connect(to.port());
-    let far = accepted(&listened);
-    assert_eq!(buffer(fd(far.input_wait()), libc::SO_RCVBUF), receive);
-    assert!(PosixTcpDial::DEFAULT
+    assert_ne!(listened.local().port(), 0);
+    #[cfg(unix)]
+    {
+        let _near = std_connect(listened.local().port());
+        let far = accepted(&listened);
+        assert_eq!(buffer(raw(far.input_wait()), sys::SO_RCVBUF), receive);
+    }
+    assert!(host::TcpDial::DEFAULT
         .listen_for(at(0), "tcp/127.0.0.1:0#so_sndbuf=-1")
         .is_err());
 }
@@ -535,67 +573,67 @@ fn a_dial_and_a_port_size_their_sockets_as_the_endpoint_states() {
 #[cfg(feature = "stream-socket-buffers")]
 #[test]
 fn a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own() {
-    let kernels = |option: c_int, bytes: c_int| {
-        let probe = plain_socket();
-        set_buffer(probe, option, bytes);
-        let size = buffer(probe, option);
-        // SAFETY: the probe socket is this test's own and closed once.
-        unsafe { libc::close(probe) };
-        size
-    };
     let (send, receive, endpoints) = (
-        kernels(libc::SO_SNDBUF, 8192),
-        kernels(libc::SO_RCVBUF, 16384),
-        kernels(libc::SO_RCVBUF, 32768),
+        reported_of(sys::SO_SNDBUF, 8192),
+        reported_of(sys::SO_RCVBUF, 16384),
+        reported_of(sys::SO_RCVBUF, 32768),
     );
-    let layered = PosixTcpDial::of_layer(StreamBuffers {
+    let layered = host::TcpDial::of_layer(StreamBuffers {
         send: Some(8192),
         receive: Some(16384),
     });
-    assert_ne!(layered, PosixTcpDial::DEFAULT);
-    let port = PosixTcpListener::bind(at(0)).expect("a port");
+    assert_ne!(layered, host::TcpDial::DEFAULT);
+    let port = host::TcpListener::bind(at(0)).expect("a port");
     let to = port.local();
 
-    let plain = PosixTcpDial::DEFAULT.dial(to).expect("CONTROL: a dial");
+    let plain = host::TcpDial::DEFAULT.dial(to).expect("CONTROL: a dial");
     assert_ne!(
-        buffer(fd(plain.input_wait()), libc::SO_RCVBUF),
+        buffer(raw(plain.input_wait()), sys::SO_RCVBUF),
         receive,
         "CONTROL: the kernel's own buffer differs"
     );
     let near = layered.dial(to).expect("a dial of the layer");
-    assert_eq!(buffer(fd(near.input_wait()), libc::SO_SNDBUF), send);
-    assert_eq!(buffer(fd(near.input_wait()), libc::SO_RCVBUF), receive);
+    assert_eq!(buffer(raw(near.input_wait()), sys::SO_SNDBUF), send);
+    assert_eq!(buffer(raw(near.input_wait()), sys::SO_RCVBUF), receive);
     let started = layered.dial_started(to).expect("a dial of the layer begun");
-    assert_eq!(buffer(fd(started.input_wait()), libc::SO_RCVBUF), receive);
+    assert_eq!(buffer(raw(started.input_wait()), sys::SO_RCVBUF), receive);
     let unnamed = layered
         .dial_for(to, DialPeer::NONE)
         .expect("a dial no endpoint names");
-    assert_eq!(buffer(fd(unnamed.input_wait()), libc::SO_RCVBUF), receive);
+    assert_eq!(buffer(raw(unnamed.input_wait()), sys::SO_RCVBUF), receive);
     let text = format!("tcp/127.0.0.1:{}#so_rcvbuf=32768", to.port());
     let over = layered
         .dial_for(to, DialPeer::of(&text))
         .expect("a dial of the endpoint over the layer");
     assert_eq!(
-        buffer(fd(over.input_wait()), libc::SO_SNDBUF),
+        buffer(raw(over.input_wait()), sys::SO_SNDBUF),
         send,
         "the layer's"
     );
     assert_eq!(
-        buffer(fd(over.input_wait()), libc::SO_RCVBUF),
+        buffer(raw(over.input_wait()), sys::SO_RCVBUF),
         endpoints,
         "the endpoint's own"
     );
     let listened = layered.listen(at(0)).expect("a port of the layer");
-    let _near = std_connect(listened.local().port());
-    let far = accepted(&listened);
-    assert_eq!(buffer(fd(far.input_wait()), libc::SO_RCVBUF), receive);
+    assert_ne!(listened.local().port(), 0);
+    #[cfg(unix)]
+    {
+        let _near = std_connect(listened.local().port());
+        let far = accepted(&listened);
+        assert_eq!(buffer(raw(far.input_wait()), sys::SO_RCVBUF), receive);
+    }
     let listened = layered
         .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=32768")
         .expect("a port of the endpoint over the layer");
-    let _near = std_connect(listened.local().port());
-    let far = accepted(&listened);
-    assert_eq!(buffer(fd(far.input_wait()), libc::SO_RCVBUF), endpoints);
-    assert_eq!(buffer(fd(far.input_wait()), libc::SO_SNDBUF), send);
+    assert_ne!(listened.local().port(), 0);
+    #[cfg(unix)]
+    {
+        let _near = std_connect(listened.local().port());
+        let far = accepted(&listened);
+        assert_eq!(buffer(raw(far.input_wait()), sys::SO_RCVBUF), endpoints);
+        assert_eq!(buffer(raw(far.input_wait()), sys::SO_SNDBUF), send);
+    }
 }
 
 /// A link that took only part of a frame is woken by its stream's room alone: its owner's
@@ -605,11 +643,11 @@ fn a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own() {
 /// nothing is owed and the stream has room, finds nothing. A link of a build without `ws`
 /// writes each frame whole in its call and owes nothing (`wz-runtime-coop/keeps-rest`, which
 /// `ws` names).
-#[cfg(feature = "ws")]
+#[cfg(all(unix, feature = "ws"))]
 #[test]
 fn a_link_that_owes_the_stream_is_woken_by_room_and_writes_the_rest() {
     let (near, mut far) = pair();
-    let link: LinkBody<OneStream<PosixTcpSocket>> =
+    let link: LinkBody<OneStream<host::TcpSocket>> =
         StreamFlow::with_buffers(near, 4096, TxRegion::heap(2, 2048))
             .expect("the place holds the socket's type")
             .into();
@@ -618,7 +656,7 @@ fn a_link_that_owes_the_stream_is_woken_by_room_and_writes_the_rest() {
 
     assert!(!link.owes_write(), "CONTROL: nothing is owed");
     assert_eq!(
-        PosixWaits.wait_ready(&mut [LinkWait::input(on)], 0),
+        waits(1).wait_ready(&mut [LinkWait::input(on)], 0),
         0,
         "CONTROL: a wait for input alone is not woken by room"
     );
@@ -642,7 +680,7 @@ fn a_link_that_owes_the_stream_is_woken_by_room_and_writes_the_rest() {
     let mut wakes = 0;
     while link.owes_write() {
         // It ends: the reader reads until every byte came, which leaves the stream room.
-        PosixWaits.wait(&[LinkWait::input_or_room(on)], LONG_US);
+        waits(1).wait(&[LinkWait::input_or_room(on)], LONG_US);
         wakes += 1;
         link.service();
         assert!(wakes < 100, "the rest was never written");
@@ -681,10 +719,10 @@ fn a_close_leaves_its_peer_every_byte_the_stack_held_for_it() {
     const FRAMES: usize = 20;
     let (near, mut far) = pair();
     // A peer whose stack holds little, so most of what is sent waits in this end's.
-    set_buffer(far.as_raw_fd(), libc::SO_RCVBUF, 4096);
-    let own = fd(near.input_wait());
-    set_buffer(own, libc::SO_SNDBUF, 1 << 20);
-    let link: LinkBody<OneStream<PosixTcpSocket>> =
+    set_buffer(far.as_raw_fd(), sys::SO_RCVBUF, 4096);
+    let own = raw(near.input_wait());
+    set_buffer(own, sys::SO_SNDBUF, 1 << 20);
+    let link: LinkBody<OneStream<host::TcpSocket>> =
         StreamFlow::with_buffers(near, 4096, TxRegion::heap(2, 2048))
             .expect("the place holds the socket's type")
             .into();
@@ -749,13 +787,11 @@ fn a_close_leaves_its_peer_every_byte_the_stack_held_for_it() {
 #[test]
 fn a_wait_for_room_on_the_streams_handle_answers_as_the_socket_does() {
     let (near, _far) = pair();
-    let on = near.room_wait().expect("the stream's descriptor");
-    assert!(
-        PosixWaits.wait_room(on, LONG_US),
-        "an empty stream takes bytes"
-    );
+    let on = near.room_wait().expect("the stream's handle");
+    let waits = waits(8);
+    assert!(waits.wait_room(on, LONG_US), "an empty stream takes bytes");
     // The handle's answer is part of the event: no room by the socket alone waits on.
-    filled(&near, || !PosixWaits.wait_room(on, 0));
+    filled(&near, || !waits.wait_room(on, 0));
 }
 
 #[test]
@@ -773,7 +809,7 @@ fn a_connection_names_both_its_ends() {
 fn a_connect_begun_without_waiting_is_made_or_refused_when_asked() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
     let port = listener.local_addr().expect("its port").port();
-    let mut near = PosixTcpSocket::connect_started(at(port)).expect("a connect begun");
+    let mut near = host::TcpSocket::connect_started(at(port)).expect("a connect begun");
     until("a made connect", || {
         near.connected().expect("the connect is not refused")
     });
@@ -787,7 +823,7 @@ fn a_connect_begun_without_waiting_is_made_or_refused_when_asked() {
     assert_eq!(&got, b"made");
 
     let held = RefusingPort::hold();
-    let refused = match PosixTcpSocket::connect_started(at(held.port)) {
+    let refused = match host::TcpSocket::connect_started(at(held.port)) {
         Err(at_once) => at_once,
         Ok(mut begun) => until("the port's refusal", || match begun.connected() {
             Ok(false) => None,
@@ -795,7 +831,7 @@ fn a_connect_begun_without_waiting_is_made_or_refused_when_asked() {
             Err(refused) => Some(refused),
         }),
     };
-    assert_eq!(refused, PosixNetError::Connect(libc::ECONNREFUSED));
+    assert_eq!(refused, host::NetError::Connect(codes::REFUSED));
 }
 
 /// A connect to a port nobody listens on is refused. CONTROL: the port is held, so the
@@ -804,13 +840,14 @@ fn a_connect_begun_without_waiting_is_made_or_refused_when_asked() {
 #[test]
 fn a_connection_to_a_closed_port_is_refused() {
     let held = RefusingPort::hold();
+    #[cfg(unix)]
     assert_eq!(
-        PosixTcpListener::bind(at(held.port)).err(),
-        Some(PosixNetError::Bind(libc::EADDRINUSE)),
+        host::TcpListener::bind(at(held.port)).err(),
+        Some(host::NetError::Bind(codes::IN_USE)),
         "CONTROL: the port is held"
     );
-    match PosixTcpSocket::connect(at(held.port)) {
-        Err(PosixNetError::Connect(e)) => assert_eq!(e, libc::ECONNREFUSED),
+    match host::TcpSocket::connect(at(held.port)) {
+        Err(host::NetError::Connect(e)) => assert_eq!(e, codes::REFUSED),
         Err(other) => panic!("a different error: {other:?}"),
         Ok(_) => panic!("nothing listens there"),
     }
@@ -818,14 +855,14 @@ fn a_connection_to_a_closed_port_is_refused() {
 
 /// A dial waited for within a bound gives up on a port that answers no SYN once the bound is
 /// spent, refused as a port that did not take it is, and a dial to a port that answers is made
-/// with no bound at all. Turned red by `PosixTcpDial::dial_for` left at the provided form, a
+/// with no bound at all. Turned red by `host::TcpDial::dial_for` left at the provided form, a
 /// blocking connect that waits out the kernel's SYN retries, minutes, and names their end.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_dial_held_to_a_bound_gives_up_on_a_port_that_answers_no_syn() {
     use wz_runtime_coop::stream_link::made_within;
     let silent = SilentPort::hold();
-    let mut begun = PosixTcpDial::DEFAULT
+    let mut begun = host::TcpDial::DEFAULT
         .dial_for(silent.at, DialPeer::NONE)
         .expect("a dial begun");
     assert_eq!(
@@ -835,7 +872,7 @@ fn a_dial_held_to_a_bound_gives_up_on_a_port_that_answers_no_syn() {
     );
     assert_eq!(made_within(begun, 20).err(), Some(LinkOpenError::Refused));
     let live = TcpListener::bind("127.0.0.1:0").expect("a listener");
-    let made = PosixTcpDial::DEFAULT
+    let made = host::TcpDial::DEFAULT
         .dial_for(live.local_addr().expect("its port"), DialPeer::NONE)
         .and_then(|begun| made_within(begun, u64::MAX))
         .expect("a port that answers is dialled");
@@ -909,11 +946,11 @@ fn a_shutdown_is_the_end_of_the_stream_at_the_peer() {
 fn a_dialled_and_an_accepted_stream_raise_no_sigpipe_on_macos() {
     let no_sigpipe = |on: c_int| option(on, libc::SOL_SOCKET, libc::SO_NOSIGPIPE) != 0;
     let (near, _far) = pair();
-    assert!(no_sigpipe(fd(near.input_wait())), "a dialled stream");
+    assert!(no_sigpipe(raw(near.input_wait())), "a dialled stream");
     let (listener, port) = listening();
     let _dialler = std_connect(port);
     assert!(
-        no_sigpipe(fd(accepted(&listener).input_wait())),
+        no_sigpipe(raw(accepted(&listener).input_wait())),
         "an accepted stream"
     );
 }
@@ -923,21 +960,22 @@ fn a_dialled_and_an_accepted_stream_raise_no_sigpipe_on_macos() {
 /// zenoh-pico's are, so a peer that vanished without closing is found below the lease too.
 /// Turned red by a dial, a listener or an accept that leaves `SO_KEEPALIVE` as the kernel had
 /// it.
+#[cfg(unix)]
 #[test]
 fn a_dialled_and_an_accepted_stream_keep_alive_as_the_build_states() {
     let on = TcpKeepalive::DEFAULT == TcpKeepalive::On;
-    let listener = PosixTcpListener::bind(at(0)).expect("a listener");
-    let near = PosixTcpDial::DEFAULT
+    let listener = host::TcpListener::bind(at(0)).expect("a listener");
+    let near = host::TcpDial::DEFAULT
         .dial(at(listener.local().port()))
         .expect("a connection");
     let far = accepted(&listener);
     assert_eq!(
-        kept_alive(fd(listener.input_wait())),
+        kept_alive(raw(listener.input_wait())),
         on,
         "the listening socket"
     );
-    assert_eq!(kept_alive(fd(near.input_wait())), on, "a dialled stream");
-    assert_eq!(kept_alive(fd(far.input_wait())), on, "an accepted stream");
+    assert_eq!(kept_alive(raw(near.input_wait())), on, "a dialled stream");
+    assert_eq!(kept_alive(raw(far.input_wait())), on, "an accepted stream");
 }
 
 /// `tcp-keepalive` at each of its values, as the session that opens the sockets selects it:
@@ -949,30 +987,30 @@ fn a_dialled_and_an_accepted_stream_keep_alive_as_the_build_states() {
 #[test]
 fn a_dial_and_a_listener_keep_alive_as_the_value_they_were_given() {
     for (keepalive, on) in [(TcpKeepalive::On, true), (TcpKeepalive::OsDefault, false)] {
-        let dial = PosixTcpDial::DEFAULT.keeping_alive(keepalive);
-        let listener =
-            PosixTcpListener::bind_with(at(0), StreamBuffers::NONE, keepalive).expect("a listener");
+        let dial = host::TcpDial::DEFAULT.keeping_alive(keepalive);
+        let listener = host::TcpListener::bind_with(at(0), StreamBuffers::NONE, keepalive)
+            .expect("a listener");
         let port = listener.local().port();
         let near = dial.dial(at(port)).expect("a connection");
         let started = dial.dial_started(at(port)).expect("a connection begun");
         let far = accepted(&listener);
         assert_eq!(
-            kept_alive(fd(listener.input_wait())),
+            kept_alive(raw(listener.input_wait())),
             on,
             "{keepalive:?}: the port"
         );
         assert_eq!(
-            kept_alive(fd(near.input_wait())),
+            kept_alive(raw(near.input_wait())),
             on,
             "{keepalive:?}: a dialled stream"
         );
         assert_eq!(
-            kept_alive(fd(started.input_wait())),
+            kept_alive(raw(started.input_wait())),
             on,
             "{keepalive:?}: one begun"
         );
         assert_eq!(
-            kept_alive(fd(far.input_wait())),
+            kept_alive(raw(far.input_wait())),
             on,
             "{keepalive:?}: an accepted one"
         );
@@ -982,13 +1020,14 @@ fn a_dial_and_a_listener_keep_alive_as_the_value_they_were_given() {
 #[test]
 fn nagle_is_off() {
     let (near, _far) = pair();
-    assert!(nodelay(fd(near.input_wait())));
+    assert!(nodelay(raw(near.input_wait())));
 }
 
 /// An accepted connection is close-on-exec and non-blocking, as a dialled one is, whichever
 /// call of the kernel's made it so (Linux's accept itself, the others' `fcntl`). Turned red by
 /// an accept that leaves either flag off (the `accept4` flags, or the calls where the accept
 /// takes none).
+#[cfg(unix)]
 #[test]
 fn an_accepted_connection_is_close_on_exec_and_non_blocking() {
     let (listener, port) = listening();
@@ -997,8 +1036,8 @@ fn an_accepted_connection_is_close_on_exec_and_non_blocking() {
     // SAFETY: plain system calls on the accepted socket's own descriptor.
     let (fd_flags, status) = unsafe {
         (
-            libc::fcntl(fd(near.input_wait()), libc::F_GETFD),
-            libc::fcntl(fd(near.input_wait()), libc::F_GETFL),
+            libc::fcntl(raw(near.input_wait()), libc::F_GETFD),
+            libc::fcntl(raw(near.input_wait()), libc::F_GETFL),
         )
     };
     assert!(fd_flags & libc::FD_CLOEXEC != 0, "close-on-exec");
@@ -1020,9 +1059,11 @@ fn an_accepted_connection_names_both_its_ends_and_has_nagle_off() {
     let near = accepted(&listener);
     assert_eq!(ip_ends(&near).0, at(port));
     assert_eq!(ip_ends(&near).1, far.local_addr().unwrap());
-    assert!(nodelay(fd(near.input_wait())));
+    assert!(nodelay(raw(near.input_wait())));
 }
 
+/// The write that waits writes a MiB whole on a socket whose reads do not wait, room coming as the
+/// far end reads: Windows hands an accepted socket its listener's non-blocking mode.
 #[test]
 fn an_accepted_connection_is_a_stream_in_both_directions_and_its_reads_do_not_block() {
     let (listener, port) = listening();
@@ -1040,8 +1081,18 @@ fn an_accepted_connection_is_a_stream_in_both_directions_and_its_reads_do_not_bl
     let mut got = [0u8; 4];
     far.read_exact(&mut got).expect("the bytes");
     assert_eq!(&got, b"\x02\x00ok");
+    let big = vec![0x17u8; 1 << 20];
+    let reader = std::thread::spawn(move || {
+        let mut got = vec![0u8; 1 << 20];
+        far.read_exact(&mut got).expect("the bytes");
+        got
+    });
+    near.write_all(&big)
+        .expect("a send of one MiB that waits for room");
+    assert_eq!(reader.join().expect("the reader"), big);
 }
 
+#[cfg(unix)]
 #[test]
 fn connections_arrive_in_the_order_they_were_made() {
     let (listener, port) = listening();
@@ -1064,11 +1115,12 @@ fn a_connection_closed_before_it_is_taken_still_comes_and_reads_as_ended() {
     assert_eq!(near.try_read(&mut buf), Ok(Some(0)));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_port_already_listened_on_is_a_bind_error_not_a_second_listener() {
     let (_held, port) = listening();
-    match PosixTcpListener::bind(at(port)) {
-        Err(PosixNetError::Bind(e)) => assert_eq!(e, libc::EADDRINUSE),
+    match host::TcpListener::bind(at(port)) {
+        Err(host::NetError::Bind(e)) => assert_eq!(e, codes::IN_USE),
         Err(other) => panic!("a different error: {other:?}"),
         Ok(_) => panic!("the port is taken"),
     }
@@ -1077,15 +1129,28 @@ fn a_port_already_listened_on_is_a_bind_error_not_a_second_listener() {
 /// A port's socket takes its address though connections of a port closed before it still name it
 /// (`SO_REUSEADDR`), so a node that ends and starts again listens where it did. Read back from
 /// the kernel: a port let go of to be bound again is any other process's in between.
+#[cfg(unix)]
 #[test]
 fn a_listener_may_take_a_port_closed_connections_still_name() {
     let (listener, _) = listening();
     assert_ne!(
         option(
-            fd(listener.input_wait()),
+            raw(listener.input_wait()),
             libc::SOL_SOCKET,
             libc::SO_REUSEADDR
         ),
         0
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_closed_listener_frees_its_port_for_the_next() {
+    let (listener, port) = listening();
+    let far = std_connect(port);
+    let near = accepted(&listener);
+    drop(listener);
+    drop(near);
+    drop(far);
+    host::TcpListener::bind(at(port)).expect("the closed connections do not hold the port");
 }

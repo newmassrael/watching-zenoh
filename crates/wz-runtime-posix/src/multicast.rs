@@ -2189,21 +2189,21 @@ wz_runtime_coop::with_heap_link_seams! {
     }
 
     /// Join `first` and `second` on one port as two group links of one host are joined
-    /// ([`bind_link`]: each receiver on its family's wildcard, the port shared), send one datagram to
-    /// each group from a third member's sender, and read for `window_ms` what each link's reader is
-    /// handed. `judged`: the links as a session opens them, each reader keeping its own group's
-    /// datagrams by their destination; otherwise the CONTROL, the links as they were before
-    /// destinations were read, which shows whether the host hands a link a group it did not join.
-    /// `iface` is the `#iface=` value, or `None` for the interface routing chooses.
+    /// ([`bind_link`]: each receiver on its family's wildcard, the port shared and the first's the
+    /// system's choice), send one datagram to each group from a third member's sender, and then a
+    /// last one to each, which that group's link hears behind whatever the host handed it of the
+    /// first two: what each link's reader was handed by then. `judged`: the links as a session
+    /// opens them, each reader keeping its own group's datagrams by their destination; otherwise
+    /// the CONTROL, the links as they were before destinations were read, which shows whether the
+    /// host hands a link a group it did not join. `iface` is the `#iface=` value, or `None` for the
+    /// interface routing chooses.
     pub(crate) fn port_cross_talk<S: MulticastSocket + 'static>(
         first: IpAddr,
         second: IpAddr,
-        port: u16,
         iface: Option<&str>,
-        window_ms: u64,
         judged: bool,
     ) -> Result<CrossTalk, MulticastError<S::Error>> {
-        use std::time::{Duration, Instant};
+        use wz_host_test_support::stall::until;
         use wz_runtime_coop::group_transport::{GroupHalves, GroupReceive};
         let cfg = SocketConfig {
             iface,
@@ -2215,7 +2215,7 @@ wz_runtime_coop::with_heap_link_seams! {
         } else {
             Told::Nothing
         };
-        let link = |group| -> Result<_, MulticastError<S::Error>> {
+        let link = |group, port| -> Result<_, MulticastError<S::Error>> {
             let sockets = bind_link_told::<S>(group, port, &cfg, told)?;
             let rx = GroupRx::lent_or_own(None, || alloc::vec![0; UDP_RX_CAPACITY]);
             Ok(HostGroupTransport::<S>::halves(
@@ -2227,18 +2227,22 @@ wz_runtime_coop::with_heap_link_seams! {
                 sockets.destinations,
             ))
         };
-        let GroupHalves { transport: at, receive: mut a } = link(first)?;
-        let GroupHalves { transport: _bt, receive: mut b } = link(second)?;
+        let GroupHalves { transport: at, receive: mut a } = link(first, 0)?;
+        let port = at.group().port();
+        let GroupHalves { transport: _bt, receive: mut b } = link(second, port)?;
         // The sender is a member of neither link, so neither drops its datagrams as its own.
         let sender = bind_link_told::<S>(first, port, &cfg, Told::Nothing)?;
-        sender
-            .write
-            .send_to(SocketAddr::new(first, at.group().port()), b"to-first")
-            .map_err(MulticastError::Socket)?;
-        sender
-            .write
-            .send_to(SocketAddr::new(second, at.group().port()), b"to-second")
-            .map_err(MulticastError::Socket)?;
+        for (group, payload) in [
+            (first, &b"to-first"[..]),
+            (second, &b"to-second"[..]),
+            (first, &b"last-to-first"[..]),
+            (second, &b"last-to-second"[..]),
+        ] {
+            sender
+                .write
+                .send_to(SocketAddr::new(group, port), payload)
+                .map_err(MulticastError::Socket)?;
+        }
         let mut talk = CrossTalk {
             first_heard_its_own: false,
             first_heard_the_other: false,
@@ -2246,18 +2250,20 @@ wz_runtime_coop::with_heap_link_seams! {
             second_heard_the_other: false,
             dropped: 0,
         };
-        let deadline = Instant::now() + Duration::from_millis(window_ms);
-        while Instant::now() < deadline {
+        let (mut first_ended, mut second_ended) = (false, false);
+        until("the last datagram to each group", || {
             while a.recv_with(&mut |got, _| {
                 talk.first_heard_its_own |= got == b"to-first";
                 talk.first_heard_the_other |= got == b"to-second";
+                first_ended |= got == b"last-to-first";
             }) {}
             while b.recv_with(&mut |got, _| {
                 talk.second_heard_its_own |= got == b"to-second";
                 talk.second_heard_the_other |= got == b"to-first";
+                second_ended |= got == b"last-to-second";
             }) {}
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            first_ended && second_ended
+        });
         talk.dropped = a.keeping.foreign.saturating_add(b.keeping.foreign);
         Ok(talk)
     }
@@ -2274,21 +2280,20 @@ wz_runtime_coop::with_heap_link_seams! {
         pub(crate) dropped: u32,
     }
 
-    /// A group link of `own` whose joined socket the host also joined to `other` on the same port, as
-    /// a socket another program on the host shares can be: every host hands that socket `other`'s
-    /// datagrams, whatever it does for a socket that did not join, so the destination check meets a
-    /// foreign datagram on every host. One datagram is sent to each group from a third member's
-    /// sender and the link is read for `window_ms`. `judged`: the link keeps its own group's alone, by
-    /// destination; otherwise the CONTROL, a reader that keeps everything.
+    /// A group link of `own` whose joined socket the host also joined to `other` on the same port,
+    /// as a socket another program on the host shares can be: every host hands that socket
+    /// `other`'s datagrams, whatever it does for a socket that did not join, so the destination
+    /// check meets a foreign datagram on every host. One datagram is sent to `other` from a third
+    /// member's sender and then one to `own`, which the link hears behind it, and the link is read
+    /// until then. `judged`: the link keeps its own group's alone, by destination; otherwise the
+    /// CONTROL, a reader that keeps everything.
     pub(crate) fn foreign_membership<S: MulticastSocket + 'static>(
         own: IpAddr,
         other: IpAddr,
-        port: u16,
         iface: Option<&str>,
-        window_ms: u64,
         judged: bool,
     ) -> Result<ForeignMembership, MulticastError<S::Error>> {
-        use std::time::{Duration, Instant};
+        use wz_host_test_support::stall::until;
         use wz_runtime_coop::group_transport::{GroupHalves, GroupReceive};
         let both = [other];
         let joined_to_both = SocketConfig {
@@ -2302,7 +2307,7 @@ wz_runtime_coop::with_heap_link_seams! {
         } else {
             Told::Nothing
         };
-        let sockets = bind_link_told::<S>(own, port, &joined_to_both, told)?;
+        let sockets = bind_link_told::<S>(own, 0, &joined_to_both, told)?;
         // The link's own group alone is kept: the second membership is the host's, not the link's.
         let destinations = if judged {
             Destinations::of_groups(own, &[], None)
@@ -2323,9 +2328,9 @@ wz_runtime_coop::with_heap_link_seams! {
             loopback: HEARD_ON_THIS_HOST,
             ..SocketConfig::default()
         };
-        let sender = bind_link_told::<S>(own, port, &plain, Told::Nothing)?;
         let port = transport.group().port();
-        for (group, payload) in [(own, &b"to-own"[..]), (other, &b"to-other"[..])] {
+        let sender = bind_link_told::<S>(own, port, &plain, Told::Nothing)?;
+        for (group, payload) in [(other, &b"to-other"[..]), (own, &b"to-own"[..])] {
             sender
                 .write
                 .send_to(SocketAddr::new(group, port), payload)
@@ -2336,14 +2341,13 @@ wz_runtime_coop::with_heap_link_seams! {
             heard_the_other: false,
             dropped: 0,
         };
-        let deadline = Instant::now() + Duration::from_millis(window_ms);
-        while Instant::now() < deadline {
+        until("the datagram to the link's own group", || {
             while link.recv_with(&mut |got, _| {
                 read.heard_its_own |= got == b"to-own";
                 read.heard_the_other |= got == b"to-other";
             }) {}
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            read.heard_its_own
+        });
         read.dropped = link.keeping.foreign;
         Ok(read)
     }
@@ -2352,14 +2356,6 @@ wz_runtime_coop::with_heap_link_seams! {
     /// routing reaches no group, else none, which leaves the choice to routing.
     pub(crate) fn test_group_iface() -> Option<std::string::String> {
         std::env::var("WZ_TEST_GROUP_IFACE").ok()
-    }
-
-    /// A port no socket of this host holds now, the system's choice.
-    pub(crate) fn free_udp_port() -> u16 {
-        std::net::UdpSocket::bind("0.0.0.0:0")
-            .and_then(|probe| probe.local_addr())
-            .map(|at| at.port())
-            .expect("a free port")
     }
 }
 
@@ -4355,9 +4351,7 @@ mod tests {
             let talk = port_cross_talk::<PosixUdpSocket>(
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 31)),
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 32)),
-                free_udp_port(),
                 iface.as_deref(),
-                500,
                 true,
             )
             .expect("two links join on one port");
@@ -4394,9 +4388,7 @@ mod tests {
             let talk = port_cross_talk::<PosixUdpSocket>(
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 33)),
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 34)),
-                free_udp_port(),
                 iface.as_deref(),
-                500,
                 false,
             )
             .expect("two links join on one port");
@@ -4428,9 +4420,7 @@ mod tests {
             let read = foreign_membership::<PosixUdpSocket>(
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 36)),
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 37)),
-                free_udp_port(),
                 iface.as_deref(),
-                500,
                 true,
             )
             .expect("the link joins both groups");
@@ -4464,9 +4454,7 @@ mod tests {
             let read = foreign_membership::<PosixUdpSocket>(
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 38)),
                 IpAddr::V4(Ipv4Addr::new(239, 255, 77, 39)),
-                free_udp_port(),
                 iface.as_deref(),
-                500,
                 false,
             )
             .expect("the link joins both groups");

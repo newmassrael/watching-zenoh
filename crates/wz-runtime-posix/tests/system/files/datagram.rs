@@ -3,22 +3,27 @@
 
 //! The host's datagram sockets as this crate binds, dials and reads them, each answer the kernel's.
 
+#[cfg(unix)]
 use core::ffi::c_int;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+#[cfg(unix)]
 use core::time::Duration;
 
+#[cfg(unix)]
 use wz_runtime_coop::locator_text::{read_dial_target, DialTarget};
 #[cfg(target_os = "linux")]
 use wz_runtime_coop::udp_link::dial_socket;
-use wz_runtime_coop::udp_link::{bind_refused, DatagramSocket, Received, SERVICE_WAIT_MS};
+#[cfg(unix)]
+use wz_runtime_coop::udp_link::SERVICE_WAIT_MS;
+use wz_runtime_coop::udp_link::{bind_refused, DatagramSocket, Received};
 #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
 use wz_runtime_posix::group::MulticastSocket;
-use wz_runtime_posix::net::{PosixNetError, PosixUdpSocket};
+use wz_runtime_posix::host;
 #[cfg(target_os = "linux")]
 use wz_session_core::policy::UdpInterfaceBind;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-use super::{fd, option};
+use super::{codes, option, raw, sys};
 
 /// The IPv4 loopback, on a port the kernel picks.
 const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -26,16 +31,16 @@ const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)
 /// The IPv6 loopback, on a port the kernel picks.
 const LOOPBACK_V6: SocketAddr = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0);
 
-fn pair() -> (PosixUdpSocket, PosixUdpSocket) {
+fn pair() -> (host::UdpSocket, host::UdpSocket) {
     (
-        PosixUdpSocket::bind(LOOPBACK).expect("a first socket"),
-        PosixUdpSocket::bind(LOOPBACK).expect("a second socket"),
+        host::UdpSocket::bind(LOOPBACK).expect("a first socket"),
+        host::UdpSocket::bind(LOOPBACK).expect("a second socket"),
     )
 }
 
 /// The datagram `socket` has next, read into `buf`: one was sent to it before the call, which is
 /// what ends the wait.
-fn received(socket: &PosixUdpSocket, buf: &mut [u8]) -> Received {
+fn received(socket: &host::UdpSocket, buf: &mut [u8]) -> Received {
     socket.wait_readable(-1);
     socket
         .try_recv(buf)
@@ -44,14 +49,15 @@ fn received(socket: &PosixUdpSocket, buf: &mut [u8]) -> Received {
 }
 
 /// How long the kernel holds a receive of `socket` that finds nothing.
-fn receive_timeout(socket: &PosixUdpSocket) -> Duration {
+#[cfg(unix)]
+fn receive_timeout(socket: &host::UdpSocket) -> Duration {
     // SAFETY: every field of a `timeval` is an integer, of which zero is a value.
     let mut held: libc::timeval = unsafe { core::mem::zeroed() };
     let mut len = core::mem::size_of::<libc::timeval>() as libc::socklen_t;
     // SAFETY: `held` and `len` are live and writable, and `len` is `held`'s size.
     let rc = unsafe {
         libc::getsockopt(
-            fd(socket.input_wait()),
+            raw(socket.input_wait()),
             libc::SOL_SOCKET,
             libc::SO_RCVTIMEO,
             (&mut held as *mut libc::timeval).cast(),
@@ -69,7 +75,7 @@ fn receive_timeout(socket: &PosixUdpSocket) -> Duration {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_loopback_socket_is_on_the_loopback_nic() {
-    let socket = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
+    let socket = host::UdpSocket::bind(LOOPBACK).expect("a socket");
     let mut named = Vec::new();
     assert!(
         socket.interfaces_of(socket.local().ip(), &mut |name: &str| {
@@ -88,17 +94,17 @@ fn a_loopback_socket_is_on_the_loopback_nic() {
 #[test]
 fn a_socket_bound_out_of_an_interface_holds_its_address() {
     let at = SocketAddr::from(([0, 0, 0, 0], 0));
-    let socket = PosixUdpSocket::bind_on_interface(at, "lo").expect("the loopback's socket");
+    let socket = host::UdpSocket::bind_on_interface(at, "lo").expect("the loopback's socket");
     assert_eq!(socket.local().ip(), IpAddr::from([127, 0, 0, 1]));
     assert_ne!(socket.local().port(), 0);
     let v6 = SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0));
-    let socket = PosixUdpSocket::bind_on_interface(v6, "lo").expect("its IPv6 socket");
+    let socket = host::UdpSocket::bind_on_interface(v6, "lo").expect("its IPv6 socket");
     assert_eq!(socket.local().ip(), IpAddr::V6(Ipv6Addr::LOCALHOST));
     for absent in ["wz-no-such-if0", ""] {
         assert!(
             matches!(
-                PosixUdpSocket::bind_on_interface(at, absent),
-                Err(PosixNetError::NoInterface)
+                host::UdpSocket::bind_on_interface(at, absent),
+                Err(host::NetError::NoInterface)
             ),
             "{absent:?}"
         );
@@ -113,13 +119,13 @@ fn a_socket_bound_out_of_an_interface_holds_its_address() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_device_dial_binds_its_socket_to_the_device_by_name() {
-    let device_of = |socket: &PosixUdpSocket| {
+    let device_of = |socket: &host::UdpSocket| {
         let mut name = [0u8; libc::IFNAMSIZ];
         let mut len = name.len() as libc::socklen_t;
         // SAFETY: `name` holds `len` bytes, and `len` is live for the call.
         let rc = unsafe {
             libc::getsockopt(
-                fd(socket.input_wait()),
+                raw(socket.input_wait()),
                 libc::SOL_SOCKET,
                 libc::SO_BINDTODEVICE,
                 name.as_mut_ptr().cast(),
@@ -134,7 +140,7 @@ fn a_device_dial_binds_its_socket_to_the_device_by_name() {
     let peer = SocketAddr::from(([127, 0, 0, 1], 7447));
     let device = UdpInterfaceBind::Device;
     let on_lo =
-        dial_socket::<PosixUdpSocket>(&(), node, peer, "udp/127.0.0.1:7447#iface=lo", device)
+        dial_socket::<host::UdpSocket>(&(), node, peer, "udp/127.0.0.1:7447#iface=lo", device)
             .expect("bound to lo");
     assert_eq!(device_of(&on_lo), "lo");
     // Connected, the socket names the address it sends from; a connect to no family undoes
@@ -145,7 +151,7 @@ fn a_device_dial_binds_its_socket_to_the_device_by_name() {
     // SAFETY: `nobody` is a live socket address of the length passed.
     let rc = unsafe {
         libc::connect(
-            fd(on_lo.input_wait()),
+            raw(on_lo.input_wait()),
             &nobody,
             core::mem::size_of::<libc::sockaddr>() as libc::socklen_t,
         )
@@ -156,11 +162,11 @@ fn a_device_dial_binds_its_socket_to_the_device_by_name() {
         node,
         "on the address a dial naming none binds"
     );
-    let plain = dial_socket::<PosixUdpSocket>(&(), node, peer, "udp/127.0.0.1:7447", device)
+    let plain = dial_socket::<host::UdpSocket>(&(), node, peer, "udp/127.0.0.1:7447", device)
         .expect("CONTROL");
     assert_eq!(device_of(&plain), "", "CONTROL");
     assert_eq!(
-        dial_socket::<PosixUdpSocket>(
+        dial_socket::<host::UdpSocket>(
             &(),
             node,
             peer,
@@ -172,7 +178,7 @@ fn a_device_dial_binds_its_socket_to_the_device_by_name() {
     );
     assert_eq!(
         plain.bind_to_device("wz-no-such-if0"),
-        Err(PosixNetError::BindDevice(libc::ENODEV))
+        Err(host::NetError::BindDevice(libc::ENODEV))
     );
 }
 
@@ -181,16 +187,16 @@ fn a_device_dial_binds_its_socket_to_the_device_by_name() {
 /// peer takes no more is no failure: the receive that meets it reads nothing, and the send that
 /// meets it loses its datagram and succeeds. Turned red by a dial that leaves the socket
 /// unconnected (the stranger's datagram is read), by a send that reports the refusal
-/// (`PosixUdpSocket::send_to`), or by a receive that reads it as the socket's failure
-/// (`PosixUdpSocket::recv_waiting`).
+/// (`host::UdpSocket::send_to`), or by a receive that reads it as the socket's failure
+/// (`host::UdpSocket::recv_waiting`).
 #[cfg(target_os = "linux")]
 #[test]
 fn a_dialled_socket_hears_its_peer_alone_and_reads_a_refusal_as_a_lost_datagram() {
-    let peer = PosixUdpSocket::bind(LOOPBACK).expect("the peer");
-    let stranger = PosixUdpSocket::bind(LOOPBACK).expect("a stranger");
+    let peer = host::UdpSocket::bind(LOOPBACK).expect("the peer");
+    let stranger = host::UdpSocket::bind(LOOPBACK).expect("a stranger");
     let node = IpAddr::from([127, 0, 0, 1]);
     let to = peer.local();
-    let dialled = dial_socket::<PosixUdpSocket>(
+    let dialled = dial_socket::<host::UdpSocket>(
         &(),
         node,
         to,
@@ -237,6 +243,7 @@ fn a_dialled_socket_hears_its_peer_alone_and_reads_a_refusal_as_a_lost_datagram(
 /// name is dialled at, and the answer is cut at the room it is given; an answer given no room
 /// is none. Turned red by an address answered at the wrong port or past the room, or by a
 /// resolver not asked.
+#[cfg(unix)]
 #[test]
 fn the_host_resolver_answers_a_name_with_its_addresses() {
     let Ok(DialTarget::Named(name)) = read_dial_target("tcp/localhost:7447", true) else {
@@ -244,7 +251,7 @@ fn the_host_resolver_answers_a_name_with_its_addresses() {
     };
     let unset = SocketAddr::from(([0, 0, 0, 0], 0));
     let mut found = [unset; 4];
-    let count = PosixUdpSocket::resolve(&name, &mut found);
+    let count = host::UdpSocket::resolve(&name, &mut found);
     assert!(count >= 1, "localhost resolves");
     let answered = found.get(..count).expect("the count is within the room");
     for at in answered {
@@ -252,17 +259,17 @@ fn the_host_resolver_answers_a_name_with_its_addresses() {
         assert_eq!(at.port(), 7447, "{at}");
     }
     let mut one = [unset; 1];
-    assert_eq!(PosixUdpSocket::resolve(&name, &mut one), 1);
+    assert_eq!(host::UdpSocket::resolve(&name, &mut one), 1);
     assert_eq!(one.first().map(SocketAddr::port), Some(7447));
-    assert_eq!(PosixUdpSocket::resolve(&name, &mut []), 0);
+    assert_eq!(host::UdpSocket::resolve(&name, &mut []), 0);
 }
 
 /// A datagram between two IPv6 sockets is taken with its source, and the source is the
 /// sender's own end, as a link compares it. Needs the host's IPv6 loopback.
 #[test]
 fn an_ipv6_datagram_is_taken_with_its_source() {
-    let a = PosixUdpSocket::bind(LOOPBACK_V6).expect("an IPv6 socket");
-    let b = PosixUdpSocket::bind(LOOPBACK_V6).expect("a second IPv6 socket");
+    let a = host::UdpSocket::bind(LOOPBACK_V6).expect("an IPv6 socket");
+    let b = host::UdpSocket::bind(LOOPBACK_V6).expect("a second IPv6 socket");
     assert_eq!(b.local().ip(), LOOPBACK_V6.ip());
     assert_ne!(b.local().port(), 0, "the locator must name a real port");
     a.send_to(b.local(), b"ping6").expect("a send");
@@ -277,21 +284,21 @@ fn an_ipv6_datagram_is_taken_with_its_source() {
 /// more of is `Exhausted`. Turned red by a refusal that names every failed bind one way.
 #[test]
 fn a_port_another_socket_holds_is_refused_as_in_use() {
-    let first = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
-    let taken = PosixUdpSocket::bind(first.local())
+    let first = host::UdpSocket::bind(LOOPBACK).expect("a socket");
+    let taken = host::UdpSocket::bind(first.local())
         .err()
         .expect("the port is held");
     assert_eq!(
-        bind_refused::<PosixUdpSocket>(taken),
+        bind_refused::<host::UdpSocket>(taken),
         LinkOpenError::AddressInUse
     );
     assert_eq!(
-        bind_refused::<PosixUdpSocket>(PosixNetError::Socket(libc::EMFILE)),
+        bind_refused::<host::UdpSocket>(host::NetError::Socket(codes::NO_MORE_SOCKETS)),
         LinkOpenError::Exhausted,
         "CONTROL: no descriptor left"
     );
     assert_eq!(
-        bind_refused::<PosixUdpSocket>(PosixNetError::Socket(libc::EAFNOSUPPORT)),
+        bind_refused::<host::UdpSocket>(host::NetError::Socket(codes::NO_FAMILY)),
         LinkOpenError::Unsupported
     );
 }
@@ -299,23 +306,19 @@ fn a_port_another_socket_holds_is_refused_as_in_use() {
 /// The hop limit is set in the option of the socket's family, and read back from it.
 #[test]
 fn the_hop_limit_is_the_option_of_the_sockets_family() {
-    let v4 = PosixUdpSocket::bind(LOOPBACK).expect("an IPv4 socket");
+    let v4 = host::UdpSocket::bind(LOOPBACK).expect("an IPv4 socket");
     v4.set_multicast_hops(4).expect("a hop limit");
     assert_eq!(
-        option(
-            fd(v4.input_wait()),
-            libc::IPPROTO_IP,
-            libc::IP_MULTICAST_TTL
-        ),
+        option(raw(v4.input_wait()), sys::IPPROTO_IP, sys::IP_MULTICAST_TTL),
         4
     );
-    let v6 = PosixUdpSocket::bind(LOOPBACK_V6).expect("an IPv6 socket");
+    let v6 = host::UdpSocket::bind(LOOPBACK_V6).expect("an IPv6 socket");
     v6.set_multicast_hops(6).expect("a hop limit");
     assert_eq!(
         option(
-            fd(v6.input_wait()),
-            libc::IPPROTO_IPV6,
-            libc::IPV6_MULTICAST_HOPS
+            raw(v6.input_wait()),
+            sys::IPPROTO_IPV6,
+            sys::IPV6_MULTICAST_HOPS
         ),
         6
     );
@@ -323,7 +326,7 @@ fn the_hop_limit_is_the_option_of_the_sockets_family() {
 
 #[test]
 fn a_bind_on_port_zero_names_the_port_the_kernel_chose() {
-    let socket = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
+    let socket = host::UdpSocket::bind(LOOPBACK).expect("a socket");
     assert_eq!(socket.local().ip(), LOOPBACK.ip());
     assert_ne!(
         socket.local().port(),
@@ -333,11 +336,12 @@ fn a_bind_on_port_zero_names_the_port_the_kernel_chose() {
 }
 
 /// Red when a socket keeps the address it was bound to: the unspecified one reaches no peer.
+#[cfg(unix)]
 #[test]
 fn a_connected_socket_names_the_address_its_datagrams_leave_from() {
     let (far, _) = pair();
     let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-    let near = PosixUdpSocket::bind(any).expect("a socket");
+    let near = host::UdpSocket::bind(any).expect("a socket");
     let bound = near.local();
     assert_eq!(bound.ip(), any.ip());
     near.connect(far.local()).expect("connected");
@@ -361,9 +365,10 @@ fn a_datagram_sent_to_a_socket_is_taken_with_its_source() {
 /// A socket with nothing queued answers so both ways, and the receive that waits does so for the
 /// time the socket was bound with, the one a link's step waits, which the kernel reads back.
 /// Turned red by a bind that leaves the receive with no timeout.
+#[cfg(unix)]
 #[test]
 fn a_quiet_socket_answers_nothing_yet_both_ways_for_the_time_it_was_bound_with() {
-    let socket = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
+    let socket = host::UdpSocket::bind(LOOPBACK).expect("a socket");
     let mut buf = [0u8; 16];
     assert_eq!(socket.try_recv(&mut buf), Ok(None));
     let asked = Duration::from_millis(SERVICE_WAIT_MS as u64);
@@ -394,6 +399,7 @@ fn a_queued_datagram_is_taken_without_waiting() {
 /// A longer receive timeout is the kernel's from then on, and a datagram ends the receive that
 /// waits under it: the hour it was given is longer than this test. Turned red by a timeout set
 /// in another unit, or not set.
+#[cfg(unix)]
 #[test]
 fn a_longer_receive_timeout_is_taken_and_a_datagram_still_ends_the_wait() {
     const HOUR_MS: c_int = 3_600_000;
@@ -414,14 +420,14 @@ fn a_longer_receive_timeout_is_taken_and_a_datagram_still_ends_the_wait() {
 /// what another socket sent: the member's datagram is the first its receive finds, with nothing
 /// queued behind it. The CONTROL is the same two sends to a socket with no filter, whose first
 /// datagram is the own one. Turned red by a filter the kernel refuses
-/// (`PosixUdpSocket::drop_sent_by`), or one that drops the member's datagram too.
+/// (`host::UdpSocket::drop_sent_by`), or one that drops the member's datagram too.
 #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
 #[test]
 fn the_kernel_drops_what_the_own_socket_sent_and_keeps_a_members() {
-    let own = PosixUdpSocket::bind(LOOPBACK).expect("the own socket");
-    let member = PosixUdpSocket::bind(LOOPBACK).expect("a member's socket");
-    let plain = PosixUdpSocket::bind(LOOPBACK).expect("a socket with no filter");
-    let filtered = PosixUdpSocket::bind(LOOPBACK).expect("a filtered socket");
+    let own = host::UdpSocket::bind(LOOPBACK).expect("the own socket");
+    let member = host::UdpSocket::bind(LOOPBACK).expect("a member's socket");
+    let plain = host::UdpSocket::bind(LOOPBACK).expect("a socket with no filter");
+    let filtered = host::UdpSocket::bind(LOOPBACK).expect("a filtered socket");
     assert!(
         MulticastSocket::drop_sent_by(&filtered, own.local()),
         "the kernel takes the filter"
@@ -465,6 +471,7 @@ fn a_datagram_longer_than_the_buffer_is_told_cut_to_it() {
         Received::cut_to(4, a.local()),
         "the longer datagram, cut to the buffer"
     );
+    assert_eq!(&buf, b"0123");
     assert_eq!(
         received(&b, &mut buf),
         Received::whole(4, a.local()),
@@ -501,9 +508,9 @@ fn a_datagram_past_the_zenoh_mtu_is_told_cut_and_one_of_it_is_whole() {
 
 #[test]
 fn binding_a_port_that_is_taken_is_a_bind_error() {
-    let first = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
-    match PosixUdpSocket::bind(first.local()) {
-        Err(PosixNetError::Bind(e)) => assert_eq!(e, libc::EADDRINUSE),
+    let first = host::UdpSocket::bind(LOOPBACK).expect("a socket");
+    match host::UdpSocket::bind(first.local()) {
+        Err(host::NetError::Bind(e)) => assert_eq!(e, codes::IN_USE),
         Err(other) => panic!("a different error: {other:?}"),
         Ok(_) => panic!("a second bind on a taken port must fail"),
     }

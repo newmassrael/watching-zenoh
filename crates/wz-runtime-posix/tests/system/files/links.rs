@@ -3,14 +3,11 @@
 
 //! The links the host's sockets open: a dial by its locator, the ends it names.
 
-use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::net::{TcpListener, UdpSocket};
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::TcpListener;
 
 use wz_runtime_coop::session_drive::{Locator, SessionLinks};
-use wz_runtime_coop::udp_link::DatagramSocket;
-use wz_runtime_posix::links::PosixLinks;
-use wz_runtime_posix::net::PosixUdpSocket;
-use wz_runtime_posix::stream::PosixTcpDial;
+use wz_runtime_posix::host;
 use wz_session_core::link::{BoxedLinkDriver, LinkEndsText};
 
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -19,7 +16,7 @@ const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 fn a_dial_names_the_link_it_opens_over_the_hosts_sockets() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
     let port = listener.local_addr().expect("its port").port();
-    let links = PosixLinks::new(LOOPBACK, PosixTcpDial::DEFAULT);
+    let links = host::Links::new(LOOPBACK, host::TcpDial::DEFAULT);
     let tcp = links
         .open_initiator(Locator::tcp(SocketAddr::new(LOOPBACK, port)))
         .expect("a connection")
@@ -38,11 +35,16 @@ fn a_dial_names_the_link_it_opens_over_the_hosts_sockets() {
 /// Links bound on the IPv4 address dial an IPv6 locator over sockets of its family, as the
 /// stacks of the C ABIs bind every interface of one family and reach the other: the stream's
 /// ends and the datagram link's peer are named in brackets. Needs the host's IPv6 loopback.
+#[cfg(unix)]
 #[test]
 fn links_bound_on_ipv4_dial_an_ipv6_locator_over_its_family() {
+    use core::net::Ipv6Addr;
+    use std::net::UdpSocket;
+    use wz_runtime_coop::udp_link::DatagramSocket;
+
     let listener = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).expect("an IPv6 listener");
     let port = listener.local_addr().expect("its port").port();
-    let links = PosixLinks::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), PosixTcpDial::DEFAULT);
+    let links = host::Links::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), host::TcpDial::DEFAULT);
     let tcp = links
         .open_initiator(Locator::tcp(SocketAddr::from((Ipv6Addr::LOCALHOST, port))))
         .expect("a connection")
@@ -66,9 +68,38 @@ fn links_bound_on_ipv4_dial_an_ipv6_locator_over_its_family() {
     assert_eq!(ends.dst.as_str(), format!("udp/[::1]:{udp_port}"));
     // The address its datagrams leave from, where a dialled socket is connected; the
     // unspecified one it was bound to elsewhere.
-    let own = match <PosixUdpSocket as DatagramSocket>::CONNECTS {
+    let own = match <host::UdpSocket as DatagramSocket>::CONNECTS {
         true => "udp/[::1]:",
         false => "udp/[::]:",
     };
     assert!(ends.src.as_str().starts_with(own), "{}", ends.src);
+}
+
+/// Links whose owner waits on them hand the owner a wait on each socket: the cooperative engine of
+/// the pico C ABI waits outside its lock on what these give. Turned red by a link that names no
+/// socket, whose wait stays in its own loop.
+#[cfg(windows)]
+#[test]
+fn links_waited_by_their_owner_give_a_wait_on_each_socket() {
+    use wz_runtime_coop::session_drive::{SessionDatagramLink, WaitOn};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let port = listener.local_addr().expect("its port").port();
+    let links = host::Links::new(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner();
+    // Each opened link is held whole: its sink owns the cell the pump reads through, so a pump
+    // kept without its sink reads a link that is gone.
+    let tcp = links
+        .open_initiator(Locator::tcp(SocketAddr::new(LOOPBACK, port)))
+        .expect("a connection");
+    assert!(
+        matches!(tcp.pump().input_wait(), Some(WaitOn::Socket(_))),
+        "the wait names the socket, whose receive completes on the session's port"
+    );
+    let udp = links
+        .open_initiator(Locator::udp(SocketAddr::new(LOOPBACK, port)))
+        .expect("a datagram socket");
+    assert!(
+        matches!(udp.pump().input_wait(), Some(WaitOn::Socket(_))),
+        "a datagram socket gives one too"
+    );
 }
