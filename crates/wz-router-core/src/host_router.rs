@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A host's locks, wake and dial queue as a router's engine ([`HostRouter`]): the host's mutex
-//! and condition (`wz-host-sync`), the standard library's channel, and a reader-writer lock whose read is taken again
-//! while a writer waits. An engine of a host runs the router over it and names, through
+//! A host's locks, wake and dial queue as a router's engine ([`HostRouter`]): the host's mutex,
+//! condition and reader-writer lock (`wz-host-sync`), and the standard library's channel. An engine
+//! of a host runs the router over it and names, through
 //! [`HostSide`], only what is its own: the runtime the node's link registry is kept on, the bound
 //! of its reassembly, where a long send runs, and its groups and shared memory.
 //!
@@ -18,8 +18,7 @@ use core::ptr::NonNull;
 use core::time::Duration;
 use std::sync::mpsc;
 
-use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
-use wz_host_sync::{Condvar, Mutex, MutexGuard};
+use wz_host_sync::{Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use wz_session_core::plane_lock::{made_value, LockFamily, RwLockFamily};
 
 use crate::router_engine::RouterEngine;
@@ -54,11 +53,10 @@ pub trait HostSide: 'static {
 /// The host's locks as a router family, and with a [`HostSide`] `S`, the router's engine. A
 /// name that holds nothing: no value of it is ever made.
 ///
-/// The reader-writer lock is not the standard library's: a reader of that one may wait behind a
-/// writer that waits, which [`RouterLocks::read_guard`] rules out (a thread that holds a read
-/// takes it again, and a step that keeps the writers out lets the readers in). A read here is
-/// recursive, so it never queues behind a waiting writer; only
-/// [`RouterLocks::read_behind_a_writer_waiting`] does.
+/// A read of the reader-writer lock is recursive, so it never queues behind a writer that waits,
+/// which [`RouterLocks::read_guard`] rules out: a thread that holds a read takes it again, and a
+/// step that keeps the writers out lets the readers in. Only
+/// [`RouterLocks::read_behind_a_writer_waiting`] queues.
 pub struct HostRouter<S = ()>(Infallible, PhantomData<fn() -> S>);
 
 impl<S> Clone for HostRouter<S> {
@@ -290,6 +288,7 @@ mod tests {
     use super::*;
     use crate::router_locks::LockCell;
     use std::format;
+    use wz_host_sync::model::{check, scope};
 
     /// A cell answers the value it was last given, a replace answers the one before it, and an
     /// update answers the value it made and leaves it there. Turned red by a cell method that
@@ -311,21 +310,47 @@ mod tests {
         assert_eq!(format!("{cell:?}"), "LockCell(10)");
     }
 
-    /// A cell is shared by threads through the family's lock: every update of every thread is
-    /// counted. Turned red by an update that reads and writes under two holds of the lock.
+    /// A cell is shared by threads through the family's lock: the update of each is counted, under
+    /// every schedule of the two. Turned red by an update that reads and writes under two holds of
+    /// the lock.
     #[test]
     fn the_updates_of_two_threads_are_each_counted() {
-        let cell = LockCell::<HostRouter, u64>::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..2 {
-                scope.spawn(|| {
-                    for _ in 0..1000 {
-                        cell.update(|value| value + 1);
-                    }
-                });
-            }
+        check(|| {
+            let cell = LockCell::<HostRouter, u64>::new(0);
+            scope(|threads| {
+                threads.spawn(|| cell.update(|value| value + 1));
+                cell.update(|value| value + 1);
+            });
+            assert_eq!(cell.get(), 2);
         });
-        assert_eq!(cell.get(), 2000);
+    }
+
+    /// A thread that holds a read of the family's reader-writer lock takes it again while a writer
+    /// waits, under every schedule of the two, and one that queues behind the writer that waits
+    /// ([`RouterLocks::read_behind_a_writer_waiting`]) reads what it wrote. Turned red by a
+    /// `read_guard` that queues behind a waiting writer (a deadlock: the writer waits for the read
+    /// this thread holds), or by a `read_behind_a_writer_waiting` that goes past it.
+    #[test]
+    fn a_read_is_taken_again_beside_a_waiting_writer_and_a_queued_one_after_it() {
+        check(|| {
+            let lock = HostRouter::<()>::rw_lock(1_u32);
+            let held = HostRouter::<()>::read_guard(&lock);
+            let late = scope(|threads| {
+                threads.spawn(|| *HostRouter::<()>::write_guard(&lock) = 2);
+                // The model's clock moves once every other thread waits: the writer does.
+                wz_host_sync::sleep_ms(1);
+                let again = HostRouter::<()>::read_guard(&lock);
+                assert_eq!((*held, *again), (1, 1), "no write while it is read");
+                let late = threads.spawn(|| {
+                    *HostRouter::<()>::read_behind_a_writer_waiting(&lock, Duration::ZERO)
+                });
+                wz_host_sync::sleep_ms(1);
+                drop(held);
+                drop(again);
+                late.join()
+            });
+            assert_eq!(late, 2, "the queued read came after the writer");
+        });
     }
 
     /// A wake given before the wait is taken by it, and two wakes before one wait are taken as

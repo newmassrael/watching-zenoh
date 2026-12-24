@@ -175,7 +175,7 @@ codec-response-final = ["wz-session-core?/codec-response-final"]
 
 # The standard library, which the router needs (its threads and its clock), and the host's locks
 # as a router's engine (`host_router`); no preset without an operating system names it.
-std = ["dep:parking_lot", "dep:wz-host-sync"]
+std = ["dep:wz-host-sync"]
 # The router: its tables, its routes and its egress (`router_forward`), over a face and locks an
 # engine names. It needs `std`.
 router = [
@@ -247,14 +247,14 @@ getrandom = { version = "0.2", optional = true }
 arc-swap = { version = "1.7", optional = true }
 # The router's routing lines as tracing events (`tracing-spans`).
 tracing = { version = "0.1.41", optional = true }
-# The reader-writer lock of the host's router family (`std`, `host_router`), whose read is
-# taken again while a writer waits.
-parking_lot = { version = "0.12", default-features = false, optional = true }
-# The mutex and condition of the host's router family (`std`, `host_router`): the host's own,
+# The locks and the condition of the host's router family (`std`, `host_router`): the host's own,
 # which take no memory when first taken on any host.
 wz-host-sync = { path = "../wz-host-sync", optional = true }
 
 [dev-dependencies]
+# The model checker (`model`): the locks of the host's router family are its in a test, so what two
+# threads do to one router is run under every schedule of them.
+wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 # The shared-memory chunks the router's tests relay.
 wz-shm-host = { path = "../wz-shm-host" }
 # The sessions the router's tests hand it as faces: a session of an engine's default set, which
