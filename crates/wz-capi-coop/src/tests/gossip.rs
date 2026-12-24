@@ -556,6 +556,15 @@ impl Told {
         }
     }
 
+    /// A takes no byte from here on, and a put M's link stages for it leaves no room for what
+    /// comes after: a link lends one message a place before its stream has room for it, where a
+    /// list would stand in its order with nothing held.
+    #[cfg(any(wz_send_waits, wz_plans, feature = "router"))]
+    fn fill(&self, sim: &Sim) {
+        sim.withhold_room(self.a_end);
+        put(&self.m, b"staged");
+    }
+
     /// C, a third peer, begins its dial to M.
     fn joined(&self, sim: &Sim) -> HandedSession {
         peer(sim, 4, C_ZID, Some(&self.m_at), told_of_every_node()).0
@@ -628,7 +637,7 @@ fn a_put_that_waits_for_room_goes_behind_the_list_it_writes() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let mut told = Told::new(&sim);
-        sim.withhold_room(told.a_end);
+        told.fill(&sim);
         let _c = told.joined(&sim);
         sim.turns_until("M to hold C", || told.m.faces_up() == 2);
         told.m.stand_still();
@@ -660,8 +669,8 @@ fn a_put_that_waits_for_room_goes_behind_the_list_it_writes() {
         sim.turns_to_rest();
         assert_eq!(
             told.heard.lock().unwrap().as_slice(),
-            [b"waited".to_vec()],
-            "seed {seed:#x}: once"
+            [b"staged".to_vec(), b"waited".to_vec()],
+            "seed {seed:#x}: each once"
         );
     });
 }
@@ -677,7 +686,7 @@ fn a_list_refused_for_room_holds_its_link_as_its_write_ends() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let told = Told::new(&sim);
-        sim.withhold_room(told.a_end);
+        told.fill(&sim);
         let _c = told.joined(&sim);
         sim.turns_until("M to hold C", || told.m.faces_up() == 2);
         assert_eq!(
@@ -727,7 +736,7 @@ fn a_put_the_reader_makes_goes_behind_the_list_it_writes() {
             )
             .expect("the session declares the subscriber");
         sim.turns_to_rest();
-        sim.withhold_room(a_end);
+        told.fill(&sim);
         let _c = told.joined(&sim);
         sim.turns_until("M to hold C", || told.m.faces_up() == 2);
         let a_was_told = || {
@@ -738,7 +747,7 @@ fn a_put_the_reader_makes_goes_behind_the_list_it_writes() {
         assert_eq!(a_was_told(), None, "seed {seed:#x}: CONTROL: A is owed it");
         put(&told._a, b"up");
         sim.turns_until("A to hear the answer", || {
-            !told.heard.lock().unwrap().is_empty()
+            told.heard.lock().unwrap().contains(&b"answered".to_vec())
         });
         let (list, data) = a_was_told().expect("A is told of C and sent the answer");
         assert!(
@@ -758,7 +767,7 @@ fn a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let told = Told::new(&sim);
-        sim.withhold_room(told.a_end);
+        told.fill(&sim);
         let _c = told.joined(&sim);
         sim.turns_until("M to hold C", || told.m.faces_up() == 2);
         assert_eq!(
@@ -770,7 +779,7 @@ fn a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends() {
         super::sim::room_again(told.a_end);
         put(&told.m, b"routed");
         sim.turns_until("A to hear the put the router sent it", || {
-            !told.heard.lock().unwrap().is_empty()
+            told.heard.lock().unwrap().contains(&b"routed".to_vec())
         });
     });
 }
