@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The properties the tokio engine alone held for the advanced publisher and subscriber are held by the cooperative engine's tests now, so removing the tokio engine takes none of them. Every one of them passed on the cooperative engine as first written but one, whose expectation was the defect: the default request-target omits the target from the Request, so the startup get is held to both values of that policy.
+'''
+changes = '''
+- wz-capi-coop tests/advanced.rs: a recovered delete, an unanswered history's end, a publisher of no name, one of another key, samples ordered by their own clock, a background subscriber, a remote-only origin, and the startup get's target under both request-target values
+- wz-ext-pubsub advanced_publisher/tests.rs: a put's encoding and attachment go out with the sample, and a chunk of shared memory is kept and answered as the chunk
+- no product code is changed
+'''
+verification = '''
+- on the branch merged with main: wz-capi-coop tests::advanced 13 passed and the two wz-ext-pubsub tests passed, all features
+- before the merge: the same 13 and 2 passed in the narrow leg forms that build them
+- eleven mutations of wz-ext-pubsub, each new test red under one of its own; the newest-time rule is applied at two places, and a mutation of the first alone changes nothing a subscriber sees
+- clippy of wz-capi-coop and wz-ext-pubsub with all features and all targets, exit 0
+- nostd, pdef, api and ship against the merge base: flash +0, RAM +0
+- 18 static gates exit 0; fact_owner_gate --entities exit 1
+- not run: the whole suites
+'''
+carry = '''
+- none
+'''
