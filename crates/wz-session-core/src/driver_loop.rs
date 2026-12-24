@@ -3415,7 +3415,7 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
     // lent as shareable storage, which is the lend's.
     #[cfg(wz_asked_requests)]
     {
-        let stays = walk.may_stop;
+        let stays = walk.may_stop && read.is_ok();
         #[cfg(feature = "rx-shared-bytes")]
         let stays = stays && walk.place.frame.is_none();
         if on_event
@@ -3500,8 +3500,10 @@ pub fn walk_lending_requests<F: EventSink + ?Sized>(
                 .payload
                 .first()
                 .is_some_and(|header| !crate::network_message::is_transport_mid(header & 0x1F));
+            // A Query left for its host stops the walk even where nothing follows it, so the link
+            // keeps the datagram it lies in until it is handed (`unit_walk::walk_units`).
             let stopped =
-                left || (follows && walk.may_stop && (left_ask(sink) || !sink.takes_another()));
+                left || (walk.may_stop && (left_ask(sink) || (follows && !sink.takes_another())));
             if !follows || stopped {
                 break stopped;
             }

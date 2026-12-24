@@ -489,8 +489,9 @@ fn run_rx<R: FaceRx, H: EventSink>(
 ) -> Walked {
     // Read before the walk: a link the walk establishes is brought up by the next look at its
     // life, before which nothing behind its handshake is read.
-    let settled = rx.established();
-    let stood = settled && rx.stands();
+    // A link whose session stands completed its handshake, and is asked nothing more.
+    let stood = rx.stands();
+    let settled = stood || rx.established();
     let due = matches!(input, ReadInput::Due);
     if due {
         rx.begin(now_ms, hand);
@@ -528,17 +529,20 @@ fn run_rx<R: FaceRx, H: EventSink>(
     hand_left::<R, H>(hand);
     let took = run != 0;
     *taken = taken.wrapping_add(run);
-    let opened = took && !settled && rx.established();
     // A unit that took the session out of its establishment (the peer's Close) is served after
     // it as well, so the walk that took it finds the session ended and ends the link, as
     // zenoh-pico's read ends its transport on the Close it processed: a walk that left the end to
     // the next one would leave the link's due at once, for a wait that ends at once only to have
     // the next pass end it.
-    let left = took && stood && !rx.stands();
-    if (due || !took || opened || left) && rx.serve(now_ms, hand) {
+    let turned = if stood {
+        !rx.stands()
+    } else {
+        !settled && rx.established()
+    };
+    if (due || !took || turned) && rx.serve(now_ms, hand) {
         return Walked::Ended;
     }
-    while took && settled && !left && rx.takes_on(run) && hand.reads_on() {
+    while took && settled && !turned && rx.takes_on(run) && hand.reads_on() {
         let units = rx.take_held(now_ms, RUN_UNITS.saturating_sub(run), hand);
         hand_left::<R, H>(hand);
         if units == 0 {
