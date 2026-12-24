@@ -89,6 +89,33 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
     program.dropped.fetch_add(1, Ordering::SeqCst);
 }
 
+/// A transport of `program`'s, lying in `storage`.
+///
+/// # Safety
+/// `program` and `storage` outlive the transport.
+unsafe fn over(
+    program: &Program,
+    storage: &mut zext_transport_storage_t,
+) -> zext_owned_transport_t {
+    let calls = zext_transport_t {
+        struct_size: size_of::<zext_transport_t>(),
+        context: std::ptr::from_ref(program).cast_mut().cast(),
+        open: Some(on_open),
+        send: Some(on_send),
+        close: Some(on_close),
+        drained: None,
+        drop: Some(on_drop),
+        datagram_facts: 0,
+        reserved: 0,
+    };
+    // SAFETY: a zeroed transport is the gravestone, which the door overwrites; the calls are copied.
+    unsafe {
+        let mut transport: zext_owned_transport_t = std::mem::zeroed();
+        assert_eq!(zext_transport_new(&mut transport, storage, &calls), Z_OK);
+        transport
+    }
+}
+
 /// A config that listens over `transport`.
 ///
 /// # Safety
@@ -144,26 +171,15 @@ fn end(mut session: z_owned_session_t) {
 fn a_last_commit_gives_back_beside_a_call_of_the_library() {
     let _program = crate::programs::admit();
     let runs = check_with(SEARCH, || {
-        let program = Program::default();
-        let mut storage = zext_transport_storage_t::new();
-        let calls = zext_transport_t {
-            struct_size: size_of::<zext_transport_t>(),
-            context: std::ptr::from_ref(&program).cast_mut().cast(),
-            open: Some(on_open),
-            send: Some(on_send),
-            close: Some(on_close),
-            drained: None,
-            drop: Some(on_drop),
-            datagram_facts: 0,
-            reserved: 0,
-        };
-        // SAFETY: each slot is this run's, and the storage and the program outlive the last commit.
+        let (program, other) = (Program::default(), Program::default());
+        let (mut storage, mut others) = (
+            zext_transport_storage_t::new(),
+            zext_transport_storage_t::new(),
+        );
+        // SAFETY: each slot is this run's, and the storages and the programs outlive their
+        // transports.
         let (mut place, beside) = unsafe {
-            let mut transport: zext_owned_transport_t = std::mem::zeroed();
-            assert_eq!(
-                zext_transport_new(&mut transport, &mut storage, &calls),
-                Z_OK
-            );
+            let mut transport = over(&program, &mut storage);
             let lent = open(listens(&transport));
             let mut link: zext_link_t = 0;
             assert_eq!(
@@ -183,7 +199,10 @@ fn a_last_commit_gives_back_beside_a_call_of_the_library() {
             );
             zext_transport_drop(zext_transport_move(&mut transport));
             end(lent);
-            (place, open(config()))
+            let mut transport = over(&other, &mut others);
+            let beside = open(listens(&transport));
+            zext_transport_drop(zext_transport_move(&mut transport));
+            (place, beside)
         };
         assert_eq!(
             program.dropped.load(Ordering::SeqCst),
@@ -214,6 +233,11 @@ fn a_last_commit_gives_back_beside_a_call_of_the_library() {
             program.dropped.load(Ordering::SeqCst),
             1,
             "the transport went with the last commit"
+        );
+        assert_eq!(
+            other.dropped.load(Ordering::SeqCst),
+            1,
+            "and the other's with its session"
         );
     });
     assert!(
