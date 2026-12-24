@@ -150,7 +150,7 @@ wz-conformance-build = { path = "../wz-conformance-build" }
 [features]
 # The default build is the zenoh-pico preset on the cooperative engine (docs/c-abi-engine-and-memory.md,
 # E1 and P1): every capability of zenoh-pico's own default build and nothing beyond it, over
-# `os-host`, its tables taken at their first row as zenoh-pico's are (`tables-on-use`). Each
+# `os-host`, a session's tables taken at its open (docs/size/steps/tables-at-open.md). Each
 # extension of wz's is on only where a build names it (owner, 2026-12-07; deploy/wz-config.toml).
 # Its limits are the build environment's (`WZ_LIMIT_*`), not a feature's. One zenoh-pico bounds
 # itself is at that bound where none is stated (`[limit.pico_preset]`), in a graph whose session core
@@ -170,7 +170,6 @@ default = [
     "liveliness-get",
     "multi-thread",
     "lease-expiry-close",
-    "tables-on-use",
 ]
 # The ENGINE that runs a session is the cooperative one (`wz-capi-coop`, one session the program
 # steps with `zp_read` and `zp_spin_once` and a read task that is a thread stepping it), named by
@@ -1037,9 +1036,9 @@ config-policy = [
 # `tables-on-use`: the cooperative engine's sessions take their tables' memory at each table's
 # first row and reserve no arena, the state the one block an open takes (`wz-capi-coop`'s
 # `tables-on-use`). A form, not a capability: the library's doors are the same, and the moment
-# the memory is taken is what changes. On in the default build, as zenoh-pico's own, and where
-# the configuration's axis of the moment (`table-memory`, deploy/wz-config.toml) chooses `on-use`;
-# off in a build without the defaults that does not name it, and in the host profiles.
+# the memory is taken is what changes. On only where a build names it or the configuration's axis
+# of the moment (`table-memory`, deploy/wz-config.toml) chooses `on-use`; no default, preset or
+# profile does (docs/size/steps/tables-at-open.md).
 tables-on-use = ["wz-capi-coop?/tables-on-use"]
 # `conformance-digest`: `zext_conformance_digest`, the digest of the configuration the library
 # was built with (`src/conformance.rs`). wz's own: on in a build that names nothing and in a

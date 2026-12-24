@@ -4865,6 +4865,7 @@ mod tests {
     #[cfg(not(wz_on_use))]
     const ONE_TABLE_BYTES: usize = match wz_session_core::bounded::laid_out_bytes(
         super::super::CoopTables::<wz_capi_port::PortCallbacks>::places(0).seq_lines(),
+        false,
     ) {
         Ok(bytes) => bytes,
         Err(refused) => panic!("{}", refused.reason()),

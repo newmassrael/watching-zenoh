@@ -13795,15 +13795,14 @@ by default.
 # comes or goes with it, so it selects none and the option adds its cargo feature to the build the
 # configuration resolves to (`wz_config.py` `axis_option_features`), on the cooperative engine of
 # the pico ABI alone: the tokio engine's runtime and the other ABIs take their memory as their
-# tables grow whatever is named. Every original takes each object's memory when it first exists, so
-# the default is `on-use`, as every default of the Kconfig is the pico ABI's; a profile that keeps
-# the no-heap contract states `at-open` over its base (configs/profiles/host-peer-ext.conf,
-# host-peer.conf).
+# tables grow whatever is named. Every original takes each object's memory when it first exists;
+# wz's presets of them reserve a session's at its open (the owner's ruling,
+# docs/size/steps/tables-at-open.md), and what a program can tell apart is where a full heap refuses.
 [[axis]]
 id = "table-memory"
 kconfig = "WZ_TABLE_MEMORY"
 prompt = "When a session of the cooperative engine takes the memory of its tables"
-default = "on-use"
+default = "at-open"
 help = '''
 At the open, from the session's limits, and nothing after (docs/upstream-parity.md, D12), or at
 each table's first row, as the originals allocate. Either way a table holds the build's bound
@@ -13816,9 +13815,16 @@ id = "at-open"
 axis = "table-memory"
 kconfig = "WZ_TABLE_MEMORY_AT_OPEN"
 prompt = "At the open, from the session's limits, and nothing after (D12)"
+# Every original allocates each object as it comes to exist, zenoh-pico from the heap
+# (`vendor/zenoh-pico/src/system/unix/system.c` @ `void *z_malloc(size_t size) { return malloc(size); }`)
+# and a zenoh session, which zenoh-c's is, into maps that grow with each declaration
+# (`zenoh/src/api/session.rs` @ `pub(crate) subscribers: HashMap<Id, Arc<SubscriberState>>,`).
+# The preset of each states this option all the same: wz's memory for a session is the open's.
+upstream_on = ["zenoh", "zenoh-c", "zenoh-pico"]
 help = '''
 The session's tables are laid out at its open (a region the build lays out, or lent from the
-arena the open reserves), and no allocation is made after it. The package form.
+arena the open reserves), and no allocation is made after it. The form of every preset and
+profile.
 '''
 
 [[axis_option]]
@@ -13826,13 +13832,8 @@ id = "on-use"
 axis = "table-memory"
 kconfig = "WZ_TABLE_MEMORY_ON_USE"
 prompt = "At each table's first row and each declaration's key, as the originals allocate"
-# zenoh-pico takes each object from the heap when it first exists
-# (`vendor/zenoh-pico/src/system/unix/system.c` @ `void *z_malloc(size_t size) { return malloc(size); }`),
-# and a zenoh session holds its entities in maps that grow with each declaration
-# (`zenoh/src/api/session.rs` @ `pub(crate) subscribers: HashMap<Id, Arc<SubscriberState>>,`),
-# which zenoh-c's session is.
-upstream_on = ["zenoh", "zenoh-c", "zenoh-pico"]
 features = ["tables-on-use"]
+basis = "upstream: zenoh-pico allocates each object from the heap as it comes to exist (`vendor/zenoh-pico/src/system/unix/system.c` @ `void *z_malloc(size_t size) { return malloc(size); }`)"
 help = '''
 `tables-on-use`: the open writes nothing for a table, and each table takes its rows from the
 allocator at its first row, up to the build's bound of its limit. A full heap refuses the

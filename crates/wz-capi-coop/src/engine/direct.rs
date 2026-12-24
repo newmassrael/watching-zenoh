@@ -5073,11 +5073,6 @@ unsafe impl<V> Send for RowRoom<V> {}
 unsafe impl<V> Sync for RowRoom<V> {}
 
 impl<V> RowRoom<V> {
-    /// A room that holds nothing.
-    fn empty() -> Self {
-        Self(core::cell::UnsafeCell::new(MaybeUninit::uninit()))
-    }
-
     /// The place the value is written in.
     fn place(&self) -> NonNull<V> {
         self.room().cast()
@@ -6804,7 +6799,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // so each field is too, and each is written once.
         unsafe {
             <CoopForm as LockForm>::init_at(
-                NonNull::new_unchecked(addr_of_mut!((*at).slot)),
+                NonNull::new_unchecked(addr_of_mut!((*at).slot).cast::<RowSlot<L, C, Abi>>()),
                 |slot| {
                     slot.write(Confined(FaceRead::new(
                         LinkRx::new(
@@ -6818,7 +6813,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).words.gate).write(FaceGate(RowGate::empty()));
             addr_of_mut!((*at).words._of).write(PhantomData);
             addr_of_mut!((*at).words.row).write(row);
-            addr_of_mut!((*at).site).write(RowSite::empty());
+            addr_of_mut!((*at).site).write(core::mem::ManuallyDrop::new(RowSite::empty()));
             #[cfg(wz_transmit_hold)]
             addr_of_mut!((*at).words.transmit).write(TransmitKept::new());
             addr_of_mut!((*at).words.end).write(EndFlags::default());
@@ -6838,12 +6833,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).words.routed_joined).write(AtomicBool::new(false));
             #[cfg(all(feature = "router", wz_router_resource_snapshot))]
             addr_of_mut!((*at).words.last_reading).write(wz_host_sync::Mutex::new(None));
-            addr_of_mut!((*at).session).write(RowRoom::empty());
-            addr_of_mut!((*at).body).write(RowRoom::empty());
+            // The rooms of the row's link (`session`, `body`) are left as they lie, which their type
+            // allows: no link is placed yet, and what a placing writes there is written then.
             addr_of_mut!((*at).group).write(());
-            // No link is placed yet: each placing readies the gates for its own link. Written once
-            // here, for the row's life, and never dropped: the gates hold words and nothing else.
-            addr_of_mut!((*at).common).write(RowRoom::empty());
+            // Each placing readies the gates for its own link. Written once here, for the row's
+            // life, and never dropped: the gates hold words and nothing else.
             (*at).common.place().as_ptr().write(PeerCommon::new(0));
             #[cfg(wz_face_joins)]
             {
@@ -7691,6 +7685,54 @@ fn a_faces_place_lies_in_its_row_and_the_block_is_the_row() {
         locked >= start && locked + place <= start + row,
         "the place lies inside its row"
     );
+}
+
+/// A row is made in its front (`PeerRow::MADE_BYTES`), which is under a page: its making writes
+/// nothing of the rooms its link will lie in, which end the row, so a row no link is placed in
+/// takes the page its front lies on and none for its end. Turned red by a part a row's making
+/// writes declared after those rooms, or by a making that writes a room.
+#[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
+#[test]
+fn a_rows_making_writes_its_front_alone() {
+    use core::mem::{offset_of, size_of, MaybeUninit};
+    const LEFT: u8 = 0x5a;
+    type Row = DirectFace<
+        crate::tests::HostLinks,
+        wz_runtime_posix::host::Clock,
+        wz_capi_port::PortCallbacks,
+    >;
+    let bytes = size_of::<Row>();
+    let mut place = std::boxed::Box::<MaybeUninit<Row>>::new_uninit();
+    let at = place.as_mut_ptr().cast::<Row>();
+    // SAFETY: the place is the box's, of a row's bytes and aligned for one; the row made there is
+    // read as bytes alone, those past its front written just before, and never dropped: it holds
+    // no link, and so nothing to give back.
+    let past = unsafe {
+        at.cast::<u8>().write_bytes(LEFT, bytes);
+        Row::init_at(
+            NonNull::new_unchecked(at),
+            1,
+            #[cfg(feature = "reassembly-router")]
+            None,
+        );
+        core::slice::from_raw_parts(
+            at.cast::<u8>().add(Row::MADE_BYTES),
+            bytes - Row::MADE_BYTES,
+        )
+    };
+    assert_eq!(
+        past.iter().position(|byte| *byte != LEFT),
+        None,
+        "the making writes past its front of {} bytes",
+        Row::MADE_BYTES
+    );
+    assert!(
+        offset_of!(Row, body) >= Row::MADE_BYTES,
+        "both rooms end the row"
+    );
+    const {
+        assert!(Row::MADE_BYTES <= 4096, "a row's front is under a page");
+    }
 }
 
 /// The bytes of one row of the table of faces, by field, for the row to be made smaller where it

@@ -22988,9 +22988,8 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # closed after a call that returned) and prints its counts; a put is held to no allocation; a
     # build that takes its memory at open is held to a named error at every point and to traffic
     # that allocates nothing. One test at a time: each sweep runs its own processes in parallel.
-    # Run in two forms: the fewest capabilities the legs need, and the preset's default build,
-    # whose tables are taken at their first row (`tables-on-use`), so a link the heap has no room
-    # for meets the default's own allocations at the open. Both name the library's threads
+    # Run in two forms: the fewest capabilities the legs need, and the preset's default build, so a
+    # link the heap has no room for meets the default's own allocations at the open. Both name the library's threads
     # (`thread-names`): a sweep tells the allocations of a call apart by the thread that made each.
     wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults -- _runci_guarded_test "S allocation faults, cooperative engine" \

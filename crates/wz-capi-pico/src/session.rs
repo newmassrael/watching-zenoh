@@ -739,7 +739,7 @@ pub(crate) fn resolve_open(
 /// The process pools are sized by the same (`crate::process_pool`).
 ///
 /// The bound is what a table holds, not what the open writes: where the session's tables take
-/// their memory on use (`tables-on-use`, the zenoh-pico preset's `table-memory` axis), a table
+/// their memory on use (`tables-on-use`, the `on-use` option of the `table-memory` axis), a table
 /// opens empty and takes its rows at its first one, so the open writes nothing for it whatever its
 /// bound, as zenoh-pico's open allocates no list of entities.
 pub(crate) const fn opening_limits() -> SessionLimits {
@@ -4941,7 +4941,7 @@ const fn largest_image(regions: &PresetRegions) -> Option<usize> {
     let mut most = 0;
     while let [region, after @ ..] = rest {
         if let Ok(region) = region {
-            match Engine::image_block_layout(region) {
+            match Engine::image_block_layout(region, &opening_limits()) {
                 Some(layout) if layout.align() <= wz_capi_coop::arena::STATIC_BLOCK_ALIGN => {
                     if layout.size() > most {
                         most = layout.size();
@@ -5042,7 +5042,8 @@ mod preset_open_tests {
             .iter()
             .filter_map(|region| region.as_ref().ok())
             .map(|region| {
-                super::Engine::image_block_layout(region).expect("the image lies in memory")
+                super::Engine::image_block_layout(region, &super::opening_limits())
+                    .expect("the image lies in memory")
             })
             .collect();
         assert!(!laid.is_empty(), "the build lays a region out");
@@ -5412,9 +5413,8 @@ mod preset_region_tests {
     }
 
     /// The block each shape of session the build opens takes, by part: the engine's bytes, the
-    /// head and the application's rows ahead of the arena, and the arena's tables and the places
-    /// the engine and this ABI keep beside them; each part by where it starts in the block and the
-    /// page it starts on. What names the pages a process wrote of a session's block
+    /// image's head with the application's rows, and the arena's tables and the places the engine
+    /// and this ABI keep beside them; the keys' blocks count with the head and the rows. What names the pages a process wrote of a session's block
     /// (`docs/size/steps/listener-face-at-open.md`, section 8). Run with `cargo test -p
     /// wz-capi-pico --lib the_block_of_each_shape_by_part_measured -- --ignored --nocapture` under
     /// the features and limits of the build to read.
@@ -5437,7 +5437,7 @@ mod preset_region_tests {
             let (Ok(region), Ok(shape)) = (region, shape) else {
                 continue;
             };
-            let block = super::Engine::image_block_layout(region)
+            let block = super::Engine::image_block_layout(region, &limits)
                 .expect("the image lies in memory")
                 .size();
             let reserved = region.reserved_bytes().expect("the region's bytes");
@@ -5445,14 +5445,11 @@ mod preset_region_tests {
                 .expect("the shape's tables lay out")
                 .reserved_bytes()
                 .expect("the tables' bytes");
-            let arena_at = block - reserved;
             std::println!(
-                "block-part: {shape:?}: block {block} B, {} pages; head and application rows \
-                 {arena_at} B, pages 0-{}; arena {reserved} B from page {}, its tables {tables} B \
-                 and its places {} B",
+                "block-part: {shape:?}: block {block} B, {} pages; head, application rows and \
+                 keys {} B; arena {reserved} B, its tables {tables} B and its places {} B",
                 block.div_ceil(PAGE),
-                arena_at.saturating_sub(1) / PAGE,
-                arena_at / PAGE,
+                block - reserved,
                 reserved - tables,
             );
         }

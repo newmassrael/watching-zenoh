@@ -12556,10 +12556,9 @@ def cmd_selftest() -> int:
                    f"{PICO_ARTIFACT_DEP}/{f}" for f in preset_feature_list("coop", [], good, decl, preset).split(","))
                and preset_feature_list("coop", ["app-transport"], good, decl, preset).endswith(",app-transport")
                and "advanced" not in preset_feature_list("coop", [], good, decl, preset).split(","))
-        # The zenoh-pico preset's tables take their memory on use, as zenoh-pico allocates; the
-        # all-doors library and its like-for-like twin keep the open's (D12).
-        expect("zenoh-pico's preset takes its tables' memory on use and the host profiles at the open",
-               "tables-on-use" in on_preset
+        # Every preset and profile takes its tables' memory at the open (D12), zenoh-pico's too.
+        expect("zenoh-pico's preset and the host profiles take their tables' memory at the open",
+               "tables-on-use" not in on_preset
                and "tables-on-use" not in resolved_features(decl, "pico", resolve([PACKAGE_PICO_PROFILE]))
                and "tables-on-use" not in resolved_features(
                    decl, "pico", resolve([PROFILES / "host-peer.conf"])))
@@ -12890,11 +12889,11 @@ def cmd_selftest() -> int:
     expect("a feature the ABI does not have is a finding",
            any("group" in f for f in check_manifest(decl, "pico", extra)))
     expect("the pico default names what the default option of each global axis names, and a "
-           "default without it is a finding",
-           default_axis_features(decl) == ["tables-on-use"]
-           and "tables-on-use" in good["default"]
+           "default with an option of its own is a finding",
+           default_axis_features(decl) == []
+           and "tables-on-use" not in good["default"]
            and any("default is" in f for f in check_manifest(
-               decl, "pico", {**good, "default": [x for x in good["default"] if x != "tables-on-use"]})))
+               decl, "pico", {**good, "default": [*good["default"], "tables-on-use"]})))
     c_good = manifest_features(MANIFESTS["c"])
     fwd = dict(c_good)
     fwd["query"] = c_good["query"] + ["wz-capi-core?/query"]
