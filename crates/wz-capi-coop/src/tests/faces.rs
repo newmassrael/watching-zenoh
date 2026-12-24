@@ -932,26 +932,28 @@ mod searches {
         });
     }
 
-    /// Each of two closes of one session, made on two threads, returns with the session's links let
-    /// go of, whichever began first: the other waits for the one under way
-    /// (`Session::close_again`). CONTROL: the session held its link before. Turned red by a second
-    /// close that returns while the first is under way.
+    /// Each of two closes of one session, made on two threads, returns with the session released, its
+    /// links' closes written, whichever began first: the other waits for the one under way
+    /// (`Session::close_again`). The links are let go of once both returned, by the one that found
+    /// the seat free. CONTROL: the session held its link before. Turned red by a second close that
+    /// returns while the first is under way.
     #[test]
-    fn a_close_beside_a_close_returns_with_the_links_let_go_of() {
+    fn a_close_beside_a_close_returns_with_the_session_released() {
         every_schedule(|sim| {
             let _router = sim.stand_in(CatchAll::None);
             let engine = sim.open(sim.config());
             assert_eq!(engine.links_held(), 1, "CONTROL: the session's link");
             let closes = || {
                 wz_capi_port::SessionDrive::close(&*engine);
-                engine.links_held()
+                engine.is_released()
             };
-            let left = scope(|threads| {
+            let released = scope(|threads| {
                 let beside = threads.spawn(closes);
                 let here = closes();
                 (here, beside.join())
             });
-            assert_eq!(left, (0, 0), "the links each close returned with");
+            assert_eq!(released, (true, true), "the session as each close returned");
+            assert_eq!(engine.links_held(), 0, "the links went with one of the two");
         });
     }
 }

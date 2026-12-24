@@ -24909,6 +24909,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// Whether the session's close released it (`CloseMark::release`): its links' closes written and
+    /// their ends told.
+    #[cfg(all(test, feature = "model", feature = "listen", feature = "threads"))]
+    pub(crate) fn is_released(&self) -> bool {
+        self.closed.released(Ordering::Acquire)
+    }
+
     /// A close of a session another close of it closed or is closing: from outside the session's
     /// own calls it returns once the first released it, the rows the first left to a reader that
     /// went since let go of here. One from inside a call waits for nothing, as the first may be
