@@ -4060,6 +4060,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             .stepped(|pump| pump.take_input_now(peer, now_ms, most, sink))
     }
 
+    fn let_go(&mut self) {
+        // SAFETY: as `LinkRx::lent`'s.
+        unsafe { self.rx.link() }.link().let_go_lent();
+    }
+
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
         // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
         unsafe { LinkRx::link_mut(&mut self.rx.held) }

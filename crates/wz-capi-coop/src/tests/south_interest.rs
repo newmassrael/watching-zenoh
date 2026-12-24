@@ -197,10 +197,7 @@ fn a_liveliness_snapshot_asks_no_client() {
             &wz_capi_port::GetOrder::plain(
                 "lab/alive/**",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Tokens {
-                    timeout_ms: 0,
-                    told: DeadlineTold::Reply,
-                },
+                wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
             ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {
@@ -284,6 +281,132 @@ fn a_liveliness_snapshot_is_answered_with_the_tokens_of_a_client_it_does_not_ask
     });
 }
 
+/// A snapshot addressed to one node (`GetOf::Tokens::target_peer`) is asked on the link to that
+/// node alone and handed that node's tokens alone: a client's from the peer's tables, in the call,
+/// with the router beside it asked nothing; the router's from its answer, with no client's token
+/// handed; none for a node no link reaches, which ends with no leg. The CONTROL is the same
+/// snapshot addressed to no node, handed all three. Turned red by a reach that drops the
+/// snapshot's node (`Reach::of_snapshot`), or by tables read for a face of another node.
+#[cfg(all(feature = "liveliness-get", feature = "get-to-peer"))]
+#[test]
+fn a_snapshot_addressed_to_one_node_is_handed_that_nodes_tokens_alone() {
+    use super::snapshot::{ask, ask_node, keys};
+    use super::Command;
+    use wz_session_core::session_zid::SessionZid;
+
+    /// A second client that dials the peer.
+    const BESIDE: (IpAddr, u8, WhatAmI) = (
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+        0xc2,
+        WhatAmI::Client,
+    );
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, nodes) = dialled_by(&sim, &[CLIENT, BESIDE, ROUTER]);
+        let [client, beside, router] = nodes.as_slice() else {
+            unreachable!("three nodes dialled");
+        };
+        client.send(Command::DeclareToken(1, "lab/alive/a"));
+        beside.send(Command::DeclareToken(1, "lab/alive/b"));
+        router.send(Command::HoldToken(4, "lab/alive/r"));
+        sim.turns_until("the router to hold its token", || {
+            router.seen(|s| s.held == 1)
+        });
+        sim.turns_to_rest();
+        let named = |node: u8| ask_node(&listener, "lab/alive/**", SessionZid::from([node; 4]));
+
+        let asked = router.seen(|s| s.interests);
+        for (node, token) in [(CLIENT.1, "lab/alive/a"), (BESIDE.1, "lab/alive/b")] {
+            let (issued, leg) = named(node);
+            assert_eq!(issued, Ok(0), "no leg: a client is not asked");
+            assert_eq!(keys(&leg), [token], "that client's, in the call");
+            assert!(leg.lock().unwrap().ended, "and over with it");
+        }
+        let (issued, leg) = named(0xc9);
+        assert_eq!(issued, Ok(0), "no link reaches the node");
+        assert!(keys(&leg).is_empty() && leg.lock().unwrap().ended);
+        sim.turns_to_rest();
+        assert_eq!(
+            router.seen(|s| s.interests),
+            asked,
+            "the router is asked nothing of another node"
+        );
+
+        let (issued, leg) = named(ROUTER.1);
+        assert_eq!(issued, Ok(1), "one leg, the router's");
+        sim.turns_until("the router to end the snapshot", || {
+            leg.lock().unwrap().ended
+        });
+        assert_eq!(keys(&leg), ["lab/alive/r"], "the router's alone");
+
+        let (issued, leg) = ask(&listener, "lab/alive/**", 0, None);
+        assert_eq!(issued, Ok(1), "CONTROL: one leg, the router's");
+        sim.turns_until("CONTROL: the router to end the snapshot", || {
+            leg.lock().unwrap().ended
+        });
+        assert_eq!(
+            keys(&leg),
+            ["lab/alive/a", "lab/alive/b", "lab/alive/r"],
+            "CONTROL: every node's"
+        );
+    });
+}
+
+/// A snapshot addressed to the session's own node is handed the session's own tokens and no
+/// peer's, and one addressed to another node none of the session's, in a session told of its own
+/// (`CoopConfig::liveliness_to_self`); a session that is not told of its own is handed none of
+/// them when it names itself. The CONTROL is the snapshot addressed to no node, handed both.
+/// Turned red by the own leg taken whatever node is named (`Reach::takes_own`), or not taken for
+/// the session's own.
+#[cfg(all(
+    feature = "liveliness-get",
+    feature = "liveliness-to-self",
+    feature = "get-to-peer"
+))]
+#[test]
+fn a_snapshot_addressed_to_the_session_itself_is_handed_its_own_tokens_alone() {
+    use super::snapshot::{ask, ask_node, keys};
+    use super::Command;
+    use wz_session_core::session_zid::SessionZid;
+
+    each_seed(|seed| {
+        for to_self in [true, false] {
+            let sim = Sim::new(seed);
+            let told = to_self.then_some(crate::LivelinessToSelf);
+            let (listener, clients) = dialled_by_told(&sim, &[CLIENT], told);
+            clients[0].send(Command::DeclareToken(1, "lab/alive/peer"));
+            listener
+                .declare_entity_on_wire(
+                    "lab/alive/own",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("the peer has liveliness");
+            sim.turns_to_rest();
+            let own: &[&str] = if to_self { &["lab/alive/own"] } else { &[] };
+            let itself = config_zid(0xa1).expect("the peer states its zid");
+            for (node, expected) in [
+                (itself, own),
+                (SessionZid::from([CLIENT.1; 4]), &["lab/alive/peer"]),
+            ] {
+                let (issued, leg) = ask_node(&listener, "lab/alive/**", node);
+                assert_eq!(
+                    issued,
+                    Ok(usize::from(to_self && node == itself)),
+                    "to_self {to_self}"
+                );
+                assert_eq!(keys(&leg), expected, "to_self {to_self}");
+                assert!(leg.lock().unwrap().ended, "to_self {to_self}: over");
+            }
+            let (_, leg) = ask(&listener, "lab/alive/**", 0, None);
+            let every = [own, &["lab/alive/peer"]].concat();
+            assert_eq!(keys(&leg), every, "CONTROL: to_self {to_self}");
+        }
+    });
+}
+
 /// A session told of keys (`CoopConfig::liveliness_to_self`) hands a snapshot each key its tables
 /// hold once, whichever of its clients and itself hold a token on it, as upstream's peer answers
 /// from the set of the keys its tables hold (`zenoh/src/net/routing/dispatcher/interests.rs` @
@@ -364,10 +487,7 @@ fn a_snapshot_whose_token_closes_the_session_is_answered_closed() {
                 &wz_capi_port::GetOrder::plain(
                     "lab/alive/**",
                     &WireKey::literal(),
-                    wz_capi_port::GetOf::Tokens {
-                        timeout_ms: 0,
-                        told: DeadlineTold::Reply,
-                    },
+                    wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
                 ),
                 None,
                 ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
