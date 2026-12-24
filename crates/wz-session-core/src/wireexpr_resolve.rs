@@ -1240,10 +1240,14 @@ pub struct ComposeInline {
     row: KeyexprRow,
 }
 
-impl ComposeRoom for ComposeInline {
-    type Frame = ();
+/// What a reading call keeps for a room that holds the row itself: no byte.
+#[derive(Default)]
+pub struct NoFrame;
 
-    fn buffer<'a>(&'a mut self, _frame: &'a mut ()) -> KeyexprOut<'a> {
+impl ComposeRoom for ComposeInline {
+    type Frame = NoFrame;
+
+    fn buffer<'a>(&'a mut self, _frame: &'a mut NoFrame) -> KeyexprOut<'a> {
         KeyexprOut::Row(&mut self.row)
     }
 }

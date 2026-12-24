@@ -1401,7 +1401,7 @@ mod tests {
             &mut (),
             &record,
             &crate::declare_reply_sink::Unanswered,
-            room.buffer(&mut ()),
+            room.buffer(&mut Default::default()),
         );
         let seen = seen.lock().unwrap();
         seen.iter().map(|s| s.keyexpr.clone()).collect()

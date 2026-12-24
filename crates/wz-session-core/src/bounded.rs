@@ -8295,9 +8295,12 @@ mod tests {
         use crate::wireexpr_resolve::{ComposeInline, ComposeRoom};
         let mut room = zeroed::<ComposeInline>();
         // The buffer borrows the room and the frame, so each use takes it again.
-        assert_eq!(room.buffer(&mut ()).as_str(), "");
-        assert!(room.buffer(&mut ()).push_str("demo/key").is_ok());
-        assert_eq!(room.buffer(&mut ()).as_str(), "demo/key");
+        assert_eq!(room.buffer(&mut Default::default()).as_str(), "");
+        assert!(room
+            .buffer(&mut Default::default())
+            .push_str("demo/key")
+            .is_ok());
+        assert_eq!(room.buffer(&mut Default::default()).as_str(), "demo/key");
     }
 
     /// A set's column holds the span its description lent it, not a pointer nor its bound: a list's

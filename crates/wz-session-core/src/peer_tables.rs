@@ -3052,7 +3052,7 @@ mod lent_tests {
             &tables.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(decl),
             None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
-            room.buffer(&mut ()),
+            room.buffer(&mut Default::default()),
         );
     }
 

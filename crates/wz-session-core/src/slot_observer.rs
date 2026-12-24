@@ -5573,7 +5573,11 @@ mod placed_tests {
                 &NoOtherPeers,
                 TakenAhead::default(),
             );
-            observer.room.buffer(&mut ()).as_str().to_string()
+            observer
+                .room
+                .buffer(&mut Default::default())
+                .as_str()
+                .to_string()
         };
         let (mut one, mut other) = (Peers::new_static(), Peers::new_static());
         assert_eq!(
