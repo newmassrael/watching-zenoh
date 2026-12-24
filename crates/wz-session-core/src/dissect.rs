@@ -5824,7 +5824,9 @@ mod tests {
 
     /// The protocol bounds a Put's slices only by their `u32` count, so the
     /// walker reads past the four a node stores exactly as the wire judge (the
-    /// generated view, which stores nothing) does, and a cut element reports its
+    /// generated view, which stores nothing) does for an observer, whose read
+    /// judges no extension: the marker is mandatory, and a participant built
+    /// without shared memory refuses the Put for it at any count, and a cut element reports its
     /// own truncation in both. The control is the storing decode at `Node`,
     /// which holds four slices: it refuses the five the view accepts with
     /// `CapacityExceeded`, the one refusal a storing form adds (ADR 0077
@@ -5836,7 +5838,9 @@ mod tests {
             |n: usize| -> Vec<(u64, &'static [u8])> { (0..n).map(|_| (0u64, &b"a"[..])).collect() };
         let answers = |bytes: &[u8]| {
             let walked = walk_msg_put(&mut SpanCursor::new(bytes)).err();
-            let wire = wz_codecs::msg_put::MsgPutView::decode(&mut SceCursor::new(bytes)).err();
+            let wire =
+                wz_codecs::msg_put::MsgPutView::decode(&mut SceCursor::new(bytes).observing())
+                    .err();
             (walked, wire)
         };
         let stored =
@@ -5844,6 +5848,11 @@ mod tests {
 
         let four = msg_put_sliced(&marker, &slice(4));
         assert_eq!(answers(&four), (None, None), "four slices are a Put");
+        assert_eq!(
+            wz_codecs::msg_put::MsgPutView::decode(&mut SceCursor::new(&four)).err(),
+            (!cfg!(feature = "transport-shm")).then_some(CodecError::ChainEntryRefused),
+            "a participant takes the marker only where it is built with shared memory"
+        );
         assert_eq!(stored(&four), None, "a node stores four slices");
 
         let five = msg_put_sliced(&marker, &slice(5));

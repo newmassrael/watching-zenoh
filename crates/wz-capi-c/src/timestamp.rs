@@ -242,40 +242,6 @@ mod tests {
         assert!(back.zid.is_empty());
     }
 
-    /// R311y569 — the minted NTP64's SECONDS half is the UNIX EPOCH, not an
-    /// uptime.
-    ///
-    /// The test the packing helper used to carry checked that milliseconds
-    /// split correctly into the two halves, and it PASSED throughout the whole
-    /// life of the defect: the arithmetic was right and its INPUT was wrong.
-    /// That is why this asserts the magnitude against the process's own clock
-    /// instead — the one property a unit-conversion test cannot express.
-    ///
-    /// The bound is loose on purpose (a decade either side): the claim is "this
-    /// is wall-clock time", not "this is the same instant", and a tight window
-    /// would make the test a rate measurement of the machine it runs on.
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test reads the host's date (CLOCK_REALTIME), which the interpreter \
-                  keeps from its run"
-    )]
-    fn the_minted_ntp64_seconds_half_is_the_unix_epoch_not_an_uptime() {
-        let word = wz_node_time::timestamp_source::wall_clock_ntp64();
-        let secs = word >> 32;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("the system clock is after 1970")
-            .as_secs();
-        let decade = 10 * 365 * 24 * 60 * 60;
-        assert!(
-            secs.abs_diff(now) < decade,
-            "the NTP64 seconds half is {secs}, which is not within a decade of \
-             the UNIX time {now}. A session-uptime word reads as 1970 on every \
-             peer that decodes it — the defect this replaced."
-        );
-    }
-
     /// A node whose clock is not trusted stamps none of its data under `trusted-only`, and a
     /// program that asks for the time is given the clock's all the same: one clock, so what the
     /// program is given and what the node stamps once the clock is trusted interleave. Only a
@@ -315,7 +281,9 @@ mod tests {
     }
 
     /// A node that holds no clock (its role does not timestamp) gives the system time with the
-    /// session's id, upstream's `None` arm.
+    /// session's id, upstream's `None` arm: the word's seconds half is the Unix epoch's, read
+    /// between two reads of the host's date around the call. A session's uptime there reads as
+    /// 1970 on every peer that decodes it, and is before the first of the two.
     #[test]
     #[cfg_attr(
         miri,
@@ -324,16 +292,18 @@ mod tests {
     )]
     fn a_node_that_holds_no_clock_gives_the_system_time() {
         let zid = [0x5b; Z_ID_SIZE];
+        let (before, _) = wz_host_sync::wall_clock().expect("a host clock after 1970");
         let given = session_timestamp(
             wz_node_time::node_clock::NodeHlc::disabled().clock_stamp(),
             zid,
         );
         assert_eq!(given._id, zid);
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("the system clock is after 1970")
-            .as_secs();
-        assert!((given._time >> 32).abs_diff(now) < 60, "the system time");
+        let (after, _) = wz_host_sync::wall_clock().expect("a host clock after 1970");
+        assert!(
+            (before..=after).contains(&(given._time >> 32)),
+            "the system time: {} s between {before} and {after}",
+            given._time >> 32
+        );
     }
 
     /// NULL is answered, not dereferenced — the accessors are the surface a C

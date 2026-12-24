@@ -320,12 +320,12 @@ unsafe fn size_into(out: *mut usize, size: Option<usize>) -> ZResult {
 
 /// The defaults [`zext_advanced_publisher_options_default`] writes.
 #[cfg(feature = "advanced-lent-storage")]
-static ADVANCED_PUBLISHER_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_advanced_publisher_options_t>(
-        crate::option_defaults::image!(&[
-            crate::option_defaults::preset!(zext_advanced_publisher_options_t, storage.overflow: zext_history_overflow_t = ZEXT_HISTORY_EVICT_OLDEST),
-        ]),
-    );
+const ADVANCED_PUBLISHER_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::defaults!(
+    sized zext_advanced_publisher_options_t,
+    &[
+        crate::option_defaults::preset!(zext_advanced_publisher_options_t, storage.overflow: zext_history_overflow_t = ZEXT_HISTORY_EVICT_OLDEST),
+    ]
+);
 
 /// Fill `options` with no lent bytes, no further than its `struct_size`, which is kept; nothing
 /// for a null one or a `struct_size` short of the struct.
@@ -338,17 +338,17 @@ pub unsafe extern "C" fn zext_advanced_publisher_options_default(
     options: *mut zext_advanced_publisher_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &ADVANCED_PUBLISHER_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), ADVANCED_PUBLISHER_DEFAULTS) };
 }
 
 /// The defaults [`zext_advanced_subscriber_options_default`] writes.
 #[cfg(feature = "advanced-lent-storage")]
-static ADVANCED_SUBSCRIBER_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_advanced_subscriber_options_t>(
-        crate::option_defaults::image!(&[
-            crate::option_defaults::preset!(zext_advanced_subscriber_options_t, storage.overflow: zext_history_overflow_t = ZEXT_HISTORY_EVICT_OLDEST),
-        ]),
-    );
+const ADVANCED_SUBSCRIBER_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::defaults!(
+    sized zext_advanced_subscriber_options_t,
+    &[
+        crate::option_defaults::preset!(zext_advanced_subscriber_options_t, storage.overflow: zext_history_overflow_t = ZEXT_HISTORY_EVICT_OLDEST),
+    ]
+);
 
 /// Fill `options` with no lent bytes, as [`zext_advanced_publisher_options_default`] does.
 ///
@@ -360,9 +360,7 @@ pub unsafe extern "C" fn zext_advanced_subscriber_options_default(
     options: *mut zext_advanced_subscriber_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe {
-        crate::option_defaults::write_defaults(options.cast(), &ADVANCED_SUBSCRIBER_DEFAULTS)
-    };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), ADVANCED_SUBSCRIBER_DEFAULTS) };
 }
 
 /// Declare an advanced publisher as `ze_declare_advanced_publisher` does, whose cache keeps its
@@ -1031,7 +1029,7 @@ mod tests {
                 && a.reserved == b.reserved
         };
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &ADVANCED_PUBLISHER_DEFAULTS,
+            ADVANCED_PUBLISHER_DEFAULTS,
             &zext_advanced_publisher_options_t::DEFAULT,
             |a, b| {
                 #[cfg(feature = "link-history-gate")]
@@ -1045,7 +1043,7 @@ mod tests {
             |at| unsafe { zext_advanced_publisher_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &ADVANCED_SUBSCRIBER_DEFAULTS,
+            ADVANCED_SUBSCRIBER_DEFAULTS,
             &zext_advanced_subscriber_options_t::DEFAULT,
             |a, b| {
                 #[cfg(feature = "link-history-gate")]

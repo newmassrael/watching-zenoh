@@ -3,58 +3,50 @@
 
 //! A get whose value is a chunk of shared memory, asked through the engine's get of one: the
 //! session's own queryable is handed the chunk's bytes as the query's value, and its reply reaches
-//! the get, which ends.
-#![cfg(all(
-    feature = "peer",
-    feature = "query",
-    feature = "queryable",
-    feature = "zenoh-c-shared-memory",
-    not(feature = "zenoh-c-no-unstable-api")
-))]
+//! the get, which ends. The session is alone in the simulated world (`crate::sim_world`).
 
-use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
-use wz_capi_c::abi::{
+use super::pair::alone;
+use crate::abi::{
     z_loaned_query_t, z_loaned_reply_t, z_moved_bytes_t, z_moved_closure_query_t,
-    z_moved_closure_reply_t, z_moved_config_t, z_moved_queryable_t, z_moved_slice_t,
-    z_owned_bytes_t, z_owned_closure_query_t, z_owned_closure_reply_t, z_owned_config_t,
-    z_owned_queryable_t, z_owned_session_t, z_owned_slice_t, z_view_keyexpr_t,
+    z_moved_closure_reply_t, z_moved_queryable_t, z_moved_slice_t, z_owned_bytes_t,
+    z_owned_closure_query_t, z_owned_closure_reply_t, z_owned_queryable_t, z_owned_slice_t,
+    z_view_keyexpr_t,
 };
-use wz_capi_c::bytes::{z_bytes_copy_from_str, z_bytes_to_slice};
-use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
-use wz_capi_c::get::{z_closure_reply, z_get, z_get_options_default, z_get_options_t};
-use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-use wz_capi_c::query::{
+use crate::bytes::{z_bytes_copy_from_str, z_bytes_to_slice};
+use crate::get::{z_closure_reply, z_get, z_get_options_default, z_get_options_t};
+use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+use crate::query::{
     z_closure_query, z_declare_queryable, z_query_payload, z_query_reply, z_undeclare_queryable,
 };
-use wz_capi_c::result::Z_OK;
-use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
-use wz_capi_c::shm::*;
-use wz_capi_c::slice::{z_slice_data, z_slice_drop, z_slice_len, z_slice_loan};
+use crate::result::Z_OK;
+use crate::session::z_session_loan;
+use crate::shm::*;
+use crate::slice::{z_slice_data, z_slice_drop, z_slice_len, z_slice_loan};
 
 const KEYEXPR: &str = "wz/registry-get/shm-value";
+const CHUNK: &[u8] = b"chunk";
 
-/// The value each query the queryable was handed carried.
-static VALUES: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+/// How many queries the queryable was handed, and how many of them carried the chunk's bytes.
+static QUERIES: AtomicUsize = AtomicUsize::new(0);
+static WHOLE: AtomicUsize = AtomicUsize::new(0);
 static REPLIES: AtomicUsize = AtomicUsize::new(0);
 static OVER: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "C" fn on_query(query: *mut z_loaned_query_t, _ctx: *mut c_void) {
     let payload = z_query_payload(query);
-    let mut value = Vec::new();
     if !payload.is_null() {
         let mut slice: z_owned_slice_t = std::mem::zeroed();
         if z_bytes_to_slice(payload, &mut slice) == Z_OK {
             let loaned = z_slice_loan(&slice);
-            value = std::slice::from_raw_parts(z_slice_data(loaned), z_slice_len(loaned)).to_vec();
+            let value = std::slice::from_raw_parts(z_slice_data(loaned), z_slice_len(loaned));
+            WHOLE.fetch_add(usize::from(value == CHUNK), Ordering::SeqCst);
             z_slice_drop((&mut slice as *mut z_owned_slice_t).cast::<z_moved_slice_t>());
         }
     }
-    VALUES.lock().unwrap().push(value);
+    QUERIES.fetch_add(1, Ordering::SeqCst);
     let key = CString::new(KEYEXPR).unwrap();
     let mut view: z_view_keyexpr_t = std::mem::zeroed();
     if z_view_keyexpr_from_str(&mut view, key.as_ptr()) != Z_OK {
@@ -81,40 +73,15 @@ unsafe extern "C" fn on_over(_ctx: *mut c_void) {
     OVER.fetch_add(1, Ordering::SeqCst);
 }
 
-/// A peer that dials nothing and scouts nothing, opened alone.
-unsafe fn open_alone() -> Opened {
-    let mut cfg: z_owned_config_t = std::mem::zeroed();
-    assert_eq!(z_config_default(&mut cfg), Z_OK);
-    for (key, value) in [
-        ("scouting/multicast/enabled", "false"),
-        ("mode", "\"peer\""),
-    ] {
-        let key = CString::new(key).unwrap();
-        let value = CString::new(value).unwrap();
-        assert_eq!(
-            zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), value.as_ptr()),
-            Z_OK
-        );
-    }
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    let rc = z_open(
-        &mut session,
-        (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
-        std::ptr::null(),
-    );
-    assert_eq!(rc, Z_OK, "a peer with no endpoint opens");
-    Opened::new(session)
-}
-
 /// The session's own queryable is handed the chunk's bytes as the get's value, and its one reply
 /// reaches the get, which then ends. Turned red by a shared-memory get that drops its value
 /// (`get::issue_shm_get` asking without the chunk), or one whose replies or end never reach its
 /// closure.
 #[test]
 fn a_get_whose_value_is_shared_memory_hands_its_bytes_to_the_sessions_own_queryable() {
+    let (world, session) = alone();
     // SAFETY: every owned value is a live local, dropped or moved once.
     unsafe {
-        let mut session = open_alone();
         let key = CString::new(KEYEXPR).unwrap();
         let mut view: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
@@ -135,12 +102,12 @@ fn a_get_whose_value_is_shared_memory_hands_its_bytes_to_the_sessions_own_querya
         let mut provider: z_owned_shm_provider_t = std::mem::zeroed();
         assert_eq!(z_shm_provider_default_new(&mut provider, 4096), Z_OK);
         let mut alloc: z_buf_layout_alloc_result_t = std::mem::zeroed();
-        z_shm_provider_alloc(&mut alloc, z_shm_provider_loan(&provider), 5);
+        z_shm_provider_alloc(&mut alloc, z_shm_provider_loan(&provider), CHUNK.len());
         assert_eq!(alloc.status, ZC_BUF_LAYOUT_ALLOC_STATUS_OK);
         std::ptr::copy_nonoverlapping(
-            b"chunk".as_ptr(),
+            CHUNK.as_ptr(),
             z_shm_mut_data_mut(z_shm_mut_loan_mut(&mut alloc.buf)),
-            5,
+            CHUNK.len(),
         );
         let mut value: z_owned_bytes_t = std::mem::zeroed();
         assert_eq!(
@@ -171,19 +138,16 @@ fn a_get_whose_value_is_shared_memory_hands_its_bytes_to_the_sessions_own_querya
             ),
             Z_OK
         );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while OVER.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(OVER.load(Ordering::SeqCst), 1, "the get ends");
+        world.turns_until("the get ends", || OVER.load(Ordering::SeqCst) > 0);
+        assert_eq!(OVER.load(Ordering::SeqCst), 1, "the get ends once");
         assert_eq!(
             REPLIES.load(Ordering::SeqCst),
             1,
             "the queryable's reply reached the get"
         );
         assert_eq!(
-            *VALUES.lock().unwrap(),
-            vec![b"chunk".to_vec()],
+            (QUERIES.load(Ordering::SeqCst), WHOLE.load(Ordering::SeqCst)),
+            (1, 1),
             "the queryable was handed the chunk's bytes"
         );
 
@@ -196,10 +160,6 @@ fn a_get_whose_value_is_shared_memory_hands_its_bytes_to_the_sessions_own_querya
         z_shm_provider_drop(
             (&mut provider as *mut z_owned_shm_provider_t).cast::<z_moved_shm_provider_t>(),
         );
-        assert_eq!(
-            z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut()),
-            Z_OK
-        );
-        drop(session);
     }
+    world.end([session]);
 }

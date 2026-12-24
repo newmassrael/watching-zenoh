@@ -41,25 +41,25 @@
 //! present would DOWNGRADE the querier's view (`merge` is OR-complete) and re-arm
 //! an ALL_COMPLETE filter. The forwarder recomputes the fold at each push site.
 //!
-//! ## The zenoh mapping (bundled per face on purpose)
+//! ## The zenoh mapping
 //!
-//! - `ClientFutureInterests::interests` = zenoh's per-`FaceState`
+//! - `FutureInterestStore::interests` = zenoh's per-`FaceState`
 //!   `remote_interests` (the interests a face declared), filtered to FUTURE
 //!   declare interests. Keyed by the soliciting `interest_id` so an inbound
 //!   `Interest(Final)` (pico sends one on every publisher/querier drop —
 //!   `net/primitives.c:_z_remove_interest`) removes exactly one.
-//! - `ClientFutureInterests::pushed` = zenoh's `face_hat.local_subs` /
+//! - `FutureInterestStore::told` = zenoh's `face_hat.local_subs` /
 //!   `local_qabls` (`reply keyexpr -> (decl id, last-declared value, aggregate)`). Seeded by
 //!   the current dump and by every FUTURE push; read for the value-diff re-push
 //!   decision and to keep the `(decl_id, peer)` a pico write-filter target is keyed
 //!   on (`filtering.c:202`) consistent for the deferred undeclare-push.
 //!
-//! Two parallel `FaceId`-keyed maps can drift apart; the two live in ONE per-face
-//! struct so a single [`FutureInterestStore::purge_face`] on `deregister` covers
-//! both — and the sub and qabl stores are ONE generic type, so the invariant is
-//! enforced once for both planes (mirroring the y144 `emit_current_interest_replies`
-//! `<V>` lift, which already unifies the sub/qabl current-dump emit on this same
-//! `V=() / V=QueryableInfo` split).
+//! Both are declarations of a face on a key, held as the client stores hold theirs
+//! ([`DeclaredRows`]), and what a face is beside them, its role and its next id, is one entry kept
+//! while either holds something of the face: [`FutureInterestStore::purge_face`] on `deregister`
+//! covers the three. The sub and qabl stores are ONE generic type, so the invariant is enforced
+//! once for both planes (mirroring the y144 `emit_current_interest_replies` `<V>` lift, which
+//! already unifies the sub/qabl current-dump emit on this same `V=() / V=QueryableInfo` split).
 //!
 //! ## Deferred: match-all + undeclare-push
 //!
@@ -67,9 +67,9 @@
 //! defers match-all, and storing it would push every new declaration with no
 //! current-dump parity; pico always sets RESTRICTED so this is not a live gap.
 //!
-//! The undeclare-push (a declaration WITHDRAWN clears `pushed` + re-arms the filter,
+//! The undeclare-push (a declaration WITHDRAWN clears what was told + re-arms the filter,
 //! zenoh `propagate_forget_simple_subscription/_queryable`) is a SEPARATE unit
-//! (R311y151). It reaches every face `pushed` names, whether or not an interest of the face is
+//! (R311y151). It reaches every face `told` names, whether or not an interest of the face is
 //! still live: ending an interest keeps what was declared to the face (see
 //! [`remove_interest`](FutureInterestStore::remove_interest)).
 //!
@@ -77,33 +77,29 @@
 //!
 //! The store is part of the router's tables, which the `snapshot` value of the
 //! `routing-table-sharing` policy copies as a version and writes as the next one
-//! (`docs/router-table-snapshots.md`, phase 6). Every map in it is a
-//! `PersistentMap`, so a copy shares the store and a write copies the path to what it
-//! changes. The walkers that answer a declaration or a withdrawal therefore read first and
-//! then write only the faces they push to or forget on: writing through every face, as a
-//! mutable walk does, would copy every face of a shared version.
+//! (`docs/router-table-snapshots.md`, phase 6). A copy shares its rows and a write copies the
+//! leaves of the rows it changes. The walkers that answer a declaration or a withdrawal therefore
+//! read first and then write only the faces they push to or forget on: writing through every face,
+//! as a mutable walk does, would copy every face of a shared version.
 //!
-//! ## Indexed by keyexpr
+//! ## Found by keyexpr
 //!
-//! A walker does not try every face. Every interest is indexed under its target and every
-//! pushed reply under its keyexpr (`KeyexprIndex`, a persistent trie of chunks), and a
-//! declaration or a withdrawal reads from the index the faces whose interests or replies may
-//! meet its keyexpr, then refines each with the exact matcher the full scan used. Trying every
-//! face made each declaration cost as many tries as faces were up: an interest took 152 us at
-//! 2,048 faces and takes 1 to 3 us with the index (`docs/router-table-snapshots.md`, section
-//! 6.4). The faces a walker yields come in face order.
+//! A walker does not try every face. An interest stands on its target and what a face was told on
+//! its keyexpr, and a declaration or a withdrawal reads from the tree of the keys those its keyexpr
+//! intersects, each with the faces on it. Trying every face made each declaration cost as many
+//! tries as faces were up (`docs/router-table-snapshots.md`, section 6.4). What a walker yields
+//! comes in the order of the faces, and of the reply keyexprs within one.
 
 use alloc::borrow::ToOwned;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wz_session_core::keyexpr_match::keyexpr_intersects_text;
 use wz_session_core::queryable_info::QueryableInfo;
 
+use crate::declared_rows::{DeclaredRows, Held};
 use crate::face::FaceId;
 use crate::hash::RemoteKeyHasher;
-use crate::keyexpr_index::KeyexprIndex;
-use crate::persistent_map::{AssignedKeyMap, PersistentMap};
+use crate::persistent_map::AssignedKeyMap;
 
 /// The subscriber-plane store: presence-only (no value), so a pushed
 /// `DeclareSubscriber` is never re-pushed.
@@ -113,24 +109,30 @@ pub type FutureSubStore = FutureInterestStore<()>;
 /// flip `false -> true` re-pushes the same id carrying the new (folded) value.
 pub type FutureQablStore = FutureInterestStore<QueryableInfo>;
 
-/// One CLIENT face's declared FUTURE interest: the RESOLVED literal target keyexpr
-/// and whether the interest is AGGREGATE (a match reply is keyed on the interest
-/// keyexpr, not the concrete declaration — pico matches an aggregate interest's
-/// replies by keyexpr EQUALITY). Value-agnostic: the same shape for subs and qabls
-/// (the value lives on the `ClientFutureInterests::pushed` side, not here).
-#[derive(Debug, Clone)]
-struct FutureInterest {
-    target: String,
+/// What a FUTURE interest carries beside its target: whether it is AGGREGATE (a match reply is keyed
+/// on the interest keyexpr, not the concrete declaration — pico matches an aggregate interest's
+/// replies by keyexpr EQUALITY). The same for every plane: the value lives on [`Told`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Asked {
     aggregate: bool,
+}
+
+/// A face that asks for one target under two ids asks for the aggregate if either does.
+impl Held for Asked {
+    fn merge(self, other: Self) -> Self {
+        Self {
+            aggregate: self.aggregate || other.aggregate,
+        }
+    }
 }
 
 /// What a face was told for one reply keyexpr: one entry of upstream's `local_subs` /
 /// `local_qabls` / `local_tokens`.
 #[derive(Debug, Clone, Copy)]
-struct Declared<V> {
+struct Told<V> {
     /// The decl id the face was told the reply under.
     id: u64,
-    /// The value last declared with it.
+    /// The value last declared with it. A change of it re-pushes the SAME id.
     value: V,
     /// Whether the reply was declared for an aggregate interest, and so stands for everything
     /// its keyexpr meets. Kept with the entry because the entry outlives the interest: upstream
@@ -184,22 +186,11 @@ impl InterestOrigin {
     }
 }
 
-/// One face's FUTURE interests + the declarations already pushed to it. See
-/// the module docs for the zenoh mapping. `V` is `()` for subs, [`QueryableInfo`]
-/// for queryables.
-#[derive(Debug, Clone)]
-struct FaceFutureInterests<V> {
+/// What a face is to the store beside its interests and what it was told.
+#[derive(Debug, Clone, Copy)]
+struct AskingFace {
     /// Whether the push paths may reach this face — see [`InterestOrigin`].
     origin: InterestOrigin,
-    /// Declared FUTURE interests, keyed by the soliciting `interest_id`.
-    interests: PersistentMap<u64, FutureInterest>,
-    /// What was declared to this face, by reply keyexpr (zenoh `face_hat.local_subs` /
-    /// `local_qabls`). Seeded by the current dump (get-or-alloc, so a redundant re-declare
-    /// REUSES the id) and by each FUTURE push, and emptied only by a retraction or by the face
-    /// going down: the face holds each entry as a row until it is retracted, whether or not an
-    /// interest still asks. The value drives the re-push decision (a change re-pushes the SAME
-    /// id).
-    pushed: PersistentMap<String, Declared<V>>,
     /// Per-face monotonic decl-id source. Ids start at 1 (0 is a NON-future
     /// current-dump reply id and pico's declarations-propagation sentinel, so any
     /// interned id is `>= 1`) and are not recycled while the entry lives. The entry is dropped
@@ -208,117 +199,13 @@ struct FaceFutureInterests<V> {
     next_id: u64,
 }
 
-impl<V> FaceFutureInterests<V> {
-    /// A face's empty entry, its maps hashing under the router's `hasher`: the interest ids and
-    /// the reply keyexprs are the client's to choose. `Client` is the ROLE an entry starts in
-    /// because it is the one the push paths may reach: a face whose role was never stated must
-    /// not silently become admin-only and lose its pushes.
-    fn new(hasher: RemoteKeyHasher) -> Self {
-        Self {
-            origin: InterestOrigin::Client,
-            interests: PersistentMap::with_hasher(hasher),
-            pushed: PersistentMap::with_hasher(hasher),
-            next_id: 0,
-        }
-    }
-}
-
-impl<V: Copy + PartialEq> FaceFutureInterests<V> {
-    /// Whether the face holds no interest and was told nothing: an entry that carries nothing
-    /// and is dropped.
-    fn is_idle(&self) -> bool {
-        self.interests.is_empty() && self.pushed.is_empty()
-    }
-
-    /// The id `reply_ke` was declared to this face under, when it was declared with `value`
-    /// already: whether interning it would push.
-    fn interned_as(&self, reply_ke: &str, value: V) -> Option<u64> {
-        self.pushed
-            .get(reply_ke)
-            .and_then(|declared| (declared.value == value).then_some(declared.id))
-    }
-
-    /// [`interned_as`](Self::interned_as), when interning would also record nothing: the
-    /// answer [`intern`](Self::intern) gives without writing anything.
-    fn settled_as(&self, reply_ke: &str, value: V) -> Option<u64> {
-        let aggregate = self.asks_aggregate(reply_ke);
-        self.pushed.get(reply_ke).and_then(|declared| {
-            (declared.value == value && (declared.aggregate || !aggregate)).then_some(declared.id)
-        })
-    }
-
-    /// Get-or-allocate the decl id for `reply_ke` carrying `value`, returning
-    /// `(id, should_push)`. `should_push` is `true` when the reply ke is NEW (first
-    /// declaration) or its value CHANGED (a value-aware re-push, same id, updated
-    /// value); `false` when the same value was already declared (dedup). For
-    /// `V = ()` a value never changes, so `should_push == is_new` — presence-only,
-    /// the subscriber behavior. A dedup writes nothing, unless an aggregate interest of the
-    /// face now asks for a reply that was not declared as one, which it records.
-    fn intern(&mut self, reply_ke: &str, value: V) -> (u64, bool) {
-        if let Some(id) = self.settled_as(reply_ke, value) {
-            return (id, false);
-        }
-        let aggregate = self.asks_aggregate(reply_ke);
-        match self.pushed.get_mut(reply_ke) {
-            Some(declared) => {
-                let changed = declared.value != value;
-                declared.value = value;
-                declared.aggregate |= aggregate;
-                (declared.id, changed)
-            }
-            None => {
-                self.next_id += 1;
-                let id = self.next_id;
-                self.pushed.insert(
-                    reply_ke.to_owned(),
-                    Declared {
-                        id,
-                        value,
-                        aggregate,
-                    },
-                );
-                (id, true)
-            }
-        }
-    }
-
-    /// The reply keyexprs this face's interests want for a newly-learned `new_ke`, each
-    /// tagged with whether it aggregates. A key that one interest aggregates and another
-    /// asks for as a resource is the aggregate, so that it is folded once.
-    fn reply_kes_for(&self, new_ke: &str) -> Vec<(String, bool)> {
-        let mut reply_kes: Vec<(String, bool)> = Vec::new();
-        for interest in self.interests.values() {
-            if keyexpr_intersects_text(new_ke, &interest.target) {
-                let reply_ke = if interest.aggregate {
-                    interest.target.as_str()
-                } else {
-                    new_ke
-                };
-                match reply_kes.iter_mut().find(|(ke, _)| ke == reply_ke) {
-                    Some((_, aggregate)) => *aggregate |= interest.aggregate,
-                    None => reply_kes.push((reply_ke.to_owned(), interest.aggregate)),
-                }
-            }
-        }
-        reply_kes
-    }
-
-    /// Whether `reply_ke` is the target of an aggregate interest this face holds now.
-    fn asks_aggregate(&self, reply_ke: &str) -> bool {
-        self.interests
-            .values()
-            .any(|interest| interest.aggregate && interest.target == reply_ke)
-    }
-
-    /// Whether the reply `reply_ke` stands for everything its keyexpr meets: it was declared
-    /// for an aggregate interest, which stays so after the interest ends, or an aggregate
-    /// interest of this face asks for it now.
-    fn aggregates(&self, reply_ke: &str) -> bool {
-        self.pushed
-            .get(reply_ke)
-            .is_some_and(|declared| declared.aggregate)
-            || self.asks_aggregate(reply_ke)
-    }
+impl AskingFace {
+    /// `Client` is the ROLE an entry starts in because it is the one the push paths may reach: a
+    /// face whose role was never stated must not silently become admin-only and lose its pushes.
+    const NEW: Self = Self {
+        origin: InterestOrigin::Client,
+        next_id: 0,
+    };
 }
 
 /// The per-forwarder FUTURE-mode declare-interest store — the wz analogue of
@@ -330,181 +217,196 @@ impl<V: Copy + PartialEq> FaceFutureInterests<V> {
 /// `Client` ones, through the single private `push_faces` filter.
 #[derive(Debug, Clone)]
 pub struct FutureInterestStore<V> {
-    by_face: AssignedKeyMap<FaceId, FaceFutureInterests<V>>,
-    /// Every stored interest, `(face, interest id)`, under its target: the faces a declaration
-    /// may meet an interest of, found without trying every face's interests (see the module
-    /// documentation). Written with a face's `interests`, always.
-    by_target: KeyexprIndex<(FaceId, u64)>,
-    /// Every pushed reply keyexpr, `(face, reply keyexpr)`, under that keyexpr: what a
-    /// withdrawal may un-back, found the same way. Written with a face's `pushed`, always.
-    by_reply: KeyexprIndex<(FaceId, String)>,
-    /// The keys of the router the store belongs to, which a face's entry is made with.
-    hasher: RemoteKeyHasher,
+    /// The faces with an interest or something told, and no other.
+    faces: AssignedKeyMap<FaceId, AskingFace>,
+    /// The FUTURE interests, by the soliciting `interest_id`, on their RESOLVED literal targets.
+    interests: DeclaredRows<Asked>,
+    /// What was declared to the faces, one a face and reply keyexpr (zenoh `face_hat.local_subs` /
+    /// `local_qabls`). Seeded by the current dump (get-or-alloc, so a redundant re-declare
+    /// REUSES the id) and by each FUTURE push, and emptied only by a retraction or by the face
+    /// going down: the face holds each entry as a row until it is retracted, whether or not an
+    /// interest still asks.
+    told: DeclaredRows<Told<V>>,
 }
 
 impl<V> FutureInterestStore<V> {
-    /// An empty store of the router whose keys are `hasher`.
+    /// An empty store of the router whose keys are `hasher`: the interest ids and the keyexprs
+    /// are the client's to choose, so both are hashed under them.
     pub fn new(hasher: RemoteKeyHasher) -> Self {
         Self {
-            by_face: AssignedKeyMap::default(),
-            by_target: KeyexprIndex::new(hasher),
-            by_reply: KeyexprIndex::new(hasher),
-            hasher,
+            faces: AssignedKeyMap::default(),
+            interests: DeclaredRows::new(hasher),
+            told: DeclaredRows::new(hasher),
         }
     }
 
     /// How many interests the store holds, of every face and every role: the rows a node's limit
     /// on the future interests it holds counts.
     pub fn interests(&self) -> usize {
-        self.by_target.len()
+        self.interests.declarations()
     }
 
     /// Whether `face` holds an interest under `interest_id`: storing one under it again replaces
     /// it and adds no row.
     pub fn holds_interest(&self, face: FaceId, interest_id: u64) -> bool {
-        self.by_face
-            .get(&face)
-            .is_some_and(|state| state.interests.contains_key(&interest_id))
-    }
-
-    /// `face`'s entry, for writing, made empty first if the face holds none.
-    fn face_entry(&mut self, face: FaceId) -> &mut FaceFutureInterests<V>
-    where
-        V: Clone,
-    {
-        let hasher = self.hasher;
-        self.by_face
-            .get_mut_or_insert_with(face, || FaceFutureInterests::new(hasher))
+        self.interests.holds(face, interest_id)
     }
 }
 
 impl<V: Copy + PartialEq> FutureInterestStore<V> {
-    /// The entries of `faces` the PUSH paths may reach — the filter
+    /// The role of `face` if the PUSH paths may reach it — the filter
     /// [`pushes_for_new`](Self::pushes_for_new),
     /// [`forgets_for_withdrawn`](Self::forgets_for_withdrawn) and
-    /// [`re_pushes_for_withdrawn`](Self::re_pushes_for_withdrawn) share. Each finds in an index
+    /// [`re_pushes_for_withdrawn`](Self::re_pushes_for_withdrawn) share. Each finds by key
     /// the faces it may concern, reads through this what to change, and then writes the faces it
     /// chose (see the module documentation).
     ///
-    /// ⛔ THOSE THREE MUST GO THROUGH THIS, never `by_face` directly, and
-    /// `by_face` is private so that they can be made to. A fourth push walker
-    /// added later reaches for this by construction — which is the point: the
+    /// ⛔ THOSE THREE MUST GO THROUGH THIS: a fourth push walker added later reaches for it, so the
     /// role filter lives in ONE place instead of being an `if` each caller has
     /// to remember. Forgetting it would put a mesh face on a push path and emit
     /// duplicate declarations onto a plane `flood_to_tree_children` already
     /// serves, which is a DATA-plane fault, strictly worse than the reporting
     /// gap this whole arrangement exists to close.
-    fn push_faces_among(
-        &self,
-        faces: impl IntoIterator<Item = FaceId>,
-    ) -> impl Iterator<Item = (FaceId, &FaceFutureInterests<V>)> {
-        faces.into_iter().filter_map(|face| {
-            let state = self
-                .by_face
-                .get(&face)
-                .expect("a face an index names holds an entry");
-            state.origin.is_pushed_to().then_some((face, state))
-        })
+    fn pushed_to(&self, face: FaceId) -> Option<InterestOrigin> {
+        let origin = self.origin_of(face);
+        origin.is_pushed_to().then_some(origin)
     }
 
-    /// The faces holding an interest whose target may intersect `keyexpr`, each once, in order:
-    /// the index's candidates, which the caller refines with the exact matcher.
-    fn faces_asking_about(&self, keyexpr: &str) -> Vec<FaceId> {
-        // Every declaration and withdrawal asks, and most nodes hold no future interest.
-        if self.by_target.is_empty() {
+    fn origin_of(&self, face: FaceId) -> InterestOrigin {
+        self.faces
+            .get(&face)
+            .expect("a face with an interest or something told holds an entry")
+            .origin
+    }
+
+    /// The replies the interests want for a newly-learned `new_ke`: each face, the reply keyexpr,
+    /// and whether it aggregates, in order. A key that one interest of a face aggregates and
+    /// another asks for as a resource is the aggregate, so that it is folded once.
+    fn replies_for<'a>(&'a self, new_ke: &'a str) -> Vec<(FaceId, &'a str, bool)> {
+        // Every declaration asks, and most nodes hold no future interest.
+        if self.interests.is_empty() {
             return Vec::new();
         }
-        let mut faces: Vec<FaceId> = self
-            .by_target
-            .intersecting(keyexpr)
-            .into_iter()
-            .map(|(face, _)| *face)
-            .collect();
-        faces.sort_unstable();
-        faces.dedup();
-        faces
+        let mut replies = Vec::new();
+        for (target, holders) in self.interests.keys_intersecting(new_ke) {
+            replies.extend(holders.declarations().map(|(face, asked)| {
+                let reply_ke = if asked.aggregate { target } else { new_ke };
+                (face, reply_ke, asked.aggregate)
+            }));
+        }
+        replies.sort_unstable();
+        replies.dedup_by(|again, kept| {
+            let same = (again.0, again.1) == (kept.0, kept.1);
+            if same {
+                kept.2 |= again.2;
+            }
+            same
+        });
+        replies
     }
 
-    /// The `(face, reply keyexpr)` pushes whose reply keyexpr may intersect `keyexpr`, in order:
-    /// the index's candidates, which the caller refines with the exact matcher.
-    fn pushes_about(&self, keyexpr: &str) -> Vec<(FaceId, String)> {
-        if self.by_reply.is_empty() {
+    /// What the faces the push paths may reach were told that `withdrawn_ke` may have backed: each
+    /// face, the reply keyexpr, what it was told, and whether the reply stands for everything its
+    /// keyexpr meets, in order.
+    fn told_about<'a>(&'a self, withdrawn_ke: &str) -> Vec<(FaceId, &'a str, Told<V>, bool)> {
+        if self.told.is_empty() {
             return Vec::new();
         }
-        let mut pushes: Vec<(FaceId, String)> = self
-            .by_reply
-            .intersecting(keyexpr)
+        let mut about: Vec<_> = self
+            .told
+            .keys_intersecting(withdrawn_ke)
             .into_iter()
-            .cloned()
+            .flat_map(|(reply_ke, holders)| {
+                holders
+                    .declarations()
+                    .map(move |(face, told)| (face, reply_ke, *told))
+            })
+            .filter(|(face, ..)| self.pushed_to(*face).is_some())
+            .map(|(face, reply_ke, told)| {
+                // Declared for an aggregate interest, which stays so after the interest ends, or
+                // asked for by one now.
+                let aggregate = told.aggregate || self.asks_aggregate(face, reply_ke);
+                (face, reply_ke, told, aggregate)
+            })
             .collect();
-        pushes.sort_unstable();
-        pushes
+        about.sort_unstable_by_key(|&(face, reply_ke, ..)| (face, reply_ke));
+        about
     }
 
-    /// Intern `reply_ke` with `value` on `face` ([`FaceFutureInterests::intern`]), indexing the
-    /// reply keyexpr when it is new to the face.
-    fn intern_at(&mut self, face: FaceId, reply_ke: &str, value: V) -> (u64, bool) {
-        let state = self.face_entry(face);
-        let fresh = !state.pushed.contains_key(reply_ke);
-        let interned = state.intern(reply_ke, value);
-        if fresh {
-            let indexed = self.by_reply.insert(reply_ke, (face, reply_ke.to_owned()));
-            debug_assert!(indexed, "a reply new to the face is new to the index");
+    /// Whether `reply_ke` is the target of an aggregate interest `face` holds now.
+    fn asks_aggregate(&self, face: FaceId, reply_ke: &str) -> bool {
+        self.interests
+            .face_value(face, reply_ke)
+            .is_some_and(|asked| asked.aggregate)
+    }
+
+    /// Whether `face` was told `reply_ke` with `value` already: interning it pushes nothing.
+    fn told_as(&self, face: FaceId, reply_ke: &str, value: V) -> bool {
+        self.told.only(face, reply_ke).map(|told| told.value) == Some(value)
+    }
+
+    /// Get-or-allocate the decl id `face` is told `reply_ke` under, carrying `value`, returning
+    /// `(id, should_push)`. `should_push` is `true` when the reply ke is NEW (first
+    /// declaration) or its value CHANGED (a value-aware re-push, same id, updated
+    /// value); `false` when the same value was already declared (dedup). For
+    /// `V = ()` a value never changes, so `should_push == is_new` — presence-only,
+    /// the subscriber behavior. A dedup writes nothing, unless an aggregate interest of the
+    /// face now asks for a reply that was not declared as one, which it records.
+    fn intern(&mut self, face: FaceId, reply_ke: &str, value: V) -> (u64, bool) {
+        let asked = self.asks_aggregate(face, reply_ke);
+        let before = self.told.only(face, reply_ke).copied();
+        let aggregate = asked || before.is_some_and(|told| told.aggregate);
+        let id = match before {
+            Some(told) if told.value == value && told.aggregate == aggregate => {
+                return (told.id, false);
+            }
+            Some(told) => told.id,
+            None => {
+                let entry = self.face_entry(face);
+                entry.next_id += 1;
+                entry.next_id
+            }
+        };
+        self.told.set_only(
+            face,
+            reply_ke,
+            Told {
+                id,
+                value,
+                aggregate,
+            },
+        );
+        (id, before.map(|told| told.value) != Some(value))
+    }
+
+    /// `face`'s entry, for writing, made first if the face holds none.
+    fn face_entry(&mut self, face: FaceId) -> &mut AskingFace {
+        self.faces.get_mut_or_insert_with(face, || AskingFace::NEW)
+    }
+
+    /// Drop the entry of a face left with no interest and nothing told.
+    fn drop_if_idle(&mut self, face: FaceId) {
+        if !self.interests.declares(face) && !self.told.declares(face) {
+            self.faces.remove(&face);
         }
-        interned
     }
 
-    /// Forget the push of `reply_ke` to `face`, with its index entry, returning the id it was
-    /// declared under. A face left with no interest and nothing declared is dropped.
-    fn forget_at(&mut self, face: FaceId, reply_ke: &str) -> Option<u64> {
-        let state = self.by_face.get_mut(&face)?;
-        let declared = state.pushed.remove(reply_ke)?;
-        let idle = state.is_idle();
-        let unindexed = self.by_reply.remove(reply_ke, &(face, reply_ke.to_owned()));
-        debug_assert!(unindexed, "a held reply is indexed");
-        if idle {
-            self.drop_face(face);
-        }
-        Some(declared.id)
-    }
-
-    /// Record `face`'s interest `interest_id` in `target`, under `origin` when one is given, and
-    /// index it; a re-declare of the same id replaces the interest and its index entry.
+    /// Record `face`'s interest `interest_id` in `target`, under `origin` when one is given; a
+    /// re-declare of the same id replaces the interest.
     fn store_with(
         &mut self,
         face: FaceId,
         interest_id: u64,
-        target: String,
+        target: &str,
         aggregate: bool,
         origin: Option<InterestOrigin>,
     ) {
-        let indexed = target.clone();
-        let state = self.face_entry(face);
+        let entry = self.face_entry(face);
         if let Some(origin) = origin {
-            state.origin = origin;
+            entry.origin = origin;
         }
-        let replaced = state
-            .interests
-            .insert(interest_id, FutureInterest { target, aggregate });
-        if let Some(old) = replaced {
-            self.by_target.remove(&old.target, &(face, interest_id));
-        }
-        self.by_target.insert(&indexed, (face, interest_id));
-    }
-
-    /// Drop `face`'s entry with every index entry it holds, saying whether it held one.
-    fn drop_face(&mut self, face: FaceId) -> bool {
-        let Some(state) = self.by_face.remove(&face) else {
-            return false;
-        };
-        for (interest_id, interest) in state.interests.iter() {
-            self.by_target
-                .remove(&interest.target, &(face, *interest_id));
-        }
-        for reply_ke in state.pushed.keys() {
-            self.by_reply.remove(reply_ke, &(face, reply_ke.clone()));
-        }
-        true
+        self.interests
+            .insert(face, interest_id, target, Asked { aggregate });
     }
 
     /// Record a CLIENT face's FUTURE interest for `target` (a resolved literal; a
@@ -517,7 +419,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         target: String,
         aggregate: bool,
     ) {
-        self.store_with(face, interest_id, target, aggregate, None);
+        self.store_with(face, interest_id, &target, aggregate, None);
     }
 
     /// Record a MESH face's FUTURE interest, for ADMIN REPORTING ONLY (R2694).
@@ -541,7 +443,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         self.store_with(
             face,
             interest_id,
-            target,
+            &target,
             aggregate,
             Some(InterestOrigin::Mesh),
         );
@@ -561,14 +463,14 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         self.store_with(
             face,
             interest_id,
-            target,
+            &target,
             aggregate,
             Some(InterestOrigin::PeerHat),
         );
     }
 
     /// Get-or-allocate the decl id the CURRENT-dump reply of a FUTURE interest
-    /// carries for `reply_ke` (with the folded `value`), seeding `pushed` so a later
+    /// carries for `reply_ke` (with the folded `value`), seeding `told` so a later
     /// FUTURE push of the same ke dedups (subs) or re-pushes on a value change
     /// (qabls). Always returns an id (the current dump reports the declaration
     /// whether or not the id is new). Call only after
@@ -576,14 +478,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// entry's id is reused (redundant re-declare stays idempotent on pico), and its
     /// stored value is REFRESHED to `value` so the seed matches what the dump emitted.
     pub fn intern_current_reply(&mut self, face: FaceId, reply_ke: &str, value: V) -> u64 {
-        if let Some(id) = self
-            .by_face
-            .get(&face)
-            .and_then(|state| state.settled_as(reply_ke, value))
-        {
-            return id;
-        }
-        self.intern_at(face, reply_ke, value).0
+        self.intern(face, reply_ke, value).0
     }
 
     /// A newly-learned declaration `new_ke` sourced at `origin` (`None` for a
@@ -634,28 +529,28 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         reaches: R,
         value_of: F,
     ) -> Vec<(FaceId, String, u64, V)> {
-        // Read: the reply kes each face that may hold a matching interest wants and the value
-        // each would carry, kept only where interning would push (a new reply ke or a changed
-        // value). `reply_kes_for` is the exact match over the face's own interests.
+        // Read: the reply kes each asking face wants and the value each would carry, kept only
+        // where interning would push (a new reply ke or a changed value).
         let mut to_push: Vec<(FaceId, String, V)> = Vec::new();
-        for (face, state) in self.push_faces_among(self.faces_asking_about(new_ke)) {
+        for (face, reply_ke, aggregate) in self.replies_for(new_ke) {
             if origin == Some(face) {
                 continue; // never echo a declaration back to the face that sourced it
             }
-            if !reaches(face, state.origin) {
+            let Some(role) = self.pushed_to(face) else {
+                continue;
+            };
+            if !reaches(face, role) {
                 continue;
             }
-            for (reply_ke, aggregate) in state.reply_kes_for(new_ke) {
-                let value = value_of(&reply_ke, face, aggregate);
-                if state.interned_as(&reply_ke, value).is_none() {
-                    to_push.push((face, reply_ke, value));
-                }
+            let value = value_of(reply_ke, face, aggregate);
+            if !self.told_as(face, reply_ke, value) {
+                to_push.push((face, reply_ke.to_owned(), value));
             }
         }
         // Write: only the faces pushed to.
         let mut out = Vec::with_capacity(to_push.len());
         for (face, reply_ke, value) in to_push {
-            let (id, should_push) = self.intern_at(face, &reply_ke, value);
+            let (id, should_push) = self.intern(face, &reply_ke, value);
             debug_assert!(should_push, "the read kept only what interning pushes");
             out.push((face, reply_ke, id, value));
         }
@@ -666,7 +561,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// `Interest(Final)`. Returns `true` if one was removed.
     ///
     /// Ending an interest removes the interest and nothing else: what was declared to the face
-    /// (`pushed`) and the face's id counter stay, even when it was the face's last interest.
+    /// (`told`) and the face's id counter stay, even when it was the face's last interest.
     /// The face still holds a row for each declaration it was told, and is told its
     /// retraction when the declaration is withdrawn, as upstream's broker hat removes only
     /// the remote interest
@@ -682,41 +577,23 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// last declaration is retracted ([`forgets_for_withdrawn`](Self::forgets_for_withdrawn)),
     /// and in full when the face goes down ([`purge_face`](Self::purge_face)).
     pub fn remove_interest(&mut self, face: FaceId, interest_id: u64) -> bool {
-        // Read first, so that an id the face does not hold writes nothing unless the face
-        // holds nothing at all, which drops it.
-        let Some(held) = self.by_face.get(&face) else {
-            return false;
-        };
-        if !held.interests.contains_key(&interest_id) {
-            if held.is_idle() {
-                self.drop_face(face);
-            }
-            return false;
+        let removed = self.interests.remove_id(face, interest_id).is_some();
+        if removed {
+            self.drop_if_idle(face);
         }
-        let Some(state) = self.by_face.get_mut(&face) else {
-            return false;
-        };
-        let Some(removed) = state.interests.remove(&interest_id) else {
-            return false;
-        };
-        let idle = state.is_idle();
-        self.by_target.remove(&removed.target, &(face, interest_id));
-        if idle {
-            self.drop_face(face);
-        }
-        true
+        removed
     }
 
     /// A declaration for `withdrawn_ke` was WITHDRAWN (R311y151 undeclare-push) —
     /// return the `(face, reply keyexpr, decl id)` UNDECLARE pushes to emit and
-    /// REMOVE their now-stale `pushed` entries: one per pushed reply ke that
+    /// REMOVE their now-stale `told` entries: one per pushed reply ke that
     /// `withdrawn_ke` could have backed (they INTERSECT) AND is NO LONGER backed
     /// (`!still_backed(reply_ke)`). The caller must run this AFTER the withdrawn
     /// declaration is removed from its routing table, so `still_backed` reflects the
     /// post-withdrawal state (a reply ke backed by ANOTHER declaration must return
     /// `true` and NOT be undeclared — the aggregate multi-backer case). The caller
     /// builds an unsolicited `Undeclare{Subscriber,Queryable}(id)` (interest_id
-    /// `None`) and sends it to `face`; clearing `pushed` re-arms the pico write-filter
+    /// `None`) and sends it to `face`; clearing `told` re-arms the pico write-filter
     /// AND lets a later re-declaration of the ke re-push. A face is told the retraction
     /// whether or not an interest of it is still live, since it holds the row until told
     /// ([`remove_interest`](Self::remove_interest)); a face left with no interest and
@@ -752,24 +629,17 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         // Read: the pushed reply kes the withdrawal could have un-backed (the withdrawn ke
         // intersects the reply ke) that are now unbacked, by face.
         let mut to_forget: Vec<(FaceId, String)> = Vec::new();
-        for (face, reply_ke) in self.pushes_about(withdrawn_ke) {
-            let Some((_, state)) = self.push_faces_among([face]).next() else {
-                continue;
-            };
-            if !reaches(face) {
-                continue;
-            }
-            if keyexpr_intersects_text(withdrawn_ke, &reply_ke)
-                && !still_backed(&reply_ke, state.aggregates(&reply_ke))
-            {
-                to_forget.push((face, reply_ke));
+        for (face, reply_ke, _, aggregate) in self.told_about(withdrawn_ke) {
+            if reaches(face) && !still_backed(reply_ke, aggregate) {
+                to_forget.push((face, reply_ke.to_owned()));
             }
         }
         // Write: only the faces forgotten on.
         let mut out = Vec::with_capacity(to_forget.len());
         for (face, reply_ke) in to_forget {
-            if let Some(id) = self.forget_at(face, &reply_ke) {
-                out.push((face, reply_ke, id));
+            if let Some(told) = self.told.remove_only(face, &reply_ke) {
+                self.drop_if_idle(face);
+                out.push((face, reply_ke, told.id));
             }
         }
         out
@@ -787,7 +657,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// (`zenoh/src/net/routing/hat/broker/token.rs` @ `fn maybe_unpropagate_token`,
     /// the `Token has never been declared on this face` branch). The second arm is
     /// reachable: a FUTURE-only interest is answered by no current dump, so a token
-    /// that predates it was never interned into `pushed`. Only the token plane has
+    /// that predates it was never interned into `told`. Only the token plane has
     /// the arm upstream; the caller is the token withdrawal.
     ///
     /// Read-only, and it walks the same `Client` role the push paths do.
@@ -806,21 +676,12 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         announced: &[FaceId],
         reaches: R,
     ) -> Vec<FaceId> {
-        self.faces_asking_about(withdrawn_ke)
-            .into_iter()
-            .filter(|face| {
-                let state = self
-                    .by_face
-                    .get(face)
-                    .expect("a face the index names holds an entry");
-                reaches(*face, state.origin)
-                    && !announced.contains(face)
-                    && state
-                        .interests
-                        .values()
-                        .any(|interest| keyexpr_intersects_text(withdrawn_ke, &interest.target))
-            })
-            .collect()
+        if self.interests.is_empty() {
+            return Vec::new();
+        }
+        let mut faces = self.interests.faces_intersecting(withdrawn_ke);
+        faces.retain(|face| reaches(*face, self.origin_of(*face)) && !announced.contains(face));
+        faces
     }
 
     /// After a withdrawal, RE-PUSH the value-aware DOWNGRADE — the value-aware twin of
@@ -841,7 +702,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// Inert for `V = ()` — a `()` value never differs, so the SUBSCRIBER plane never
     /// downgrades (a `DeclareSubscriber` carries no value; only
     /// [`FutureQablStore`]'s `undeclare_push`
-    /// drives this). Iterates `pushed` (the reply kes ALREADY declared to the face —
+    /// drives this). Iterates `told` (the reply kes ALREADY declared to the face —
     /// zenoh `face_hat.local_qabls`), NOT `interests` (that is
     /// [`pushes_for_new`](Self::pushes_for_new)'s ingest domain): only an
     /// already-declared id can be downgraded in place. `intern`'s value-diff is the
@@ -859,22 +720,16 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         // re-folded value differs from the one declared — the same read-then-write shape
         // as `pushes_for_new`.
         let mut to_re_push: Vec<(FaceId, String, V)> = Vec::new();
-        for (face, reply_ke) in self.pushes_about(withdrawn_ke) {
-            let Some((_, state)) = self.push_faces_among([face]).next() else {
-                continue;
-            };
-            if !keyexpr_intersects_text(withdrawn_ke, &reply_ke) {
-                continue;
-            }
-            let value = value_of(&reply_ke, face, state.aggregates(&reply_ke));
-            if state.interned_as(&reply_ke, value).is_none() {
-                to_re_push.push((face, reply_ke, value));
+        for (face, reply_ke, told, aggregate) in self.told_about(withdrawn_ke) {
+            let value = value_of(reply_ke, face, aggregate);
+            if told.value != value {
+                to_re_push.push((face, reply_ke.to_owned(), value));
             }
         }
         // Write: only the faces re-pushed to.
         let mut out = Vec::with_capacity(to_re_push.len());
         for (face, reply_ke, value) in to_re_push {
-            let (id, changed) = self.intern_at(face, &reply_ke, value);
+            let (id, changed) = self.intern(face, &reply_ke, value);
             debug_assert!(changed, "the read kept only the values that changed");
             out.push((face, reply_ke, id, value));
         }
@@ -884,7 +739,9 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// Drop ALL of a face's future-interest state — the `deregister` face-down
     /// purge. Returns `true` if the face held any.
     pub fn purge_face(&mut self, face: FaceId) -> bool {
-        self.drop_face(face)
+        self.interests.remove_face(face, |_| ());
+        self.told.remove_face(face, |_| ());
+        self.faces.remove(&face).is_some()
     }
 
     /// Every stored FUTURE interest as `(declaring face, target keyexpr)` — the
@@ -897,11 +754,11 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// which is what this store holds per plane.
     ///
     /// ⚠ It reads `interests`, NOT
-    /// `pushed`. The two are easy to confuse because they are neighbours on the
+    /// `told`. The two are easy to confuse because they are neighbours on the
     /// same struct, and they answer OPPOSITE questions: `interests` is what the
-    /// face ASKED FOR (upstream's `remote_interests`) and `pushed` is what this
+    /// face ASKED FOR (upstream's `remote_interests`) and `told` is what this
     /// node DECLARED BACK to it (upstream's `face_hat.local_subs`). A publisher
-    /// leg folded from `pushed` would report this node's own declarations as the
+    /// leg folded from `told` would report this node's own declarations as the
     /// remote's publishers.
     ///
     /// ⚠ NOT deduplicated: a face holding two interests in the same target yields
@@ -916,12 +773,11 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// `.peers` — so the tag is this store's way of carrying a fact wz has no
     /// hats to carry for it.
     pub fn iter_interests(&self) -> impl Iterator<Item = (FaceId, &str, InterestOrigin)> + '_ {
-        self.by_face.iter().flat_map(|(face, state)| {
-            let origin = state.origin;
-            state
-                .interests
-                .values()
-                .map(move |i| (*face, i.target.as_str(), origin))
+        self.faces.iter().flat_map(|(face, entry)| {
+            let origin = entry.origin;
+            self.interests
+                .keys_of(*face)
+                .map(move |target| (*face, &**target, origin))
         })
     }
 
@@ -933,48 +789,42 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// assertion that separates that repair from a widened `is_client`.
     #[cfg(test)]
     pub fn face_count(&self) -> usize {
-        self.by_face.len()
+        self.faces.len()
     }
 
-    /// Test-only: require both indexes to hold exactly what the face entries hold.
+    /// Test-only: require the faces with an entry to be those with an interest or something told.
     #[cfg(test)]
-    fn assert_indexed(&self) {
-        let mut interests = 0;
-        let mut pushed = 0;
-        for (face, state) in self.by_face.iter() {
-            for (id, interest) in state.interests.iter() {
-                assert!(self.by_target.contains(&interest.target, &(*face, *id)));
-                interests += 1;
-            }
-            for reply_ke in state.pushed.keys() {
-                assert!(self.by_reply.contains(reply_ke, &(*face, reply_ke.clone())));
-                pushed += 1;
-            }
+    fn assert_faces(&self) {
+        for face in self.interests.faces().chain(self.told.faces()) {
+            assert!(self.faces.get(&face).is_some(), "{face:?} holds no entry");
         }
-        assert_eq!(
-            self.by_target.len(),
-            interests,
-            "an interest indexed and not held"
-        );
-        assert_eq!(self.by_reply.len(), pushed, "a reply indexed and not held");
+        for (face, _) in self.faces.iter() {
+            assert!(
+                self.interests.declares(*face) || self.told.declares(*face),
+                "{face:?} holds nothing beside its entry"
+            );
+        }
     }
 
     /// Test-only: number of stored interests on `face`.
     #[cfg(test)]
     fn interest_count(&self, face: FaceId) -> usize {
-        self.by_face.get(&face).map_or(0, |s| s.interests.len())
+        self.interests.keys_of(face).count()
     }
 
     /// Test-only: number of reply keyexprs pushed to `face`.
     #[cfg(test)]
     fn pushed_count(&self, face: FaceId) -> usize {
-        self.by_face.get(&face).map_or(0, |s| s.pushed.len())
+        self.told.keys_of(face).count()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::collections::BTreeMap;
+    use alloc::string::ToString;
+
     use wz_session_core::keyexpr_match::keyexpr_intersects;
 
     fn face(n: u64) -> FaceId {
@@ -986,30 +836,21 @@ mod tests {
         RemoteKeyHasher::new(0xf07e_0001, 0xf07e_0002)
     }
 
-    /// The entry the store makes for a face hashes its interest ids and its reply keyexprs under
+    /// The store hashes the interest ids and its reply keyexprs under
     /// the keys of the router that built the store: both are the client's to choose.
     #[test]
-    fn a_faces_entry_hashes_under_the_routers_keys() {
+    fn the_store_hashes_under_the_routers_keys() {
         use core::hash::BuildHasher;
         let mut store = FutureSubStore::new(keys());
         store.store_interest(face(1), 7, "demo/**".to_owned(), true);
         let pushes = store.pushes_for_new("demo/a", None, |_, _, _| ());
         assert_eq!(pushes.len(), 1, "the interest is pushed to");
-        let entry = store
-            .by_face
-            .get(&face(1))
-            .expect("the face holds an entry");
         let probe = "demo/probe";
-        assert_eq!(
-            entry.interests.hasher().hash_one(probe),
-            keys().hash_one(probe)
-        );
-        assert_eq!(
-            entry.pushed.hasher().hash_one(probe),
-            keys().hash_one(probe)
-        );
         let other = RemoteKeyHasher::new(0xf07e_0001, 0xf07e_0003);
-        assert_ne!(entry.pushed.hasher().hash_one(probe), other.hash_one(probe));
+        for hasher in [store.interests.key_hasher(), store.told.key_hasher()] {
+            assert_eq!(hasher.hash_one(probe), keys().hash_one(probe));
+            assert_ne!(hasher.hash_one(probe), other.hash_one(probe));
+        }
     }
 
     /// The rows the store holds are its interests, one per face and id whatever the role it is
@@ -1059,7 +900,7 @@ mod tests {
             .forgets_for_withdrawn("demo/a", |_, _| false)
             .is_empty());
         assert_eq!(store.face_count(), 0, "a face holding nothing is gone");
-        store.assert_indexed();
+        store.assert_faces();
     }
 
     // ── SUBSCRIBER plane (V = ()): the R311y146 presence-only behavior, unchanged
@@ -1137,7 +978,7 @@ mod tests {
     #[test]
     fn current_dump_seed_dedups_the_later_matching_push() {
         // A sub that existed at interest time is reported by the current dump
-        // (intern_current_reply seeds `pushed`); a later re-learn of the SAME
+        // (intern_current_reply seeds `told`); a later re-learn of the SAME
         // aggregate ke must not double-declare.
         let mut s = FutureSubStore::new(keys());
         s.store_interest(face(1), 7, "demo/**".to_owned(), true);
@@ -1222,12 +1063,12 @@ mod tests {
                 .is_empty(),
             "a later sub under the declared aggregate needs no new declaration"
         );
-        s.assert_indexed();
+        s.assert_faces();
     }
 
     #[test]
     fn interest_final_of_one_of_several_keeps_pushed_for_the_rest() {
-        // Removing ONE of several interests keeps `pushed` — a shared reply ke may
+        // Removing ONE of several interests keeps `told` — a shared reply ke may
         // still back a live publisher — and so does removing the last.
         let mut s = FutureSubStore::new(keys());
         s.store_interest(face(1), 7, "demo/**".to_owned(), true);
@@ -1299,7 +1140,7 @@ mod tests {
             [(face(1), "demo/key".to_owned(), 1_u64)],
             "the face is told the retraction of the row it holds"
         );
-        s.assert_indexed();
+        s.assert_faces();
     }
 
     /// An id the face may still hold a row under is not handed out again: a declaration made
@@ -1321,7 +1162,7 @@ mod tests {
             [(face(1), "demo/a".to_owned(), 1_u64)],
             "the earlier row keeps its own id"
         );
-        s.assert_indexed();
+        s.assert_faces();
     }
 
     /// The face entry goes once it holds no interest and nothing declared, whichever of the two
@@ -1342,7 +1183,7 @@ mod tests {
         assert_eq!(s.face_count(), 1, "a face holding a row is kept");
         assert_eq!(s.forgets_for_withdrawn("demo/a", |_, _| false).len(), 1);
         assert_eq!(s.face_count(), 0, "the retraction of its last row drops it");
-        s.assert_indexed();
+        s.assert_faces();
         // An end of an interest the face does not hold leaves the rows it holds.
         s.store_interest(face(1), 7, "demo/**".to_owned(), false);
         let _ = s.pushes_for_new("demo/a", Some(face(9)), |_, _, _| ());
@@ -1359,7 +1200,7 @@ mod tests {
             s.forgets_for_withdrawn("demo/a", |_, _| false).is_empty(),
             "a purged face is told nothing"
         );
-        s.assert_indexed();
+        s.assert_faces();
     }
 
     /// A reply declared for an aggregate interest stays an aggregate after the interest ends,
@@ -1402,7 +1243,7 @@ mod tests {
                 .is_empty(),
             "the reply was recorded as an aggregate when the aggregate interest was answered"
         );
-        s.assert_indexed();
+        s.assert_faces();
     }
 
     // ── QUERYABLE plane (V = QueryableInfo): the R311y150 VALUE-AWARE behavior the
@@ -1505,7 +1346,7 @@ mod tests {
         );
         assert!(s.purge_face(face(1)));
         assert_eq!(s.face_count(), 0, "the face-down purge drops everything");
-        s.assert_indexed();
+        s.assert_faces();
     }
 
     // ── undeclare-push (R311y151): the withdrawal side. ──────────────────────────
@@ -1514,7 +1355,7 @@ mod tests {
     fn withdrawal_of_the_last_backer_undeclares_and_clears_pushed() {
         // A sub was pushed to a waiting publisher; when the LAST backing sub
         // withdraws (still_backed=false), the store returns the undeclare + clears
-        // the stale `pushed` entry (so the pico write-filter re-arms).
+        // the stale `told` entry (so the pico write-filter re-arms).
         let mut s = FutureSubStore::new(keys());
         s.store_interest(face(1), 7, "demo/**".to_owned(), true);
         let pushed = s.pushes_for_new("demo/data", Some(face(9)), |_, _, _| ());
@@ -1554,7 +1395,7 @@ mod tests {
 
     #[test]
     fn cleared_pushed_lets_a_later_re_declaration_re_push() {
-        // The residual the undeclare-push closes: after a withdrawal clears `pushed`,
+        // The residual the undeclare-push closes: after a withdrawal clears `told`,
         // a LATER re-declaration of the same ke re-pushes (a stale entry would have
         // dedup-suppressed it).
         let mut s = FutureSubStore::new(keys());
@@ -1662,7 +1503,7 @@ mod tests {
 
     #[test]
     fn re_pushes_only_touches_already_declared_reply_kes() {
-        // Iterates `pushed` (declared), NOT `interests`: an interest with NO pushed
+        // Iterates `told` (declared), NOT `interests`: an interest with NO pushed
         // reply ke (nothing was ever declared to the face) yields no re-push, since
         // there is no id for pico to downgrade in place.
         let mut s = FutureQablStore::new(keys());
@@ -1674,7 +1515,7 @@ mod tests {
         );
     }
 
-    // ── The keyexpr indexes: every walk answers what trying every face answered. ──────────
+    // ── Found by keyexpr: every walk answers what trying every face answered. ──────────
 
     /// A small deterministic generator (xorshift64*), so that a failing sequence replays.
     struct Draw(u64);
@@ -1707,16 +1548,26 @@ mod tests {
 
     /// The pushes a declaration of `new_ke` makes, found by trying every face, in face order.
     fn pushes_by_scan(s: &FutureQablStore, new_ke: &str, origin: FaceId) -> Vec<(FaceId, String)> {
-        let mut faces: Vec<FaceId> = s.by_face.keys().copied().collect();
+        let mut faces: Vec<FaceId> = s.faces.keys().copied().collect();
         faces.sort_unstable();
         let mut out = Vec::new();
         for face in faces {
-            let state = s.by_face.get(&face).expect("listed");
-            if face == origin || !state.origin.is_pushed_to() {
+            if face == origin || !s.origin_of(face).is_pushed_to() {
                 continue;
             }
-            for (reply_ke, aggregate) in state.reply_kes_for(new_ke) {
-                if state.interned_as(&reply_ke, info(aggregate)).is_none() {
+            let mut replies = BTreeMap::new();
+            for (target, asked) in s.interests.of_face(face) {
+                if meets(new_ke, target) {
+                    let reply_ke = if asked.aggregate { &**target } else { new_ke };
+                    *replies.entry(reply_ke.to_owned()).or_insert(false) |= asked.aggregate;
+                }
+            }
+            for (reply_ke, aggregate) in replies {
+                let told = s
+                    .told
+                    .of_face(face)
+                    .any(|(ke, told)| **ke == *reply_ke && told.value == info(aggregate));
+                if !told {
                     out.push((face, reply_ke));
                 }
             }
@@ -1728,13 +1579,13 @@ mod tests {
     /// reply, in face and reply order.
     fn forgets_by_scan(s: &FutureQablStore, withdrawn_ke: &str) -> Vec<(FaceId, String)> {
         let mut out = Vec::new();
-        for (face, state) in s.by_face.iter() {
-            if !state.origin.is_pushed_to() {
+        for (face, entry) in s.faces.iter() {
+            if !entry.origin.is_pushed_to() {
                 continue;
             }
-            for reply_ke in state.pushed.keys() {
+            for reply_ke in s.told.keys_of(*face) {
                 if meets(withdrawn_ke, reply_ke) && !backed(reply_ke) {
-                    out.push((*face, reply_ke.clone()));
+                    out.push((*face, reply_ke.to_string()));
                 }
             }
         }
@@ -1748,8 +1599,8 @@ mod tests {
     }
 
     /// Drive one store through random interests, declarations, withdrawals, finals and purges
-    /// on three roles, and require after every step that both indexes hold what the face
-    /// entries hold and that each walk answers what trying every face answers.
+    /// on three roles, and require after every step that the faces with an entry are those that
+    /// hold something and that each walk answers what trying every face answers.
     #[test]
     fn every_walk_answers_what_trying_every_face_answers() {
         for seed in 1..=6u64 {
@@ -1790,7 +1641,7 @@ mod tests {
                         }
                     }
                 }
-                s.assert_indexed();
+                s.assert_faces();
             }
         }
     }

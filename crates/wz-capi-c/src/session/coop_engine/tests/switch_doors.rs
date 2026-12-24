@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! The `wz_capi_c_*_ext` doors, driven through the exported symbols as a C program would drive
-//! them, on a session that has no peer.
+//! The `wz_capi_c_*_ext` doors, driven as a C program would drive them, on a session of the
+//! simulated world (`crate::sim_world`) that has no peer: what a call caused is counted once the
+//! world rests.
 //!
 //! The policies behind the statements (`entity-link-restriction`, `publisher-admission-retry`,
 //! `multi-route-atomic-tx`, `targeted-query`) are fixed when the library is built, so this file
@@ -16,46 +17,35 @@
 //! What a statement of nothing does is the same in every build, and is what the first leg holds:
 //! the door answers what the `z_*` function answers, and the same samples arrive.
 
-// A session that listens and delivers to its own entities: a build with `peer`, whose engine
-// delivers to its own subscribers and queryables under `local-subscriber` and `local-queryable`.
-#![cfg(all(
-    feature = "switch-doors",
-    feature = "peer",
-    feature = "local-subscriber",
-    feature = "local-queryable"
-))]
-
-use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-use wz_capi_c::abi::{
+use super::pair::alone;
+use crate::abi::{
     z_loaned_query_t, z_loaned_reply_t, z_loaned_sample_t, z_moved_bytes_t,
-    z_moved_closure_query_t, z_moved_closure_reply_t, z_moved_closure_sample_t, z_moved_config_t,
+    z_moved_closure_query_t, z_moved_closure_reply_t, z_moved_closure_sample_t,
     z_moved_liveliness_token_t, z_moved_publisher_t, z_moved_queryable_t, z_moved_subscriber_t,
     z_owned_bytes_t, z_owned_closure_query_t, z_owned_closure_reply_t, z_owned_closure_sample_t,
-    z_owned_config_t, z_owned_liveliness_token_t, z_owned_publisher_t, z_owned_queryable_t,
-    z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t,
+    z_owned_liveliness_token_t, z_owned_publisher_t, z_owned_queryable_t, z_owned_session_t,
+    z_owned_subscriber_t, z_view_keyexpr_t,
 };
-use wz_capi_c::bytes::z_bytes_copy_from_str;
-use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
-use wz_capi_c::get::z_closure_reply;
-use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-use wz_capi_c::liveliness::{z_internal_liveliness_token_check, z_liveliness_undeclare_token};
-use wz_capi_c::publisher::{
+use crate::bytes::z_bytes_copy_from_str;
+use crate::get::z_closure_reply;
+use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+use crate::liveliness::{z_internal_liveliness_token_check, z_liveliness_undeclare_token};
+use crate::publisher::{
     z_internal_publisher_check, z_publisher_loan, z_publisher_put, z_undeclare_publisher,
 };
-use wz_capi_c::put::z_put;
-use wz_capi_c::query::{
+use crate::put::z_put;
+use crate::query::{
     z_closure_query, z_internal_queryable_check, z_query_reply, z_undeclare_queryable,
 };
-use wz_capi_c::result::{WZ_CAPI_C_E_POLICY_OFF, Z_EINVAL, Z_OK};
-use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
-use wz_capi_c::sub::{z_closure_sample, z_internal_subscriber_check, z_undeclare_subscriber};
-use wz_capi_c::switch_doors::*;
-use wz_host_test_support::free_port;
+use crate::result::{WZ_CAPI_C_E_POLICY_OFF, Z_EINVAL, Z_OK};
+use crate::session::z_session_loan;
+use crate::sim_world::World;
+use crate::sub::{z_closure_sample, z_internal_subscriber_check, z_undeclare_subscriber};
+use crate::switch_doors::*;
 use wz_session_core::policy::SessionPolicy;
 
 const KEYEXPR: &str = "wz/switch-doors/demo";
@@ -145,56 +135,16 @@ unsafe fn payload_of(text: &str) -> z_owned_bytes_t {
     payload
 }
 
-/// A peer that listens on a port of its own and dials nothing: a session with no face, which
-/// delivers to its own entities through the local plane.
-unsafe fn open_alone() -> Opened {
-    let mut cfg: z_owned_config_t = std::mem::zeroed();
-    assert_eq!(z_config_default(&mut cfg), Z_OK);
-    for (key, value) in [
-        ("scouting/multicast/enabled", "false".to_owned()),
-        (
-            "listen/endpoints",
-            format!("[\"tcp/127.0.0.1:{}\"]", free_port()),
-        ),
-    ] {
-        let key = CString::new(key).unwrap();
-        let value = CString::new(value).unwrap();
-        assert_eq!(
-            zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), value.as_ptr()),
-            Z_OK
-        );
-    }
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(
-            &mut session,
-            (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
-            std::ptr::null()
-        ),
-        Z_OK
-    );
-    Opened::new(session)
-}
-
-unsafe fn close_session(mut session: Opened) {
-    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
-    drop(session);
-}
-
 unsafe fn view_of(text: &CString) -> z_view_keyexpr_t {
     let mut view: z_view_keyexpr_t = std::mem::zeroed();
     assert_eq!(z_view_keyexpr_from_str(&mut view, text.as_ptr()), Z_OK);
     view
 }
 
-/// Wait until `value` reaches `want`, then keep watching for the settle window so an extra
-/// arrival is counted. Returns the final count.
-fn settle(value: &Arc<AtomicUsize>, want: usize, settle_for: Duration) -> usize {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while value.load(Ordering::SeqCst) < want && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    std::thread::sleep(settle_for);
+/// What `value` counts once the world rests, when everything the calls made so far caused has come
+/// about.
+fn at_rest(world: &World, value: &AtomicUsize) -> usize {
+    world.turns_to_rest();
     value.load(Ordering::SeqCst)
 }
 
@@ -206,7 +156,7 @@ unsafe fn count_samples(session: &z_owned_session_t, ctx: *mut Counts) -> z_owne
     let view = view_of(&ke);
     let mut sub: z_owned_subscriber_t = std::mem::zeroed();
     assert_eq!(
-        wz_capi_c::sub::z_declare_subscriber(
+        crate::sub::z_declare_subscriber(
             z_session_loan(session),
             &mut sub,
             z_view_keyexpr_loan(&view),
@@ -218,13 +168,14 @@ unsafe fn count_samples(session: &z_owned_session_t, ctx: *mut Counts) -> z_owne
     sub
 }
 
-/// Free a closure context once its closure has been dropped, which is when the session that
-/// held it lets it go. A drop that never comes leaves the context in place: freeing it under a
-/// closure that still holds it would be a read of freed memory.
-unsafe fn free_when_dropped(drops: &Arc<AtomicUsize>, ctx: *mut Counts) {
-    if settle(drops, 1, Duration::ZERO) >= 1 {
-        drop(Box::from_raw(ctx));
-    }
+/// Free a closure's context, which nothing holds once the closure was dropped.
+unsafe fn free_once_dropped(drops: &AtomicUsize, ctx: *mut Counts) {
+    assert_eq!(
+        drops.load(Ordering::SeqCst),
+        1,
+        "the closure is dropped once"
+    );
+    drop(Box::from_raw(ctx));
 }
 
 unsafe fn undeclare(mut sub: z_owned_subscriber_t) {
@@ -292,7 +243,7 @@ fn entity_ext() -> wz_capi_c_entity_ext_t {
 #[test]
 fn a_put_stating_nothing_is_the_put_the_z_function_makes() {
     unsafe {
-        let session = open_alone();
+        let (world, session) = alone();
         let (hits, _drops, ctx) = counts();
         let sub = count_samples(&session, ctx);
 
@@ -305,13 +256,13 @@ fn a_put_stating_nothing_is_the_put_the_z_function_makes() {
             "the default statement"
         );
         assert_eq!(
-            settle(&hits, 3, Duration::from_millis(300)),
+            at_rest(&world, &hits),
             3,
             "each of the three puts reaches the session's own subscriber once"
         );
 
         undeclare(sub);
-        close_session(session);
+        world.end([session]);
         drop(Box::from_raw(ctx));
     }
 }
@@ -321,7 +272,7 @@ fn a_put_stating_nothing_is_the_put_the_z_function_makes() {
 #[test]
 fn a_stated_put_is_refused_while_its_policy_is_off_and_sends_nothing() {
     unsafe {
-        let session = open_alone();
+        let (world, session) = alone();
         let (hits, _drops, ctx) = counts();
         let sub = count_samples(&session, ctx);
 
@@ -348,11 +299,7 @@ fn a_stated_put_is_refused_while_its_policy_is_off_and_sends_nothing() {
             "an all-or-none publish"
         );
         if !links_on() && !retry_on() && !atomic_on() {
-            assert_eq!(
-                settle(&hits, 1, Duration::from_millis(300)),
-                0,
-                "a refused put sent nothing"
-            );
+            assert_eq!(at_rest(&world, &hits), 0, "a refused put sent nothing");
         }
 
         // A retry that is no retry is refused in every build, and the policy says nothing of it.
@@ -362,7 +309,7 @@ fn a_stated_put_is_refused_while_its_policy_is_off_and_sends_nothing() {
         assert_eq!(put_ext(&session, Some(&too_many)), Z_EINVAL);
 
         undeclare(sub);
-        close_session(session);
+        world.end([session]);
         drop(Box::from_raw(ctx));
     }
 }
@@ -372,7 +319,7 @@ fn a_stated_put_is_refused_while_its_policy_is_off_and_sends_nothing() {
 #[test]
 fn a_publisher_stating_nothing_puts_and_one_stating_a_retry_follows_the_policy() {
     unsafe {
-        let session = open_alone();
+        let (world, session) = alone();
         let (hits, _drops, ctx) = counts();
         let sub = count_samples(&session, ctx);
         let ke = CString::new(KEYEXPR).unwrap();
@@ -399,7 +346,7 @@ fn a_publisher_stating_nothing_puts_and_one_stating_a_retry_follows_the_policy()
             ),
             Z_OK
         );
-        assert_eq!(settle(&hits, 1, Duration::from_millis(300)), 1);
+        assert_eq!(at_rest(&world, &hits), 1);
         z_undeclare_publisher(
             (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>(),
         );
@@ -428,7 +375,7 @@ fn a_publisher_stating_nothing_puts_and_one_stating_a_retry_follows_the_policy()
         }
 
         undeclare(sub);
-        close_session(session);
+        world.end([session]);
         drop(Box::from_raw(ctx));
     }
 }
@@ -439,7 +386,7 @@ fn a_publisher_stating_nothing_puts_and_one_stating_a_retry_follows_the_policy()
 #[test]
 fn a_refused_declaration_or_get_consumes_its_closure_and_leaves_the_gravestone() {
     unsafe {
-        let session = open_alone();
+        let (world, session) = alone();
         let ke = CString::new(KEYEXPR).unwrap();
         let view = view_of(&ke);
 
@@ -520,12 +467,12 @@ fn a_refused_declaration_or_get_consumes_its_closure_and_leaves_the_gravestone()
             );
         }
 
-        close_session(session);
+        world.end([session]);
         // The closures of a taken declaration and get are dropped by the session that held them;
         // the contexts live until they have been.
-        free_when_dropped(&sample_drops, ctx);
-        free_when_dropped(&query_drops, qctx);
-        free_when_dropped(&reply_drops, rctx);
+        free_once_dropped(&sample_drops, ctx);
+        free_once_dropped(&query_drops, qctx);
+        free_once_dropped(&reply_drops, rctx);
     }
 }
 
@@ -535,7 +482,7 @@ fn a_refused_declaration_or_get_consumes_its_closure_and_leaves_the_gravestone()
 #[test]
 fn a_queryable_and_a_get_stating_nothing_answer_as_the_z_functions_do() {
     unsafe {
-        let session = open_alone();
+        let (world, session) = alone();
         let ke = CString::new(KEYEXPR).unwrap();
         let view = view_of(&ke);
 
@@ -575,20 +522,16 @@ fn a_queryable_and_a_get_stating_nothing_answer_as_the_z_functions_do() {
             );
         }
         assert_eq!(
-            settle(&handled, 2, Duration::from_millis(300)),
+            at_rest(&world, &handled),
             2,
             "each get reaches the session's own queryable once"
         );
-        assert_eq!(
-            settle(&replied, 2, Duration::from_millis(300)),
-            2,
-            "and each gets its reply"
-        );
+        assert_eq!(at_rest(&world, &replied), 2, "and each gets its reply");
 
         z_undeclare_queryable(
             (&mut queryable as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>(),
         );
-        close_session(session);
+        world.end([session]);
         drop(Box::from_raw(qctx));
         drop(Box::from_raw(rctx));
     }
@@ -600,7 +543,7 @@ fn a_queryable_and_a_get_stating_nothing_answer_as_the_z_functions_do() {
 #[test]
 fn a_liveliness_token_and_subscriber_stating_nothing_are_the_z_functions_declarations() {
     unsafe {
-        let session = open_alone();
+        let (world, session) = alone();
         let ke = CString::new(KEYEXPR).unwrap();
         let view = view_of(&ke);
         let none = entity_ext();
@@ -636,7 +579,7 @@ fn a_liveliness_token_and_subscriber_stating_nothing_are_the_z_functions_declara
             );
             assert!(z_internal_liveliness_token_check(&token));
             assert_eq!(
-                settle(&hits, 1, Duration::from_millis(300)),
+                at_rest(&world, &hits),
                 1,
                 "the token appears once to the session's own subscriber"
             );
@@ -644,16 +587,12 @@ fn a_liveliness_token_and_subscriber_stating_nothing_are_the_z_functions_declara
                 (&mut token as *mut z_owned_liveliness_token_t)
                     .cast::<z_moved_liveliness_token_t>(),
             );
-            assert_eq!(
-                settle(&hits, 2, Duration::from_millis(300)),
-                2,
-                "and goes away once"
-            );
+            assert_eq!(at_rest(&world, &hits), 2, "and goes away once");
 
             undeclare(watcher);
-            free_when_dropped(&drops, ctx);
+            free_once_dropped(&drops, ctx);
         }
-        close_session(session);
+        world.end([session]);
     }
 }
 
@@ -664,7 +603,7 @@ fn a_liveliness_token_and_subscriber_stating_nothing_are_the_z_functions_declara
 #[test]
 fn a_limited_liveliness_declaration_is_refused_while_its_policy_is_off() {
     unsafe {
-        let session = open_alone();
+        let (world, session) = alone();
         let ke = CString::new(KEYEXPR).unwrap();
         let view = view_of(&ke);
         let mut mask = entity_ext();
@@ -708,7 +647,7 @@ fn a_limited_liveliness_declaration_is_refused_while_its_policy_is_off() {
         assert_eq!(z_internal_liveliness_token_check(&token), links_on());
         if links_on() {
             assert_eq!(
-                settle(&hits, 1, Duration::from_millis(300)),
+                at_rest(&world, &hits),
                 1,
                 "the session's own plane is behind no link"
             );
@@ -725,8 +664,8 @@ fn a_limited_liveliness_declaration_is_refused_while_its_policy_is_off() {
             );
         }
 
-        close_session(session);
-        free_when_dropped(&drops, ctx);
+        world.end([session]);
+        free_once_dropped(&drops, ctx);
     }
 }
 
@@ -758,7 +697,7 @@ unsafe fn declare_token(session: &z_owned_session_t) -> z_owned_liveliness_token
     let view = view_of(&ke);
     let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
     assert_eq!(
-        wz_capi_c::liveliness::z_liveliness_declare_token(
+        crate::liveliness::z_liveliness_declare_token(
             z_session_loan(session),
             &mut token,
             z_view_keyexpr_loan(&view),
@@ -776,18 +715,15 @@ unsafe fn declare_token(session: &z_owned_session_t) -> z_owned_liveliness_token
 #[test]
 fn a_liveliness_get_stating_nothing_is_the_get_the_z_function_makes() {
     unsafe {
-        let session = open_alone();
+        let (world, session) = alone();
         let mut token = declare_token(&session);
         let none = entity_ext();
 
         for ext in [None, Some(&none)] {
             let (hits, drops, ctx) = counts();
             assert_eq!(liveliness_get_ext(&session, ctx, ext), Z_OK);
-            assert_eq!(
-                settle(&drops, 1, Duration::ZERO),
-                1,
-                "the snapshot ends with no peer to ask"
-            );
+            world.turns_until("the snapshot ends", || drops.load(Ordering::SeqCst) > 0);
+            assert_eq!(drops.load(Ordering::SeqCst), 1, "and ends once");
             assert_eq!(
                 hits.load(Ordering::SeqCst),
                 1,
@@ -799,7 +735,7 @@ fn a_liveliness_get_stating_nothing_is_the_get_the_z_function_makes() {
         z_liveliness_undeclare_token(
             (&mut token as *mut z_owned_liveliness_token_t).cast::<z_moved_liveliness_token_t>(),
         );
-        close_session(session);
+        world.end([session]);
     }
 }
 
@@ -810,7 +746,7 @@ fn a_liveliness_get_stating_nothing_is_the_get_the_z_function_makes() {
 #[test]
 fn a_limited_liveliness_get_is_refused_while_its_policy_is_off() {
     unsafe {
-        let session = open_alone();
+        let (world, session) = alone();
         let mut token = declare_token(&session);
         let mut mask = entity_ext();
         mask.link_mask = 0b10;
@@ -821,11 +757,10 @@ fn a_limited_liveliness_get_is_refused_while_its_policy_is_off() {
             answer_when(links_on()),
             "a limited liveliness get"
         );
-        assert_eq!(
-            settle(&drops, 1, Duration::ZERO),
-            1,
-            "the closure is dropped once, refused or answered"
-        );
+        world.turns_until("the closure is dropped, refused or answered", || {
+            drops.load(Ordering::SeqCst) > 0
+        });
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "and once");
         assert_eq!(
             hits.load(Ordering::SeqCst),
             usize::from(links_on()),
@@ -836,6 +771,6 @@ fn a_limited_liveliness_get_is_refused_while_its_policy_is_off() {
         z_liveliness_undeclare_token(
             (&mut token as *mut z_owned_liveliness_token_t).cast::<z_moved_liveliness_token_t>(),
         );
-        close_session(session);
+        world.end([session]);
     }
 }

@@ -54,7 +54,7 @@ use crate::abi::{
     z_loaned_publisher_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t, Handle,
 };
 use crate::ffi::guarded;
-use crate::option_defaults::{write_defaults, Defaults};
+use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::publisher::{
     z_publisher_put, z_publisher_put_options_default, z_publisher_put_options_t,
 };
@@ -246,11 +246,11 @@ pub unsafe extern "C" fn wz_capi_c_segment_put_options_default(
     this_: *mut wz_capi_c_segment_put_options_t,
 ) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &SEGMENT_PUT_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), SEGMENT_PUT_DEFAULTS) };
 }
 
 /// The defaults [`wz_capi_c_segment_put_options_default`] writes: a null timestamp.
-static SEGMENT_PUT_DEFAULTS: Defaults = Defaults::of::<wz_capi_c_segment_put_options_t>(&[]);
+const SEGMENT_PUT_DEFAULTS: Defaults = defaults!(wz_capi_c_segment_put_options_t);
 
 /// Split one message with the sender behind `this_`, handing each piece to `emit`,
 /// and report it through `result` and `refusal`: the one body both doors share.

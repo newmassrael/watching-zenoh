@@ -5,7 +5,8 @@ status = "not-started"
 families = ["publish-tx", "transport"]
 cases = ["*"]
 # A step of ONE-put (docs/size/steps/one-owner.md 6.1): its lane stopped, its
-# branch is taken by cherry-pick.
+# branch is taken by cherry-pick. The push of one message (TxRoute::push, PushOn, FrameEmit) is
+# LC-9's, whose one body below the walk they go into; what stays here is the write's carrier.
 owner = "one-owner-1218"
 estimate = [300, 900]
-deletes = ["TxRoute::write", "TxRoute::push", "DispatchPass", "PushOn", "FrameEmit", "GroupTx::send_within"]
+deletes = ["TxRoute::write", "DispatchPass", "GroupTx::send_within"]
