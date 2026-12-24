@@ -368,7 +368,7 @@ fn a_full_handshake_table_leaves_the_next_connection_queued_on_the_port() {
     let at = SocketAddr::from(([127, 0, 0, 1], QUEUE_PORT));
     let key = client_key(b"the sample nonce");
     let mut request = [0u8; 256];
-    let request_len = write_request(&mut request, at, &key).expect("room");
+    let request_len = write_request(&mut request, None, at, &key).expect("room");
 
     let m = Measurement::new();
     let ((), n) = m.count("two connections, one row", || {

@@ -1,0 +1,15 @@
+title = "the open writes no plan's slot and no place of the nodes that wait for an answer"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.15"
+status = "branch"
+branch = "ao-engine-split-1224"
+change = "I7607bca00679531c35ad8e03fea94984db2faf76"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-1222"
+# The first part of AO-engine-tail: the rows of two of the engine's tables are no longer written at
+# the open, the plans' as their slots are taken and the waiting queries' as each is kept. The rows
+# stay where they lay, on pages the open writes other fields of, so no page goes by this step alone.
+estimate = [-128, 0]
+deletes = ["the plans' slots made at the open and again as they are taken", "the rows of the nodes that wait for an answer, written at the open"]
+after = ["AO-block-rows"]

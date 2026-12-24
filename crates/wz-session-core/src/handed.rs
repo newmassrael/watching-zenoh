@@ -85,6 +85,22 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
         }
     }
 
+    /// The set of the first `used` words `word` answers by their places, read at the mark `as_of`,
+    /// of every face where `every`: one kept as words made again. No word past the room is asked.
+    #[inline(always)]
+    #[cfg(feature = "codec-push")]
+    pub(crate) fn read(as_of: u64, used: u32, every: bool, word: impl Fn(usize) -> u64) -> Self {
+        let mut set = Self::none(as_of);
+        set.every = every;
+        let mut at = 0usize;
+        for to in set.words.iter_mut().take(used as usize) {
+            to.write(word(at));
+            at = at.wrapping_add(1);
+        }
+        set.used = at as u32;
+        set
+    }
+
     /// The words written: a walk of the set's places reads its bits there, and none past them.
     pub fn held(&self) -> &[u64] {
         // SAFETY: the first `used` words were written by `insert_bit`, which keeps `used` at most

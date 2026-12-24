@@ -2242,3 +2242,15 @@ change = "Ic73a9d2d49b65f54146c2f071d78dd137d36ccd3"
 [[landed]]
 step = "RL-24"
 change = "I4719b21255fa6ec335e141b1b0f4d8686a3e39fe"
+
+[[landed]]
+step = "AO-engine-unwritten"
+change = "I7607bca00679531c35ad8e03fea94984db2faf76"
+
+[[landed]]
+step = "LC-8"
+change = "Iaae01d9d59e46ea53e0e9f0e6508dc374912175f"
+
+[[landed]]
+step = "LC-9A"
+change = "Ifa6a0af97354e96a9ad5c6bc3ecc811c9619e349"
