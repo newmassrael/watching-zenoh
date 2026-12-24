@@ -8,5 +8,10 @@ families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "rx-session-1223"
 # Judged on the receive of a Put with a time (note 2.17): from 5,556 to below 3,952. Not measured yet.
+# Owed here by the steps before it (rxs-K to rxs-B1), measured on 72740394ec0 against main cbb475cae40 in
+# the build of threads, L1 misses of a gathered receive: with a time 466 to 645, with an attachment 473 to
+# 747, of deletes with options 460 to 643 where the reference's is 508, a cell lost by it. What this step
+# does not repay of them is rxs-V's. The second session's stack in the build of one thread is 7,320 to 7,416
+# by the same steps: the frame of read_direct, which ST-RX3 takes.
 deletes = ["the front kept up to a payload's length", "the refusal to keep a Put with a time or an encoding"]
 after = ["rxs-O"]

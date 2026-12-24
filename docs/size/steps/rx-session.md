@@ -1195,9 +1195,40 @@ repeat reads those by the codecs' own readers; the key, its row and the call com
 
 - One reader: a run is this read repeated, and a Push that says neither part reads its length as before.
 - A Put with an attachment, a source or any other extension is read whole, and keeps its own cell.
-- A kept Push holds no more bytes than it did.
 - A Put whose numbers are not written shortest is not kept: its header is found by counting back from its end.
 - The build of one thread hands its repeats by the same body, in a step of its own below.
+
+**What is known again, and what is not.** The front is compared, never what changes: a time's digits and an
+attachment's length lie behind it, so none is passed over by a compare.
+
+| the record | what happens |
+|---|---|
+| the same front, channel and priority; behind it no part, a time, an encoding or both | a repeat; what is behind the front is read |
+| another set of parts | another header byte, so another front |
+| an extension on the Put (an attachment, a source, the mark of shared memory, a stack of times, one not known) | not kept, read whole |
+| a number not written shortest, a record cut anywhere, a clock's id past sixteen bytes | no repeat: the whole read judges it |
+| a key on an id of our own space, a key and front past 88 B, a key more than one subscriber hears | not kept |
+
+**One compare.** Four Pushes are kept where there are threads, and the four were compared from the first place at each
+record: a publisher whose Push lay in the fourth paid four. The one found last is compared first, so the Pushes of one
+publisher are known by one. d9 measured the branch before this (`aa2dd155ce0`) at 70 to 580 instructions a message over
+its parent in the cells with a priority, an express mark or a batch; what this gives back of it is not measured yet.
+
+**What a link holds.** By the compiler, x86-64, a link's kept Pushes are 496 B in the build of threads and 136 B in that of
+one thread, which held none. Before, each kept Push had a room for its key and one for its front, and each link the handle of
+the receive pool: about 900 B with threads, by its fields.
+
+| the bytes of one | B |
+|---|---:|
+| the key and the front in one room, the key once where the front holds it | 88 |
+| how much of the room is written | 8 |
+| where the key and the front lie in it | 4 |
+| how many bytes follow the front of a Push not kept yet | 4 |
+| the parts, the channel, the priority, the reliability, the QoS, whether it is plain | 7, and 1 of padding |
+| its subscriber's row | 8 |
+| once a link: the count of the rows, the three places and 4 of padding | 16 |
+
+The pool's handle lies once in the session now, read with nothing of the session held (`RxShares`).
 
 **Two estimates of it.** 2.17 says 4,100 to 4,460; d9's design says 3,750 to 3,800.
 
@@ -1227,7 +1258,7 @@ read. All of it is an estimate.
 
 **The build of one thread** hands repeats by the same body: `push-runs` no longer asks for `threads`, and the single-threaded
 profiles that are twins of one with the capability carry it. Its link keeps one Push where the others keep four, so what a
-link holds grows by one kept Push, about 240 B by its fields, and nothing by the messages. Left of a receive there are 647
+link holds grows by one kept Push, 136 B by the compiler, and nothing by the messages. Left of a receive there are 647
 instructions, all in the read (d9, `904b84d5d7c`): the walk of the extensions 309, `pin_walk` 177, `MsgPutView` 146,
 `read_push` 136, `KeyFacts::of` 112. A repeat runs none of them. In a batch of
 sixteen the target takes 18,432 instructions and this build 43,587, 2,724 a message, where the build of threads takes 469

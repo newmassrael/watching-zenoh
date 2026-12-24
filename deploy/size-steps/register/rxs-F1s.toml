@@ -8,5 +8,6 @@ families = ["read-turn"]
 cases = ["pico-client-coop-nostd"]
 owner = "rx-session-1223"
 # Judged on the receive of the build of one thread: 4,897 at 904b84d5d7c to below 4,250. Not measured yet.
+# A link of that build holds 136 B more, the one kept Push (note 2.21).
 deletes = ["the asking for threads of push-runs"]
 after = ["rxs-F1"]
