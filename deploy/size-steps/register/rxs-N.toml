@@ -1,0 +1,13 @@
+title = "a repeat reads a length of two bytes where it lies"
+design = "docs/size/steps/rx-session.md"
+section = "2.23"
+status = "branch"
+branch = "rxs-len-1224"
+change = "I9a4721292d3c96f15071e8998bbf47efdda5fa7c"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on a payload of 1,024 B with threads: 3,750 where the reference takes 3,712, and with a time 4,063
+# where it takes 3,995, both of 43226dc9b13. Estimated at 40 a message of 128 B or more. Not measured yet.
+deletes = ["the call of the general reader for a repeat's length of two bytes"]
+after = ["rxs-V2"]
