@@ -660,8 +660,8 @@ unsafe extern "C" fn keep_write(
             crate::bytes::z_string_data(loaned).cast::<u8>(),
             crate::bytes::z_string_len(loaned),
         );
-        let heard = &*context.cast::<std::sync::Mutex<Vec<HeardWrite>>>();
-        heard.lock().unwrap().push((
+        let heard = &*context.cast::<wz_host_sync::Mutex<Vec<HeardWrite>>>();
+        heard.lock().push((
             crate::pubsub::z_sample_kind(sample),
             payload.to_vec(),
             time,
@@ -682,7 +682,7 @@ unsafe extern "C" fn keep_write(
 fn every_write_of_a_publisher_is_sent_from_its_plan_with_what_it_brings() {
     use crate::pubsub::send_rows::kept;
     use crate::pubsub::{Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT};
-    let heard = std::sync::Mutex::new(Vec::<HeardWrite>::new());
+    let heard = wz_host_sync::Mutex::new(Vec::<HeardWrite>::new());
     let world = World::new();
     let listening = world.listening();
     let dialling = world.dialling();
@@ -774,11 +774,11 @@ fn every_write_of_a_publisher_is_sent_from_its_plan_with_what_it_brings() {
             kept() > before
         });
         world.turns_until("the puts before it", || {
-            let before = heard.lock().unwrap().len();
+            let before = heard.lock().len();
             world.turn();
-            heard.lock().unwrap().len() == before
+            heard.lock().len() == before
         });
-        heard.lock().unwrap().clear();
+        heard.lock().clear();
 
         let sent = kept();
         let rows = [
@@ -800,10 +800,10 @@ fn every_write_of_a_publisher_is_sent_from_its_plan_with_what_it_brings() {
         options.timestamp = &mut ts;
         assert_eq!(crate::pubsub::z_publisher_delete(loaned, &options), Z_OK);
         assert_eq!(kept(), sent + 7, "each from the plan");
-        world.turns_until("every write", || heard.lock().unwrap().len() >= 7);
+        world.turns_until("every write", || heard.lock().len() >= 7);
         world.turn();
 
-        let heard = heard.lock().unwrap().clone();
+        let heard = heard.lock().clone();
         let default = heard[0].4.clone();
         let mut want: Vec<HeardWrite> = rows
             .iter()
