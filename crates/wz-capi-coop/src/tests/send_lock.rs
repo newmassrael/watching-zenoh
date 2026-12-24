@@ -172,13 +172,10 @@ fn the_send_lock_waited_for_under_a_faces_place_fails_the_order_check() {
 fn a_reads_turn_at_the_send_lock_is_bounded_by_the_sessions_own_value() {
     use wz_session_core::limits::SessionLimits;
     const NS_PER_MS: u64 = 1_000_000;
-    let sim = super::sim::Sim::new(1);
-    let _router = sim.stand_in(CatchAll::None);
     let bounded = |limits: SessionLimits| {
-        let engine = sim.open(sim.config().under(limits));
-        let wait_ns = engine.send_lock_wait_ns();
-        SessionDrive::close(&*engine);
-        wait_ns
+        let sim = super::sim::Sim::new(1);
+        let _router = sim.stand_in(CatchAll::None);
+        sim.open(sim.config().under(limits)).send_lock_wait_ns()
     };
     let build = SessionLimits::BUILD.pico_socket_timeout_ms();
     assert_eq!(
