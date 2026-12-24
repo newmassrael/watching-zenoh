@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+ST-RX3-1: the read hands its seat to the body that turns the rows by its last call, so read_direct keeps no frame under the turn and the callbacks. ST-RX3-2: whether a link ended and whether it was asked to end are two bits of the row's word of debts; the two flags beside it are deleted. The walk of a face reads that word once before its input and once after it, and serves what a row owes out of the quiet path behind one test. ST-RX3-3: a step with nothing owed asks one word a row, and the session is read only where a mark says so. These are steps of the structural replacement ST-RX3, which stays open: the router's gate and the placing left to a face's place are to join the word (ST-RX3-4), and the build of one face owes its growth (ST-RX3-5).
+'''
+changes = '''
+- wz-capi-coop engine/direct.rs: read_direct, read_unmarked and turn_marked each end in one stand-up; walk serves debts through serve_debts and debts_left; row_step looks unwaited only at a row it did not walk
+- wz-capi-coop engine/owed.rs: the bits ENDED and ASKED of a row's debts; EndFlags is deleted
+- wz-session-core: a request from outside rearms the due word, which holds while the request stands
+- docs/size/steps/turn-work.md as built, deploy/size-steps rows ST-RX3, ST-RX3-1, ST-RX3-2, ST-RX3-3
+- main d6bae3f19e2 merged in: a sink is lent its face wherever either side's forms read it
+'''
+verification = '''
+- at aafb05f6a10, passed: 118 tests of wz-capi-coop in a one-thread form, 612 in the wide form with interest-answer, 152 in the multilink form; 5 of wz-capi-pico's one-thread world
+- at aafb05f6a10, exit 0: clippy of wz-capi-coop, default, --all-features and one-thread; of wz-capi-pico in a one-thread form; the check of wz-capi-pico in the heapless form; the static gates
+- size of the images at aafb05f6a10 against its merge base d6bae3f19e2: nostd +64, pdef -704, api -656, ship -768, RAM +0
+- clippy of wz-session-core and wz-runtime-coop with --all-features was run at d47dbfe1940, before the two merges of main, and not again
+- at 5f1940890dc, the commit before the last merge, a_faces_read_stops_at_an_interest_only_where_none_could_be_kept_owed failed once in the wide form and passed in the runs after it there and at aafb05f6a10; its cause was not found
+- not run: the full suites, the cross builds
+- not measured: the stack, the instructions and the cache misses of these steps
+'''
+carry = '''
+- The stack of a session of two links and the instructions of a step are to be measured at the landed commit in both forms. nostd owes 64 B to ST-RX3-5. The test that failed once in the wide form has no cause named yet.
+'''
