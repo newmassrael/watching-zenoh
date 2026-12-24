@@ -117,8 +117,7 @@ pub fn hint_from_bytes(s: &[u8]) -> EncodingHint {
 /// the schema under the default id.
 pub fn ref_from_bytes(s: &[u8]) -> EncodingRef<'_> {
     let mut halves = s.splitn(2, |byte| *byte == SEPARATOR);
-    let prefix = core::str::from_utf8(halves.next().unwrap_or_default());
-    match prefix.ok().and_then(lookup_id) {
+    match halves.next().and_then(lookup_id) {
         Some(id) => ref_from_schema_bytes(id, halves.next().unwrap_or_default()),
         None => ref_from_schema_bytes(ENCODING_ID_DEFAULT, s),
     }
@@ -217,8 +216,8 @@ fn rendered_parts_in(
 ) -> [&[u8]; 3] {
     let id = (packed_id >> 1) as usize;
     let unknown = dialect == EncodingDialect::ZenohC && id == usize::from(ENCODING_ID_UNKNOWN);
-    let prefix = match ENCODING_NAMES.get(id) {
-        Some(prefix) if !unknown => prefix.as_bytes(),
+    let prefix = match ENCODING_NAMES.bytes(id) {
+        Some(prefix) if !unknown => prefix,
         _ => &[],
     };
     let schema = match (schema, dialect) {
