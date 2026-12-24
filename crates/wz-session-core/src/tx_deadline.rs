@@ -130,95 +130,113 @@ impl ExpiryRun {
 /// ([`crate::link::RoomAnswer`]), which is what spends it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PushDeadline {
-    droppable: bool,
     /// Microseconds left before the deadline.
     left_us: u64,
-    /// The increment the next fragment adds (droppable only).
+    /// Of a droppable message, the increment its last fragment added, which the next doubles. Of a
+    /// blocking one, the `tx-no-progress-deadline` policy's window, which it may wait with no
+    /// fragment of it going out: a SECOND bound beside `left_us`, never a replacement for it, so
+    /// the message is given up on at whichever comes first, and a fragment out restarts only this
+    /// window. [`NO_WINDOW`] is upstream's behaviour, the total wait alone.
     step_us: u64,
-    /// What is left of `max_wait_before_drop_fragments` (droppable only).
-    extend_left_us: u64,
-    /// The `tx-no-progress-deadline` policy: the window a BLOCKING message may wait with no
-    /// fragment of it going out, in microseconds. `None` is upstream's behaviour, the total wait
-    /// alone. It is a SECOND bound beside `left_us`, never a replacement for it: the message is
-    /// given up on at whichever comes first, and a fragment out restarts only this window.
-    /// Never set for a droppable message, which drops and does not close.
-    window_us: Option<u64>,
-    /// What is left of the window since the last fragment went out (blocking with a window only).
-    window_left_us: u64,
-    /// Whether this is a sender that may not wait at all ([`Self::probe`]), for every frame and
-    /// fragment of the message. A configured wait of zero is not the same: it still sends a
-    /// chain, and abandons it if the lane fills.
-    #[cfg(feature = "alloc")]
-    probing: bool,
-    /// Whether the sender holds the room of every frame of the message ([`Self::covered`]), so a
-    /// chain asks for no room after its first frame either.
-    covered: bool,
-    /// Whether the message's chain draws on the session's fragment budget
-    /// ([`TxQueueConf::fragment_credit`]).
-    #[cfg(feature = "tx-fragment-credit")]
-    credits_fragments: bool,
+    /// What is left of `max_wait_before_drop_fragments` for a droppable message, and of the window
+    /// since the last fragment went out for a blocking one.
+    rest_us: u64,
     /// The sender that comes back for the message where it found no room ([`Self::of_sender`]),
     /// zero for one that does not.
     #[cfg(feature = "tx-kept-chain")]
     sender: u64,
-    /// Whether the message's chain goes to its end once begun ([`Self::to_the_end`]).
-    #[cfg(wz_chain_to_end)]
-    to_end: bool,
-    /// Whether the sender spent the message's wait before it sent ([`Self::spent`]).
-    #[cfg(feature = "alloc")]
-    spent: bool,
+    /// The bits of [`DROPPABLE`] and those beside it that hold of the message: one byte, so a
+    /// deadline is made in as many writes as it has words.
+    marks: u8,
 }
+
+/// The window of a blocking message no window bounds: longer than any wait.
+const NO_WINDOW: u64 = u64::MAX;
+
+/// The message may be dropped when its link has no room ([`PushDeadline::droppable`]).
+const DROPPABLE: u8 = 1;
+/// The sender may not wait at all ([`PushDeadline::probe`]), for every frame and fragment of the
+/// message. A configured wait of zero is not the same: it still sends a chain, and abandons it if
+/// the lane fills.
+const PROBING: u8 = 1 << 1;
+/// The sender holds the room of every frame of the message ([`PushDeadline::covered`]), so a chain
+/// asks for no room after its first frame either.
+const COVERED: u8 = 1 << 2;
+/// The message's chain draws on the session's fragment budget ([`TxQueueConf::fragment_credit`]).
+#[cfg(feature = "tx-fragment-credit")]
+const CREDITS_FRAGMENTS: u8 = 1 << 3;
+/// The message's chain goes to its end once begun ([`PushDeadline::to_the_end`]).
+#[cfg(wz_chain_to_end)]
+const TO_END: u8 = 1 << 4;
+/// The sender spent the message's wait before it sent ([`PushDeadline::spent`]).
+#[cfg(feature = "alloc")]
+const SPENT: u8 = 1 << 5;
 
 impl PushDeadline {
     /// The deadline a message starts with: `wait_before_drop` when it is
     /// droppable, `wait_before_close` when it blocks.
     pub fn new(droppable: bool, conf: &TxQueueConf) -> Self {
-        if droppable {
-            Self {
-                droppable,
-                left_us: conf.wait_before_drop_us,
-                step_us: conf.wait_before_drop_us,
-                extend_left_us: conf.max_wait_before_drop_fragments_us,
-                window_us: None,
-                window_left_us: 0,
-                #[cfg(feature = "alloc")]
-                probing: false,
-                covered: false,
-                #[cfg(feature = "tx-fragment-credit")]
-                credits_fragments: conf.fragment_credit,
-                #[cfg(feature = "tx-kept-chain")]
-                sender: 0,
-                #[cfg(wz_chain_to_end)]
-                to_end: false,
-                #[cfg(feature = "alloc")]
-                spent: false,
-            }
+        let (left_us, step_us, rest_us) = if droppable {
+            (
+                conf.wait_before_drop_us,
+                conf.wait_before_drop_us,
+                conf.max_wait_before_drop_fragments_us,
+            )
         } else {
-            Self {
-                droppable,
-                left_us: conf.wait_before_close_us,
-                step_us: 0,
-                extend_left_us: 0,
-                window_us: conf.no_progress_us,
-                window_left_us: conf.no_progress_us.unwrap_or(0),
-                #[cfg(feature = "alloc")]
-                probing: false,
-                covered: false,
-                #[cfg(feature = "tx-fragment-credit")]
-                credits_fragments: conf.fragment_credit,
-                #[cfg(feature = "tx-kept-chain")]
-                sender: 0,
-                #[cfg(wz_chain_to_end)]
-                to_end: false,
-                #[cfg(feature = "alloc")]
-                spent: false,
-            }
+            let window_us = conf.no_progress_us.unwrap_or(NO_WINDOW);
+            (conf.wait_before_close_us, window_us, window_us)
+        };
+        Self {
+            left_us,
+            step_us,
+            rest_us,
+            #[cfg(feature = "tx-kept-chain")]
+            sender: 0,
+            marks: Self::marks_of(droppable, conf),
         }
+    }
+
+    /// The marks of a message's deadline that its sender states nothing of: whether it may be
+    /// dropped, and what its queue says of its chain.
+    fn marks_of(droppable: bool, conf: &TxQueueConf) -> u8 {
+        let marks = if droppable { DROPPABLE } else { 0 };
+        #[cfg(feature = "tx-fragment-credit")]
+        let marks = if conf.fragment_credit {
+            marks | CREDITS_FRAGMENTS
+        } else {
+            marks
+        };
+        #[cfg(not(feature = "tx-fragment-credit"))]
+        let _ = conf;
+        marks
+    }
+
+    /// The deadline of a message its sender waits for nothing for, marked `mark`: no wait is left
+    /// and no fragment gives any. No window bounds a blocking one, so a link's own total
+    /// ([`Self::left_on_link`]) is read alone. What it holds besides its waits is the queue's
+    /// (`conf`), as [`Self::new`]'s.
+    #[cfg(feature = "alloc")]
+    fn at_once(droppable: bool, conf: &TxQueueConf, mark: u8) -> Self {
+        let window_us = if droppable { 0 } else { NO_WINDOW };
+        Self {
+            left_us: 0,
+            step_us: window_us,
+            rest_us: window_us,
+            #[cfg(feature = "tx-kept-chain")]
+            sender: 0,
+            marks: Self::marks_of(droppable, conf) | mark,
+        }
+    }
+
+    /// Whether the bit `mark` holds of the message.
+    #[inline(always)]
+    const fn marked(&self, mark: u8) -> bool {
+        self.marks & mark != 0
     }
 
     /// Whether the message it is the deadline of may be dropped when its link has no room.
     pub fn droppable(&self) -> bool {
-        self.droppable
+        self.marked(DROPPABLE)
     }
 
     /// This deadline, of a message whose sender `sender` names: a sender that may not wait under
@@ -251,17 +269,18 @@ impl PushDeadline {
     /// this one takes it whole.
     #[cfg(wz_chain_to_end)]
     pub fn to_the_end(droppable: bool, conf: &TxQueueConf, covered: bool) -> Self {
+        let probe = Self::probe(droppable, conf);
+        let covered = if covered { COVERED } else { 0 };
         Self {
-            covered,
-            to_end: true,
-            ..Self::probe(droppable, conf)
+            marks: probe.marks | TO_END | covered,
+            ..probe
         }
     }
 
     /// Whether a chain of the message goes to its end once begun ([`Self::to_the_end`]).
     #[cfg(wz_chain_to_end)]
     pub fn goes_to_end(&self) -> bool {
-        self.to_end
+        self.marked(TO_END)
     }
 
     /// Whether a chain of the message whose fragment past its first finds no room is kept for its
@@ -295,11 +314,11 @@ impl PushDeadline {
     /// whole again after the first, so the walk ends there.
     pub fn fragments_out(&mut self, fragments: usize) {
         for _ in 0..fragments {
-            if self.droppable && self.extend_left_us == 0 {
+            if self.droppable() && self.rest_us == 0 {
                 break;
             }
             self.next_fragment();
-            if !self.droppable {
+            if !self.droppable() {
                 break;
             }
         }
@@ -308,14 +327,7 @@ impl PushDeadline {
     /// Whether this deadline belongs to a sender that may not wait (`Self::probe`, which a build
     /// without its heap does not have: there every sender waits).
     pub fn is_probe(&self) -> bool {
-        #[cfg(feature = "alloc")]
-        {
-            self.probing
-        }
-        #[cfg(not(feature = "alloc"))]
-        {
-            false
-        }
+        self.marked(PROBING)
     }
 
     /// The deadline of a message whose sender reserved the room of every frame it leaves in
@@ -323,15 +335,16 @@ impl PushDeadline {
     /// its first frame, since that room is the sender's already and asking would count the
     /// sender's own promise against the lane.
     pub fn covered(droppable: bool, conf: &TxQueueConf) -> Self {
+        let ordinary = Self::new(droppable, conf);
         Self {
-            covered: true,
-            ..Self::new(droppable, conf)
+            marks: ordinary.marks | COVERED,
+            ..ordinary
         }
     }
 
     /// Whether every frame's room was reserved before the send ([`Self::covered`]).
     pub fn is_covered(&self) -> bool {
-        self.covered
+        self.marked(COVERED)
     }
 
     /// The deadline of a sender that may not wait at all: every ask for room is made with a
@@ -355,22 +368,14 @@ impl PushDeadline {
     /// What the deadline holds besides its waits is the queue's (`conf`), as [`Self::new`]'s.
     #[cfg(feature = "alloc")]
     pub fn probe(droppable: bool, conf: &TxQueueConf) -> Self {
-        Self {
-            left_us: 0,
-            step_us: 0,
-            extend_left_us: 0,
-            window_us: None,
-            window_left_us: 0,
-            probing: true,
-            ..Self::new(droppable, conf)
-        }
+        Self::at_once(droppable, conf, PROBING)
     }
 
     /// Whether the message's chain draws on the session's fragment budget: the
     /// `tx-fragment-credit` policy of its queue ([`TxQueueConf::fragment_credit`]).
     #[cfg(feature = "tx-fragment-credit")]
     pub fn credits_fragments(&self) -> bool {
-        self.credits_fragments
+        self.marked(CREDITS_FRAGMENTS)
     }
 
     /// The deadline of a sender that spent the message's wait before it sent, with nothing of the
@@ -380,17 +385,7 @@ impl PushDeadline {
     /// What the deadline holds besides its waits is the queue's (`conf`), as [`Self::new`]'s.
     #[cfg(feature = "alloc")]
     pub fn spent(droppable: bool, conf: &TxQueueConf) -> Self {
-        Self {
-            left_us: 0,
-            step_us: 0,
-            extend_left_us: 0,
-            window_us: None,
-            window_left_us: 0,
-            probing: false,
-            covered: false,
-            spent: true,
-            ..Self::new(droppable, conf)
-        }
+        Self::at_once(droppable, conf, SPENT)
     }
 
     /// Whether this is the deadline of a blocking message whose sender spent its whole wait before
@@ -399,7 +394,7 @@ impl PushDeadline {
     pub fn waited_out(&self) -> bool {
         #[cfg(feature = "alloc")]
         {
-            self.spent && !self.droppable
+            self.marked(SPENT) && !self.droppable()
         }
         #[cfg(not(feature = "alloc"))]
         {
@@ -410,9 +405,10 @@ impl PushDeadline {
     /// How long the next ask may wait: what is left of the total wait, and, under the
     /// `tx-no-progress-deadline` policy, no more than what is left of the window.
     fn wait_us(&self) -> u64 {
-        match self.window_us {
-            Some(_) => self.left_us.min(self.window_left_us),
-            None => self.left_us,
+        if self.droppable() {
+            self.left_us
+        } else {
+            self.left_us.min(self.rest_us)
         }
     }
 
@@ -421,8 +417,8 @@ impl PushDeadline {
     /// window, is not moved. What a sender that sends the message over several faces reads of any
     /// face, beside the fragments [`Self::fragments_out`] counts of one chain.
     pub fn progressed(&mut self) {
-        if let Some(window_us) = self.window_us {
-            self.window_left_us = window_us;
+        if !self.droppable() {
+            self.rest_us = self.step_us;
         }
     }
 
@@ -454,30 +450,29 @@ impl PushDeadline {
         if let Some((total_us, spent_us)) = total {
             on.left_us = total_us.saturating_sub(spent_us);
         }
-        if let Some((window_us, still_us)) = window.filter(|_| !self.droppable) {
-            on.window_us = Some(window_us);
-            on.window_left_us = window_us.saturating_sub(still_us);
+        if let Some((window_us, still_us)) = window.filter(|_| !self.droppable()) {
+            on.step_us = window_us;
+            on.rest_us = window_us.saturating_sub(still_us);
         }
         on.wait_us()
     }
 
     /// The ask for room this deadline makes now.
     pub fn ask(&self) -> RoomWait {
-        if self.droppable {
-            RoomWait::Drop {
-                wait_us: self.wait_us(),
-            }
+        let wait_us = self.wait_us();
+        if self.droppable() {
+            RoomWait::Drop { wait_us }
         } else {
-            RoomWait::Block {
-                wait_us: self.wait_us(),
-            }
+            RoomWait::Block { wait_us }
         }
     }
 
     /// Spend what an ask waited, against the total wait and against the window.
     pub fn spend(&mut self, waited_us: u64) {
         self.left_us = self.left_us.saturating_sub(waited_us);
-        self.window_left_us = self.window_left_us.saturating_sub(waited_us);
+        if !self.droppable() {
+            self.rest_us = self.rest_us.saturating_sub(waited_us);
+        }
     }
 
     /// A fragment went out: upstream's `on_next_fragment`, which doubles the
@@ -488,14 +483,14 @@ impl PushDeadline {
     /// again; the total wait is not touched, so the message is still bounded by it. A probe stays
     /// one to the end of its chain (`Self::probe`).
     pub fn next_fragment(&mut self) {
-        if !self.droppable {
+        if !self.droppable() {
             self.progressed();
             return;
         }
         self.step_us = self.step_us.saturating_mul(2);
-        let add = self.step_us.min(self.extend_left_us);
+        let add = self.step_us.min(self.rest_us);
         // `add` is at most what is left.
-        self.extend_left_us = self.extend_left_us.saturating_sub(add);
+        self.rest_us = self.rest_us.saturating_sub(add);
         self.left_us = self.left_us.saturating_add(add);
     }
 }
@@ -641,6 +636,26 @@ mod tests {
         assert_eq!(drop.left_us(), 700, "100 + 200 + 400");
         drop.fragments_out(9);
         assert_eq!(drop.left_us(), 1_100, "the cap reached and held");
+    }
+
+    /// What a droppable message waited is taken off its wait alone: the increments its fragments add
+    /// are the cap's, whole however long an ask waited before them. Turned red by a wait counted
+    /// against what is left of `max_wait_before_drop_fragments`.
+    #[test]
+    fn a_wait_takes_nothing_off_what_a_droppable_messages_fragments_add() {
+        let conf = TxQueueConf {
+            wait_before_drop_us: 100,
+            max_wait_before_drop_fragments_us: 1_000,
+            ..TxQueueConf::of_snapshot(
+                &crate::policy::SessionPolicy::defaults(),
+                &crate::limits::SessionLimits::BUILD,
+            )
+        };
+        let mut drop = PushDeadline::new(true, &conf);
+        drop.spend(100);
+        assert_eq!(drop.left_us(), 0, "the wait is spent");
+        drop.fragments_out(9);
+        assert_eq!(drop.left_us(), 1_000, "and the whole cap is still added");
     }
 
     /// Something of the message going out makes a blocking message's window whole again and
@@ -1027,6 +1042,11 @@ mod tests {
             whole.ask(),
             RoomWait::Block { wait_us: 0 },
             "without the window either"
+        );
+        assert_eq!(
+            whole.left_on_link(Some((400, 100)), None),
+            300,
+            "no window bounds what a link's own total leaves it"
         );
         let mut drop = PushDeadline::probe(true, &conf);
         assert_eq!(drop.ask(), RoomWait::Drop { wait_us: 0 });

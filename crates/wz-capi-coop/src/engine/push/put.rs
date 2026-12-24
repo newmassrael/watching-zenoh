@@ -491,8 +491,8 @@ pub(in crate::engine) enum PutFacts<'p> {
 }
 
 /// What every pass of a put's legs sent with nothing held reads (`Session::legs_unheld`): made
-/// once in the frame of the put's passes and lent to each pass and to each face's leg, so the
-/// first pass makes no copy of it for the passes of the wait.
+/// once in the frame of the put's passes and lent to each pass and to each face's leg; copied for
+/// the passes of the wait alone (`Session::legs_until_room`), which few puts make.
 #[cfg(wz_face_places)]
 #[derive(Clone, Copy)]
 struct UnheldLegs<'l, 'a> {
@@ -3320,7 +3320,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if no_room.is_empty() {
             return first;
         }
-        self.legs_until_room(&legs, first, no_room)
+        // The passes of the wait are lent copies of their own, so the first pass, whose every read
+        // is in this frame, keeps what it reads in no place of the frame.
+        let late = legs;
+        self.legs_until_room(&late, first, no_room)
     }
 
     /// Whether the first pass of a put's legs (`Self::legs_unheld`) is judged on all of its faces

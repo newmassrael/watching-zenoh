@@ -2778,8 +2778,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// of either kind end in one (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `static z_result_t _z_transport_tx_send_n_msg_inner(`). The lock is taken as `take` says,
     /// in one call whether it waits or tries ([`TxConduits::take_conduit`]), so the write below is
-    /// compiled once, in this body; its deadline is `emit`'s, where a wait for room behind a holder
-    /// is compiled (`tx-held-wait`), what that wait left of it.
+    /// compiled once, in this body; `deadline` is the message's, made in its sender's frame and spent
+    /// where it lies, by a wait for room behind a holder (`tx-held-wait`) and by the write, each
+    /// frame and fragment asking against what is left of it. `size` is the bound the message's codec
+    /// gives its bytes, which a frame sent whole asks a slot of.
     ///
     /// A sender holds its conduit's lock across its wait for room, up to `wait_before_close` for a
     /// blocking message, so a droppable one that waited for the lock would wait out a blocking
@@ -2813,14 +2815,16 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         &self,
         take: ConduitTake,
         on: PushOn,
-        emit: &mut FrameEmit,
+        size: SizeHint,
+        deadline: &mut crate::tx_deadline::PushDeadline,
         body: crate::tx_buf::WireWriter<'_>,
     ) -> Pushed {
         use crate::send_place::{PlaceMessage, PlaceRide};
         use crate::tx_deadline::PushDeadline;
-        let class = emit.class;
-        #[cfg(not(feature = "tx-lend-only"))]
-        let worst_case_payload = emit.worst_case_payload;
+        // Nothing of a lend-only build, whose frames each ask for the batch.
+        #[cfg(feature = "tx-lend-only")]
+        let SizeHint = size;
+        let class = on.class;
         // The deadline is the sender's, written where it lies: the write spends it, and so does a
         // wait for the lock behind a holder (`tx-held-wait`) between two takes.
         let write = |batch: &mut BatchTx, deadline: &mut PushDeadline| -> Pushed {
@@ -2871,7 +2875,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             place.frame_by(budget, ring);
             place.numbers_mut().on_ring(ring);
             #[cfg(not(feature = "tx-lend-only"))]
-            place.lend_mut().size_next_frame(worst_case_payload);
+            place.lend_mut().size_next_frame(size);
             let wire = LinkWire::new(route);
             let message = PlaceMessage {
                 priority,
@@ -2920,7 +2924,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             _ => None,
         };
         loop {
-            let deadline = &mut emit.deadline;
+            let deadline = &mut *deadline;
             // The one take and the one call of the write, which is compiled here for it.
             let taken = conduits.take_conduit(on.priority, wait, |batch| write(batch, deadline));
             if let Some(pushed) = taken {
@@ -2934,8 +2938,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let _ = held_drop;
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
             if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
-                let room =
-                    self.room_within(class.reliability(), on.priority, false, &mut emit.deadline);
+                let room = self.room_within(class.reliability(), on.priority, false, deadline);
                 match room {
                     crate::link::LinkRoom::Free => {}
                     crate::link::LinkRoom::Congested => {
@@ -3702,7 +3705,7 @@ impl<R: SessionRuntime> GroupTx<R> {
                 crate::link::BoxedLinkDriver::tx_fence(&*driver);
             }
         }
-        let deadline = if reserved {
+        let mut deadline = if reserved {
             PushDeadline::covered(message.droppable(conf), conf)
         } else {
             PushDeadline::new(message.droppable(conf), conf)
@@ -3717,6 +3720,9 @@ impl<R: SessionRuntime> GroupTx<R> {
             take,
             PushOn {
                 priority,
+                class: FrameClass::of(crate::reliability::Reliability::from_reliable_bool(
+                    message.conduit.reliable,
+                )),
                 held: false,
                 reserved,
                 // The group's sender drains after an express message itself.
@@ -3727,14 +3733,8 @@ impl<R: SessionRuntime> GroupTx<R> {
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
-            &mut FrameEmit {
-                class: FrameClass::of(crate::reliability::Reliability::from_reliable_bool(
-                    message.conduit.reliable,
-                )),
-                deadline,
-                #[cfg(not(feature = "tx-lend-only"))]
-                worst_case_payload: message.size,
-            },
+            message.size,
+            &mut deadline,
             body,
         ) {
             Pushed::Written(pushed) => pushed,
@@ -5246,13 +5246,15 @@ pub(crate) enum ConduitTake {
     Once,
 }
 
-/// The conduit a message is pushed on and how it joins it ([`TxRoute::push`]): its priority,
-/// whether it joins the conduit's open frame as a message of a window does (`held`), and whether
+/// The conduit a message is pushed on and how it joins it ([`TxRoute::push`]): its priority, its
+/// channel, whether it joins the conduit's open frame as a message of a window does (`held`), and whether
 /// its sender holds the room of its frames (`reserved`).
 #[cfg(wz_data_send)]
 #[derive(Clone, Copy)]
 pub(crate) struct PushOn {
     pub(crate) priority: Priority,
+    /// The channel: the frame's R flag and the budget it is cut by.
+    pub(crate) class: FrameClass,
     pub(crate) held: bool,
     pub(crate) reserved: bool,
     /// The message leaves at once with the frame it is written in, there being no other conduit
@@ -5296,28 +5298,7 @@ pub(crate) enum Pushed {
     NotTaken,
 }
 
-/// What a sender states with each message its conduit's place writes ([`TxRoute::push`]): the
-/// channel, the deadline it waits within and the bound of its body. The limits its frames are cut
-/// and numbered by are the link's ([`TxLimits`]), which the place reads off the link the send
-/// leaves by. Resolved together before the conduit's lock is taken, by a link's dispatch and a
-/// group's send alike, in the sender's frame, and lent to the push, which spends the deadline
-/// where it lies: no copy of it is made on the way to the write.
-#[cfg(wz_data_send)]
-#[derive(Clone, Copy)]
-pub(crate) struct FrameEmit {
-    /// Reliable vs best-effort — selects the channel, the frame's R flag and the class's budget.
-    pub(crate) class: FrameClass,
-    /// R2926 — the message's congestion deadline, what is left of it after the
-    /// ask for the first frame's room: a fragment chain asks again before each
-    /// further fragment, against the same deadline.
-    pub(crate) deadline: crate::tx_deadline::PushDeadline,
-    /// The bound the message's codec gives its bytes: a frame sent whole asks a slot of it. A
-    /// lend-only build measures nothing.
-    #[cfg(not(feature = "tx-lend-only"))]
-    pub(crate) worst_case_payload: usize,
-}
-
-/// A message's reliability class as its frame is cut by it ([`FrameEmit::class`]): its value is
+/// A message's reliability class as its frame is cut by it ([`PushOn::class`]): its value is
 /// the reliable flag its message carries to the place, which takes it as it is, with no compare,
 /// and a link's words hold its budget sixteen bits along per class ([`Self::shift`]).
 #[cfg(wz_data_send)]
