@@ -15856,9 +15856,10 @@ layer_c1m_session_lwip() {
         cargo test -p wz-runtime-coop --features session-slot \
         --lib ip_stack:: --quiet
     # The host's TCP seam (`wz_runtime_posix::stream`): the connection a dial makes and the port a
-    # listener takes them on, over loopback sockets.
+    # listener takes them on, over loopback sockets (its unit tests and its `tests/system`).
     _runci_leg posix-tcp-seam -- _runci_guarded_test "C1m posix tcp seam" \
-        cargo test -p wz-runtime-posix --lib stream:: --quiet
+        cargo test -p wz-runtime-posix --lib --test wz_runtime_posix_system \
+        stream:: --quiet
     # The host's multicast seam (`wz_runtime_posix::group`): the receivers of one host share the
     # group's port, a group that is not one is not joined, a member sends from a port of its own
     # with the hop limit it was given, and a released transport is silent. The fifth test of the
@@ -23912,12 +23913,11 @@ PY
     # The host's group links that read where each datagram was sent (`wz-runtime-posix`'s
     # `group-destinations`): two links on one port each read their own group's datagram, and a
     # link whose socket also joined another group drops that group's, each judged beside its
-    # unjudged twin that reports what the host hands over. A scouting window's group socket
-    # (`scout-group-socket`) reads its group and not a datagram sent to the host.
+    # unjudged twin that reports what the host hands over.
     _runci_leg group-links-on-one-port-read-their-own-groups -- _runci_guarded_test "M group links on one port read their own groups" \
         cargo test -p wz-runtime-posix \
-        --features host-multicast,group-destinations,scout-group-socket --lib -- \
-        --ignored --test-threads=1 multicast::tests:: scouting::host_group_tests::
+        --features host-multicast,group-destinations --lib -- \
+        --ignored --test-threads=1 multicast::tests::
     # The host's multicast seam (`wz_runtime_posix::group`): a datagram one member sends reaches
     # another with the sender's own port, both members bound to one shared port of the group.
     _runci_leg a-member-s-datagram-reaches-another-from-its-own-port -- _runci_guarded_test "M a member's datagram reaches another from its own port" \

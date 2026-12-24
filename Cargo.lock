@@ -5531,6 +5531,7 @@ dependencies = [
  "wz-codegen-build",
  "wz-dgram-dest",
  "wz-host-sync",
+ "wz-host-test-support",
  "wz-runtime-coop",
  "wz-session-core",
 ]
