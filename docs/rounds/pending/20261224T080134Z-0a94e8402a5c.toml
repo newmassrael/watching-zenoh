@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests of zenoh-sync that waited on host threads run on one thread. A call that waits is polled, or several calls are turned to their ends one poll at a time in an order a seed decides, and only a call that was woken is polled again: calls that all wait with no wake to come fail the test at once, by name, with no deadline. What another thread might do as a wait lets its lock go is done inside the wake that hands the lock over, so the one order the test is about is made and not hoped for. The shared code for this lies in the test support crate, since tests of other crates owe the same move.
+'''
+changes = '''
+- crates/wz-host-test-support/src/turns.rs: one poll with its wakes counted, a waker that acts inside its first wake, and a turner of several tasks by a seed that finds a lost wake
+- crates/wz-host-test-support/src/lib.rs: the module turns
+- crates/wz-zenoh-sync/src/condition.rs: a notification made as the wait lets the lock go; two notifications made at once; the two older tests by polls
+- crates/wz-zenoh-sync/src/mvar.rs: two putters and two takers under each seed; the counts of the waiting calls by polls, the put's too
+- crates/wz-zenoh-sync/src/fifo_queue.rs: the push held by a full queue by polls; two pushers and two pullers under each seed
+- crates/wz-zenoh-sync/src/signal.rs: the waits before and after a trigger, and a second trigger, by polls
+- crates/wz-zenoh-sync/src/event.rs and crates/wz-zenoh-sync/src/lib.rs: the poll and the counted wake come from the shared crate
+- crates/wz-zenoh-sync/Cargo.toml: the tests need no tokio runtime or timer and no zenoh-result
+- docs/deterministic-tests/system-layer.tsv: the four pending rows of zenoh-sync removed, 4 to 0
+'''
+verification = '''
+- all at 0a94e8402a5, on main at a385c360673, unless a line says otherwise
+- zenoh-sync, every library test: 19 passed, 0 failed
+- wz-host-test-support, the tests of the turner: 3 passed, 0 failed, before the last move onto main, with the same file
+- defects put in, each seen red: a wait that lets the lock go before it listens; a notification that counts a waiter notified already; a take and a pull that notify nobody; a wait still counted after it ended; a push into a full queue; a trigger that wakes one wait alone; a second trigger that adds the permits again
+- clippy with warnings denied, all targets, of zenoh-sync and of wz-host-test-support: exit 0 each
+- the static and the ported gates: exit 0; the entity holders' verdict exits 1 and names no type of this item
+- not run: the size verdict, since no code outside tests changed; the tests of the crates above
+'''
+carry = '''
+- The module event of zenoh-sync keeps its row of the system layer: a wait until a deadline is given an Instant, which the clock alone makes.
+'''
