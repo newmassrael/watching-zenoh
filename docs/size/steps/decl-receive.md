@@ -975,7 +975,9 @@ instructions named are estimates of the lines of 10.6's tables by function that 
    send from the sender, and from the receiver the second read of a batch.
 5. **A history with no token to hand asks at once.** A watcher that asks for its history was told in two plans, its
    key in the first and its Interest after the tokens the session knows were handed. Where it knows none there is
-   nothing to hand first, so both go in the first plan, in one frame.
+   nothing to hand first, so both go in the first plan, in one frame. Where it knows one the two still go in two
+   frames, the tokens handed between them: that is the case the measured cell `decl/wat` is, its token standing as
+   the watch begins, so this step does not take its second send.
 
 How the fourth is held to be safe:
 
@@ -997,6 +999,7 @@ goes in two frames. Its retraction goes in one.
 | the walk from the first owed row through every kind's table | declare, sent | 690 |
 | the row written, marked owed, walked to and read again, where zenoh-pico sends from the call's arguments | sent | not split |
 | the key checked as text a second time | declare, sent | 133 |
+| the key's own frame ahead of a history that hands a token | watcher declared, both | not split |
 
 With the sums of 10.6, a declaration sent by two messages would read about 9,790 after 10.7 and 8,965 after the
 second and fourth lines above (E), with threads, against 8,439. **It is not yet won**, and the rest is in the third
