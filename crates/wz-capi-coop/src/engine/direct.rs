@@ -9683,15 +9683,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         at.now_us = now_us;
         at.left_us = left_us;
-        if bits != 0 {
-            return false;
-        }
         #[cfg(test)]
-        {
+        if bits == 0 {
             self.takes.short_steps.fetch_add(1, Ordering::Relaxed);
             self.takes.passes_ended.fetch_add(1, Ordering::Release);
         }
-        true
+        bits == 0
     }
 
     /// The read the read task makes, over and over, as one of the reads that lead and follow each
