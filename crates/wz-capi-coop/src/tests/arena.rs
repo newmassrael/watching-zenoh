@@ -239,13 +239,13 @@ pub(super) fn plan_into<
     crate::engine::lay_out_open(plan, &holds, config.shape(), limits, &counts)
 }
 
-/// The open lays the links' wake out before the program's queues, which stay its last row: a
-/// memory that gives each link its own queues takes the arena's end off
-/// (`ArenaPlan::reserved_over`), and the wake stands inside what the open reserves. Turned red by
-/// a row laid out after the queues.
-#[cfg(all(feature = "app-transport", not(wz_on_use)))]
+/// The open lays the queues of the program's links past the first out as its last row: a memory that
+/// gives each of them its own takes the arena's end off (`ArenaPlan::reserved_over`), and the first
+/// link's queue and the wake stand inside what the open reserves. Turned red by a row laid out after
+/// those queues.
+#[cfg(wz_queues_parted)]
 #[test]
-fn the_program_queues_stay_the_last_row_past_the_links_wake() {
+fn the_queues_of_the_further_links_stay_the_last_row() {
     let runtime = crate::engine::RuntimeTables
         .placed_bytes::<SetClock>()
         .expect("the build's runtime");
@@ -257,22 +257,27 @@ fn the_program_queues_stay_the_last_row_past_the_links_wake() {
         },
         runtime,
     );
-    let shape = crate::arena::PlanShape::dial_only(1, 2048, &SessionPolicy::defaults());
-    let limits = SessionLimits::defaults();
-    let limits = crate::arena::LaidLimits::of(&limits);
+    let config = client_config().with(|config| CoopConfig {
+        max_faces: BESIDE_DIAL,
+        ..config
+    });
+    let limits = crate::arena::LaidLimits::of(&config.limits);
     let counts = crate::arena::CountedRows::of(limits);
     let mut plan = ArenaPlan::vacant();
-    crate::engine::lay_out_open(&mut plan, &holds, shape, limits, &counts)
+    crate::engine::lay_out_open(&mut plan, &holds, config.shape(), limits, &counts)
         .expect("the holds lay out");
     assert!(
         plan.rows()
             .any(|row| row.name == crate::arena::ArenaPart::LinksWake),
         "the wake is a row"
     );
-    assert_eq!(
-        plan.rows().last().map(|row| row.name),
-        Some(crate::arena::ArenaPart::ProgramLinkQueues),
-        "the queues are the last row"
+    let last: Vec<_> = plan.rows().map(|row| row.name).collect();
+    assert!(
+        last.ends_with(&[
+            crate::arena::ArenaPart::FirstLinkQueue,
+            crate::arena::ArenaPart::FurtherLinkQueues
+        ]),
+        "{last:?}"
     );
 }
 
@@ -3680,7 +3685,12 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(64);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    plan.lay_program_queues(true);
+    {
+        let queue = wz_session_core::limit_binding::Quota::at_most(64);
+        plan.lay_program_rows(crate::arena::ProgramLinks::of(2, 1, queue));
+    }
+    #[cfg(wz_queues_parted)]
+    plan.lay_program_queues();
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     let laid = plan.rows().count();

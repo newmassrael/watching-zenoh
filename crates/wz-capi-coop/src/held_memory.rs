@@ -139,10 +139,10 @@ mod placed {
         laid: usize,
         /// The bytes of the keys' blocks.
         keys: usize,
-        /// The rows that hold a link's queues and the bytes of one row's, where the memory the
-        /// block came from gives each link its own.
-        #[cfg(feature = "app-transport")]
-        queues_apart: Option<(usize, usize)>,
+        /// The links whose queue lies outside the block and the bytes of one's, where the memory the
+        /// block came from gives each link past the first its own: none where the block holds them.
+        #[cfg(wz_queues_parted)]
+        queues_apart: (usize, usize),
         /// The account of the block's pages, where its memory commits them in parts.
         #[cfg(wz_rows_late)]
         late: Option<wz_heap::late_commit::LateRef>,
@@ -162,12 +162,16 @@ mod placed {
             block: usize,
             plan: &RegionPlan,
             keys: usize,
-            #[cfg(feature = "app-transport")] per_link: bool,
+            #[cfg(wz_queues_parted)] apart: bool,
             #[cfg(wz_rows_late)] late: Option<wz_heap::late_commit::LateRef>,
         ) {
-            #[cfg(feature = "app-transport")]
-            let apart = per_link.then(|| plan.transport().queues_apart()).flatten();
             let (rows, laid) = plan.listed();
+            // The queues the block does not hold are the last row of the list, which it leaves out.
+            #[cfg(wz_queues_parted)]
+            let (laid, queues_apart) = match plan.places().program_links().further() {
+                further @ (1.., _) if apart => (laid.saturating_sub(1), further),
+                _ => (laid, (0, 0)),
+            };
             // SAFETY: the caller's: each field is written once through a pointer to it, inside the
             // value `at` is valid for, the list before it is read there.
             unsafe {
@@ -176,17 +180,9 @@ mod placed {
                 addr_of_mut!((*at).keys).write(keys);
                 #[cfg(wz_rows_late)]
                 addr_of_mut!((*at).late).write(late);
-                let held = addr_of_mut!((*at).rows);
-                held.copy_from_nonoverlapping(rows, 1);
-                #[cfg(feature = "app-transport")]
-                {
-                    // The block holds the table of the links' rows and no queue of them.
-                    if let Some((table, _, _)) = apart {
-                        (&mut *held).resize(ArenaPart::ProgramLinkQueues, table);
-                    }
-                    addr_of_mut!((*at).queues_apart)
-                        .write(apart.map(|(_, links, queues)| (links, queues)));
-                }
+                addr_of_mut!((*at).rows).copy_from_nonoverlapping(rows, 1);
+                #[cfg(wz_queues_parted)]
+                addr_of_mut!((*at).queues_apart).write(queues_apart);
             }
         }
 
@@ -239,13 +235,9 @@ mod placed {
             });
             each(state_row(left));
             self.parts::<Abi>(each);
-            #[cfg(feature = "app-transport")]
-            if let Some((links, queues)) = self.queues_apart {
-                let names = (
-                    c"program link queues",
-                    ArenaPart::ProgramLinkQueues.names().1,
-                );
-                each(row_of(names, links, queues));
+            #[cfg(wz_queues_parted)]
+            if let (links @ 1.., bytes) = self.queues_apart {
+                each(row_of(ArenaPart::FurtherLinkQueues.names(), links, bytes));
             }
         }
     }

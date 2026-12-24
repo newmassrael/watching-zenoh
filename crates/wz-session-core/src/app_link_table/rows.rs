@@ -7,11 +7,14 @@
 //! nothing of the heap, the rows themselves included.
 //!
 //! A run is linked into the table by a head at the start of its storage, which keeps what the
-//! storage stands by ([`RunKeep`]). The table reaches a run under its own lock alone, from the
-//! lend until the last of its links is done after its lender withdrew it: a link the program has
-//! not closed keeps its row, and the storage, until the program closes it. The run then retires,
-//! and what it kept is given back after the lock ([`Retired`]): the last count of a session's
-//! storage may give it back to a memory that calls into the program.
+//! storage stands by ([`RunKeep`]) and states where the rows and their queues lie ([`RowsLaid`],
+//! [`Parted`]). A row is written by the first link that takes it, so the lend writes the head
+//! alone, and a link asks one door for its queue ([`Run::queue_at`]), whether the queue lies in the
+//! storage or is the link's own. The table reaches a run under its own lock alone, from the lend
+//! until the last of its links is done after its lender withdrew it: a link the program has not
+//! closed keeps its row, and the storage, until the program closes it. The run then retires, and
+//! what it kept is given back after the lock ([`Retired`]): the last count of a session's storage
+//! may give it back to a memory that calls into the program.
 //!
 //! A handle names its row's place ([`Place`]) below the count of links ever named, so the table
 //! reaches a row by its handle at once, as zenoh-pico's transport holds its peer, rather than by a
@@ -24,7 +27,7 @@ use core::ptr::NonNull;
 
 use core::num::NonZeroU8;
 
-use super::{KeepsStorage, Lender, LinkHandle, LinkQueueMemory, Row};
+use super::{FurtherQueues, KeepsStorage, Lender, LinkHandle, Row, RxRing};
 use crate::atomic::{AtomicU32, Ordering};
 
 /// The bits of a handle below the count of links ever named: the place of its row.
@@ -188,68 +191,208 @@ impl RunKeep {
     }
 }
 
+/// The rows of a run and where they lie in its storage: the first `bare` of the `len` hold no
+/// queue and each of the rest takes one of `queue` bytes.
+#[derive(Clone, Copy)]
+pub(super) struct RowsLaid {
+    pub(super) len: u16,
+    pub(super) bare: u16,
+    pub(super) queue: u32,
+}
+
+impl RowsLaid {
+    /// The bytes of the queue a link takes with row `at`.
+    fn queue_of(&self, at: usize) -> usize {
+        if at < usize::from(self.bare) {
+            0
+        } else {
+            self.queue as usize
+        }
+    }
+}
+
+/// Where the queues of a run lie that has them apart from its rows ([`Run::PARTED`]), after the
+/// run's head: the first link's, and those of the links past it.
+#[derive(Clone, Copy)]
+pub(super) struct Parted {
+    pub(super) first: NonNull<u8>,
+    pub(super) further: FurtherQueues,
+}
+
 /// The head of a run of rows a session lent, at the start of the storage, its rows after it.
 pub(super) struct Run {
-    /// Its rows, each of an index a place holds ([`INDEX_BITS`]).
-    len: u16,
-    /// The tag of its rows' places, no other linked run's: its lender's name.
-    tag: u8,
-    /// Whether its lender withdrew it: no link takes a row of it again, and it retires once its
-    /// last link is done.
-    withdrawn: bool,
     /// The run lent before this one, which the table reaches through this one; on a retired run,
     /// the one retired before it.
     next: Option<NonNull<Run>>,
-    /// The memory the run's links take their queues of as each takes its row, and give them back
-    /// to when it is free again; `None` where the queues lie in the storage after the rows.
-    memory: Option<&'static dyn LinkQueueMemory>,
     /// What the storage stands by, as its word ([`RunKeep`]), given back once the run retires;
     /// `None` for storage its lender keeps itself.
     keep: Option<NonNull<()>>,
+    /// Its rows, each of an index a place holds ([`INDEX_BITS`]).
+    laid: RowsLaid,
+    /// How many of its rows are written, from the first on: the ones a link has taken, and those
+    /// before them.
+    made: u16,
+    /// The tag of its rows' places, no other linked run's: its lender's name.
+    tag: u8,
+    /// [`Self::WITHDRAWN`] and [`Self::PARTED`].
+    marks: u8,
 }
 
 impl Run {
+    /// Its lender withdrew it: no link takes a row of it again, and it retires once its last link
+    /// is done.
+    const WITHDRAWN: u8 = 1;
+    /// A [`Parted`] follows the head, and the rows follow that. A run without the mark has its
+    /// queues past its rows, one after another.
+    const PARTED: u8 = 1 << 1;
+
     /// Where a run's rows start in its storage: past its head, on a row's alignment.
     pub(super) const ROWS_AT: usize = size_of::<Run>().next_multiple_of(align_of::<Row>());
+
+    /// Where the [`Parted`] of a run that has one lies, past its head.
+    const PARTED_AT: usize = size_of::<Run>().next_multiple_of(align_of::<Parted>());
+
+    /// Where the rows of a parted run start, past what states where its queues lie.
+    pub(super) const PARTED_ROWS_AT: usize =
+        (Self::PARTED_AT + size_of::<Parted>()).next_multiple_of(align_of::<Row>());
+
+    const fn is_withdrawn(&self) -> bool {
+        self.marks & Self::WITHDRAWN != 0
+    }
+
+    /// Where the queues of `run` lie, for one that has them apart from its rows.
+    ///
+    /// # Safety
+    /// `run` is the head of a run lent to a table, and no reference to it is held for writing.
+    unsafe fn parted(run: NonNull<Run>) -> Option<Parted> {
+        // SAFETY: as this function states; a marked head is followed by what `Rows::lend` wrote.
+        unsafe {
+            (run.as_ref().marks & Self::PARTED != 0).then(|| {
+                run.cast::<u8>()
+                    .add(Self::PARTED_AT)
+                    .cast::<Parted>()
+                    .read()
+            })
+        }
+    }
 
     /// The first of `run`'s rows.
     ///
     /// # Safety
-    /// `run` is the head of a run lent to a table, whose storage reaches its rows.
-    const unsafe fn rows(run: NonNull<Run>) -> NonNull<Row> {
-        // SAFETY: the storage of the run reaches `ROWS_AT` bytes past its head and its rows after.
-        unsafe { run.cast::<u8>().add(Self::ROWS_AT).cast::<Row>() }
+    /// As [`Self::parted`]; the storage of the run reaches its rows.
+    unsafe fn rows(run: NonNull<Run>) -> *mut Row {
+        // SAFETY: as this function states.
+        unsafe {
+            let at = if run.as_ref().marks & Self::PARTED != 0 {
+                Self::PARTED_ROWS_AT
+            } else {
+                Self::ROWS_AT
+            };
+            run.cast::<u8>().add(at).cast::<Row>().as_ptr()
+        }
     }
 
-    /// The rows of `run`.
+    /// The written rows of `run`.
     ///
     /// # Safety
-    /// `run` is the head of a run linked into a table, every row of it written.
-    unsafe fn slice(run: NonNull<Run>) -> *mut [Row] {
+    /// As [`Self::rows`].
+    unsafe fn written(run: NonNull<Run>) -> *mut [Row] {
         // SAFETY: as this function states.
-        let len = usize::from(unsafe { run.as_ref() }.len);
-        // SAFETY: as this function states.
-        core::ptr::slice_from_raw_parts_mut(unsafe { Self::rows(run) }.as_ptr(), len)
+        unsafe {
+            core::ptr::slice_from_raw_parts_mut(Self::rows(run), usize::from(run.as_ref().made))
+        }
     }
 
-    /// The head of `run` and its rows, apart.
+    /// The queue of row `at` of `run`, for the link that takes the row: where the storage holds
+    /// it, or a block of its own of the memory the run's further links take theirs of. `None` when
+    /// that memory has none to give, and for a row of no queue.
     ///
     /// # Safety
-    /// `run` is the head of a run linked into a table, every row of it written, and the caller its
-    /// one reach for as long as it holds either.
-    unsafe fn parts<'a>(run: NonNull<Run>) -> (&'a mut Run, &'a mut [Row]) {
-        // The rows first: finding them reads the head's length, and that read would end a
-        // reference to the head made before it.
-        // SAFETY: as this function states; the rows lie past the head, apart from it.
-        let rows = unsafe { &mut *Self::slice(run) };
+    /// As [`Self::parted`], `at` being below the run's rows, and the row holding no queue.
+    unsafe fn queue_at(run: NonNull<Run>, at: usize) -> Option<RxRing> {
         // SAFETY: as this function states.
-        (unsafe { &mut *run.as_ptr() }, rows)
+        let (laid, parted) = unsafe { (run.as_ref().laid, Self::parted(run)) };
+        let nth = at.checked_sub(usize::from(laid.bare))?;
+        let len = laid.queue as usize;
+        let base = match parted {
+            None => {
+                let past = usize::from(laid.len).wrapping_mul(size_of::<Row>());
+                // SAFETY: the storage holds a queue for each row past the bare ones, after the rows.
+                unsafe {
+                    let rows = NonNull::new_unchecked(Self::rows(run)).cast::<u8>();
+                    rows.add(past.wrapping_add(nth.wrapping_mul(len)))
+                }
+            }
+            Some(parted) => match nth.checked_sub(1) {
+                None => parted.first,
+                Some(past) => match parted.further {
+                    // SAFETY: the lender laid a queue there for each row past the first of a queue.
+                    FurtherQueues::Here(from) => unsafe { from.add(past.wrapping_mul(len)) },
+                    FurtherQueues::Taken(memory) => memory.reserve(len)?,
+                },
+            },
+        };
+        Some(RxRing::lent(base, len))
+    }
+
+    /// Row `at` of `run` holds no link: a queue that was the link's own goes back to the memory
+    /// that gave it ([`Self::queue_at`]). One in the storage stays the row's.
+    ///
+    /// # Safety
+    /// As [`Self::parted`], `row` being the run's row `at`, its link done or gone.
+    unsafe fn queue_back(run: NonNull<Run>, at: usize, row: &mut Row) {
+        // SAFETY: as this function states.
+        let (laid, parted) = unsafe { (run.as_ref().laid, Self::parted(run)) };
+        let Some(Parted {
+            further: FurtherQueues::Taken(memory),
+            ..
+        }) = parted
+        else {
+            return;
+        };
+        if at <= usize::from(laid.bare) {
+            return;
+        }
+        if let Some((base, len)) = row.link.leave_queue() {
+            // SAFETY: `Self::queue_at` took the block of this memory for `len` bytes, and the link
+            // let go of it above.
+            unsafe { memory.release(base, len) };
+        }
     }
 }
 
-/// A walk of a table's rows: the heap's, then each lent run's, the latest first. One walk for
-/// every method of the table, whether it reads the rows or writes them, so no method carries a
-/// walk of its own.
+/// Drop the written rows of `run` where they lie, each handed to `gone` first and its queue given
+/// back.
+///
+/// # Safety
+/// `run` is unlinked, and nothing reaches its rows after.
+unsafe fn drop_rows(run: NonNull<Run>, mut gone: impl FnMut(&Row)) {
+    // SAFETY: as this function states.
+    let rows = unsafe { Run::written(run) };
+    for (at, row) in unsafe { &mut *rows }.iter_mut().enumerate() {
+        gone(row);
+        // SAFETY: the run's row `at`, which holds no link after this.
+        unsafe { Run::queue_back(run, at, row) };
+    }
+    // SAFETY: as this function states: the rows are written, and dropped once.
+    unsafe { core::ptr::drop_in_place(rows) };
+}
+
+/// The free row of `rows` whose queue is the smallest that holds `need` bytes, `queue_of` stating
+/// each one's: a listener takes a row of no queue where one is free.
+fn least_free(rows: &[Row], need: usize, queue_of: impl Fn(usize, &Row) -> usize) -> Option<usize> {
+    rows.iter()
+        .enumerate()
+        .filter(|(_, row)| row.handle == 0)
+        .map(|(at, row)| (at, queue_of(at, row)))
+        .filter(|(_, queue)| *queue >= need)
+        .min_by_key(|(_, queue)| *queue)
+        .map(|(at, _)| at)
+}
+
+/// A walk of a table's written rows: the heap's, then each lent run's, the latest first. One walk
+/// for every method of the table, whether it reads the rows or writes them, so no method carries
+/// a walk of its own.
 struct Walk {
     /// The next row, of the `left` the walk has yet to hand out of the rows it is in.
     at: *mut Row,
@@ -267,10 +410,10 @@ impl Walk {
             // SAFETY: a run linked into the table (`Rows::walk` begins at its first) is a head
             // written by `Rows::lend`, its storage, which reaches its rows, kept until
             // the run retires.
-            let (rows, head) = unsafe { (Run::rows(run), run.as_ref()) };
-            self.at = rows.as_ptr();
-            self.left = usize::from(head.len);
-            self.next = head.next;
+            let (rows, next) = unsafe { (Run::written(run), run.as_ref().next) };
+            self.at = rows.cast::<Row>();
+            self.left = rows.len();
+            self.next = next;
         }
         let row = NonNull::new(self.at);
         self.at = self.at.wrapping_add(1);
@@ -279,7 +422,7 @@ impl Walk {
     }
 }
 
-/// Every row of a table: the heap's, then each lent run's, the latest first.
+/// The rows of a table: the heap's, then each lent run's, the latest first.
 pub(super) struct Rows {
     heap: Vec<Row>,
     lent: Option<NonNull<Run>>,
@@ -374,7 +517,7 @@ impl Rows {
     pub(super) fn iter(&self) -> impl Iterator<Item = &Row> {
         let mut walk = self.walk(self.heap.as_ptr().cast_mut());
         core::iter::from_fn(move || {
-            // SAFETY: the row is the heap's or a linked run's, written by `Rows::lend`, and
+            // SAFETY: the row is the heap's or a linked run's, written (`Run::made`), and
             // `&self` reads it for as long as it is borrowed.
             walk.step().map(|row| unsafe { row.as_ref() })
         })
@@ -384,7 +527,7 @@ impl Rows {
         let heap = self.heap.as_mut_ptr();
         let mut walk = self.walk(heap);
         core::iter::from_fn(move || {
-            // SAFETY: the row is the heap's or a linked run's, written by `Rows::lend`; `&mut self`
+            // SAFETY: the row is the heap's or a linked run's, written (`Run::made`); `&mut self`
             // is the one reach of it for as long as it is borrowed, and the walk hands it out once.
             walk.step().map(|mut row| unsafe { row.as_mut() })
         })
@@ -446,12 +589,13 @@ impl Rows {
                 u32::from(unsafe { run.as_ref() }.tag) == tag
             })?;
             // SAFETY: as above; the run's storage reaches its rows.
-            unsafe { (Run::rows(run).as_ptr(), usize::from(run.as_ref().len)) }
+            let rows = unsafe { Run::written(run) };
+            (rows.cast::<Row>(), rows.len())
         };
         if index >= len {
             return None;
         }
-        // SAFETY: `index` is below the rows of the storage, which lie from `rows` on.
+        // SAFETY: `index` is below the written rows of the storage, which lie from `rows` on.
         let row = NonNull::new(unsafe { rows.add(index) })?;
         // SAFETY: as `Self::iter` states: the row is written.
         (unsafe { row.as_ref() }.handle == handle).then_some(row)
@@ -466,27 +610,74 @@ impl Rows {
         })
     }
 
-    /// The rows `lender` lent (the heap's for `None`) and the tag that names their place in a
-    /// handle (`Place::at`): `None` for a lender whose run is not linked or withdrawn. A row of a
-    /// link lies in its lender's rows alone, so a new link's row is looked for there and nowhere
-    /// else.
-    pub(super) fn region_mut(&mut self, lender: Option<Lender>) -> Option<(u32, &mut [Row])> {
+    /// A free row of those `lender` lent (the heap's for `None`) for a link whose queue takes
+    /// `need` bytes, the smallest that holds them, and its place: one a link held before, or else
+    /// the first of the run no link has taken, written here, its queue with it where the link has
+    /// one ([`Run::queue_at`]). `None` where there is none, with no row taken, and for a lender
+    /// whose run is not linked or withdrawn. A row of a link lies in its lender's rows alone, so a
+    /// new link's row is looked for there and nowhere else.
+    pub(super) fn free_row(
+        &mut self,
+        lender: Option<Lender>,
+        need: usize,
+    ) -> Option<(Place, &mut Row)> {
         let Some(lender) = lender else {
-            return Some((HEAP_TAG, self.heap.as_mut_slice()));
+            let at = least_free(&self.heap, need, |_, row| row.link.rx.capacity())?;
+            return self
+                .heap
+                .get_mut(at)
+                .map(|row| (Place::at(HEAP_TAG, at), row));
         };
-        let run = self.run_of(lender).filter(|run| {
-            // SAFETY: a linked run's head, written by `Rows::lend`.
-            !unsafe { run.as_ref() }.withdrawn
-        })?;
-        // SAFETY: as above; the run's storage reaches its `len` written rows, and `&mut self` is
-        // the one reach of them for as long as the slice is borrowed.
-        let (rows, len, tag) = unsafe {
-            let head = run.as_ref();
-            (Run::rows(run).as_ptr(), usize::from(head.len), head.tag)
+        let run = self.run_of(lender)?;
+        // SAFETY: a linked run's head, written by `Rows::lend`.
+        let head = unsafe { run.as_ref() };
+        let (laid, tag) = (head.laid, head.tag);
+        if head.is_withdrawn() {
+            return None;
+        }
+        let at = loop {
+            // SAFETY: the rows are written, and `&mut self` is the one reach of them.
+            let rows = unsafe { &*Run::written(run) };
+            if let Some(at) = least_free(rows, need, |at, _| laid.queue_of(at)) {
+                break at;
+            }
+            let made = rows.len();
+            if made >= usize::from(laid.len) {
+                return None;
+            }
+            // SAFETY: row `made` is below the rows and unwritten, and the head is reached by this
+            // table alone.
+            unsafe {
+                Row::write_over(Run::rows(run).add(made), RxRing::with_capacity(0));
+                let made = &mut (*run.as_ptr()).made;
+                *made = made.wrapping_add(1);
+            }
         };
-        // SAFETY: as above.
-        let rows = unsafe { core::slice::from_raw_parts_mut(rows, len) };
-        Some((u32::from(tag), rows))
+        // SAFETY: a written row of the run, which `&mut self` is the one reach of for as long as
+        // it is borrowed.
+        let row = unsafe { &mut *Run::rows(run).add(at) };
+        if row.link.rx.capacity() < need {
+            // SAFETY: the row is below the run's rows, and holds no queue yet.
+            row.link.rx = unsafe { Run::queue_at(run, at) }?;
+        }
+        Some((Place::at(u32::from(tag), at), row))
+    }
+
+    /// The row of `handle`, whose link is done, is free: no link holds it, and a queue that was the
+    /// link's own is given back ([`Run::queue_back`]).
+    pub(super) fn free(&mut self, handle: LinkHandle) {
+        let (tag, at) = Place::of(handle);
+        let run = u8::try_from(tag)
+            .ok()
+            .and_then(NonZeroU8::new)
+            .and_then(|tag| self.run_of(Lender(tag)));
+        if let Some(row) = self.find_mut(handle) {
+            row.handle = 0;
+            if let Some(run) = run {
+                // SAFETY: a linked run's head, and its row `at`, which the handle named.
+                unsafe { Run::queue_back(run, at, row) };
+            }
+        }
     }
 
     /// The free rows of the heap: no link holds them, and any link of no lender may take one.
@@ -510,20 +701,12 @@ impl Rows {
             .map(|row| (Place::at(HEAP_TAG, index), row))
     }
 
-    /// The memory the links of `lender`'s run take their queues of, where it gives each link its
-    /// own; `None` where they lie in its storage, and for a lender with no run.
-    pub(super) fn memory_of(&self, lender: Lender) -> Option<&'static dyn LinkQueueMemory> {
-        let run = self.run_of(lender)?;
-        // SAFETY: a linked run's head, written by `Rows::lend`.
-        unsafe { run.as_ref() }.memory
-    }
-
-    /// The rows of every lent run, free and held alike.
+    /// The rows of every lent run, free and held alike, written or not.
     pub(super) fn lent_len(&self) -> usize {
         Self::runs(self.lent)
             // SAFETY: a linked run's head, written by `Rows::lend`, its storage kept until
             // the run retires.
-            .map(|run| usize::from(unsafe { run.as_ref() }.len))
+            .map(|run| usize::from(unsafe { run.as_ref() }.laid.len))
             .sum()
     }
 
@@ -537,48 +720,44 @@ impl Rows {
         self.heap.reserve_exact(more);
     }
 
-    /// Lay `len` rows in the storage at `base`, row `at` written in its place by `write(at, row)`,
-    /// which is handed each place once, unwritten, and writes a whole row there, after a
-    /// head that links them into the table and keeps what `keep` hands it, whose links take their
-    /// queues of `memory` where it is one: the lender the rows are lent by, the run's tag. No row
-    /// is laid, and `keep` is not asked, for a `len` of 0, nor while every tag is a linked run's
-    /// ([`RUN_TAGS`]). Rows past what a place's index holds are not laid.
+    /// Take the storage at `base`, whose rows lie as `laid` states and their queues past them, or
+    /// where `parted` states them, as a run: a head there links it into the table and keeps what
+    /// `keep` hands it, and each row is written by the first link that takes it
+    /// ([`Self::free_row`]). The lender the rows are lent by, the run's tag. Nothing is lent, and `keep` is not asked, for no row, nor while every tag is a
+    /// linked run's ([`RUN_TAGS`]).
     ///
     /// # Safety
-    /// `base` is aligned to [`crate::bounded::ARENA_ALIGN`] and reaches `Run::ROWS_AT` bytes and
-    /// `len` rows after them, valid for writes, and nothing but this table reaches them until the
-    /// run retires after [`Self::withdraw`] of its lender, while what `keep` hands over stands.
+    /// `base` is aligned to [`crate::bounded::ARENA_ALIGN`], and the storage reaches the head
+    /// (`Run::ROWS_AT` bytes, or `Run::PARTED_ROWS_AT` with `parted`) and the rows and the queues
+    /// where the two state them, each row on a row's alignment, valid for writes, the queues
+    /// written; nothing but this table reaches them until the run retires after
+    /// [`Self::withdraw`] of its lender, while what `keep` hands over stands.
     pub(super) unsafe fn lend(
         &mut self,
         base: NonNull<u8>,
-        len: usize,
-        memory: Option<&'static dyn LinkQueueMemory>,
+        laid: RowsLaid,
+        parted: Option<Parted>,
         keep: impl FnOnce() -> Option<RunKeep>,
-        mut write: impl FnMut(usize, *mut Row),
     ) -> Option<Lender> {
-        let len = u16::try_from(len).unwrap_or(u16::MAX);
-        let tag = self.free_tag().filter(|_| len != 0)?;
+        let tag = self.free_tag().filter(|_| laid.len != 0)?;
         let run = base.cast::<Run>();
-        // SAFETY: as this function states, the storage reaches the run's rows.
-        let rows = unsafe { Run::rows(run) };
-        for at in 0..usize::from(len) {
-            // SAFETY: row `at` is below `len`, inside the storage, aligned as `base` is past a
-            // head rounded to a row's alignment; `write` is handed it once, unwritten.
-            write(at, unsafe { rows.add(at) }.as_ptr());
-        }
         let keep = keep().map(|keep| {
             self.let_go = Some(keep.let_go);
             keep.word
         });
-        // SAFETY: the head lies at `base`, aligned and inside the storage.
+        // SAFETY: the head, and after it what a parted run states of its queues, lie at `base`,
+        // aligned and inside the storage.
         unsafe {
+            if let Some(parted) = parted {
+                base.add(Run::PARTED_AT).cast::<Parted>().write(parted);
+            }
             run.write(Run {
-                len,
-                tag: tag.get(),
-                withdrawn: false,
                 next: self.lent,
-                memory,
                 keep,
+                laid,
+                made: 0,
+                tag: tag.get(),
+                marks: if parted.is_some() { Run::PARTED } else { 0 },
             });
         }
         self.lent = Some(run);
@@ -603,15 +782,14 @@ impl Rows {
     pub(super) fn withdraw(&mut self, lender: Lender) {
         if let Some(run) = self.run_of(lender) {
             // SAFETY: a linked run's head, written by `Rows::lend`, reached by this table alone.
-            unsafe { (*run.as_ptr()).withdrawn = true };
+            unsafe { (*run.as_ptr()).marks |= Run::WITHDRAWN };
         }
     }
 
-    /// Retire `lender`'s run once it is withdrawn and no link holds a row of it: each row, handed
-    /// to `gone` first, is dropped where it lies, a block a link took of the run's memory given
-    /// back, and the run leaves the table, its keep given back by the next [`Self::take_retired`];
-    /// a run that keeps nothing is reached no more. Whether it retired.
-    pub(super) fn retire_if_done(&mut self, lender: Lender, mut gone: impl FnMut(&Row)) -> bool {
+    /// Retire `lender`'s run once it is withdrawn and no link holds a row of it: each written row,
+    /// handed to `gone` first, is dropped where it lies, and the run leaves the table, its keep given
+    /// back by the next [`Self::take_retired`]; a run that keeps nothing is reached no more. Whether it retired.
+    pub(super) fn retire_if_done(&mut self, lender: Lender, gone: impl FnMut(&Row)) -> bool {
         let mut slot = &mut self.lent;
         let run = loop {
             let Some(run) = *slot else {
@@ -624,22 +802,22 @@ impl Rows {
             }
             slot = &mut head.next;
         };
-        // SAFETY: the run is linked, every row of it written, and `&mut self` its one reach.
-        let (head, rows) = unsafe { Run::parts(run) };
-        if !head.withdrawn || rows.iter().any(|row| row.handle != 0) {
+        // SAFETY: the rows of a linked run, which `&mut self` is the one reach of.
+        let held = unsafe { &*Run::written(run) }
+            .iter()
+            .any(|row| row.handle != 0);
+        // SAFETY: as in the walk above; the rows lie past the head, apart from it.
+        let head = unsafe { &mut *run.as_ptr() };
+        if !head.is_withdrawn() || held {
             return false;
         }
+        let keeps = head.keep.is_some();
         *slot = head.next;
-        for row in rows.iter_mut() {
-            gone(row);
-            if let Some(memory) = head.memory {
-                row.link.give_back_block(memory);
-            }
-        }
-        // SAFETY: the rows are written, and the run is unlinked, so nothing reaches them after.
-        unsafe { core::ptr::drop_in_place(rows) };
-        if head.keep.is_some() {
-            head.next = self.retired;
+        // SAFETY: the run is unlinked, so nothing reaches its rows after.
+        unsafe { drop_rows(run, gone) };
+        if keeps {
+            // SAFETY: as in the walk above; the head is what the retired list reads of the run.
+            unsafe { (*run.as_ptr()).next = self.retired };
             self.retired = Some(run);
         }
         true
@@ -653,6 +831,18 @@ impl Rows {
         }
     }
 
+    /// The rows of the heap, free or not.
+    #[cfg(test)]
+    pub(super) fn heap_len(&self) -> usize {
+        self.heap.len()
+    }
+
+    /// How many rows of the lent runs are written.
+    #[cfg(test)]
+    pub(super) fn lent_made(&self) -> usize {
+        self.iter().count().saturating_sub(self.heap.len())
+    }
+
     /// How many runs the table lists as retired and not yet taken.
     #[cfg(test)]
     pub(super) fn retired_runs(&self) -> usize {
@@ -661,24 +851,19 @@ impl Rows {
 }
 
 impl Drop for Rows {
-    /// The runs still linked when the table goes: their rows are dropped where they lie, a block a
-    /// link took of the run's memory given back first, and then what each run and each retired
-    /// one kept. The table, which goes, holds no lock of its own then.
+    /// The runs still linked when the table goes: their written rows are dropped where they lie, a
+    /// queue that was a link's own given back, and then what each run and each retired one kept is
+    /// given back. The table, which goes, holds no lock of its own then.
     fn drop(&mut self) {
         let mut next = self.lent.take();
         while let Some(run) = next {
-            // SAFETY: the run is linked, every row of it written, and the table, which goes, is
-            // the one reach of it; it is moved to the retired ones once its rows are gone, where it
-            // keeps something.
+            // SAFETY: the run is linked, its first `made` rows written, and the table, which goes,
+            // is the one reach of it; it is moved to the retired ones once its rows are gone, where
+            // it keeps something.
             unsafe {
-                let (head, rows) = Run::parts(run);
+                drop_rows(run, |_| ());
+                let head = &mut *run.as_ptr();
                 next = head.next;
-                if let Some(memory) = head.memory {
-                    for row in rows.iter_mut() {
-                        row.link.give_back_block(memory);
-                    }
-                }
-                core::ptr::drop_in_place(rows);
                 if head.keep.is_none() {
                     continue;
                 }

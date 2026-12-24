@@ -757,6 +757,11 @@ impl RxRing {
         Self::over(Store::Own(alloc::vec![0; capacity]))
     }
 
+    /// Over the `len` bytes at `base` a session lent the table.
+    fn lent(base: NonNull<u8>, len: usize) -> Self {
+        Self::over(Store::Lent { base, len })
+    }
+
     fn over(buf: Store) -> Self {
         Self {
             buf,
@@ -1061,33 +1066,11 @@ impl Link {
         );
     }
 
-    /// Take of `memory` the block of the queue a link of `kind` held to `queue` takes, as the
-    /// row's storage: `false`, with nothing taken, when the memory has none to give. A kind that
-    /// queues nothing takes no block.
-    fn take_block(
-        &mut self,
-        memory: &'static dyn LinkQueueMemory,
-        kind: AppLinkKind,
-        queue: Quota,
-    ) -> bool {
-        let rx = rx_capacity(kind, queue);
-        if rx == 0 {
-            return true;
-        }
-        let Some(base) = memory.reserve(rx) else {
-            return false;
-        };
-        self.rx = RxRing::over(Store::Lent { base, len: rx });
-        true
-    }
-
-    /// Give the block of the row's queue back to `memory`, which gave it
-    /// ([`Self::take_block`]): the link keeps no storage after. Nothing for a row that holds
-    /// none. Called once the link is done, or its run goes with the table.
-    fn give_back_block(&mut self, memory: &dyn LinkQueueMemory) {
-        let block = match self.rx.buf {
-            Store::Lent { base, len } => Some((base, len)),
-            Store::Own(_) => None,
+    /// The link, which is done, lets go of the storage a session lent it for its queue, which it
+    /// answers for its lender to give back: it keeps none after. `None` where it held none.
+    fn leave_queue(&mut self) -> Option<(NonNull<u8>, usize)> {
+        let Store::Lent { base, len } = self.rx.buf else {
+            return None;
         };
         self.rx = RxRing::with_capacity(0);
         #[cfg(feature = "app-link-lend")]
@@ -1095,16 +1078,7 @@ impl Link {
             self.places = Places::over(0);
         }
         self.queued = 0;
-        if let Some((base, bytes)) = block.filter(|(_, bytes)| *bytes != 0) {
-            // SAFETY: the block is what `take_block` took of `memory` for these bytes; the link
-            // let go of it above, and nothing else reaches it.
-            unsafe { memory.release(base, bytes) };
-        }
-    }
-
-    /// Whether the row's storage holds what a link of `kind` held to `queue` takes.
-    fn fits(&self, kind: AppLinkKind, queue: Quota) -> bool {
-        self.rx.capacity() >= rx_capacity(kind, queue)
+        Some((base, len))
     }
 
     /// Make the row a new link of `kind` held to `queue`, Opening, its storage kept. What is
@@ -1606,10 +1580,10 @@ impl KeepsStorage for () {
     unsafe fn let_go(_: NonNull<()>) {}
 }
 
-/// A memory that gives each link of a session's lent rows a block of its own for its queues as
-/// the link takes its row ([`HeldTable::reserve_lent`]), and takes the block back when the row
-/// is free again: what a host's fresh pages are, so a session reserves at its open the rows of its
-/// links and no queue of a link it has not opened or been given.
+/// A memory that gives a link the block of its queue as the link takes its row
+/// ([`HeldTable::reserve_lent`]) and takes it back when the row is free again: what a host's fresh
+/// pages are, so a session reserves at its open the queue of its first link and none of a further
+/// link it has not opened or been given ([`FurtherQueues::Taken`]).
 pub trait LinkQueueMemory: Sync {
     /// A block of `bytes`, zero in every byte, or `None` when there is none to give. Never
     /// asked for no bytes.
@@ -1623,20 +1597,30 @@ pub trait LinkQueueMemory: Sync {
     unsafe fn release(&self, base: NonNull<u8>, bytes: usize);
 }
 
-/// Storage a session lends its transport's table for the rows of its links: the rows themselves,
-/// `rows` of them holding the queues of one link held to `queue` each ([`Self::row_bytes`]) and
-/// `bare` holding none, for the session's listeners, which carry no bytes; then the queues, or,
-/// where a memory gives each link its own ([`Self::over_rows`]), no queue at all. A link the
-/// session opens or listens on takes nothing of the heap. Laid out with the session's other
-/// tables, where a page of it no link writes stays unwritten.
+/// Where the queues lie of the links past the first of a table whose queues are apart from its
+/// rows ([`LentQueues::parted`]).
+#[derive(Clone, Copy)]
+pub enum FurtherQueues {
+    /// One after another from here, in the storage the session lends.
+    Here(NonNull<u8>),
+    /// Each a block of this memory, which its link takes with its row.
+    Taken(&'static dyn LinkQueueMemory),
+}
+
+/// Storage a session lends its transport's table for the rows of its links: `bare` rows holding no
+/// queue, for the session's listeners, which carry no bytes, and `rows` holding the queue of one
+/// link held to `queue` each ([`Self::row_bytes`]). A link the session opens or listens on takes
+/// nothing of the heap. The queues lie past the rows ([`Self::over`]), or apart from them, where
+/// a session writes the rows on other pages than the queues ([`Self::parted`]). Laid out with the
+/// session's other tables, where a page of it no link writes stays unwritten: the lend writes the
+/// head of the rows alone.
 pub struct LentQueues {
     base: NonNull<u8>,
     rows: usize,
     bare: usize,
     queue: Quota,
-    /// The memory each link takes its queues of as it takes its row; `None` where they lie in
-    /// the storage after the rows.
-    per_link: Option<&'static dyn LinkQueueMemory>,
+    /// Where the queues lie, for a storage that has them apart from its rows.
+    parted: Option<rows::Parted>,
 }
 
 // SAFETY: the storage is handed to one table whole, which reaches it under its lock alone
@@ -1658,33 +1642,47 @@ impl LentQueues {
     }
 
     /// The bytes of storage that lends `rows` rows of queues held to `queue` and `bare` rows of
-    /// none: the head that links them into a table, the rows, then the queues. `0` for no row and
-    /// for a queue of no bound, which lend none; `None` past the address space.
+    /// none, the queues past the rows: the head that links them into a table, the rows, then the
+    /// queues. `0` for no row and for a queue of no bound, which lend none; `None` past the
+    /// address space, or for a queue longer than the head counts.
     pub const fn bytes(rows: usize, bare: usize, queue: Quota) -> Option<usize> {
-        let (Some(slots), Some(queues)) = (
-            rows.checked_add(bare),
+        let (Some(at), Some(queues)) = (
+            Self::rows_bytes(rows::Run::ROWS_AT, rows, bare, queue),
             rows.checked_mul(Self::row_bytes(queue)),
         ) else {
+            return None;
+        };
+        if at == 0 {
+            return Some(0);
+        }
+        at.checked_add(queues)
+    }
+
+    /// [`Self::bytes`] of a storage whose queues are apart from its rows ([`Self::parted`]), which
+    /// holds the head and the rows alone.
+    pub const fn parted_bytes(rows: usize, bare: usize, queue: Quota) -> Option<usize> {
+        Self::rows_bytes(rows::Run::PARTED_ROWS_AT, rows, bare, queue)
+    }
+
+    /// The bytes of a head of `head` bytes and the rows after it, as [`Self::bytes`] counts them.
+    const fn rows_bytes(head: usize, rows: usize, bare: usize, queue: Quota) -> Option<usize> {
+        let Some(slots) = rows.checked_add(bare) else {
             return None;
         };
         if slots == 0 || Self::row_bytes(queue) == 0 {
             return Some(0);
         }
-        match Self::queues_at(slots) {
-            Some(at) => at.checked_add(queues),
-            None => None,
+        if Self::row_bytes(queue) > u32::MAX as usize {
+            return None;
         }
-    }
-
-    /// Where the queues start in the storage of `slots` rows: past the head and the rows.
-    const fn queues_at(slots: usize) -> Option<usize> {
         match slots.checked_mul(core::mem::size_of::<Row>()) {
-            Some(rows) => rows.checked_add(rows::Run::ROWS_AT),
+            Some(rows) => rows.checked_add(head),
             None => None,
         }
     }
 
-    /// `rows` rows of queues held to `queue` and `bare` rows of none, from `base`.
+    /// `rows` rows of queues held to `queue` and `bare` rows of none, from `base`, the queues past
+    /// the rows.
     ///
     /// # Safety
     /// `base` is aligned to [`crate::bounded::ARENA_ALIGN`] and reaches [`Self::bytes`] of
@@ -1698,41 +1696,31 @@ impl LentQueues {
             rows,
             bare,
             queue,
-            per_link: None,
+            parted: None,
         }
     }
 
-    /// The bytes of storage that lends `rows` rows held to `queue` and `bare` rows of none whose
-    /// links take their queues of a memory of their own ([`Self::over_rows`]): the head and the
-    /// rows alone. `0` as [`Self::bytes`] is; `None` past the address space.
-    pub const fn table_bytes(rows: usize, bare: usize, queue: Quota) -> Option<usize> {
-        let Some(slots) = rows.checked_add(bare) else {
-            return None;
-        };
-        if slots == 0 || Self::row_bytes(queue) == 0 {
-            return Some(0);
-        }
-        Self::queues_at(slots)
-    }
-
-    /// `rows` rows held to `queue` and `bare` rows of none, from `base`, each link taking its
-    /// queues of `memory` as it takes its row and giving them back when the row is free again.
+    /// [`Self::over`] with the queues apart from the rows: the first link's at `first`, the others'
+    /// where `further` says.
     ///
     /// # Safety
-    /// As [`Self::over`], `base` reaching [`Self::table_bytes`] of `rows`, `bare` and `queue`.
-    pub const unsafe fn over_rows(
+    /// As [`Self::over`], `base` reaching [`Self::parted_bytes`] of the rows, `first`
+    /// [`Self::row_bytes`], and a [`FurtherQueues::Here`] as many for each of `rows` past the
+    /// first.
+    pub const unsafe fn parted(
         base: NonNull<u8>,
         rows: usize,
         bare: usize,
         queue: Quota,
-        memory: &'static dyn LinkQueueMemory,
+        first: NonNull<u8>,
+        further: FurtherQueues,
     ) -> Self {
         Self {
             base,
             rows,
             bare,
             queue,
-            per_link: Some(memory),
+            parted: Some(rows::Parted { first, further }),
         }
     }
 
@@ -1744,12 +1732,6 @@ impl LentQueues {
     /// The storage stands, as [`Self::over`] asks, for as long as `hold` is not dropped.
     pub const unsafe fn kept_by<K>(self, hold: K) -> KeptQueues<K> {
         KeptQueues { queues: self, hold }
-    }
-
-    /// Whether each link takes its queues of a memory of its own as it takes its row, the storage
-    /// holding the rows alone ([`Self::over_rows`]).
-    pub const fn per_link(&self) -> bool {
-        self.per_link.is_some()
     }
 
     /// How many rows of queues the storage holds.
@@ -1767,41 +1749,19 @@ impl LentQueues {
         self.queue
     }
 
-    /// The rows the storage lends: none for a queue of no bound.
-    const fn slots(&self) -> usize {
-        if Self::row_bytes(self.queue) == 0 {
-            return 0;
-        }
-        self.rows.saturating_add(self.bare)
-    }
-
-    /// The receive ring of row `at`; `None` for a row of no queue and past the rows.
-    fn row(&self, at: usize) -> Option<RxRing> {
-        let bytes = Self::row_bytes(self.queue);
-        let start = Self::queues_at(self.slots())?;
-        if at >= self.rows || bytes == 0 || self.per_link.is_some() {
-            return None;
-        }
-        // SAFETY: row `at` is below `rows`, so its `bytes` from `start + at * bytes` lie inside
-        // the storage `Self::over` was handed.
-        let rx_at = unsafe {
-            NonNull::new_unchecked(self.base.as_ptr().add(start).add(at.wrapping_mul(bytes)))
+    /// Where the rows and their queues lie, as a run states them: no row for a queue of no bound.
+    /// Rows past what a place's index holds are not laid.
+    fn laid(&self) -> rows::RowsLaid {
+        let queue = Self::row_bytes(self.queue);
+        let slots = match queue {
+            0 => 0,
+            _ => self.rows.saturating_add(self.bare),
         };
-        Some(RxRing::over(Store::Lent {
-            base: rx_at,
-            len: bytes,
-        }))
-    }
-
-    /// Write row `at` at `row`, free: its link over its queue, or holding none for a row of no
-    /// queue.
-    ///
-    /// # Safety
-    /// `row` is valid for writes of a `Row` and holds no live value.
-    unsafe fn write_row(&self, at: usize, row: *mut Row) {
-        let rx = self.row(at).unwrap_or_else(|| RxRing::with_capacity(0));
-        // SAFETY: the caller's.
-        unsafe { Row::write_over(row, rx) }
+        rows::RowsLaid {
+            len: u16::try_from(slots).unwrap_or(u16::MAX),
+            bare: u16::try_from(self.bare).unwrap_or(u16::MAX),
+            queue: queue as u32,
+        }
     }
 }
 
@@ -1828,13 +1788,13 @@ impl TestSpan {
     /// A span of `rows` rows of queues held to `queue` and `bare` rows of none, and its lend.
     pub(crate) fn lend(rows: usize, bare: usize, queue: Quota) -> (Self, LentQueues) {
         let bytes = LentQueues::bytes(rows, bare, queue).expect("within the address space");
+        let queues = rows * LentQueues::row_bytes(queue);
         let layout =
             core::alloc::Layout::from_size_align(bytes.max(1), crate::bounded::ARENA_ALIGN)
                 .expect("a layout");
         // SAFETY: the layout is of at least one byte.
         let base = NonNull::new(unsafe { alloc::alloc::alloc_zeroed(layout) }).expect("memory");
-        let at = LentQueues::queues_at(rows.saturating_add(bare)).unwrap_or(bytes);
-        let queues = (at.min(bytes), bytes.saturating_sub(at));
+        let queues = (bytes - queues, queues);
         // SAFETY: the span is aligned to an arena's, of the bytes the lend reaches, zero, and
         // reached through the table it is lent to while the span lives.
         let lent = unsafe { LentQueues::over(base, rows, bare, queue) };
@@ -1848,30 +1808,46 @@ impl TestSpan {
         )
     }
 
-    /// A span of the rows alone of `rows` rows held to `queue` and `bare` rows of none, whose
-    /// links take their queues of `memory`, and its lend.
-    pub(crate) fn lend_rows(
+    /// A span of `rows` rows of queues held to `queue` and `bare` rows of none, the first link's
+    /// queue ahead of the rows' head and the further ones past the rows, or `memory`'s where it is
+    /// one, and its lend.
+    pub(crate) fn lend_parted(
         rows: usize,
         bare: usize,
         queue: Quota,
-        memory: &'static dyn LinkQueueMemory,
+        memory: Option<&'static dyn LinkQueueMemory>,
     ) -> (Self, LentQueues) {
-        let bytes = LentQueues::table_bytes(rows, bare, queue).expect("within the address space");
+        let align = crate::bounded::ARENA_ALIGN;
+        let len = LentQueues::row_bytes(queue);
+        let head = len.next_multiple_of(align);
+        let past =
+            head + LentQueues::parted_bytes(rows, bare, queue).expect("within the address space");
         let layout =
-            core::alloc::Layout::from_size_align(bytes.max(1), crate::bounded::ARENA_ALIGN)
-                .expect("a layout");
+            core::alloc::Layout::from_size_align(past + (rows - 1) * len, align).expect("a layout");
         // SAFETY: the layout is of at least one byte.
         let base = NonNull::new(unsafe { alloc::alloc::alloc_zeroed(layout) }).expect("memory");
-        // SAFETY: as `Self::lend`, the span holding the rows alone.
-        let lent = unsafe { LentQueues::over_rows(base, rows, bare, queue, memory) };
-        (
-            Self {
-                base,
-                layout,
-                queues: (bytes, 0),
-            },
-            lent,
-        )
+        let span = Self {
+            base,
+            layout,
+            queues: (past, (rows - 1) * len),
+        };
+        // SAFETY: as `Self::lend`, the span holding the queues ahead of the rows' head and past
+        // the rows.
+        let lent = unsafe {
+            let further = match memory {
+                Some(memory) => FurtherQueues::Taken(memory),
+                None => FurtherQueues::Here(base.add(past)),
+            };
+            LentQueues::parted(base.add(head), rows, bare, queue, base, further)
+        };
+        (span, lent)
+    }
+
+    /// The first `len` bytes of the span, where a parted lend's first queue lies.
+    pub(crate) fn front(&self, len: usize) -> &[u8] {
+        assert!(len <= self.layout.size());
+        // SAFETY: the bytes lie inside the span, zeroed when it was made and written as bytes.
+        unsafe { core::slice::from_raw_parts(self.base.as_ptr(), len) }
     }
 
     /// The queues' bytes, written only as bytes.
@@ -1905,7 +1881,7 @@ impl Drop for TestSpan {
 
 /// A row of the table: a link and its storage. A row whose link has gone keeps the storage and
 /// is free (handle 0) for the next link that fits it. Whose storage it is, a session's that lent
-/// it or the heap's, is where it lies ([`Rows::region_mut`]).
+/// it or the heap's, is where it lies ([`Rows::free_row`]).
 struct Row {
     handle: LinkHandle,
     link: Link,
@@ -2066,16 +2042,12 @@ impl AppLinkTable {
         queues: LentQueues,
         keep: impl FnOnce() -> Option<RunKeep>,
     ) -> Option<Lender> {
-        let write = |at: usize, row: *mut Row| {
-            // SAFETY: `Rows::lend` hands each row's place once, unwritten.
-            unsafe { queues.write_row(at, row) }
-        };
-        // SAFETY: as `LentQueues::over` states, the storage is aligned to an arena's span and
-        // reaches the head and the rows before the queues, which `LentQueues::row` lends apart;
-        // what `keep` hands over keeps it.
+        // SAFETY: as `LentQueues::over` and `LentQueues::parted` state, the storage is aligned to
+        // an arena's span and reaches the head, the rows and the queues where they are laid; what
+        // `keep` hands over keeps it.
         unsafe {
             self.rows
-                .lend(queues.base, queues.slots(), queues.per_link, keep, write)
+                .lend(queues.base, queues.laid(), queues.parted, keep)
         }
     }
 
@@ -2292,23 +2264,12 @@ impl HeldTable<'_> {
         queue: Quota,
         lender: Option<Lender>,
     ) -> Option<LinkHandle> {
-        // Where the lender's memory gives each link its queues, a free row holds none until a link
-        // takes it.
         let table = &mut *self.table;
-        let per_link = lender.and_then(|lender| table.rows.memory_of(lender));
         // Read before the row is: the walk of every row's link is the rows' own borrow.
         let count = table.rows.count_from(table.next);
-        // The smallest that fits: a listener takes a row of no queue where one is free.
-        let (tag, rows) = table.rows.region_mut(lender)?;
-        let free = rows
-            .iter_mut()
-            .enumerate()
-            .filter(|(_, row)| {
-                row.handle == 0 && (per_link.is_some() || row.link.fits(kind, queue))
-            })
-            .min_by_key(|(_, row)| row.link.rx.capacity());
+        let free = table.rows.free_row(lender, rx_capacity(kind, queue));
         let (place, row) = match free {
-            Some((index, row)) => (Place::at(tag, index), row),
+            Some(free) => free,
             None if lender.is_some() => return None,
             None => table.rows.push_with(|row| {
                 let rx = RxRing::with_capacity(rx_capacity(kind, queue));
@@ -2316,11 +2277,6 @@ impl HeldTable<'_> {
                 unsafe { Row::write_over(row, rx) }
             })?,
         };
-        if let Some(memory) = per_link {
-            if !row.link.fits(kind, queue) && !row.link.take_block(memory, kind, queue) {
-                return None;
-            }
-        }
         let handle = next_handle(&mut table.next, count, place);
         row.handle = handle;
         row.link.reset(kind, queue);
@@ -3169,10 +3125,10 @@ impl HeldTable<'_> {
         effects
     }
 
-    /// Free the row of `handle` once its link is gone and nothing due names it: a row whose
-    /// lender's memory gave the link its queues gives them back, so a free row holds none, and
-    /// the run of a lender that withdrew retires with its last link. Due, for the host's perform
-    /// to give back what the run kept ([`AppLinkTable::take_retired`]), where it retired.
+    /// Free the row of `handle` once its link is gone and nothing due names it, a queue that was
+    /// the link's own given back ([`Rows::free`]): the run of a lender that withdrew retires with its
+    /// last link. Due, for the host's perform to give back what the run kept
+    /// ([`AppLinkTable::take_retired`]), where it retired.
     fn free_if_done(&mut self, handle: LinkHandle) -> Effects {
         let Some(row) = self.rows.find(handle).filter(|row| row.link.is_done()) else {
             return Effects::default();
@@ -3180,13 +3136,7 @@ impl HeldTable<'_> {
         // A link in a row a session lent is of that session (`Self::take_row`), so its lender is
         // the row's.
         let lender = row.link.rows_of;
-        let memory = lender.and_then(|lender| self.rows.memory_of(lender));
-        if let Some(row) = self.rows.find_mut(handle) {
-            row.handle = 0;
-            if let Some(memory) = memory {
-                row.link.give_back_block(memory);
-            }
-        }
+        self.rows.free(handle);
         Effects {
             due: lender.is_some_and(|lender| self.retire_if_done(lender)),
         }
@@ -5137,9 +5087,9 @@ mod tests {
         }
     }
 
-    /// The rows the table holds, free or not.
+    /// The rows the table holds, free or not, the lent ones no link has taken among them.
     fn rows(table: &AppLinkTable) -> usize {
-        table.rows.iter().count()
+        table.lent_rows() + table.rows.heap_len()
     }
 
     /// A row written in its place over memory that held other bytes is a free row of a new link,
@@ -5186,22 +5136,19 @@ mod tests {
     fn a_lent_row_is_written_over_its_queue_or_none() {
         let queue = Quota::at_most(64);
         let (_span, lent) = TestSpan::lend(1, 1, queue);
-        let mut place = core::mem::MaybeUninit::<Row>::uninit();
-        // SAFETY: the place is a `Row`'s, valid for writes, holding no live value.
-        unsafe { lent.write_row(0, place.as_mut_ptr()) };
-        // SAFETY: written whole above; read out once, and the place written again before the next.
-        let queued = unsafe { place.assume_init_read() };
-        assert_eq!(queued.link.rx.capacity(), LentQueues::row_bytes(queue));
-        assert!(
-            matches!(queued.link.rx.buf, Store::Lent { .. }),
-            "in the storage"
-        );
-        // SAFETY: as above.
-        unsafe { lent.write_row(1, place.as_mut_ptr()) };
-        // SAFETY: written whole above.
-        let bare = unsafe { place.assume_init_read() };
-        assert_eq!(bare.link.rx.capacity(), 0, "a row of no queue holds none");
-        assert_eq!((queued.handle, bare.handle), (0, 0));
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let lender = table.lend_rows(lent, || None).expect("a tag");
+        let bytes = |table: &AppLinkTable, link| table.link(link).map(|link| link.rx.capacity());
+        let bare = table
+            .reserve_lent(AppLinkKind::StreamListen, queue, lender)
+            .expect("the row of no queue");
+        assert_eq!(bytes(&table, bare), Some(0), "a row of no queue holds none");
+        let queued = table
+            .reserve_lent(AppLinkKind::StreamDial, queue, lender)
+            .expect("the row of a queue");
+        assert_eq!(bytes(&table, queued), Some(LentQueues::row_bytes(queue)));
+        assert!(on_lent_storage(&table, queued), "in the storage");
     }
 
     /// What a test's storage stands by: a count of the keeps given back, which goes up as this
@@ -5560,27 +5507,20 @@ mod tests {
         );
     }
 
-    /// A run's head keeps what its storage stands by in the word a lender's count took, its tag
-    /// naming the lender, and the mark of its withdraw in the room its length and tag leave, so a
-    /// session's storage is no larger for the keep. Turned red by a keep laid beside a word-wide
-    /// lender, or a mark of a word.
+    /// A run's head is the run before it, the word its storage stands by and where its rows lie,
+    /// the count of the written ones, the tag and the marks in the room those leave, so a storage
+    /// that holds every queue past its rows is no larger for the keep or for the form that has
+    /// them apart. Turned red by a mark of a word, or by the places of [`rows::Parted`] in the head.
     #[test]
-    fn a_run_head_is_no_larger_for_its_keep() {
-        type Counted = (
-            u64,
-            u16,
-            u8,
-            Option<NonNull<rows::Run>>,
-            Option<&'static dyn LinkQueueMemory>,
-        );
-        assert!(core::mem::size_of::<rows::Run>() <= core::mem::size_of::<Counted>());
+    fn a_run_head_is_two_words_and_where_its_rows_lie() {
+        assert!(core::mem::size_of::<rows::Run>() <= 2 * core::mem::size_of::<usize>() + 16);
     }
 
     /// A lender's withdraw lends no row of its run again and leaves the rows its links still hold,
     /// each over its storage, until the last of them is done, when the run leaves the table: the
     /// held link reads what the program hands in, the heap's link is as it was, and the run's free
     /// row is taken by no link. Turned red by a withdraw that retires a run a link holds, a
-    /// withdrawn run whose free row a new link takes (`Rows::region_mut`), or a run that stays
+    /// withdrawn run whose free row a new link takes (`Rows::free_row`), or a run that stays
     /// past its last link.
     #[test]
     fn a_withdraw_keeps_the_rows_its_links_hold_and_lends_none_again() {
@@ -5650,7 +5590,7 @@ mod tests {
         assert_eq!(LentQueues::row_bytes(Quota::UNBOUNDED), 0);
         assert_eq!(LentQueues::bytes(2, 1, Quota::UNBOUNDED), Some(0));
         let (_storage, queues) = lent_storage(2, 0, Quota::UNBOUNDED);
-        assert!(queues.row(0).is_none(), "no row of no bound");
+        assert_eq!(queues.laid().len, 0, "no row of no bound");
         let mut alone = Alone::new();
         let mut table = alone.held();
         assert_eq!(
@@ -5661,22 +5601,106 @@ mod tests {
         assert_eq!(rows(&table), 0);
     }
 
-    /// A memory that gives each link its queues of the allocator, zeroed, and counts the blocks it
-    /// gave and those it holds out; or one that refuses every block.
+    /// A row is written by the first link that takes it, so a lend writes the head of its storage
+    /// alone, and a row given back is taken before one no link had. Turned red by a lend that writes
+    /// the rows (`Rows::lend`), or a link that takes a fresh row beside a free one
+    /// (`Rows::free_row`).
+    #[test]
+    fn a_lent_row_is_written_by_the_first_link_that_takes_it() {
+        let queue = Quota::at_most(64);
+        let (_storage, queues) = lent_storage(3, 1, queue);
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let lender = table.lend_rows(queues, || None).expect("a tag");
+        assert_eq!((table.lent_rows(), table.rows.lent_made()), (4, 0));
+        let listener = table
+            .reserve_lent(AppLinkKind::StreamListen, queue, lender)
+            .expect("the row of no queue");
+        assert_eq!(table.rows.lent_made(), 1, "the listener's");
+        let _ = table.opened(listener, ProgramOpen::Up);
+        let (first, _) = table.accepted(listener, "tcp/198.51.100.9:40005").unwrap();
+        assert_eq!(table.rows.lent_made(), 2, "and the accepted link's");
+        let effects = table.release(first);
+        let _ = perform(&mut table, effects);
+        let _ = table.close_done(first);
+        let (_again, _) = table.accepted(listener, "tcp/198.51.100.9:40006").unwrap();
+        assert_eq!(
+            table.rows.lent_made(),
+            2,
+            "the row given back is taken again"
+        );
+        let (_next, _) = table.accepted(listener, "tcp/198.51.100.9:40007").unwrap();
+        assert_eq!(table.rows.lent_made(), 3);
+    }
+
+    /// A storage whose queues are apart from its rows holds the first link's where the lend states
+    /// it and the further links' past the rows, each filled past its end and round, and a listener
+    /// takes the row of no queue. Turned red by a further link's queue laid over the first's, or a
+    /// first link's laid among the further ones (`Run::queue_at`).
+    #[test]
+    fn a_parted_storage_holds_each_links_queue_where_the_lend_states_it() {
+        let queue = Quota::at_most(64);
+        let (storage, queues) = TestSpan::lend_parted(3, 1, queue, None);
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let lender = table.lend_rows(queues, || None).expect("a tag");
+        let listener = table
+            .reserve_lent(AppLinkKind::StreamListen, queue, lender)
+            .expect("the row of no queue");
+        let _ = table.opened(listener, ProgramOpen::Up);
+        let mut links = alloc::vec::Vec::new();
+        for _ in 0..3 {
+            let (link, _) = table.accepted(listener, "tcp/198.51.100.9:40005").unwrap();
+            links.push(link);
+        }
+        assert_eq!(
+            table.reserve_open_lent(AppLinkKind::StreamDial, queue, lender),
+            None,
+            "each row holds a link"
+        );
+        let mut read = [0_u8; 64];
+        for (link, byte) in links.iter().copied().zip(1_u8..) {
+            // Past the queue's end and round to its front.
+            for _ in 0..8 {
+                let _ = table.received(link, &[byte; 48], None).unwrap();
+                assert_eq!(
+                    table.read_stream(link, &mut read, None),
+                    StreamRead::Bytes(48)
+                );
+                assert!(read[..48].iter().all(|held| *held == byte), "link {link}");
+            }
+            let _ = table.received(link, &[byte; 64], None).unwrap();
+            assert_eq!(table.queued_bytes(link), 64, "the whole bound is held");
+        }
+        let len = LentQueues::row_bytes(queue);
+        let of = |queue: &[u8], byte| {
+            queue.contains(&byte) && queue.iter().all(|held| [0, byte].contains(held))
+        };
+        assert!(of(storage.front(len), 1), "the first link's");
+        for (queue, byte) in storage.queues().chunks(len).zip(2_u8..) {
+            assert!(of(queue, byte), "the further link's of {byte}");
+        }
+        for link in links.into_iter().chain([listener]) {
+            let effects = table.release(link);
+            let _ = perform(&mut table, effects);
+            let _ = table.close_done(link);
+        }
+        table.withdraw(lender);
+        assert_eq!(rows(&table), 0, "the run left with its last link");
+    }
+
+    /// A memory that gives each further link its queue of the allocator, zeroed, and counts the
+    /// blocks it holds out; or one that refuses every block.
     struct Blocks {
         refuses: bool,
-        given: AtomicUsize,
         out: AtomicUsize,
-        last: AtomicUsize,
     }
 
     impl Blocks {
         const fn new(refuses: bool) -> Self {
             Self {
                 refuses,
-                given: AtomicUsize::new(0),
                 out: AtomicUsize::new(0),
-                last: AtomicUsize::new(0),
             }
         }
 
@@ -5693,9 +5717,7 @@ mod tests {
             let layout = core::alloc::Layout::from_size_align(bytes, 1).ok()?;
             // SAFETY: the memory is never asked for no bytes.
             let base = NonNull::new(unsafe { alloc::alloc::alloc_zeroed(layout) })?;
-            self.given.fetch_add(1, Ordering::SeqCst);
             self.out.fetch_add(1, Ordering::SeqCst);
-            self.last.store(bytes, Ordering::SeqCst);
             Some(base)
         }
 
@@ -5711,76 +5733,61 @@ mod tests {
         }
     }
 
-    /// Where the session's memory gives each link its queues, a lent row holds none until a link
-    /// takes it: a listener takes no block, a dial and an accepted link each take the block of
-    /// what their kind queues and read their bytes in it, and a row freed by its link's close
-    /// gives each block back, a withdraw leaving the blocks of the links still held to their
-    /// close. Turned red by rows that hold queues before a link takes them (`LentQueues::row`
-    /// lending the queues of a memory of links), a freed row that keeps its block
-    /// (`HeldTable::free_if_done`), or a withdraw that takes a held link's block.
+    /// Where a memory gives the further links their queues, the first link takes the one the
+    /// storage holds and no block, a listener none, and each link past the first a block it reads
+    /// its bytes in, given back when its close frees the row, the withdraw come before it or not.
+    /// Turned red by a first link that asks the memory (`Run::queue_at`), or a freed row that keeps
+    /// its block (`Run::queue_back`).
     #[test]
-    fn a_link_takes_its_queues_of_its_memory_and_gives_them_back_when_its_row_is_free() {
+    fn each_link_past_the_first_takes_a_block_of_the_queues_memory_and_gives_it_back() {
         static MEMORY: Blocks = Blocks::new(false);
         let queue = Quota::at_most(64);
-        let (_storage, queues) = TestSpan::lend_rows(2, 1, queue, &MEMORY);
-        assert!(queues.per_link());
+        let (_storage, queues) = TestSpan::lend_parted(3, 1, queue, Some(&MEMORY));
         let mut alone = Alone::new();
         let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
-        assert_eq!(rows(&table), 3);
-        assert_eq!(MEMORY.out(), 0, "a row no link took holds no queue");
         let listener = table
             .reserve_lent(AppLinkKind::StreamListen, queue, lender)
-            .unwrap();
-        assert_eq!(MEMORY.out(), 0, "a listener queues nothing");
+            .expect("the row of no queue");
         let _ = table.opened(listener, ProgramOpen::Up);
-        let dial = table
-            .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
-            .unwrap();
-        assert_eq!(MEMORY.out(), 1, "the dial takes its block");
-        assert_eq!(
-            MEMORY.last.load(Ordering::SeqCst),
-            rx_capacity(AppLinkKind::StreamDial, queue),
-            "the block holds what the dial's kind queues"
-        );
-        let (accepted, _) = table.accepted(listener, "tcp/198.51.100.9:40005").unwrap();
-        assert_eq!(MEMORY.out(), 2, "the accepted link takes its block");
-        assert!(on_lent_storage(&table, dial) && on_lent_storage(&table, accepted));
-        let _ = table.received(accepted, &[7u8; 64], None).unwrap();
-        assert_eq!(table.queued_bytes(accepted), 64, "the whole bound is held");
-        let _ = table.opened(dial, ProgramOpen::Up);
-        let effects = table.release(dial);
-        let _ = perform(&mut table, effects);
-        let _ = table.close_done(dial);
-        assert_eq!(MEMORY.out(), 1, "the closed dial's row gave its block back");
-        let again = table
-            .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
-            .unwrap();
+        let (first, _) = table.accepted(listener, "tcp/198.51.100.9:40005").unwrap();
+        assert_eq!(MEMORY.out(), 0, "the first link's queue is in the storage");
+        let (second, _) = table.accepted(listener, "tcp/198.51.100.9:40006").unwrap();
+        let (third, _) = table.accepted(listener, "tcp/198.51.100.9:40007").unwrap();
+        assert_eq!(MEMORY.out(), 2, "a block a further link");
+        for link in [first, second, third] {
+            let _ = table.received(link, &[7u8; 64], None).unwrap();
+            assert_eq!(table.queued_bytes(link), 64, "the whole bound is held");
+        }
+        let close = |table: &mut HeldTable<'_>, link| {
+            let effects = table.release(link);
+            let _ = perform(table, effects);
+            let _ = table.close_done(link);
+        };
+        close(&mut table, second);
+        assert_eq!(MEMORY.out(), 1, "the closed link's block went back");
+        let (again, _) = table.accepted(listener, "tcp/198.51.100.9:40008").unwrap();
         assert_eq!(MEMORY.out(), 2, "the row taken again takes a block again");
-        assert!(on_lent_storage(&table, again));
-        assert_eq!(table.room(), 0, "no row of the heap is taken");
+        close(&mut table, first);
+        assert_eq!(MEMORY.out(), 2, "the first link's queue is the storage's");
         table.withdraw(lender);
         assert_eq!(MEMORY.out(), 2, "the held links keep their blocks");
-        assert!(on_lent_storage(&table, accepted));
-        for link in [again, accepted, listener] {
-            let effects = table.release(link);
-            let _ = perform(&mut table, effects);
-            let _ = table.close_done(link);
+        for link in [third, again, listener] {
+            close(&mut table, link);
         }
-        assert_eq!(MEMORY.out(), 0, "each gave its block back once done");
-        assert_eq!(MEMORY.given.load(Ordering::SeqCst), 3);
+        assert_eq!(MEMORY.out(), 0, "each went back with its link");
         assert_eq!(rows(&table), 0, "the run left with its last link");
     }
 
-    /// A link whose memory has no block for its queues is refused as one that finds every row
-    /// held, with nothing taken: no handle, no row of the heap, and the free row still free; a
-    /// listener, which queues nothing, still takes its row. Turned red by a link let in with no
-    /// storage, or one that falls back to a row of the heap.
+    /// A further link whose memory has no block for its queue is refused as one that finds every
+    /// row held, with nothing taken: no handle and no row of the heap, the first link and the
+    /// listener as they were. Turned red by a link let in with no storage, or one that falls back to
+    /// a row of the heap.
     #[test]
     fn a_link_its_memory_has_no_block_for_is_refused_with_nothing_taken() {
         static MEMORY: Blocks = Blocks::new(true);
         let queue = Quota::at_most(64);
-        let (_storage, queues) = TestSpan::lend_rows(1, 1, queue, &MEMORY);
+        let (_storage, queues) = TestSpan::lend_parted(2, 1, queue, Some(&MEMORY));
         let mut alone = Alone::new();
         let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
@@ -5788,6 +5795,9 @@ mod tests {
             .reserve_lent(AppLinkKind::StreamListen, queue, lender)
             .unwrap();
         let _ = table.opened(listener, ProgramOpen::Up);
+        let _first = table
+            .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
+            .expect("the storage's queue");
         assert_eq!(
             table.reserve_open_lent(AppLinkKind::StreamDial, queue, lender),
             None,
@@ -5798,9 +5808,8 @@ mod tests {
             Err(InboundRefusal::NoRoom),
             "an accept with no block"
         );
-        assert_eq!(table.len(), 1, "the listener alone");
-        assert_eq!(rows(&table), 2, "no row grown");
-        assert_eq!(table.room(), 0, "nor a row of the heap");
+        assert_eq!(table.len(), 2, "the listener and the first link");
+        assert_eq!(table.room(), 0, "no row of the heap");
         assert_eq!(MEMORY.out(), 0);
     }
 
@@ -5810,13 +5819,15 @@ mod tests {
     fn a_table_that_goes_gives_back_the_blocks_its_links_hold() {
         static MEMORY: Blocks = Blocks::new(false);
         let queue = Quota::at_most(64);
-        let (_storage, queues) = TestSpan::lend_rows(1, 0, queue, &MEMORY);
+        let (_storage, queues) = TestSpan::lend_parted(2, 0, queue, Some(&MEMORY));
         let mut alone = Alone::new();
         let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
-        let _dial = table
-            .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
-            .unwrap();
+        for _ in 0..2 {
+            let _dial = table
+                .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
+                .unwrap();
+        }
         assert_eq!(MEMORY.out(), 1);
         drop(alone);
         assert_eq!(MEMORY.out(), 0);

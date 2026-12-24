@@ -153,14 +153,13 @@ pub(in crate::engine) fn lend_session<
         handles,
         ahead,
     } = asks;
-    // Where the memory gives each link over a program's transport its queues as the link takes its
-    // row, the arena holds the rows of their table and no queue; asked once, so the arena and its
-    // lend agree.
-    #[cfg(feature = "app-transport")]
-    let per_link = memory.link_queues();
-    #[cfg(feature = "app-transport")]
-    let reserved = plan.reserved_over(per_link.is_some());
-    #[cfg(not(feature = "app-transport"))]
+    // Where the memory gives each link over a program's transport past the first its queue as the
+    // link takes its row, the arena holds none for it; asked once, so the arena and its lend agree.
+    #[cfg(wz_queues_parted)]
+    let apart = memory.link_queues();
+    #[cfg(wz_queues_parted)]
+    let reserved = plan.reserved_over(apart.is_some());
+    #[cfg(not(wz_queues_parted))]
     let reserved = plan.reserved_bytes();
     let reserved = reserved.ok_or(ArenaRefused::TooLarge)?;
     let past = past_arena::<Abi>(limits).ok_or(ArenaRefused::TooLarge)?;
@@ -448,7 +447,11 @@ pub(in crate::engine) fn lend_session<
     // and then told the rows the session takes before its links are lent anything, so it takes
     // its room of the heap once, and none where its rows were lent.
     #[cfg(feature = "app-transport")]
-    if let Some(queues) = plan.transport().program_queues_from(&laid, per_link) {
+    if let Some(queues) = plan.places().program_links().lent(
+        &laid,
+        #[cfg(wz_queues_parted)]
+        apart,
+    ) {
         // SAFETY: the rows' span is the arena's, laid out by its plan.
         links.lend_program_queues(unsafe { arena.keeps_rows(queues) });
     }
@@ -552,8 +555,8 @@ pub(in crate::engine) fn lend_session<
             state.block_bytes(),
             plan,
             limits.key_arena_bytes(),
-            #[cfg(feature = "app-transport")]
-            per_link.is_some(),
+            #[cfg(wz_queues_parted)]
+            apart.is_some(),
             #[cfg(wz_rows_late)]
             state.late().map(|(_, account)| account),
         );

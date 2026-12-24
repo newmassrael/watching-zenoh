@@ -347,6 +347,16 @@ fn main() {
     if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_COMMIT_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_late");
     }
+    // Whether the queue of a program's link may lie apart from its row: on a target whose system
+    // gives pages, a memory of which gives each link past a session's first its queue as it takes
+    // its row (`ArenaMemory::link_queues`). Elsewhere the block holds every queue, past the rows.
+    println!("cargo:rustc-check-cfg=cfg(wz_queues_parted)");
+    if set("CARGO_FEATURE_APP_TRANSPORT")
+        && !matches!(policy, TablePolicy::OnUse)
+        && (set("CARGO_CFG_UNIX") || set("CARGO_CFG_WINDOWS"))
+    {
+        println!("cargo:rustc-cfg=wz_queues_parted");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_links_lent)");
     println!("cargo:rustc-check-cfg=cfg(wz_link_pipeline)");
     match link_supply(&policy) {

@@ -11340,7 +11340,7 @@ pub(crate) struct OpenHolds {
     /// What the plan reads of the links, where the arena holds what it is for: the bytes of each
     /// one's driver's cell, whether each takes one or is written whole in its face's row, so the
     /// cells are the ports' alone, and whether they keep a table of their queues, whose rows the
-    /// arena then holds (`ArenaPlan::lay_program_queues`). A session whose tables take their memory
+    /// arena then holds (`ArenaPlan::lay_program_rows`). A session whose tables take their memory
     /// on use makes each link's parts on the heap, and its plan lays none out.
     #[cfg(not(wz_on_use))]
     pub(crate) links: wz_runtime_coop::session_drive::LinksShape,
@@ -11451,6 +11451,12 @@ fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admis
 #[cfg(all(feature = "host-pages", wz_face_spans, not(wz_on_use)))]
 const OPEN_ROWS_MOST: usize = 2656;
 
+/// The most bytes the row of its dialled link takes beside [`OPEN_ROWS_MOST`], the head of its table
+/// with it, where the session's links are a program's: the open writes it on the pages it writes
+/// anyway (docs/size/steps/tables-at-open.md, section 6.11).
+#[cfg(all(wz_queues_parted, wz_face_spans))]
+const PROGRAM_ROW_MOST: usize = 624;
+
 /// Lay out on `plan`, a plan of no rows, the arena of a session of `shape` under `limits`, which
 /// count `counts`, whose engine holds `holds`: the records of the transport's tables, the faces'
 /// rooms, the span of its runtime and the ABI's places the open writes first, each sized by the engine's types alone, so where they lie is a constant of the engine
@@ -11496,14 +11502,25 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
         crate::arena::FacePeers::sets_of(faces, shape.dial_role())
     };
     // The body starts with the rows the open and the first link write, so that they lie beside the
-    // head's: the ABI's places of the session's own, the faces' claims, the admission's rows and
-    // then the faces' rows, whose first the open writes. More links than are counted are the
+    // head's: the ABI's places of the session's own, the faces' claims, the admission's rows, the
+    // rows of a program's links where their queues lie apart, and then the faces' rows, whose first
+    // the open writes. More links than are counted are the
     // walk's below to refuse.
     #[cfg(all(wz_leaders, not(wz_on_use)))]
     plan.lay_claims(sets, holds.claim);
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     if let Some(links) = shape.links() {
         plan.lay_admission_rows(links);
+    }
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    let program_links = if holds.links.program_queues {
+        shape.program_links(limits.app_link_queue_bytes())
+    } else {
+        None
+    };
+    #[cfg(wz_queues_parted)]
+    if let Some(links) = program_links {
+        plan.lay_program_rows(links);
     }
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(sets, holds.face_row);
@@ -11539,10 +11556,14 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_port_rows(holds.port_rows);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(holds.links.wake_bytes);
-    // The program's queues are the arena's last row: a memory that gives each link its own queues
-    // takes the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
-    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    plan.lay_program_queues(holds.links.program_queues);
+    // The program's queues are the arena's last rows, whose end the open may leave unreserved
+    // (`ArenaPlan::reserved_over`).
+    #[cfg(wz_queues_parted)]
+    plan.lay_program_queues();
+    #[cfg(all(feature = "app-transport", not(wz_on_use), not(wz_queues_parted)))]
+    if let Some(links) = program_links {
+        plan.lay_program_rows(links);
+    }
     // The head is whole, so what lies past it is placed by its length.
     #[cfg(wz_links_lent)]
     plan.place_link_buffers(holds.arena_at);
@@ -15061,6 +15082,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let rows = plan
                 .bytes_before_faces()
                 .saturating_sub(Self::RUNTIME_BYTES);
+            #[cfg(wz_queues_parted)]
+            let rows = if holds.links.program_queues {
+                rows.saturating_sub(PROGRAM_ROW_MOST)
+            } else {
+                rows
+            };
             // An index, not an assertion: the build that fails it states the bytes the rows come to.
             [(); OPEN_ROWS_MOST + 1][rows]
         }
