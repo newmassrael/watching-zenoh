@@ -277,15 +277,13 @@ the push after the hook had ended. What a gate prints goes to a file and is said
   integrator (no fleet action and no hooked commit per item in the serial section) stands, and its
   bx request (`[land] stamp`) serves it equally when the stamp runs the filing, with its gates, in
   the integrator's own worktree.
-- The descriptor's own commit (step 5) pays `validate_once`'s miss because its key is the whole
-  checkout (13 s on this workstation for this design's own commits). Two ways remove that cost,
-  each with an owner other than this lane: key `validate_once` by what the validator reads, which
-  is wider than its scan paths (its exclusion check reads files of any language across the tree,
-  4007 of them on this tree) and so has to be learned from mnemosyne's walk or traced, not
-  listed by hand; or carry the descriptor with the submission instead of in a commit of the
-  branch, which is a change of `bx --land`. Until one lands, `land.sh` writes the descriptor
-  before the preflight and validates, beside it, the state the commit will make (an index of its
-  own), so the commit's hook replays that pass; the step's time is in the records of section 6.
+- The descriptor's own commit (step 5) paid `validate_once`'s miss while its key was the whole
+  checkout (13 s on this workstation for this design's own commits). Since 2026-12-24 the key is what
+  the validator reads: the files under the scan's paths and its exclusions, the name of every other
+  Rust source, and what it asks git, read in the source of the pinned build and held to a trace of a
+  run (24,700 files opened, none beside them). A descriptor is none of these, so its commit replays
+  the pass of the commit it stands on. `land.sh` still validates, beside the preflight, the state
+  the commit will make: a branch that has just merged a ledger round has no pass of its own yet.
 - docs/design/bx-request-flow-tracing.md gives land.sh's steps spans of a trace. The records of
   section 6 are the measure asked for now, in a file a session reads with one command; when the
   spans land, a step's line and its span name the same boundaries.

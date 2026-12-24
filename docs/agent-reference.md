@@ -485,6 +485,14 @@ constants in ONE commit. Backwards, the old binary dies in TOML parse
 before it can explain itself, and `MNEMOSYNE_PIN_SKIP=1` does not
 rescue that -- it is read only after the config has parsed.
 
+`scripts/lib/validate_once.py` keys a pass of the validator by the files the
+pinned build opens, a reading made of one build's source (its `READ_AT`).
+After the pin moves it keys the whole checkout and says so: no pass is
+wrong, and each commit runs the validator again. To take the narrow key
+back, run `strace -f -e trace=openat mnemosyne-cli validate-workspace`,
+hold the files it opens to `is_read` there, read what the new build asks
+git for, and move `READ_AT`.
+
 ## 3. Changelog append and `--impact`
 
 `--impact` takes STORE SECTION IDS, not the section-number you would say out

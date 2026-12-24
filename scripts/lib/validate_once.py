@@ -14,15 +14,19 @@ the address of everything it read is a pass on any later run that reads the same
 
 ## What the validator reads, and what the key holds
 
-Read in mnemosyne's source at the pin (`validate_workspace`, the `CommittedStores` it reads
-revisions through, and the walk of its citation scan):
+Read in mnemosyne's source at the pin `READ_AT` (`validate_workspace`, the `CommittedStores` it
+reads revisions through, the walk of its citation scan and what it asks git):
 
-- the checkout: its configuration, its store and every file its walk reaches. The key holds the
-  checkout as git would stage it (`git add -A` into a copy of the index, then
-  `ls-files --stage`), and the content of every ignored file outside the
-  directories the walk skips (`is_skipped_dir`: a name starting with a dot,
-  `target`, `node_modules`);
-- the index (`ls-files --stage` under the caller's `GIT_INDEX_FILE`);
+- the checkout: its configuration, its store, and every file under the paths and the exclusions the
+  configuration gives its citation scan (`citation_roots`). Of any other file it reads the name
+  alone, and only a name in `.rs` answers (`scan_coverage`: a Rust source neither scanned nor
+  excluded). The key holds what git would stage of those files (`git add -A` into a copy of the
+  index, then `ls-files --stage`), of every `.gitignore` and `.gitattributes`, of every link and
+  submodule, and the content of every ignored file among them outside the directories the walk skips
+  (`is_skipped_dir`: a name starting with a dot, `target`, `node_modules`);
+- the index (`ls-files --stage` under the caller's `GIT_INDEX_FILE`), of the same files: the scan
+  asks which of its files git holds, and which paths are submodules;
+- the ledger rounds the subjects of the last `SUBJECTS` commits name;
 - the store as HEAD and HEAD~1 committed it, and the census report at HEAD. The key holds the
   tree of the store's directory at each, which is the main file and the segments it lists; it
   holds the whole tree of the revision instead when the configuration moves the store or
@@ -30,7 +34,15 @@ revisions through, and the walk of its citation scan):
 - the program: the bytes of the `mnemosyne-cli` on PATH and of the pinned build
   it switches to, and every MNEMOSYNE_* and MN_* variable.
 
-A submodule is keyed as the checkout is, in its own repository. A state the key cannot address
+So a commit that changes none of that finds the pass of the state it stands on: a round descriptor,
+a document, a script, a hook. The whole checkout and the whole index are the key instead when the
+reading above does not hold (`citation_roots`): the configuration pins another build than
+`READ_AT`, or sets a table or a key the reading knows nothing of; a `MNEMOSYNE_*` or `MN_*`
+variable other than `MN_ROOT` is set, since one of them lets another build run; or a link in the
+checkout leads out of the scanned files. Moving the pin: read what the new build opens and asks git,
+then move `READ_AT` (docs/agent-reference.md, section 2); until then this says so and is only slower.
+
+A submodule is keyed as the checkout is, in its own repository, whole. A state the key cannot address
 is run every time and never recorded: a path git marks assume-unchanged or skip-worktree
 (staging would not read its content), a symbolic link out of the tree (what it points at is not
 in the key), a path with a line break, a submodule path that is not a repository and not empty, and any git
@@ -62,6 +74,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -80,6 +93,17 @@ PIN = re.compile(r'^pin = "([0-9a-f]{40})"$', re.M)
 TABLE = re.compile(r"^\s*\[\s*([^\]\s]+)\s*\]")
 ROOT_KEY = re.compile(r"^\s*root\s*=")
 ENV_PREFIXES = ("MNEMOSYNE", "MN_")
+#: The build of mnemosyne whose source the module docstring's reading was made of.
+READ_AT = "a0811bc15353a2622fa357e4194578f2ce08fbc9"
+#: The tables of the configuration that reading covers, none of which names a file to read.
+TABLES = {"workspace", "schema", "plugins", "tool", "style", "orphan_ledger",
+          "publishable_override_ledger", "commit_ledger", "terminology"}
+SCAN = "set_equality_validator"
+#: Files that decide what git stages or lists, wherever they lie.
+GIT_RULES = {".gitignore", ".gitattributes"}
+#: How many commits the validator reads the subjects of (its MAX_COMMIT_SCAN), and how it reads one.
+SUBJECTS = 200
+ROUND_LABEL = re.compile(rb"\((?:R|Round )(\d+)\)")
 
 
 class Unaddressable(Exception):
@@ -116,6 +140,62 @@ def store_is_narrow(config_text: str | None) -> bool:
         if table == "workspace" and ROOT_KEY.match(line):
             return False
     return True
+
+
+def citation_roots(config_text: str | None, env: dict[str, str]) -> tuple[list[str] | None, str]:
+    """The directories whose files the validator opens, and "" -- or None and why the module
+    docstring's reading does not say, which keys the whole checkout."""
+    try:
+        config = tomllib.loads(config_text or "")
+    except tomllib.TOMLDecodeError:
+        return None, f"{CONFIG} does not parse"
+    tool = config.get("tool")
+    if not isinstance(tool, dict) or tool.get("pin") != READ_AT:
+        return None, f"{CONFIG} pins another build than the one whose reads this key was written from"
+    skips = sorted(k for k in env if k.startswith(ENV_PREFIXES) and k != "MN_ROOT")
+    if skips:
+        return None, f"{skips[0]} is set"
+    unknown = sorted(set(config) - TABLES)
+    if unknown:
+        return None, f"{CONFIG} sets [{unknown[0]}], which this key knows nothing of"
+    plugins = config.get("plugins")
+    scan = plugins.get(SCAN) if isinstance(plugins, dict) and set(plugins) == {SCAN} else None
+    if config.get("workspace") != {} or not isinstance(scan, dict) \
+            or set(scan) != {"paths", "scan_exclusions"}:
+        return None, f"{CONFIG} sets a key this key knows nothing of"
+    roots = [*scan["paths"], *scan["scan_exclusions"]]
+    if not scan["paths"] or not all(
+            isinstance(r, str) and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*", r)
+            for r in roots):
+        return None, f"{CONFIG} scans a path this key does not read as one directory"
+    return roots, ""
+
+
+def is_read(path: str, roots: list[str] | None) -> bool:
+    """Whether the key holds this path of the checkout: the validator opens it, or its name answers."""
+    if roots is None or path == CONFIG or path.endswith(".rs"):
+        return True
+    if path.rsplit("/", 1)[-1] in GIT_RULES:
+        return True
+    return any(path == r or path.startswith(r + "/") for r in (STORE_DIR, *roots))
+
+
+def read_entries(listing: bytes, roots: list[str] | None) -> bytes:
+    """The entries of a `ls-files --stage -z` listing the key holds. A link and a submodule are held
+    wherever they lie."""
+    if roots is None:
+        return listing
+    kept = []
+    for entry in _names(listing):
+        meta, path = entry.split("\t", 1)
+        if meta.startswith(("120000 ", "160000 ")) or is_read(path, roots):
+            kept.append(entry)
+    return "".join(e + "\0" for e in kept).encode("utf-8", "surrogateescape")
+
+
+def rounds_named(subjects: bytes) -> str:
+    """The ledger rounds a list of commit subjects names, once each."""
+    return " ".join(str(n) for n in sorted({int(m) for m in ROUND_LABEL.findall(subjects)}))
 
 
 def segments_stay_inside(main_text: bytes) -> bool:
@@ -270,9 +350,10 @@ def _links_inside(path: Path, root: Path) -> bool:
     return Path(os.path.realpath(path)).is_relative_to(root.resolve())
 
 
-def _ignored(top: Path, env: dict[str, str] | None, root: Path) -> str:
-    """The content of every ignored file of one repository that the validator's walk could
-    reach."""
+def _ignored(top: Path, env: dict[str, str] | None, root: Path,
+             roots: list[str] | None = None) -> str:
+    """The content of every ignored file of one repository the key holds (`is_read`) that the
+    validator's walk could reach."""
     listed = _git(top, "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
                   "--directory", env=env)
     files: list[str] = []
@@ -287,7 +368,7 @@ def _ignored(top: Path, env: dict[str, str] | None, root: Path) -> str:
         inner = _git(top, "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
                      "--", name, env=env)
         files.extend(n for n in _names(inner) if not is_skipped(n, False))
-    files.sort()
+    files = sorted(n for n in files if is_read(n, roots))
     for name in files:
         if "\n" in name or ((top / name).is_symlink() and not _links_inside(top / name, root)):
             raise Unaddressable(f"the ignored path {name!r} cannot be addressed by its content")
@@ -298,9 +379,10 @@ def _ignored(top: Path, env: dict[str, str] | None, root: Path) -> str:
     return _digest(paths + oids)
 
 
-def _checkout(top: Path, env: dict[str, str] | None, root: Path) -> tuple[bytes, str]:
+def _checkout(top: Path, env: dict[str, str] | None, root: Path,
+              roots: list[str] | None = None) -> tuple[bytes, str]:
     """One repository's checkout as git would stage it (`ls-files --stage` of a copy of its index
-    after `add -A`), and the digest of its ignored files."""
+    after `add -A`), and the digest of the ignored files the key holds."""
     for line in _names(_git(top, "ls-files", "-v", "-z", env=env)):
         if line[:1].islower() or line[:1] == "S":
             raise Unaddressable(f"{line[2:]} is assume-unchanged or skip-worktree in {top}")
@@ -335,7 +417,18 @@ def _checkout(top: Path, env: dict[str, str] | None, root: Path) -> tuple[bytes,
         rel = entry.split("\t", 1)[1]
         if entry.startswith("120000 ") and not _links_inside(top / rel, root):
             raise Unaddressable(f"{rel} in {top} links out of the tree")
-    return listing, _ignored(top, env, root)
+    return listing, _ignored(top, env, root, roots)
+
+
+def _link_out(top: Path, listing: bytes, roots: list[str]) -> str | None:
+    """A link of the checkout that leads to what the key does not hold, or None."""
+    real = os.path.realpath(top)
+    for entry in _names(listing):
+        meta, path = entry.split("\t", 1)
+        if meta.startswith("120000 ") and not is_read(
+                os.path.relpath(os.path.realpath(top / path), real), roots):
+            return path
+    return None
 
 
 def _gitlinks(listing: bytes) -> list[str]:
@@ -345,10 +438,22 @@ def _gitlinks(listing: bytes) -> list[str]:
 def gather(top: Path, cli: str) -> dict[str, str]:
     """Every fact the key holds, or Unaddressable."""
     facts: dict[str, str] = {}
-    facts["index"] = _digest(_git(top, "ls-files", "--stage", "-z"))
-    listing, ignored = _checkout(top, None, top)
-    facts["checkout"] = _digest(listing)
+    config = top / CONFIG
+    config_text = config.read_text(encoding="utf-8") if config.is_file() else None
+    roots, why = citation_roots(config_text, dict(os.environ))
+    listing, ignored = _checkout(top, None, top, roots)
+    link = _link_out(top, listing, roots) if roots is not None else None
+    if link is not None:
+        roots, why = None, f"{link} links out of the files the citation scan reads"
+        ignored = _ignored(top, None, top)
+    facts["read"] = "whole: " + why if roots is None else "scanned: " + " ".join(roots)
+    facts["index"] = _digest(read_entries(_git(top, "ls-files", "--stage", "-z"), roots))
+    facts["checkout"] = _digest(read_entries(listing, roots))
     facts["ignored"] = ignored
+    # The validator passes over this axis where git has no history to show.
+    subjects = subprocess.run(["git", "log", f"--max-count={SUBJECTS}", "--pretty=%s", "--", "."],
+                              cwd=top, capture_output=True, check=False)
+    facts["rounds named"] = rounds_named(subjects.stdout) if subjects.returncode == 0 else "none"
 
     # A submodule is its own repository: the environment that locates this one must not reach it.
     local_vars = set(_git(top, "rev-parse", "--local-env-vars").decode().split())
@@ -373,8 +478,6 @@ def gather(top: Path, cli: str) -> dict[str, str]:
             facts[f"sub {label}"] = f"{_digest(sub_listing)} {sub_ignored}"
             pending.append((path, sub_listing, label + "/"))
 
-    config = top / CONFIG
-    config_text = config.read_text(encoding="utf-8") if config.is_file() else None
     narrow = store_is_narrow(config_text)
     facts["head"] = _rev_store(top, "HEAD", narrow)
     facts["head~1"] = _rev_store(top, "HEAD~1", narrow)
@@ -425,6 +528,8 @@ def main(argv: list[str]) -> int:
                            "--git-common-dir").decode().strip())
         cache = cache_dir(dict(os.environ), os.environ.get("HOME"), common)
         facts = gather(top, cli)
+        if facts["read"].startswith("whole: "):
+            print(f"validate-once: the key is the whole checkout: {facts['read'][7:]}", file=sys.stderr)
     except (Unaddressable, OSError) as error:
         facts = None
         why = f"{error}, so the run is not recorded"
@@ -451,7 +556,8 @@ def selftest() -> int:
             failures.append(name)
 
     base = {"index": "i1", "checkout": "c1", "ignored": "none", "head": "store h1",
-            "head~1": "store h0", "cli": "d1", "pinned": "none", "env": "e1"}
+            "head~1": "store h0", "cli": "d1", "pinned": "none", "env": "e1",
+            "read": "scanned: crates", "rounds named": ""}
 
     with tempfile.TemporaryDirectory() as tmp:
         cache = Path(tmp) / CACHE_DIR
@@ -470,7 +576,8 @@ def selftest() -> int:
 
         for fact, value in (("checkout", "c2"), ("index", "i2"), ("ignored", "x"),
                             ("head", "store h2"), ("head~1", "store h9"), ("cli", "d2"),
-                            ("pinned", "d3"), ("env", "e2"), ("sub vendor/x", "s1")):
+                            ("pinned", "d3"), ("env", "e2"), ("sub vendor/x", "s1"),
+                            ("read", "whole: x"), ("rounds named", "7")):
             calls.clear()
             serve(dict(base, **{fact: value}), cache, runner(0))
             check(f"a changed {fact} misses", calls == [0])
@@ -551,6 +658,95 @@ def selftest() -> int:
         check("the checkout's key names an untracked file and writes nothing into the repository",
               f"100644 {oid} 0\tnew.txt".encode() in listing.split(b"\0") and loose() == before
               and not stored)
+
+    declared = (f'[workspace]\n[tool]\npin = "{READ_AT}"\n'
+                f'[plugins.{SCAN}]\npaths = ["crates", "deploy"]\nscan_exclusions = ["vendor"]\n')
+    check("the scan's paths and exclusions are what is opened",
+          citation_roots(declared, {"MN_ROOT": "/m", "HOME": "/h"}) == (["crates", "deploy", "vendor"], ""))
+    for name, text, env in (
+            ("another pin", declared.replace(READ_AT, "0" * 40), {}),
+            ("no pin", declared.replace("pin =", "nip ="), {}),
+            ("a variable that lets another build run", declared, {"MNEMOSYNE_PIN_SKIP": "1"}),
+            ("a table the reading does not cover", declared + "[census]\nreport = 'x'\n", {}),
+            ("a plugin it does not cover", declared + "[plugins.other]\nx = 1\n", {}),
+            ("a key of the scan it does not cover", declared + 'symbols = ["x"]\n', {}),
+            ("a workspace key", declared.replace("[workspace]\n", '[workspace]\nroot = ".."\n'), {}),
+            ("a pattern", declared.replace('"deploy"', '"deploy/*"'), {}),
+            ("a path that climbs out", declared.replace('"deploy"', '"crates/../docs"'), {}),
+            ("an absolute path", declared.replace('"deploy"', '"/deploy"'), {}),
+            ("a scan of nothing", declared.replace('"crates", "deploy"', ""), {}),
+            ("a configuration that does not parse", declared + "[", {}),
+            ("no configuration", None, {})):
+        roots, why = citation_roots(text, env)
+        check(f"{name} keys the whole checkout", roots is None and why != "")
+    here = Path(__file__).resolve().parents[2] / CONFIG
+    if PIN.search(here.read_text(encoding="utf-8")).group(1) == READ_AT:
+        check("this repository's configuration is one the reading covers",
+              citation_roots(here.read_text(encoding="utf-8"), {})[0] is not None)
+
+    # One state and the commits on it: which of them find its pass.
+    with git_tree.Fixture() as fx:
+        outside = set(os.environ) - set(git_tree.clean_env())
+        held = {k: os.environ.pop(k) for k in outside | {
+            k for k in os.environ if k.startswith(ENV_PREFIXES)}}
+        try:
+            fx.commit({CONFIG: declared, "crates/a.txt": "a\n", "docs/a.md": "a\n",
+                       ".gitignore": "*.log\n", SIDECAR: "{}\n"})
+            fx.commit({"docs/a.md": "b\n"})
+            base_facts = gather(fx.root, sys.executable)
+
+            def same(name: str, files: dict[str, str], want: bool) -> None:
+                """Whether the tree with `files` staged has the facts of the one before it; the tree
+                is put back."""
+                for path, text in files.items():
+                    target = fx.root / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(text, encoding="utf-8")
+                subprocess.run(["git", "add", "-A"], cwd=fx.root, check=True, capture_output=True)
+                got = gather(fx.root, sys.executable)
+                check(name, (got == base_facts) is want)
+                subprocess.run(["git", "reset", "-q", "--hard"], cwd=fx.root, check=True, capture_output=True)
+                subprocess.run(["git", "clean", "-fdxq"], cwd=fx.root, check=True, capture_output=True)
+
+            check("the pass is keyed by what the scan opens", base_facts["read"] == "scanned: crates deploy vendor")
+            same("a round's descriptor finds the pass", {"docs/rounds/pending/x.toml": "x"}, True)
+            same("a script and a hook find it", {"scripts/x.sh": "x", ".githooks/x": "x", "bx.toml": "x"}, True)
+            same("an ignored file nothing opens finds it", {"docs/x.log": "x"}, True)
+            same("a scanned file misses", {"crates/a.txt": "b"}, False)
+            same("a new file of an excluded tree misses", {"vendor/x": "x"}, False)
+            same("a Rust source outside the scan misses", {"docs/x.rs": "x"}, False)
+            same("an ignored file of the scan misses", {"crates/x.log": "x"}, False)
+            same("another ignore rule misses", {"docs/.gitignore": "x"}, False)
+            same("the store misses", {SIDECAR: "{ }"}, False)
+            same("the configuration misses", {CONFIG: declared + "# x\n"}, False)
+            # A link the scan follows opens what it leads to, which no entry under the scan names.
+            (fx.root / "crates/out").symlink_to("../docs")
+            check("a link out of the scan keys the whole checkout",
+                  gather(fx.root, sys.executable)["read"].startswith("whole: crates/out "))
+            (fx.root / "crates/out").unlink()
+            (fx.root / "crates/in").symlink_to("a.txt")
+            check("a link inside it does not", gather(fx.root, sys.executable)["read"] == base_facts["read"])
+            (fx.root / "crates/in").unlink()
+            fx.commit({"docs/a.md": "c\n"})
+            check("a commit of a document finds the pass", gather(fx.root, sys.executable) == base_facts)
+            (fx.root / "docs/a.md").write_text("d\n", encoding="utf-8")
+            subprocess.run(["git", "-c", "user.name=s", "-c", "user.email=s@invalid", "-c",
+                            "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q",
+                            "-a", "-m", "docs: x (R12)"], cwd=fx.root, check=True, capture_output=True)
+            check("a subject that names a round misses",
+                  gather(fx.root, sys.executable)["rounds named"] == "12" != base_facts["rounds named"])
+        finally:
+            os.environ.update(held)
+    def entry(mode: str, path: str) -> bytes:
+        return f"{mode} {'0' * 40} 0\t{path}\0".encode()
+
+    check("a link and a submodule are held wherever they lie",
+          read_entries(entry("120000", "docs/l") + entry("100644", "docs/a.md") + entry("160000", "docs/s"),
+                       ["crates"]) == entry("120000", "docs/l") + entry("160000", "docs/s"))
+    check("the whole checkout is held when the reading does not hold",
+          read_entries(entry("100644", "docs/a.md"), None) == entry("100644", "docs/a.md"))
+    check("a round is read from a subject in both forms, once",
+          rounds_named(b"a (R12)\nb (Round 7) (R12)\nc R9\n") == "7 12")
     check("a dot directory is skipped", is_skipped("a/.git/x", False))
     check("target is skipped", is_skipped("crates/x/target/", True))
     check("a dot file is not", not is_skipped("crates/.env", False))
