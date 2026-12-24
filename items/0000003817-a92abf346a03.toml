@@ -1,9 +1,14 @@
 seq = 3817
 id = "a92abf346a03"
-order = 3797
 
 [submit]
 commit = "71f3b1477e4910c128b7647b646a5998d97715eb"
 base = "673a74dc8497d5abfa6faf6ebbd7d58a7e5d887b"
 machine = "mf977c53d872e"
 at = 1798114234
+
+[return]
+reason = "conflict"
+detail = "crates/wz-capi-coop/src/engine.rs"
+report = "m4ebcafa55b94:0000003817-a92abf346a03/attempt-1.log"
+at = 1798114618
