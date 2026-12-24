@@ -25297,16 +25297,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let declared = declared?;
             let row = DeclaredRow::of(declared.handle);
-            let on_wire = tables(&core.app)
-                .keyexpr(declared.handle)
-                .is_some_and(|row| row.told());
             if declared.new {
-                if on_wire && core.announce(row, true, legs) {
+                if declared.told && core.announce(row, true, legs) {
                     tables_mut(&mut core.app).let_go_of_keyexpr(declared.handle, KeyGoes::WithRow);
                     return Err(Declined::ExceedsCapacity);
                 }
                 made = Some(declared.handle);
-            } else if on_wire {
+            } else if declared.told {
                 if tables(&core.app).tells_again() {
                     core.announce_again(row, legs);
                 }

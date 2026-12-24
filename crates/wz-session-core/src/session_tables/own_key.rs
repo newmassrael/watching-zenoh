@@ -27,8 +27,8 @@ use crate::session_zid::SessionZid;
 use super::FilterFacts;
 use super::{
     DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprGone,
-    KeyexprHandle, KeyexprRef, KeyexprStage, ListenerAsk, ListenerCallback, OwnDeclaration, Plane,
-    Retraction, RowCallbacks, SessionTables, TakenRow,
+    KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, OwnDeclaration, Plane, Retraction,
+    RowCallbacks, SessionTables, TakenRow,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -542,7 +542,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     .declare_keyexpr_on(cut.prefix, links, false, usable, Some(evicted))
                     .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
                 made = declared.new;
-                taken = Some((declared.handle, declared.at));
+                taken = Some((declared.handle, declared.at, declared.told));
                 KeyexprRef {
                     id: declared.id,
                     row: Some(declared.handle),
@@ -552,20 +552,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         let own_row = taken.or_else(|| {
             let (handle, row) = self.keyexpr_row_at(own)?;
-            Some((handle, row.held_at()))
+            Some((handle, row.held_at(), row.told()))
         });
         // Found once where the caller's key names both by one.
         let named = stated.named(key);
         let given = match named == own {
-            true => own_row.map(|(handle, _)| handle),
-            false => self.keyexpr_at(named),
+            true => own_row.map(|(handle, _, told)| (handle, told)),
+            false => self
+                .keyexpr_row_at(named)
+                .map(|(handle, row)| (handle, row.told())),
         };
         let form = KeyForm {
             prefix: match stated.announced {
-                true => given,
-                false => own_row.map(|(handle, _)| handle),
+                true => given.map(|(handle, _)| handle),
+                false => own_row.map(|(handle, ..)| handle),
             },
-            own: own_row.map(|(handle, at)| OwnDeclaration {
+            own: own_row.map(|(handle, at, _)| OwnDeclaration {
                 handle,
                 handed: taken.is_some().then_some(at),
             }),
@@ -670,7 +672,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 if id != 0 {
                     self.next_entity.give_back(id);
                 }
-                if let Some((own, _)) = taken {
+                if let Some((own, ..)) = taken {
                     let goes = if made {
                         KeyGoes::WithRow
                     } else {
@@ -682,20 +684,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         };
         // The caller's declaration and the entity's own, each moved to the wire with this first
-        // entity; one made now goes whatever the session rules of a key declared alone.
-        let own_row = own_row.map(|(handle, _)| handle);
-        // One made on the wire is read no more: it was moved to it by no one.
-        let made_told = made && self.keyexpr_rules.made() == KeyexprStage::OnWire;
-        let own_told = own_row.and_then(|own| match made_told {
-            true => Some(own),
+        // entity; one made now goes whatever the session rules of a key declared alone. Where each
+        // stood was read as it was found, so no row is looked for again but to move it.
+        let own_told = own_row.and_then(|(own, _, told)| match told {
+            true => made.then_some(own),
             false => self.tell_keyexpr(own),
         });
+        let own_row = own_row.map(|(handle, ..)| handle);
         let again = own_row
             .filter(|_| taken.is_some())
             .filter(|_| own_told.is_none() && self.tells_again());
         let given_told = given
-            .filter(|_| given != own_row)
-            .and_then(|given| self.tell_keyexpr(given));
+            .filter(|&(given, told)| !told && Some(given) != own_row)
+            .and_then(|(given, _)| self.tell_keyexpr(given));
         Ok(Made {
             entity,
             made,

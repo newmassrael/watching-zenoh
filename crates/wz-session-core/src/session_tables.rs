@@ -4059,6 +4059,10 @@ pub struct KeyexprDeclared {
     pub id: ExprId,
     /// Whether it is new, and so to be declared on every link.
     pub new: bool,
+    /// Whether it stood past [`KeyexprStage::Local`] as it was made or found, so that an entity
+    /// named on it moves it to the wire no more: read where the hold was taken, with no second look
+    /// at the row.
+    pub told: bool,
     /// Where the row lies ([`KeyexprRow::held_at`]), read where the hold was taken, so a holder
     /// names its row with no second look at the table ([`KeyHold::taken`]). It reaches the row past
     /// the tables' borrow only where they keep their rows apart from themselves ([`Keyexprs`]'
@@ -5618,6 +5622,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     handle,
                     id: row.id(),
                     new: false,
+                    told: true,
                     at: row.held_at(),
                 });
             }
@@ -5627,6 +5632,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         handle,
                         id: row.id(),
                         new: false,
+                        told: row.told(),
                         at: row.held_at(),
                     })
                 }
@@ -5672,6 +5678,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             handle,
             id,
             new: true,
+            told: row.told(),
             at: row.held_at(),
         })
     }
