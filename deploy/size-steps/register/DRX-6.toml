@@ -1,0 +1,14 @@
+title = "a peer token's key held once on the read's stack, the news's, whichever hand it goes to"
+design = "docs/size/steps/decl-receive.md"
+section = "5.5"
+status = "branch"
+branch = "drx-6-1224"
+change = "I9fbf988dc3082b84b5729ddfe3724f75e98f21e2"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-5"]
+# Judged on the frame of DirectSink::declare: one key text of MAX_KEYEXPR_BYTES and its length less, in
+# a build with the liveliness get. The bytes are not the aim: a field goes and no body comes.
+estimate = [-50, 0]
+deletes = ["TokenRoom::key"]

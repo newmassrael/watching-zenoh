@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# The gate is its port, run as scripts/wz-verify.sh sce_feature_model by every
-# caller of its check. This file stays for --write, which writes the models,
-# and for its selftest.
+# The gate is its port, run as scripts/wz-verify.sh sce_feature_model by the lane
+# that judges main. This file stays for --write, which the landing runs, for
+# --owed, which the landing preflight asks, and for its selftest.
 """R3733 (no register item) -- the feature model a crate's state machines are gated by, derived from
 the crate's own cargo features (docs/upstream-parity.md decision D7, SCE's ADR 0057).
 
@@ -30,10 +30,19 @@ guard SCE emits for a requires edge that cargo would not enforce).
 * an implication that names another crate (`dep:x`, `x/y`, `x?/y`): that is the crate's link to
   another manifest, not an edge between two features of this one.
 
+## Who writes it
+
+The landing queue (the action `feature-models` of bx.toml) writes the models on each candidate that
+moves one of their manifests, before it regenerates `out/**`, whose machines import them. So a commit
+that adds a feature carries the manifest alone. The action reads that manifest and nothing else of the
+workspace: `manifest_features` gives what `cargo metadata` gives, which reads the manifest of every
+member. `--owed` holds the two to one another and says which model the landing writes; it refuses what
+the landing could not write.
+
 Usage:
     sce_feature_model.py --emit CRATE    print the model of CRATE
     sce_feature_model.py --write         write every model in MODELS
-    sce_feature_model.py --check         every model in MODELS is the one this generates
+    sce_feature_model.py --owed          name the models the landing writes; 1 where it cannot
     sce_feature_model.py --selftest
 """
 
@@ -53,6 +62,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 MODELS: dict[str, str] = {
     "wz-session-core": "sources/features/wz-session-core.scxml",
 }
+
+#: The command of the landing's action that writes them.
+WRITE_RUN = "python3 -I scripts/lib/sce_feature_model.py --write"
 
 #: The name SCE accepts for a feature (ADR 0057, section 2).
 NAME = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*\Z")
@@ -82,6 +94,58 @@ def workspace_features() -> dict[str, dict[str, list[str]]]:
         cwd=ROOT / "crates", capture_output=True, text=True, check=True,
     ).stdout
     return {p["name"]: p["features"] for p in json.loads(out)["packages"]}
+
+
+def _without_comment(line: str) -> str:
+    """'line' up to its comment: a `#` inside a string opens none."""
+    return re.match(r"""(?:[^"'#]|"(?:[^"\\]|\\.)*"|'[^']*')*""", line).group(0).rstrip()
+
+
+def manifest_features(text: str) -> dict[str, list[str]]:
+    """The features of the package whose Cargo.toml is 'text', as cargo gives them: its `[features]`, and
+    one named after each optional dependency no feature names as `dep:`. A shape this does not read is a
+    ValueError, never a feature left out."""
+    section = ""
+    body: list[str] = []
+    optional: set[str] = set()
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = _without_comment(raw).strip()
+        if not line:
+            continue
+        # A line of an array of [features] opens with a quote or the bracket that closes it.
+        if re.fullmatch(r"\[\[?[^\[\]]+\]\]?|\[target\..+\]", line):
+            section = line.strip("[]").strip()
+            if re.search(r"(^|\.)(build-)?dependencies\.", section) and not section.endswith("dependencies"):
+                raise ValueError(f"line {number}: a dependency with a table of its own is not read: {line}")
+        elif section == "features":
+            body.append(line)
+        elif re.search(r"(^|\.)(build-)?dependencies$", section):
+            named = re.match(r'"?([A-Za-z0-9_-]+)"?\s*=', line)
+            if named and re.search(r"\boptional\s*=\s*true\b", line):
+                optional.add(named.group(1))
+    features: dict[str, list[str]] = {}
+    joined, at = "\n".join(body), 0
+    entry = re.compile(r'\s*"?([A-Za-z0-9_+.-]+)"?\s*=\s*\[((?:\s*"[^"\\]*"\s*,?)*)\s*\]\s*')
+    while at < len(joined):
+        found = entry.match(joined, at)
+        if found is None:
+            raise ValueError(f"[features]: not `name = [strings]`: {joined[at:at + 80]!r}")
+        if found.group(1) in features:
+            raise ValueError(f"[features]: `{found.group(1)}` is set twice")
+        features[found.group(1)] = re.findall(r'"([^"]*)"', found.group(2))
+        at = found.end()
+    if not features:
+        raise ValueError("no [features] was read")
+    named_as_dep = {edge[4:] for edges in features.values() for edge in edges if edge.startswith("dep:")}
+    for name in sorted(optional - named_as_dep - set(features)):
+        features[name] = [f"dep:{name}"]
+    return features
+
+
+def read_features(root: pathlib.Path = ROOT) -> dict[str, dict[str, list[str]]]:
+    """The features of each crate of MODELS, read from its manifest alone."""
+    return {crate: manifest_features((root / "crates" / crate / "Cargo.toml").read_text(encoding="utf-8"))
+            for crate in MODELS}
 
 
 def model(crate: str, features: dict[str, list[str]]) -> tuple[str, list[str]]:
@@ -131,38 +195,60 @@ def cycle(features: dict[str, list[str]]) -> list[str] | None:
     return None
 
 
-def generated(crate: str, workspace: dict[str, dict[str, list[str]]] | None = None) -> str:
-    features = (workspace if workspace is not None else workspace_features())[crate]
+def generated(crate: str, workspace: dict[str, dict[str, list[str]]]) -> str:
+    features = workspace[crate]
     found = cycle(features)
     if found:
         raise ValueError(f"{crate}: the features imply one another in a cycle: {' -> '.join(found)}")
     return model(crate, features)[0]
 
 
-def cmd_check() -> int:
-    fails = 0
-    workspace = workspace_features()
-    for crate, path in MODELS.items():
-        target = ROOT / path
-        want = generated(crate, workspace)
-        if not target.is_file():
-            print(f"  sce-feature-model FAIL: {path} is missing: sce_feature_model.py --write")
-            fails += 1
-        elif target.read_text() != want:
-            print(f"  sce-feature-model FAIL: {path} is not the model crates/{crate}/Cargo.toml "
-                  f"gives: sce_feature_model.py --write, and commit it with the manifest")
-            fails += 1
-        else:
-            print(f"  sce-feature-model: OK {path} is the model of crates/{crate}/Cargo.toml")
-    return 1 if fails else 0
+def owed(read: dict[str, dict[str, list[str]]], cargo: dict[str, dict[str, list[str]]],
+         models: dict[str, str | None]) -> tuple[list[str], list[str]]:
+    """What `--owed` says of each crate of 'models' (its model as it stands, None where there is none):
+    the models the landing writes, and why it cannot write one. 'read' is what the landing reads of the
+    manifests and 'cargo' what cargo does."""
+    owes, refused = [], []
+    for crate, stands in models.items():
+        path = MODELS.get(crate, crate)
+        mine, theirs = ({name: sorted(edges) for name, edges in of[crate].items()} for of in (read, cargo))
+        if mine != theirs:
+            apart = sorted(name for name in mine.keys() | theirs.keys() if mine.get(name) != theirs.get(name))
+            refused.append(f"{path}: crates/{crate}/Cargo.toml is read other than cargo reads it at {', '.join(apart)}: "
+                           "teach manifest_features the form")
+            continue
+        try:
+            wanted = generated(crate, read)
+        except ValueError as err:
+            refused.append(f"{path}: {err}")
+            continue
+        if stands != wanted:
+            owes.append(f"{path}, which crates/{crate}/Cargo.toml has moved past")
+    return owes, refused
+
+
+def cmd_owed() -> int:
+    try:
+        read = read_features()
+    except (OSError, ValueError) as err:
+        print(f"sce-feature-model FAIL: the landing cannot read a manifest: {err}")
+        return 1
+    stand = {crate: (ROOT / path).read_text(encoding="utf-8") if (ROOT / path).is_file() else None
+             for crate, path in MODELS.items()}
+    owes, refused = owed(read, workspace_features(), stand)
+    for line in owes:
+        print(f"the landing writes {line}")
+    for line in refused:
+        print(f"sce-feature-model FAIL: {line}")
+    return 1 if refused else 0
 
 
 def cmd_write() -> int:
-    workspace = workspace_features()
+    features = read_features()
     for crate, path in MODELS.items():
         target = ROOT / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(generated(crate, workspace))
+        target.write_text(generated(crate, features), encoding="utf-8")
         print(f"  sce-feature-model: wrote {path}")
     return 0
 
@@ -203,6 +289,51 @@ def selftest() -> int:
     expect("the document is well-formed XML", well_formed)
     expect("no cycle in an acyclic manifest", cycle(features) is None)
     expect("a cycle is found", cycle({"a": ["b"], "b": ["c"], "c": ["a"]}) == ["a", "b", "c", "a"])
+    manifest = """[package]
+name = "demo"  # optional = true
+[features]
+default = [
+    "alloc", # the "std" of
+    "session-unicast"
+]
+alloc = []
+no_std = ["dep:portable-atomic"]
+[dependencies]
+sha2 = { version = "1", optional = true }
+portable-atomic = { version = "1", optional = true }
+always = "1"
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+[dev-dependencies]
+proptest = { version = "1", optional = true }
+[[test]]
+name = "x"
+"""
+    want = {"default": ["alloc", "session-unicast"], "alloc": [], "no_std": ["dep:portable-atomic"],
+            "sha2": ["dep:sha2"], "libc": ["dep:libc"]}
+    expect("a manifest gives its features, and one of each optional dependency no feature names",
+           manifest_features(manifest) == want)
+    for what, text in (("a value that is no array of strings", "[features]\na = true\n"),
+                       ("a dependency's own table", manifest + "[dependencies.serde]\noptional = true\n"),
+                       ("no features", "[package]\nname = \"demo\"\n"),
+                       ("a feature set twice", "[features]\na = []\na = []\n")):
+        try:
+            manifest_features(text)
+            expect(f"{what} is refused", False)
+        except ValueError:
+            expect(f"{what} is refused", True)
+    demo = {"demo": want}
+    stands = generated("demo", demo)
+    expect("a model its manifest gives is owed nothing", owed(demo, demo, {"demo": stands}) == ([], []))
+    # Red if a lane that adds a feature is refused for the model the landing writes, or it goes unsaid.
+    owes, refused = owed(demo, demo, {"demo": stands.replace('name="alloc"', 'name="gone"')})
+    expect("a model the manifest moved past is the landing's to write, and said", len(owes) == 1 and refused == [])
+    expect("one that is missing is too", len(owed(demo, demo, {"demo": None})[0]) == 1)
+    owes, refused = owed(demo, {"demo": {**want, "serde": ["dep:serde"]}}, {"demo": stands})
+    expect("a manifest read other than cargo reads it is refused, and the feature named",
+           owes == [] and len(refused) == 1 and "serde" in refused[0])
+    looped = {"demo": {"a": ["b"], "b": ["a"]}}
+    expect("a model the landing cannot write is refused", len(owed(looped, looped, {"demo": stands})[1]) == 1)
     expect("every model's crate is a crate of the workspace",
            all((ROOT / "crates" / c / "Cargo.toml").is_file() for c in MODELS))
     print(f"  sce-feature-model selftest: {'PASS' if not fails else f'{fails} FAIL'}")
@@ -212,12 +343,12 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
-    if argv == ["--check"]:
-        return cmd_check()
+    if argv == ["--owed"]:
+        return cmd_owed()
     if argv == ["--write"]:
         return cmd_write()
     if len(argv) == 2 and argv[0] == "--emit":
-        print(generated(argv[1]), end="")
+        print(generated(argv[1], workspace_features()), end="")
         return 0
     print(__doc__.split("Usage:")[1], file=sys.stderr)
     return 64

@@ -2678,38 +2678,6 @@ config WZ_POLICY_TX_HELD_WAIT_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-config WZ_POLICY_DIAL_IN_FLIGHT
-	bool "dial-in-flight"
-	default y if !WZ_POLICY_RUN_TIME_SELECTION
-	depends on WZ_CAP_DIAL_IN_FLIGHT
-	help
-	  Whether a stream link's dial holds the session while it connects. Off, as
-	  zenoh-pico's open, a dial connects and waits in the call that begins it, walking
-	  the host's addresses there, so a connect the other end does not answer holds the
-	  open or the redial for as long. On, the connect is begun without waiting and
-	  asked at each later step, and a connect refused once under way passes to the
-	  next address its host resolved to. A build without the dial-in-flight
-	  capability has only off.
-	  Upstream: zenoh-pico's open connects and waits in one call, walking the
-	  resolver's addresses there.
-
-config WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_OFF
-	bool "dial-in-flight allows off" if WZ_POLICY_DIAL_IN_FLIGHT
-	default y
-	help
-	  Whether `off` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON
-	bool "dial-in-flight allows on" if !WZ_POLICY_DIAL_IN_FLIGHT
-	default y
-	depends on WZ_CAP_DIAL_IN_FLIGHT
-	help
-	  Whether `on` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
 config WZ_POLICY_DIAL_ADDRESS_READER
 	bool "dial-address-reader"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION

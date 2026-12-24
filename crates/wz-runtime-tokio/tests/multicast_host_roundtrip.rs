@@ -83,6 +83,13 @@ const QUIET_PAYLOAD: &[u8] = b"wz-multicast-host-loopback-off";
 #[cfg(target_os = "linux")]
 const CONTROL_PAYLOAD: &[u8] = b"wz-multicast-host-loopback-control";
 
+/// zenoh's terms: a link whose locator chose no interface opens on the host's own
+/// (`multicast-link-requires-iface` off), which is the witness on every host but macOS. The
+/// build's defaults, zenoh-pico's, refuse such a link.
+fn zenohs_terms() -> wz_runtime_tokio::policy::SessionPolicy {
+    wz_runtime_tokio::policy::SessionPolicy::of_original(wz_runtime_tokio::policy::Original::Zenoh)
+}
+
 /// The interface this host's witness uses; see the module doc for the measurement
 /// behind each arm.
 fn host_iface() -> Option<&'static str> {
@@ -110,7 +117,7 @@ async fn a_datagram_sent_to_the_group_reaches_a_member_on_the_same_host() {
     let cfg = McastSocketConfig {
         iface: host_iface(),
         loopback: MulticastLoopback::On,
-        ..McastSocketConfig::of_policy(&wz_runtime_tokio::policy::SessionPolicy::defaults())
+        ..McastSocketConfig::of_policy(&zenohs_terms())
     };
 
     let mut member = UdpDriver::bind_multicast(GROUP, PORT, cfg)
@@ -175,7 +182,7 @@ async fn a_sender_whose_loopback_is_off_is_not_heard_by_a_member_on_its_host() {
     let member_cfg = McastSocketConfig {
         iface: host_iface(),
         loopback: MulticastLoopback::On,
-        ..McastSocketConfig::of_policy(&wz_runtime_tokio::policy::SessionPolicy::defaults())
+        ..McastSocketConfig::of_policy(&zenohs_terms())
     };
     let mut member = UdpDriver::bind_multicast(GROUP, PORT_LOOPBACK_OFF, member_cfg)
         .await
@@ -266,7 +273,7 @@ async fn an_extra_join_makes_a_second_group_readable_on_one_socket() {
     let cfg = McastSocketConfig {
         iface: host_iface(),
         loopback: MulticastLoopback::On,
-        ..McastSocketConfig::of_policy(&wz_runtime_tokio::policy::SessionPolicy::defaults())
+        ..McastSocketConfig::of_policy(&zenohs_terms())
     };
     let joins = [std::net::IpAddr::V4(EXTRA_GROUP)];
     let mut member = UdpDriver::bind_multicast(

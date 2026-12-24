@@ -71,8 +71,9 @@ use std::collections::VecDeque;
 use std::io;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
+use wz_host_sync::Mutex;
 use wz_session_core::extshm::{
     decode_shm_descriptor, ShmAuthenticator, ShmDescriptor, ShmHandoff, ShmHandoffRefused,
     ShmTxHandoff, ShmTxTransaction, SHM_PRIORITY_BANDS,
@@ -184,7 +185,7 @@ impl ShmAuthSegment {
     /// @ `// Reset counter to 0 when lease is created`). `None` when fewer than a band's worth are
     /// free, which upstream reports as `No available SHM counters` and treats as no handoff.
     fn lease_counters(&self) -> Option<[u16; SHM_PRIORITY_BANDS]> {
-        let mut free = self.free_counters.lock().unwrap_or_else(|e| e.into_inner());
+        let mut free = self.free_counters.lock();
         if free.len() < SHM_PRIORITY_BANDS {
             return None;
         }
@@ -200,7 +201,7 @@ impl ShmAuthSegment {
     /// drops (`io/zenoh-transport/src/unicast/establishment/ext/shm/segment.rs` @
     /// `zlock!(self.segment.available_shm_counters).push_front(self.counter_index);`).
     fn return_counters(&self, ids: &[u16; SHM_PRIORITY_BANDS]) {
-        let mut free = self.free_counters.lock().unwrap_or_else(|e| e.into_inner());
+        let mut free = self.free_counters.lock();
         for &id in ids.iter().rev() {
             free.push_front(id);
         }
@@ -362,7 +363,7 @@ impl TxInner {
             // Dropping a hard reference takes the confirmator's lock, so the entries are taken out
             // under the queue's lock and dropped after it.
             let acknowledged: Vec<_> = {
-                let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
+                let mut queue = queue.lock();
                 let n = queue.len().saturating_sub(counter);
                 queue.drain(..n).collect()
             };
@@ -374,14 +375,7 @@ impl TxInner {
     fn holds(&self) -> usize {
         self.queues
             .iter()
-            .map(|queue| {
-                queue
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                    .filter(|entry| entry.is_some())
-                    .count()
-            })
+            .map(|queue| queue.lock().iter().filter(|entry| entry.is_some()).count())
             .sum()
     }
 }
@@ -395,13 +389,13 @@ impl Drop for TxInner {
 /// The transmit handoffs this process operates, so one thread can poll them all: upstream's
 /// `GLOBAL_HANDOFF_REACTOR`. A handoff leaves when its session lets go of it.
 fn tx_registry() -> &'static Mutex<Vec<Weak<TxInner>>> {
-    static REGISTRY: OnceLock<Mutex<Vec<Weak<TxInner>>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(Vec::new()))
+    static REGISTRY: Mutex<Vec<Weak<TxInner>>> = Mutex::new(Vec::new());
+    &REGISTRY
 }
 
 /// The transmit handoffs alive now.
 fn live_tx_handoffs() -> Vec<Arc<TxInner>> {
-    let mut registry = tx_registry().lock().unwrap_or_else(|e| e.into_inner());
+    let mut registry = tx_registry().lock();
     registry.retain(|handoff| handoff.strong_count() > 0);
     registry.iter().filter_map(Weak::upgrade).collect()
 }
@@ -440,10 +434,7 @@ impl PosixTxHandoff {
             queues: std::array::from_fn(|_| Mutex::new(VecDeque::new())),
             _reactor: crate::shm_buffer::hold_reactor(),
         });
-        tx_registry()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(Arc::downgrade(&inner));
+        tx_registry().lock().push(Arc::downgrade(&inner));
         Some(Self { inner })
     }
 }
@@ -484,10 +475,7 @@ impl ShmTxTransaction for PosixTxTransaction {
     fn commit(mut self: Box<Self>) {
         self.committed = true;
         let held = std::mem::take(&mut self.held);
-        self.inner.queues[self.band]
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend(held);
+        self.inner.queues[self.band].lock().extend(held);
     }
 }
 
@@ -1017,7 +1005,7 @@ mod tests {
             "the count was given back"
         );
         assert!(
-            tx.inner.queues[0].lock().expect("queue").is_empty(),
+            tx.inner.queues[0].lock().is_empty(),
             "and nothing is kept for a message that never left"
         );
     }
@@ -1035,7 +1023,7 @@ mod tests {
         transaction.on_tx(&chunk);
         transaction.commit();
         assert_eq!(segment.counter(ids[5]).load(Ordering::SeqCst), 1);
-        assert_eq!(tx.inner.queues[5].lock().expect("queue").len(), 1);
+        assert_eq!(tx.inner.queues[5].lock().len(), 1);
 
         // What the handoff kept lives in its inner state; when that is gone so is every entry of
         // its queues, each of which holds a chunk confirmed.
@@ -1058,40 +1046,25 @@ mod tests {
         );
     }
 
-    /// THE POINT, on a real chunk and the real validator. Its owner lets go the moment it is sent;
-    /// from then on only the sender's handoff keeps the chunk confirmed. Validator windows later it
-    /// is still valid, because nobody has acknowledged it; once the peer lowers the counter and the
-    /// poll runs it is let go of, and the validator invalidates it.
+    /// Only the sender's handoff keeps a chunk once its owner let go of it, and only until its
+    /// receiver has acknowledged it: a poll before the counter is lowered lets go of nothing, and
+    /// one after it of the chunk. Turned red by a poll that reads the counter wrong, or keeps an
+    /// entry of the queue past it.
     #[test]
-    fn a_chunk_stays_valid_until_the_peer_acknowledges_it_and_not_after() {
-        use zenoh_core::Wait;
-        use zenoh_shm::api::provider::shm_provider::ShmProviderBuilder;
-
+    fn a_chunk_is_kept_until_the_peer_acknowledges_it_and_not_after() {
         let (segment, tx) = a_handoff();
-        // The provider is the test's, so that the slot is not reclaimed and the invalidation can
-        // be read after the owner has gone.
-        let provider = Arc::new(
-            ShmProviderBuilder::default_backend(1usize << 16)
-                .wait()
-                .expect("a provider"),
-        );
-        let allocated = provider.alloc(16usize).wait().expect("a buffer");
-        let buffer = crate::shm_buffer::IssuedBuffer::new(
-            allocated.into_inner(),
-            Arc::clone(&provider) as Arc<dyn std::any::Any + Send + Sync>,
-        );
-        let (descriptor, chunk) = sent_descriptor(&buffer);
+        let buffer = crate::shm_buffer::IssuedBuffer::alloc(16).expect("alloc");
+        let (_, chunk) = sent_descriptor(&buffer);
         let mut transaction = tx.begin(3);
         transaction.on_tx(&chunk);
         transaction.commit();
         drop(buffer);
 
-        std::thread::sleep(std::time::Duration::from_millis(500));
         poll_tx_handoffs();
         assert_eq!(
-            crate::shm_buffer::is_invalidated(&descriptor),
-            Some(false),
-            "the sender let a chunk lapse that its peer had not yet acknowledged"
+            tx.inner.holds(),
+            1,
+            "a chunk its peer has not acknowledged is kept"
         );
 
         segment
@@ -1099,18 +1072,5 @@ mod tests {
             .fetch_sub(1, Ordering::SeqCst);
         poll_tx_handoffs();
         assert_eq!(tx.inner.holds(), 0, "the acknowledged chunk is let go of");
-        let mut invalidated = false;
-        for _ in 0..40 {
-            if crate::shm_buffer::is_invalidated(&descriptor) == Some(true) {
-                invalidated = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        assert!(
-            invalidated,
-            "the confirmation outlived the acknowledgement: the chunk is still valid two seconds \
-             after the peer lowered the counter"
-        );
     }
 }

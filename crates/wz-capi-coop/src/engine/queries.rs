@@ -268,12 +268,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         query: &PinnedQuery<'_>,
         from: &QueryFrom,
     ) {
-        let record = query.record();
+        #[cfg_attr(not(feature = "link-peer"), allow(unused_mut))]
+        let mut record = query.record();
+        // Written into the one record, so this frame, which lies under the callback, holds no other.
         #[cfg(feature = "link-peer")]
-        let record = QueryRef {
-            link_peer: from.link_peer,
-            ..record
-        };
+        {
+            record.link_peer = from.link_peer;
+        }
         let rid = query.rid();
         // Only a build whose replies may wait for their Final raises the hold a call marks.
         const MARKS: bool = cfg!(feature = "query-replies-with-final");
@@ -333,7 +334,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(held);
         #[cfg(not(wz_one_lock))]
         let replies = records.hold_answers();
-        self.call_pinned(Some(&mut calls), whole, walk, false);
+        self.call_pinned(&mut calls, whole, walk, false);
         // Where each send ends in its call the held replies leave before the Final is owed, so the
         // loss of one is read before its query is ended.
         #[cfg(wz_holds_in_call)]
@@ -426,7 +427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(walk) if !whole || !calls.is_empty() => {
                 drop(held);
                 self.answering(query::LOCAL_QUERY, rid, accept, qos);
-                self.call_pinned(Some(&mut calls), whole, walk, false);
+                self.call_pinned(&mut calls, whole, walk, false);
                 // A callback may have closed the session, whose close then ends the get.
                 let _ = self.live_or_unreleased(end);
                 // What waits for this answer runs behind the end of the get, handed out here.
