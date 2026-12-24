@@ -1231,14 +1231,9 @@ tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "macro
 [dev-dependencies]
 # A peer's declarations, built apart from the session's writer, which a test's peer pushes.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }
-# For `free_port()`, the workspace's one source of a loopback port no other caller in the
-# process has been given. The drive tests' own bind-read-drop probe let two of their threads be
-# handed one number; on Windows both listeners then bind it, because a wz listener sets
-# SO_REUSEADDR as upstream's does and that option lets a second socket bind a port a live
-# listener holds there. A dial can then be accepted by the other thread's listener, whose
-# teardown takes the face down before the test reads it: the reading of the 1 of 1200 empty
-# registries hosted Platform run 38013268899 counted. Already in the graph of both C ABI crates'
-# tests; it adds no new crate to `cargo test -p wz-capi-core`.
+# For `stall::until`, the wait of a drive test for what another thread of its session does last.
+# Already in the graph of both C ABI crates' tests; it adds no new crate to
+# `cargo test -p wz-capi-core`.
 #
 # `multicast` is the in-memory group the multicast face's tests run over (open-debt item 913).
 # It forwards the runtime's `transport-multicast`, the one runtime feature this dev-dependency
@@ -1254,8 +1249,8 @@ wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 # The in-memory groups the tests of a session in several groups run over (`test-groups`), the
 # same network the cooperative engine's tests take.
 wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks", "test-groups"] }
-# Paused time (`test-util`) for the multicast face's tests, whose beacons and lease then run
-# on their own schedule at no cost; the demo's group tests take it the same way.
+# Paused time (`test-util`) for the tests whose bounds run out by their script and not by the
+# host's clock: the drive's dials, a face's exchange.
 tokio = { version = "1", features = ["test-util"] }
 # Decision D4 — the InitAck a far end answers a scouted open with, from the one source of
 # synthetic session frames.
