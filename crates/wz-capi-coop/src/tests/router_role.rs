@@ -5851,7 +5851,9 @@ mod spans {
 mod steps_inside_a_call {
     use std::rc::Rc;
 
-    use super::super::sim::{each_seed, turn_beside, IpEngine, Sim, SEEDS};
+    use wz_host_test_support::seeds::SEEDS;
+
+    use super::super::sim::{each_seed, turn_beside, IpEngine, Sim};
     use super::{client, client_config, config_zid, host, hub, hub_config, hub_host, CoopConfig};
     use crate::EngineHold;
 
