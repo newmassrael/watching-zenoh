@@ -65,6 +65,10 @@ use wz_capi_pico::{
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use wz_host_test_support::free_port;
 
+#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "app-transport"))]
+#[path = "support/pipe_pair.rs"]
+mod pipe_pair;
+
 /// The bytes of a page, as `/proc/self/pagemap` counts them.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 const PAGE: usize = 4096;
@@ -444,12 +448,18 @@ struct Opened {
     written_before: u64,
 }
 
-/// Open a session of `mode` with `endpoint` under `key` and start its read task, reading the
-/// process's mappings around each step, and print what each mapped once the session has settled.
+/// [`open_read_with`] of a session of `mode` with `endpoint` under `key`.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 unsafe fn open_read(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> Opened {
+    unsafe { open_read_with(|| config(mode, key, endpoint)) }
+}
+
+/// Open a session of the config `made` makes and start its read task, reading the process's
+/// mappings around each step, and print what each mapped once the session has settled.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn open_read_with(made: impl FnOnce() -> z_owned_config_t) -> Opened {
     let bare = mappings();
-    let cfg = unsafe { config(mode, key, endpoint) };
+    let cfg = made();
     let configured = mappings();
     let written_before = written_kib();
     let mut session = unsafe { open(cfg) };
@@ -988,6 +998,42 @@ fn the_pages_an_open_and_each_entity_write_measured() {
         }
         both(&format!("declared-{count}"));
     }
+}
+
+/// The pages two sessions hold once a face joins them over a transport the program supplies, whose
+/// links keep their rows and queues with their session: each one's block, and what the join mapped
+/// beside the two.
+#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "app-transport"))]
+#[test]
+#[ignore = "a measurement of the pages of a program's links; run with --ignored --nocapture"]
+fn the_pages_of_two_sessions_over_a_programs_transport_measured() {
+    use pipe_pair::{config_over, drop_transport, make_transport, Pipe, Side};
+    let _alone = alone();
+    let (pipe, teller) = Pipe::start();
+    let transports = [Side::Listening, Side::Dialling].map(|side| make_transport(&pipe, side));
+    // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread,
+    // and the transports outlive the sessions over them.
+    let listener = unsafe { open_read_with(|| config_over(Z_CONFIG_LISTEN_KEY, transports[0])) };
+    let alone = mappings();
+    let dialler = unsafe { open_read_with(|| config_over(Z_CONFIG_CONNECT_KEY, transports[1])) };
+    std::thread::sleep(SETTLE);
+    let before = listener.written_before;
+    report("program-listener-joined", 1, listener.reservation, before);
+    report("program-dialler-joined", 1, dialler.reservation, before);
+    for (start, end) in added(&ranges(&alone), &ranges(&mappings())) {
+        println!(
+            "region-pages: program-joined beside start={start:#x} bytes={} resident={}",
+            end - start,
+            resident_pages(start, end) * PAGE,
+        );
+    }
+    unsafe {
+        close(dialler.session);
+        close(listener.session);
+    }
+    pipe.stop(teller);
+    drop_transport(&pipe, Side::Dialling);
+    drop_transport(&pipe, Side::Listening);
 }
 
 /// The parts `zext_session_get_memory_row` states that lie outside the block of a session whose

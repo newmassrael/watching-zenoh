@@ -836,7 +836,7 @@ impl StreamReading {
 impl Pipe {
     /// A pipe, and the thread that reports a dial connected after `open` has answered, as a
     /// stack reports a connection it made.
-    fn start() -> (Arc<Self>, JoinHandle<()>) {
+    pub(crate) fn start() -> (Arc<Self>, JoinHandle<()>) {
         let pipe = Arc::new(Self::default());
         let teller = Arc::clone(&pipe);
         let thread = std::thread::Builder::new()
@@ -887,7 +887,7 @@ impl Pipe {
         }
     }
 
-    fn stop(&self, thread: JoinHandle<()>) {
+    pub(crate) fn stop(&self, thread: JoinHandle<()>) {
         self.stopping.store(true, Ordering::SeqCst);
         // Under the lock, so the thread is either waiting (and woken) or sees the flag next.
         let guard = self.connecting.lock().unwrap();
