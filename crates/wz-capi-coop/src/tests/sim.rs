@@ -5281,6 +5281,12 @@ impl HandedSession {
             feature = "queryable",
             feature = "threads",
             any(feature = "push", feature = "liveliness", feature = "shared-key-ids")
+        ),
+        all(
+            feature = "gossip",
+            feature = "push",
+            wz_send_waits,
+            not(wz_told_at_once)
         )
     ))]
     pub(super) fn holder(&self) -> &EngineHold<IpEngine> {
