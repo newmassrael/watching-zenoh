@@ -1393,8 +1393,11 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             '[ "$*" = --check ] || exit 2\nfor f in docs/rounds/pending/*.toml; do\n    [ -f "$f" ] || continue\n'
             '    echo "asked of $f"\n    ! grep -q unshaped "$f" || { echo "a bullet is wrapped" >&2; exit 1; }\ndone\n',
             encoding="utf-8")
-        # The compile of the queue's tip outlives the call and asks the fleet (queue_forms.py's own arms): here
-        # it says how it was called, and a wait is told of a red where the file `red` is.
+        # The compiles of the queue's tip and of main outlive the call and ask the fleet (the own arms of
+        # queue_forms.py and postsubmit_forms.py): here each says how it was called, and a wait is told of a red where the file `red` is.
+        (root / "scripts/lib/postsubmit_forms.py").write_text(
+            "import pathlib, sys\nwith open(pathlib.Path('.git/fx-bin') / 'main-forms', 'a') as f:\n"
+            "    print(*sys.argv[1:], file=f)\n", encoding="utf-8")
         (root / "scripts/lib/queue_forms.py").write_text(
             "import pathlib, sys, time\nat = pathlib.Path('.git/fx-bin')\n"
             "with open(at / 'forms', 'a') as f:\n    print(*sys.argv[1:], file=f)\n"
@@ -1455,12 +1458,15 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: a round alone is refused", rc == 1 and took == [] and after == start, (rc, said))
 
         # Red when a call that submitted nothing has the queue's tip compiled.
-        expect("land.sh: a call that submits nothing starts no compile", not (tools / "forms").exists())
+        expect("land.sh: a call that submits nothing starts no compile", not (tools / "forms").exists() and not (tools / "main-forms").exists())
         rc, said, took, after = land(own, "--commit", own)
         expect("land.sh: the commit named, with a change of its own, is submitted",
                rc == 0 and took == [own] and "LAND_ITEM=id9" in said.splitlines(), (rc, said))
         expect("land.sh: a submission starts the compile of the queue's tip once",
                (tools / "forms").read_text(encoding="utf-8").splitlines() == ["--start"])
+        # Red when a submission says nothing of main's forms, or starts none.
+        expect("land.sh: a submission says what is known of main's forms and starts their compile",
+               (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--start"])
         # A wait ends with the item, and before it where a form of the queue's tip does not compile with it.
         # Red when the red waits for the item's end, or an end is read as the watcher's.
         waits = {}

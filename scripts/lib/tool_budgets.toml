@@ -1375,6 +1375,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."postsubmit_forms.py"]
+mem_mb = 1024
+where = "local"
+
+[tool."postsubmit_forms.py --selftest"]
+mem_mb = 192
+where = "local"
+
 # Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."preflight_shapes.py"]
 mem_mb = 12288
