@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A frame whose Pushes repeat the ones a link's read keeps is handed in front of the walk of its records. The walk asked its host of the first record only after it had made a cursor and a consumer, which a frame of repeats alone uses neither of; the host is now asked first, and the walk begins behind what it took. The search of the kept Pushes is one body over its places where it was compiled once for each, and the hand of repeats stands in a frame of its own, gone before any other record is read. This is step 5 of the receive's replacement, by the name B1.
+'''
+changes = '''
+- crates/wz-session-core/src/driver_loop.rs: walk_lent_repeats asks its host of the front first, and walks what is behind it in a body of its own
+- crates/wz-session-core/src/pubsub/repeated_push.rs: a frame's repeat is asked where it begins and what is behind it apart
+- crates/wz-capi-coop/src/engine/push/repeats.rs: PushRepeats::find is one body out of line that answers the kept Push, and Found is deleted
+- crates/wz-capi-coop/src/engine/direct.rs: take_repeats stands in a frame of its own
+- docs/size/steps/receive-walk.md: what one repeated Push costs in the walk, by the part, and what B3 has left
+- docs/size/steps/decl-receive.md: the three frames of a Declare held to the one thread's stack
+- deploy/size-steps: rxs-B1 filed on its branch, and DRX's end
+'''
+verification = '''
+- cargo test by name on b8bb984f012 (main 9abbb284680, the receiving session's mark adffbfb23aa and DRX-6 merged), none failed: wz-session-core with the hand of repeats ran 15, and with tx-lend-only beside it ran 15; wz-capi-coop push_runs with threads and no default feature ran 11, and with listen, read-team and routing-namespace ran 11; the 33 named tests of the declarations with --all-features ran 33
+- cargo clippy --all-targets -D warnings on the same tip, exit 0: wz-session-core default; wz-capi-coop default and --all-features
+- cargo clippy --all-targets -D warnings on 89ad869c584, before that merge, exit 0: wz-session-core --all-features and with tx-lend-only; wz-capi-coop with push-runs and no default feature
+- Size of the images, b8bb984f012 against main 9abbb284680, with the two items merged under it: nostd -16, pdef +768, api +1,008 bytes; RAM 0 in each. The bodies that grew are the wait of the session's seat (seat_wait, 635 and 734) and the waits of the faces, which are the marked turn's; the images are built without the hand of repeats and no body of this step moved in them
+- Instructions of a received message, several threads, as the measuring session read them with S2Q-1g in the same merge (b7a192b1ba8 to a14e03454ca): 3,744 to 3,697 at 8 bytes, 3,766 to 3,719 at 64, 4,032 to 3,979 at 1,024; stack of the second session 8,712 to 8,488
+- Static gates on b8bb984f012: 18 exit 0
+'''
+carry = '''
+- Measured with S2Q-1g in one merge, a received message takes 47 instructions less at 8 and 64 bytes and 53 less at 1,024; the share of each is not read apart, and the row's 148 was an estimate off older code.
+- Where the read hands no repeat, a message of 8 bytes still takes 5,037 instructions where the reference takes 3,669; that path is the next work and no part of this step.
+- The stage of a declare is 4,232 bytes deep on one thread where the reference's peak is 2,952; what is named to go is 260 short of it.
+'''

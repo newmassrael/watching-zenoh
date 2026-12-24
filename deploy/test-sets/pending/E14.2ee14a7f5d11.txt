@@ -1,0 +1,10 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"E14 dynamic volume apfull_a_non_volume_shared_object_is_refused_and_the_node_survives :: wz-integration-tests|tests/it/main.rs|files::apfull_dynamic_volume_pico_interop::apfull_a_non_volume_shared_object_is_refused_and_the_node_survives" = ""
+"E14 dynamic volume apfull_dynamic_volume_selected_over_the_wire_serves_a_pico_write :: wz-integration-tests|tests/it/main.rs|files::apfull_dynamic_volume_pico_interop::apfull_dynamic_volume_selected_over_the_wire_serves_a_pico_write" = ""
+"E14 dynamic volume apfull_dynamic_volume_survives_a_host_restart_through_the_loaded_so :: wz-integration-tests|tests/it/main.rs|files::apfull_dynamic_volume_pico_interop::apfull_dynamic_volume_survives_a_host_restart_through_the_loaded_so" = ""
+"E14 dynamic volume apfull_without_the_loaded_volume_the_same_payload_mounts_nothing :: wz-integration-tests|tests/it/main.rs|files::apfull_dynamic_volume_pico_interop::apfull_without_the_loaded_volume_the_same_payload_mounts_nothing" = ""
