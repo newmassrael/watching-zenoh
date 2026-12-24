@@ -527,8 +527,14 @@ pub trait FaceWire: FaceSession {
 pub enum WireLook {
     /// The link holds input its next step reads: the read waits for nothing.
     HoldsInput,
-    /// Its stack holds input it cannot read until another link gives a receive buffer back.
+    /// Its stack holds input it cannot read until another link gives a receive buffer back, or its
+    /// reader reads no more of it until another send lets go of the face's place: no wait on the
+    /// link ends either.
     WaitsForBuffer,
+    /// Its reader left what it writes to the holder of the face's place, who wakes it, and reads
+    /// on: waited on for its input alone, never its room, which would end the wait at once on a
+    /// link that has some ([`ReadFacts::waits_for_place`]).
+    WaitsForPlace,
     /// Its reader stopped reading it until the link has room for what the reader owes it: waited
     /// on for its room alone, its input left in the stream ([`ReadFacts::reads_stopped`]).
     StoppedForRoom,
@@ -1029,8 +1035,8 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// ([`SiteFacts::read_wrote`]), and have `told`, what the read tells of the link next, wait
     /// for the holder of the link's send half where another has it. That holder holds this place
     /// and tells what it left as it lets go: the read leaves it a tell, so it wakes the read then
-    /// ([`Self::tell_reader_or_next`]), and the read waits on nothing of the link meanwhile
-    /// ([`ReadFacts::waits_for_buffer`]). A wait for the room the facts still owe would end at
+    /// ([`Self::tell_reader_or_next`]), and the read waits on the link's input alone meanwhile
+    /// ([`ReadFacts::waits_for_place`]). A wait for the room the facts still owe would end at
     /// once on a link with room, and the read would turn again without sleeping while the holder
     /// waits for a turn to finish its write. A kind no other thread holds, or parts whose holders
     /// wake no reader, leave `told` as it is.
@@ -1044,7 +1050,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         if self.facts.read_wrote(mark, link) || !Self::TELLS {
             return;
         }
-        told.waits_for_buffer = true;
+        told.waits_for_place = true;
         self.leave(NEXT_TELL);
     }
 
@@ -1369,11 +1375,16 @@ pub struct ReadFacts {
     /// ([`FaceWire::holds_input`]).
     pub holds_input: bool,
     /// Whether the link's stack holds input it cannot read until another link gives a receive
-    /// buffer back ([`FaceWire::waits_for_buffer`]), or its reader left what it writes under the
-    /// place, or what the holder of the link's send half owes it, to the place's holder to wake it
-    /// for ([`FaceSite::tell_reader_or_next`], [`FaceSite::read_wrote`]): either way no wait on
-    /// the link ends it, and its read steps it each pass.
+    /// buffer back ([`FaceWire::waits_for_buffer`]): no wait on the link ends it, and its read
+    /// steps it each pass.
     pub waits_for_buffer: bool,
+    /// Whether the link's reader left what it writes under the place, or what the holder of the
+    /// link's send half owes it, to the place's holder to wake it for
+    /// ([`FaceSite::tell_reader_or_next`], [`FaceSite::read_wrote`]): its read steps it each pass
+    /// and reads what its peer sends meanwhile, so the link is waited on for its input, and never
+    /// for its room, whatever the reader or the link owes. Told only of a place another thread's
+    /// send may hold.
+    pub waits_for_place: bool,
     /// Whether the link's reader owes answers it had no room for ([`FaceWire::waits_for_room`]).
     pub waits_for_room: bool,
     /// Whether the link's reader stopped reading it until it has room for what the reader owes
@@ -1405,6 +1416,9 @@ const READ_PEER_CLOSED: u32 = 1 << 5;
 /// one ([`SiteFacts::buffer_back`]): the link's input is read at once again, until its read tells
 /// anew.
 const READ_BUFFER_BACK: u32 = 1 << 6;
+/// The bit of a read's word that is its reader's wait for the holder of the face's place
+/// ([`ReadFacts::waits_for_place`]).
+const READ_WAITS_FOR_PLACE: u32 = 1 << 7;
 /// Where a read's word holds its link's Close: the session's word of it, in the byte here.
 const READ_CLOSE_SHIFT: u32 = 8;
 /// The byte of a read's word its link's Close is held in.
@@ -1415,7 +1429,8 @@ const READ_UNREST: u32 = READ_HOLDS_INPUT
     | READ_WAITS_FOR_BUFFER
     | READ_WAITS_FOR_ROOM
     | READ_STOPPED
-    | READ_BUFFER_BACK;
+    | READ_BUFFER_BACK
+    | READ_WAITS_FOR_PLACE;
 
 impl ReadFacts {
     /// What the read tells of an established link that is waited on for its input alone, no Close
@@ -1443,6 +1458,7 @@ impl ReadFacts {
             established,
             holds_input: link.holds_input(),
             waits_for_buffer: waits_for_buffer(link),
+            waits_for_place: false,
             waits_for_room: false,
             reads_stopped: false,
             close_word,
@@ -1473,6 +1489,7 @@ impl ReadFacts {
         u32::from(self.established).wrapping_mul(READ_ESTABLISHED)
             | u32::from(self.holds_input).wrapping_mul(READ_HOLDS_INPUT)
             | u32::from(self.waits_for_buffer).wrapping_mul(READ_WAITS_FOR_BUFFER)
+            | u32::from(self.waits_for_place).wrapping_mul(READ_WAITS_FOR_PLACE)
             | u32::from(self.waits_for_room).wrapping_mul(READ_WAITS_FOR_ROOM)
             | u32::from(self.reads_stopped).wrapping_mul(READ_STOPPED)
             | u32::from(self.peer_closed).wrapping_mul(READ_PEER_CLOSED)
@@ -1488,6 +1505,7 @@ impl ReadFacts {
             established: word & READ_ESTABLISHED != 0,
             holds_input: word & READ_HOLDS_INPUT != 0 || back,
             waits_for_buffer: word & READ_WAITS_FOR_BUFFER != 0 && !back,
+            waits_for_place: word & READ_WAITS_FOR_PLACE != 0,
             waits_for_room: word & READ_WAITS_FOR_ROOM != 0,
             reads_stopped: word & READ_STOPPED != 0,
             close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
@@ -2660,18 +2678,24 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
     /// The three facts in one read of the word the face's read told, and of the place's counts
     /// of its writes; a place that holds no wire looks quiet.
     fn look(&self) -> WireLook {
-        look_of(self.row().site().facts())
+        look_of(self.row().site().facts(), site_tells::<R>())
     }
 }
 
 /// What a read's wait reads of the link whose place's facts are `facts` ([`FaceWire::look`]):
-/// one read of the word the face's read told, and of the place's counts of its writes.
-fn look_of(facts: &SiteFacts) -> WireLook {
+/// one read of the word the face's read told, and of the place's counts of its writes. `tells`:
+/// whether a holder of the place wakes its reader ([`FaceSite::TELLS`]), without which no reader
+/// waits for one.
+#[inline(always)]
+fn look_of(facts: &SiteFacts, tells: bool) -> WireLook {
     let told = facts.read();
+    let for_place = tells && told.waits_for_place;
     if told.holds_input {
         WireLook::HoldsInput
-    } else if told.waits_for_buffer {
+    } else if told.waits_for_buffer || (for_place && told.reads_stopped) {
         WireLook::WaitsForBuffer
+    } else if for_place {
+        WireLook::WaitsForPlace
     } else if told.reads_stopped {
         WireLook::StoppedForRoom
     } else if told.waits_for_room {
@@ -2685,6 +2709,12 @@ fn look_of(facts: &SiteFacts) -> WireLook {
     }
 }
 
+/// Whether a holder of the place of a row `R` wakes the row's reader ([`FaceSite::TELLS`]): known
+/// when compiled.
+const fn site_tells<R: SiteRow>() -> bool {
+    FaceSite::<R::Kind, R::Parts>::TELLS
+}
+
 /// What the face of the row `row`, at `at` in the face table, gives a read's wait
 /// ([`put_face_entries`]), read off the row with nothing of the session's record held: none where the
 /// row holds no link whose pump reads it ([`SiteFacts::placed_wait`]).
@@ -2695,7 +2725,7 @@ pub fn row_wait<R: SiteRow>(row: &R, at: usize) -> Option<FaceEntry> {
         PlacedWait::OwnLoop => None,
         PlacedWait::On(on) => Some(on),
     };
-    let look = look_of(facts);
+    let look = look_of(facts, site_tells::<R>());
     // The stack's timer is read only of a link the wait would name.
     #[cfg(wz_link_steps)]
     let left_ms = on
@@ -9786,6 +9816,7 @@ mod tests {
             established: true,
             holds_input: true,
             waits_for_buffer: false,
+            waits_for_place: false,
             waits_for_room: false,
             reads_stopped: false,
             close_word: CloseReason::word_of(Some(CloseReason::Expired)),
@@ -10158,6 +10189,13 @@ mod tests {
             ),
             (
                 ReadFacts {
+                    waits_for_place: true,
+                    ..up
+                },
+                false,
+            ),
+            (
+                ReadFacts {
                     waits_for_buffer: true,
                     ..up
                 },
@@ -10214,7 +10252,7 @@ mod tests {
         for close_word in 0..=8u64 {
             let reason = CloseReason::of_word(close_word);
             assert_eq!(reason.is_some(), close_word != 0, "word {close_word}");
-            for bits in 0..64u32 {
+            for bits in 0..128u32 {
                 let told = ReadFacts {
                     established: bits & 1 != 0,
                     holds_input: bits & 2 != 0,
@@ -10222,6 +10260,7 @@ mod tests {
                     waits_for_room: bits & 8 != 0,
                     reads_stopped: bits & 16 != 0,
                     peer_closed: bits & 32 != 0,
+                    waits_for_place: bits & 64 != 0,
                     close_word,
                 };
                 facts.tell(told);
@@ -10255,6 +10294,7 @@ mod tests {
             established: true,
             holds_input: true,
             waits_for_buffer: true,
+            waits_for_place: true,
             waits_for_room: true,
             reads_stopped: true,
             peer_closed: true,
@@ -10867,12 +10907,15 @@ mod tests {
     }
 
     /// A read whose step finds the link's send half held by a send under the place waits for that
-    /// send, not for the link's room: what it tells names no wait on the link, though the place
-    /// still owes the write the send may be making, and the send wakes the reader as it lets go,
-    /// once. CONTROL: a step that finds the half free tells what the link owes and leaves no tell.
-    /// Turned red by a read that still looks to the room (`FaceSite::read_wrote` leaving
-    /// `ReadFacts::waits_for_buffer` unset) or leaves no tell for the holder (`NEXT_TELL`): a
-    /// wait for room ends at once on a link with room, and the read turns again without end.
+    /// send, not for the link's room: what it tells names the link's input alone, though the place
+    /// still owes the write the send may be making and the reader answers of its own, and the send
+    /// wakes the reader as it lets go, once. A read that stopped names nothing of the link, whose
+    /// input it would not read. CONTROL: a step that finds the half free tells what the link owes
+    /// and leaves no tell. Turned red by a read that still looks to the room
+    /// (`FaceSite::read_wrote` leaving `ReadFacts::waits_for_place` unset) or leaves no tell for
+    /// the holder (`NEXT_TELL`): a wait for room ends at once on a link with room, and the read
+    /// turns again without end; and by a wait that leaves the link's input out (`FaceEntry::of`),
+    /// which holds back what the peer sends for as long as the send lasts.
     #[cfg(any(unix, windows))]
     #[cfg(wz_link_owes)]
     #[test]
@@ -10889,11 +10932,23 @@ mod tests {
         let wakes = || told.0.load(Ordering::SeqCst);
         assert!(site.hold(read_parts(&told)).is_none());
         let facts = site.facts();
-        let step = || {
+        let step_of = |owes: bool, stopped: bool| {
             let mut read = ReadFacts::default();
             site.read_wrote(facts.write_mark(), &link, &mut read);
+            read.waits_for_room = owes;
+            read.reads_stopped = stopped;
             facts.tell(read);
-            look_of(facts)
+            look_of(facts, FaceSite::<crate::sync::Shared, ReadParts>::TELLS)
+        };
+        let step = || step_of(false, false);
+        let entry = |look: WireLook| {
+            FaceEntry::of(
+                0,
+                look,
+                Some(WaitOn::Socket(3)),
+                #[cfg(wz_link_steps)]
+                None,
+            )
         };
         facts.wrote(facts.write_mark(), true);
         assert_eq!(
@@ -10907,8 +10962,18 @@ mod tests {
         sending.set(true);
         assert_eq!(
             step(),
-            WireLook::WaitsForBuffer,
-            "a read that met the send waits on nothing of the link"
+            WireLook::WaitsForPlace,
+            "a read that met the send waits for its holder"
+        );
+        assert_eq!(
+            entry(step_of(true, false)),
+            entry(WireLook::Quiet),
+            "on the link's input alone, whatever its reader owes"
+        );
+        assert_eq!(
+            entry(step_of(true, true)),
+            FaceEntry::Unnamed,
+            "and on nothing of a link it reads no more of"
         );
         assert!(
             facts.owes_write(),
@@ -11092,6 +11157,10 @@ mod tests {
                 reads_stopped: true,
                 ..ReadFacts::default()
             },
+            ReadFacts {
+                waits_for_place: true,
+                ..ReadFacts::default()
+            },
         ] {
             facts.tell(more);
             let look = facts.look_row();
@@ -11147,7 +11216,7 @@ mod tests {
     fn a_row_turned_to_rest_is_one_a_look_finds_so() {
         let facts = SiteFacts::new();
         let mut rested = [0; 2];
-        for bits in 0..64_u8 {
+        for bits in 0..128_u8 {
             for close_word in [0, 1, READ_CLOSE_MASK] {
                 let set = |at: u8| bits & (1 << at) != 0;
                 let told = ReadFacts {
@@ -11158,6 +11227,7 @@ mod tests {
                     reads_stopped: set(4),
                     close_word,
                     peer_closed: set(5),
+                    waits_for_place: set(6),
                 };
                 facts.tell(told);
                 assert_eq!(facts.read(), told);
@@ -11169,7 +11239,7 @@ mod tests {
                     look.told.map(|_| told.established),
                     "{told:?}: as a look reads it"
                 );
-                let owes = set(1) || set(2) || set(3) || set(4) || cfg!(wz_link_steps);
+                let owes = set(1) || set(2) || set(3) || set(4) || set(6) || cfg!(wz_link_steps);
                 assert_eq!(rests.is_none(), owes, "{told:?}");
                 rested[usize::from(owes)] += 1;
             }
@@ -16048,7 +16118,7 @@ mod tests {
                                 PlacedWait::OwnLoop => None,
                                 PlacedWait::On(on) => Some(on),
                             };
-                            Some(FaceEntry::of(row, look_of(facts), on))
+                            Some(FaceEntry::of(row, look_of(facts, false), on))
                         })
                     })
                 });

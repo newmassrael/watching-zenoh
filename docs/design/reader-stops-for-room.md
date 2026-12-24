@@ -189,10 +189,10 @@ one would be refused its row. So a peer's Interests never hold back its data unt
 more than a face keeps, and none is refused a row for the ones kept owed.
 
 The tests are
-`tests::a_peers_interests_read_while_an_answer_is_owed_hold_back_none_of_its_data`,
-`tests::a_peers_interest_asked_again_while_owed_is_answered_as_asked_last`,
-`tests::a_peers_interests_ended_while_owed_are_answered_with_nothing`,
-`tests::a_faces_read_stops_at_an_interest_only_where_none_could_be_kept_owed` and
+`tests::owed_interests::a_peers_interests_read_while_an_answer_is_owed_hold_back_none_of_its_data`,
+`tests::owed_interests::a_peers_interest_asked_again_while_owed_is_answered_as_asked_last`,
+`tests::owed_interests::a_peers_interests_ended_while_owed_are_answered_with_nothing`,
+`tests::owed_interests::a_faces_read_stops_at_an_interest_only_where_none_could_be_kept_owed` and
 `tests::reader_room::two_interests_in_two_frames_on_a_full_link_are_each_answered_whole`
 (`crates/wz-capi-coop`).
 
