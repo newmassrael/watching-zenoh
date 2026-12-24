@@ -232,6 +232,23 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         *ended |= send.ended.get();
         took.filter(|_| !send.no_room.get())
     }
+
+    /// Send the face `face`, whose link is `wire`, the topology list `gossip` owes it, `ended` as
+    /// [`Self::send`] sets it: whether the face is owed it still.
+    // Out of line: a face owed no list pays no stack for the list's write under its changes'.
+    #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+    #[inline(never)]
+    fn tell_list<Abi: EngineCallbacks>(
+        &self,
+        gossip: &mut super::gossip::SessionGossip,
+        face: super::FaceId,
+        wire: &super::FaceLink<'_, C, L, Abi>,
+        ended: &mut bool,
+    ) -> bool {
+        gossip.tell(face, |list| {
+            self.send(wire, Said::List(list), None, ended).is_some() || *ended
+        })
+    }
 }
 
 /// What a write of what a face is owed came to ([`Replays::tell_owed`]): what it left of the link,
@@ -1466,13 +1483,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .as_mut()
             .filter(|gossip| gossip.owes_list(face.id))
         {
-            let owes = gossip.tell(face.id, |list| {
-                reach
-                    .send(&wire, Said::List(list), None, &mut sends_ended)
-                    .is_some()
-                    || sends_ended
-            });
-            if owes {
+            if reach.tell_list(gossip, face.id, &wire, &mut sends_ended) {
                 // The reader's to write once the link has room, or to end.
                 self.engine.transport.links.moved();
                 return out;
@@ -3147,14 +3158,11 @@ fn asked_by<'r>(
 type TellOne<'t> = dyn FnMut(&Delta<'_>) -> Option<bool> + 't;
 
 /// Tell a face the change `delta` through `tell`, which sends one message to the face as [`Legs::tell`] answers, as the face's peer is told it:
-/// the one body of the writer of what a face is owed (`Replays::tell_owed`). Where `asked` holds
-/// the FUTURE Interests the face's row keeps ([`asked_by`]), a subscriber is told as itself where a
-/// plain one asks for it, and as each AGGREGATE one's declaration under that Interest's own key
-/// where none was told yet; its retraction as itself where a plain one asked for it, and as an
-/// aggregate's retraction where no subscriber left in `asked`'s tables meets it. An aggregate whose
-/// message was not taken stays untold, so the face's next write tells it. A queryable and a token
-/// are told every face.
+/// the one body of the writer of what a face is owed (`Replays::tell_owed`). A peer whose own
+/// Interests are asked, those the face's row keeps and the session's tables in `asked`
+/// ([`asked_by`]), is told what they ask for ([`tell_asked`]), any other every change.
 #[cfg(feature = "interest-answer")]
+#[inline(always)]
 fn tell_face_by<Abi: EngineCallbacks>(
     tell: &mut TellOne<'_>,
     delta: &Delta<'_>,
@@ -3163,9 +3171,28 @@ fn tell_face_by<Abi: EngineCallbacks>(
         &super::CoopTables<Abi>,
     )>,
 ) -> Option<bool> {
-    let Some((mut peer, tables)) = asked else {
-        return tell(delta);
-    };
+    match asked {
+        Some((peer, tables)) => tell_asked(tell, delta, peer, tables),
+        None => tell(delta),
+    }
+}
+
+/// Tell a face the change `delta` through `tell` as the FUTURE Interests in `peer` ask for it: a
+/// subscriber as itself where a plain one asks for it, and as each AGGREGATE one's declaration
+/// under that Interest's own key where none was told yet; its retraction as itself where a plain
+/// one asked for it, and as an aggregate's retraction where no subscriber left in `tables` meets
+/// it. An aggregate whose message was not taken stays untold, so the face's next write tells it. A
+/// queryable and a token are told every face.
+// Out of line: the messages it makes of a change would stand on the stack under every write of a
+// face whose peer is asked nothing.
+#[cfg(feature = "interest-answer")]
+#[inline(never)]
+fn tell_asked<Abi: EngineCallbacks>(
+    tell: &mut TellOne<'_>,
+    delta: &Delta<'_>,
+    mut peer: wz_session_core::table_view::TableViewMut<'_, SubscriberPeer<crate::FacePolicy>>,
+    tables: &super::CoopTables<Abi>,
+) -> Option<bool> {
     // A change none of its Interests asks for tells the face nothing, which counts as taken.
     let mut took = Some(true);
     let mut tell_aggregate = |tell: &mut TellOne<'_>, message: &Delta<'_>| {
