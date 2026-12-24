@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A condvar of the zenoh-c ABI takes the block of one dropped before it. A dropped condvar kept its block for the life of the process, because a signal or a wait may still hold a reference to it, so a program that made and dropped condvars grew without end. The block still outlives its condvar, and the next one lies in it: whoever acts on a block asks, under the block's own lock, whether the condvar it means still holds it. A thread that waits on a condvar as it is dropped is woken and told Z_EINVAL_MUTEX, where it slept for good.
+'''
+changes = '''
+- crates/wz-capi-c/src/sync.rs: the registry holds the live states and the spare ones; init takes a spare state, drop gives it back and wakes its waiters, and signal and wait compare the key under the state's lock. crates/wz-capi-c/tests/view_keyexpr_no_leak.rs counts what 20000 dropped condvars leave.
+'''
+verification = '''
+- Before the fix 640000 bytes stayed allocated after 20000 dropped condvars; after it, 0. The sync unit tests pass, 5 of 5, among them the one that drops a condvar under a waiter and signals a dropped one in every order of two threads the model explores. Clippy of wz-capi-c in its plain form is clean, the one form the change reaches. The static gates and the four ported ones pass. No image of the size verdict holds this crate.
+'''
+carry = '''
+- None.
+'''
