@@ -1,0 +1,12 @@
+title = "step 4 of 5: the model of a loan, its promise and a run without each part"
+design = "docs/size/steps/link-reads-into-the-place.md"
+section = "8"
+status = "branch"
+branch = "ao-lend-4-1224"
+change = "I7405999b0e456303531bed71111245cb3823d4c6"
+families = []
+cases = ["*"]
+owner = "ao-1222"
+estimate = [0, 0]
+after = ["app-transport-lend-3"]
+deletes = []

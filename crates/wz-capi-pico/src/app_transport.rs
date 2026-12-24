@@ -201,7 +201,7 @@ impl zext_owned_transport_t {
 }
 
 /// What a refused call of the program's returns.
-fn refusal_code(refusal: InboundRefusal) -> ZResult {
+pub(crate) fn refusal_code(refusal: InboundRefusal) -> ZResult {
     match refusal {
         InboundRefusal::NoSuchLink => crate::result::ZEXT_ERR_LINK_UNKNOWN,
         InboundRefusal::NotOpen => crate::result::ZEXT_ERR_LINK_NOT_OPEN,

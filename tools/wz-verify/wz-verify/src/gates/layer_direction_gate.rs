@@ -15,7 +15,8 @@
 //! (`storage_*`, `admin*`, `extauth_*`) in `crates/wz-session-core/src` is a finding; the core, and
 //! every crate the server layer is built on, names none of the server-layer crates (`wz-storage`,
 //! `wz-admin`, `wz-auth`, `wz-app-frame`, `wz-app-schema`) as a dependency or by path in its
-//! source; and the tables the rules read are held to the tree in both directions.
+//! source; the fuzz workspace (`crates/wz-fuzz`) stands on the product's crates and no manifest of
+//! theirs names a path of it; and the tables the rules read are held to the tree in both directions.
 //!
 //! # Differences from the script
 //!
@@ -35,7 +36,7 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 use serde_json::Value;
-use wz_corpus::py::{rstrip, splitlines, strip};
+use wz_corpus::py::{normpath, rstrip, splitlines, strip};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::{Corpus, Literals, SourceFile};
@@ -89,6 +90,10 @@ const BELOW_CORE: [(&str, &[&str]); 2] = [
 /// The members a crate below the core may use in its tests alone: the host's test fixtures, which
 /// name no member of the workspace themselves ([`grade`] holds them to it).
 const TEST_FIXTURES: [&str; 1] = ["wz-host-test-support"];
+
+/// The fuzz workspace, by its directory beside the crates: every target of it is built on the
+/// product, on a toolchain of its own.
+const FUZZ: &str = "wz-fuzz";
 
 /// The server modules not yet moved: a ratchet, empty since the last one moved.
 const IN_CORE: [&str; 0] = [];
@@ -488,6 +493,23 @@ fn server_modules(tree: &Tree, src: &Place) -> BTreeSet<String> {
     stems
 }
 
+/// Every `path` a manifest states, whatever states it: a dependency of any kind or target, a patch,
+/// the root of a target.
+fn stated_paths<'t>(table: &'t toml::Table, out: &mut Vec<&'t str>) {
+    for (key, value) in table {
+        match value {
+            toml::Value::String(path) if key == "path" => out.push(path),
+            toml::Value::Table(inner) => stated_paths(inner, out),
+            toml::Value::Array(rows) => {
+                for inner in rows.iter().filter_map(toml::Value::as_table) {
+                    stated_paths(inner, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The findings over a workspace's metadata and its core's source, and a census.
 fn grade(meta: &Value, in_core: &[&str], tree: &Tree) -> Result<(Vec<String>, String), String> {
     let mut findings = Vec::new();
@@ -595,12 +617,41 @@ fn grade(meta: &Value, in_core: &[&str], tree: &Tree) -> Result<(Vec<String>, St
         }
     }
 
+    // 10. The fuzz workspace: no manifest beside it names a path of it.
+    let crates_dir = core_dir.parent();
+    let fuzz = crates_dir.join(FUZZ).rel.unwrap_or_default();
+    let in_fuzz = |path: &str| {
+        path.strip_prefix(fuzz.as_str())
+            .is_some_and(|below| below.is_empty() || below.starts_with('/'))
+    };
+    let mut manifests = 0;
+    for file in tree.files_under(&crates_dir) {
+        if base(file.path()) != "Cargo.toml" || in_fuzz(file.path()) {
+            continue;
+        }
+        manifests += 1;
+        let mut paths = Vec::new();
+        stated_paths(file.toml().map_err(|e| e.to_string())?, &mut paths);
+        for path in paths {
+            if in_fuzz(&normpath(&join(parent(file.path()), path))) {
+                findings.push(format!(
+                    "{} names {path}, a path of the fuzz workspace: a fuzz target is built on the \
+                     product and no crate of the product on it (what both use lies in a crate of \
+                     the product)",
+                    tree.below(&crates_dir, file)
+                ));
+            }
+        }
+    }
+    if manifests == 0 {
+        return Err(format!("{}: no manifest", crates_dir.shown));
+    }
+
     // 3. The source.
     let rust_files = tree.rust_files(&core_dir);
     if rust_files.is_empty() {
         return Err(format!("{}: no Rust source", core_dir.shown));
     }
-    let crates_dir = core_dir.parent();
     for file in &rust_files {
         let body = text(file)?;
         for (i, line) in splitlines(body).into_iter().enumerate() {
@@ -617,7 +668,7 @@ fn grade(meta: &Value, in_core: &[&str], tree: &Tree) -> Result<(Vec<String>, St
 
     let census = format!(
         "{} server module(s) still in {CORE} of {} listed; {} of {} upper crate(s) built; {} \
-         platform crate(s) read; {} core Rust file(s) read",
+         platform crate(s) read; {} core Rust file(s) read; {manifests} manifest(s) read",
         found.len(),
         listed.len(),
         present_upper.len(),
@@ -1896,6 +1947,8 @@ struct Fixture {
     upper: Vec<(&'static str, Vec<Value>)>,
     core_line: &'static str,
     platform_deps: Vec<Value>,
+    /// (the directory of a manifest, its text).
+    manifests: Vec<(&'static str, &'static str)>,
 }
 
 impl Default for Fixture {
@@ -1906,6 +1959,7 @@ impl Default for Fixture {
             upper: Vec::new(),
             core_line: "",
             platform_deps: vec![dep("wz-host-sync", None, None)],
+            manifests: vec![(CORE, "[package]\nname = \"wz-session-core\"\n")],
         }
     }
 }
@@ -1919,6 +1973,9 @@ impl Fixture {
         )];
         for stem in &self.core_modules {
             files.push((format!("{CORE}/src/{stem}.rs"), "\n".to_string()));
+        }
+        for (dir, text) in &self.manifests {
+            files.push((format!("{dir}/Cargo.toml"), text.to_string()));
         }
         let package = |name: &str, deps: &[Value]| {
             serde_json::json!({
@@ -1982,6 +2039,10 @@ fn rows() -> Vec<(&'static str, Fixture, bool, &'static str)> {
     let platform = |deps: Vec<Value>, upper: Vec<(&'static str, Vec<Value>)>| Fixture {
         platform_deps: deps,
         upper,
+        ..Fixture::default()
+    };
+    let manifest = |dir: &'static str, text: &'static str| Fixture {
+        manifests: vec![(dir, text)],
         ..Fixture::default()
     };
     let d = |name: &str| dep(name, None, None);
@@ -2158,6 +2219,49 @@ fn rows() -> Vec<(&'static str, Fixture, bool, &'static str)> {
         (
             "a crate outside the workspace is not the platform's edge",
             platform(vec![d("wz-host-sync"), d("critical-section")], vec![]),
+            false,
+            "",
+        ),
+        (
+            "a crate's tests are built on a fuzz package",
+            manifest(
+                "wz-capi-coop",
+                "[target.'cfg(unix)'.dev-dependencies]\nx = { path = \"../wz-fuzz/shared\" }\n",
+            ),
+            true,
+            "wz-capi-coop/Cargo.toml names ../wz-fuzz/shared, a path of the fuzz workspace",
+        ),
+        (
+            "a test target of a crate lies in the fuzz workspace",
+            manifest(
+                "wz-capi-coop",
+                "[[test]]\nname = \"t\"\npath = \"tests/../../wz-fuzz/t.rs\"\n",
+            ),
+            true,
+            "a path of the fuzz workspace",
+        ),
+        (
+            "a fuzz package is built on another and on a crate",
+            Fixture {
+                manifests: vec![
+                    (CORE, "[package]\nname = \"wz-session-core\"\n"),
+                    (
+                        "wz-fuzz/targets",
+                        "[dependencies]\na = { path = \"../shared\" }\n\
+                         b = { path = \"../../wz-session-core\" }\n",
+                    ),
+                ],
+                ..Fixture::default()
+            },
+            false,
+            "",
+        ),
+        (
+            "a crate whose name the workspace's begins is none of it",
+            manifest(
+                "wz-capi-coop",
+                "[dependencies]\nx = { path = \"../wz-fuzz-free\" }\n",
+            ),
             false,
             "",
         ),
@@ -2929,7 +3033,7 @@ mod tests {
     fn layer_direction_gate_graph_and_source_rows_hold() {
         let mut report = Report::default();
         assert_eq!(graph_rows(&mut report), 0, "{}", report.stderr);
-        assert_eq!(report.stdout.lines().count(), 28 + 4);
+        assert_eq!(report.stdout.lines().count(), 32 + 4);
     }
 
     #[test]
@@ -2968,7 +3072,20 @@ mod tests {
         assert_eq!(
             census,
             "1 server module(s) still in wz-session-core of 1 listed; 0 of 5 upper crate(s) \
-             built; 2 platform crate(s) read; 4 core Rust file(s) read"
+             built; 2 platform crate(s) read; 4 core Rust file(s) read; 1 manifest(s) read"
+        );
+    }
+
+    #[test]
+    fn layer_direction_gate_refuses_a_tree_with_no_manifest() {
+        let fixture = Fixture {
+            manifests: Vec::new(),
+            ..Fixture::default()
+        };
+        let (corpus, meta) = fixture.build();
+        assert_eq!(
+            grade(&meta, &["storage_manager"], &fixture_tree(&corpus)).unwrap_err(),
+            "/fixture-root: no manifest"
         );
     }
 

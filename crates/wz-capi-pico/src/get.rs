@@ -36,55 +36,20 @@
 //! The door reads nothing of the get once it has handed the callback over: the
 //! engine may have ended the get, and given its place back, before it returns.
 //!
-//! ## CONSOLIDATION — the gap is CLOSED, and one divergence remains (R311y321)
+//! ## CONSOLIDATION
 //!
-//! **RETRACTED.** Everything this section said before R311y321 rested on
-//! "`consolidation` is transmitted on the wire and has NO client-side effect
-//! here", and that is no longer true. `wz-session-core::reply_sink` now carries
-//! an `alloc`-gated `ConsolidatingSink<S: ReplySink>` decorator on the
-//! R311gb-3c [`ReplySink`][wz_session_core::reply_sink::ReplySink] seam, and
-//! `Session::query` installs it with the query's own mode. The old text is not
-//! amended in place because it was load-bearing in the wrong direction: it told
-//! the reader NOT to trust the mode.
+//! Both engines hold a get's replies to its mode by one rule, `wz_session_core::reply_hold`:
 //!
-//! What is true now:
-//!
-//! - **LATEST works, and that closes the C API's DEFAULT path.**
-//!   `z_get_options_default` is `Z_CONSOLIDATION_MODE_AUTO`
-//!   (`vendor/zenoh-pico/src/api/api.c:1725` -> `:462` -> `:446`); this crate
-//!   resolves AUTO -> LATEST exactly as pico's `primitives.c:567-573` does
-//!   (`_time=` in the selector -> NONE, else LATEST); wz caches per keyexpr and
-//!   flushes at the terminal final, as pico does (`query.c:143-172` stores,
-//!   `:239-247` flushes). A stock `z_get` against two queryables answering ONE
-//!   key now delivers **one** reply through this crate, as it does through pico.
-//!
-//! - **MONOTONIC now DIVERGES from pico, deliberately.** wz suppresses a stale
-//!   reply — it forwards only when the arrival is at least as recent as the last
-//!   one forwarded for that keyexpr. **pico forwards every reply under
-//!   MONOTONIC**: its `drop` flag gates only the cache store, never the callback
-//!   at `query.c:179` (`if (_consolidation != Z_CONSOLIDATION_MODE_LATEST)
-//!   callback(...)`), which makes pico's MONOTONIC observably identical to NONE
-//!   and its cache dead weight. wz follows ZENOH here
-//!   (`zenoh/src/api/session.rs` @ `ConsolidationMode::Monotonic => {`: the arm
-//!   returns no callback for a stale reply).
-//!
-//!   The pre-y321 text asserted "`MONOTONIC` is NOT part of this gap ... wz
-//!   matches" — true when wz applied nothing, and now false BY CHOICE. A C
-//!   caller that relinks a pico app against wz and uses
-//!   `Z_CONSOLIDATION_MODE_MONOTONIC` will see stale replies suppressed where
-//!   pico delivered them. The wire is unaffected (both emit the MONOTONIC byte;
-//!   pico's encode predicate is `_consolidation != Z_CONSOLIDATION_MODE_DEFAULT`,
-//!   `codec/message.c:402-412`).
-//!
-//!   **Why diverge rather than mirror.** Preserving pico's behaviour needs the
-//!   wire ext and the local mode to be settable INDEPENDENTLY — pico puts
-//!   MONOTONIC on the wire, so "pico-faithful" means wire=MONOTONIC with no
-//!   local effect, which `with_consolidation` cannot express. That would mean a
-//!   new public axis on `QueryOptions` existing solely for this quirk, to
-//!   preserve what reads as an upstream bug (the `drop` pico computes and then
-//!   ignores). wz's north star is a zenoh+pico SUPERSET, not a pico mirror: a
-//!   MONOTONIC that cannot suppress anything is a mode in name only. Named here
-//!   rather than silently absorbed.
+//! - **LATEST** keeps the newest reply of each key and hands it at the last Final. AUTO resolves to
+//!   it unless the selector names `_time=`, as zenoh-pico resolves it
+//!   (`vendor/zenoh-pico/src/net/primitives.c` @ `if (consolidation == Z_CONSOLIDATION_MODE_AUTO) {`).
+//!   AUTO is `z_get_options_default`'s mode, so a stock `z_get` that two queryables answer on one
+//!   key hears one reply.
+//! - **MONOTONIC** hands a reply on as it comes unless its key already had one it does not take the
+//!   place of, as zenoh does
+//!   (`zenoh/src/api/session.rs` @ `ConsolidationMode::Monotonic => {`). Its byte is on the wire as
+//!   zenoh-pico writes it; zenoh-pico hands the stale replies on too: the cell
+//!   `Z_CONSOLIDATION_MODE_MONOTONIC 0 scene`.
 //!
 //! no-alloc LATEST is a NAMED NON-divergence rather than a gap: pico's cache is
 //! unbounded HEAP (`vendor/zenoh-pico/src/collections/list.c` @
@@ -1059,8 +1024,7 @@ fn parameters_has_time_selector(parameters: &[u8]) -> bool {
 /// (`src/net/primitives.c:567-573`): `_time=` in the selector → NONE (a
 /// time-ranged query wants every matching sample), else LATEST. So AUTO never
 /// reaches the wire, which is why wz's `ConsolidationMode` has no `Auto`
-/// variant to map onto. MONOTONIC is the one mode that deliberately diverges from
-/// pico: see the module doc. The rule is `ConsolidationMode::resolve_auto_on`, the one the Rust API
+/// variant to map onto. The rule is `ConsolidationMode::resolve_auto_on`, the one the Rust API
 /// resolves by; what is pico's here is only the READING of the time range
 /// (`parameters_has_time_selector`, an unanchored `_z_strstr`).
 ///
