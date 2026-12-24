@@ -703,7 +703,18 @@ enum Command {
     /// role carries (`SessionLinkActions::carries_interest`), since the node it stands in for may
     /// ask what a wz node of that role does not, such as a CURRENT Interest of entities, which
     /// zenoh's receivers drop and zenoh-pico's answer.
-    #[cfg(all(feature = "listen", feature = "interest-answer"))]
+    #[cfg(any(
+        all(feature = "listen", feature = "interest-answer"),
+        all(
+            feature = "std",
+            feature = "interest-answer",
+            feature = "query",
+            feature = "queryable",
+            feature = "push",
+            debug_assertions,
+            wz_dial_alone
+        )
+    ))]
     Ask(
         u64,
         wz_session_core::session_actions::InterestAsk,
@@ -715,17 +726,27 @@ enum Command {
     #[cfg(all(
         feature = "std",
         feature = "interest-answer",
-        feature = "listen",
+        any(feature = "listen", wz_dial_alone),
         feature = "query",
         feature = "queryable",
         feature = "push",
         debug_assertions,
-        wz_plans,
-        wz_face_places
+        wz_place_waits
     ))]
     AskInFrame(Vec<(u64, &'static str)>),
     /// End Interest `.0`, which the stand-in asked.
-    #[cfg(all(feature = "listen", feature = "interest-answer"))]
+    #[cfg(any(
+        all(feature = "listen", feature = "interest-answer"),
+        all(
+            feature = "std",
+            feature = "interest-answer",
+            feature = "query",
+            feature = "queryable",
+            feature = "push",
+            debug_assertions,
+            wz_dial_alone
+        )
+    ))]
     EndInterest(u64),
     /// Hold the cache of that advanced publisher: a queryable on its `@adv` key that answers as
     /// the publisher's own cache does, out of the samples with the sequence numbers `.0`, each
@@ -937,7 +958,18 @@ struct Seen {
     /// Each subscriber declaration the router was told: the Interest it answers (`None` for none),
     /// its id and its key where the declaration names it whole, in the order they arrived
     /// (`tests::link_interest` reads it).
-    #[cfg(all(feature = "listen", feature = "interest-answer"))]
+    #[cfg(any(
+        all(feature = "listen", feature = "interest-answer"),
+        all(
+            feature = "std",
+            feature = "interest-answer",
+            feature = "query",
+            feature = "queryable",
+            feature = "push",
+            debug_assertions,
+            wz_dial_alone
+        )
+    ))]
     subscribers_told: Vec<(Option<u64>, u64, Option<String>)>,
     /// The Interest each queryable declaration that answers one names, with whether it says the
     /// queryable is complete, in the order they arrived (`tests::link_interest` reads it).
@@ -1617,7 +1649,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 {
                                     seen.subscriber_keys.push(whole.to_owned());
                                 }
-                                #[cfg(all(feature = "listen", feature = "interest-answer"))]
+                                #[cfg(any(
+                                    all(feature = "listen", feature = "interest-answer"),
+                                    all(
+                                        feature = "std",
+                                        feature = "interest-answer",
+                                        feature = "query",
+                                        feature = "queryable",
+                                        feature = "push",
+                                        debug_assertions,
+                                        wz_dial_alone
+                                    )
+                                ))]
                                 {
                                     let (mapping, rest, _) =
                                         wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
@@ -2028,7 +2071,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     None,
                 );
             }
-            #[cfg(all(feature = "listen", feature = "interest-answer"))]
+            #[cfg(any(
+                all(feature = "listen", feature = "interest-answer"),
+                all(
+                    feature = "std",
+                    feature = "interest-answer",
+                    feature = "query",
+                    feature = "queryable",
+                    feature = "push",
+                    debug_assertions,
+                    wz_dial_alone
+                )
+            ))]
             Command::Ask(id, ask, key) => {
                 let interest = wz_session_core::interest_build::build_interest_asked(
                     id,
@@ -2047,13 +2101,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             #[cfg(all(
                 feature = "std",
                 feature = "interest-answer",
-                feature = "listen",
+                any(feature = "listen", wz_dial_alone),
                 feature = "query",
                 feature = "queryable",
                 feature = "push",
                 debug_assertions,
-                wz_plans,
-                wz_face_places
+                wz_place_waits
             ))]
             Command::AskInFrame(asks) => {
                 let _ = self.actions.batch_start();
@@ -2079,7 +2132,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 }
                 let _ = self.actions.batch_stop();
             }
-            #[cfg(all(feature = "listen", feature = "interest-answer"))]
+            #[cfg(any(
+                all(feature = "listen", feature = "interest-answer"),
+                all(
+                    feature = "std",
+                    feature = "interest-answer",
+                    feature = "query",
+                    feature = "queryable",
+                    feature = "push",
+                    debug_assertions,
+                    wz_dial_alone
+                )
+            ))]
             Command::EndInterest(id) => {
                 let _ = self.actions.send_interest_final(id);
             }
@@ -3782,13 +3846,12 @@ mod interest_past_a_held_place {
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 fn current_only(id: u64, key: &'static str) -> Command {
     Command::Ask(
@@ -3807,13 +3870,12 @@ fn current_only(id: u64, key: &'static str) -> Command {
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 fn counted_subscriber(engine: &Engine, key: &'static str) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
@@ -3838,13 +3900,12 @@ fn counted_subscriber(engine: &Engine, key: &'static str) -> Arc<AtomicUsize> {
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 fn answers_to(router: &Router, id: u64) -> (usize, usize) {
     router.seen(|s| {
@@ -3859,13 +3920,12 @@ fn answers_to(router: &Router, id: u64) -> (usize, usize) {
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 fn fenced(engine: &Engine, router: &Router) {
     const FENCE: u64 = 99;
@@ -3880,13 +3940,12 @@ fn fenced(engine: &Engine, router: &Router) {
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 fn open_answering_under(
     router: &Router,
@@ -3924,13 +3983,12 @@ fn open_answering_under(
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 #[test]
 fn two_current_interests_of_one_id_in_a_frame_are_answered_as_the_sessions_policy_says() {
@@ -3971,13 +4029,12 @@ fn two_current_interests_of_one_id_in_a_frame_are_answered_as_the_sessions_polic
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 #[test]
 fn the_last_of_two_current_interests_of_one_id_on_two_keys_in_a_frame_is_answered_once() {
@@ -8278,13 +8335,12 @@ mod peer_interests;
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 mod owed_interests;
 // A send of the session's reader that waits for no room, where a blocking one waits for it with

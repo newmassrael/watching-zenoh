@@ -4,16 +4,14 @@
 //! A peer's Interests a session's face reads while the answer to an earlier one is owed: another
 //! send holds the face's send place, so the read writes nothing, keeps what it is asked in the
 //! rows of the peer's side and goes on to the peer's data, and answers once the place is let go
-//! of. Another thread holds the place, as a send of the program's does while it writes its burst.
+//! of. The test holds the place, as a send of the program's does while it writes its burst.
 //!
 //! The tests run in the simulated world (`tests::sim`) under each seed of its list: which of the
 //! peer's datagrams a face is brought, and in what order, decides how many rows its Interests
 //! take, and a host's UDP promises neither.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::channel;
 use std::sync::Arc;
-use std::time::Duration;
 
 use wz_capi_port::SessionDrive;
 use wz_runtime_coop::time::ClockSource;
@@ -25,10 +23,6 @@ use super::peer_interests::{answering, answers_to, counted_subscriber, fenced};
 use super::sim::{each_seed, Sim, SimEngine, StandIn, STAND_IN_AT};
 use super::{current_only, CatchAll, Command, Stated, ROUTER_ZID};
 use crate::EngineHold;
-
-/// How long the thread that holds the place waits to be told to let it go, of the host's time:
-/// what ends a test whose read waits for the place.
-const HELD_AT_MOST: Duration = Duration::from_secs(60);
 
 /// A session of `sim` whose links answer their peers' Interests, dialled to a client,
 /// and the count of what its subscriber on `demo/data` is handed.
@@ -56,7 +50,7 @@ fn sent(sim: &Sim, peer: &StandIn, command: Command) {
 }
 
 /// Read `engine` for each datagram that waits, `datagrams` of them, and for as many times again,
-/// while another thread holds its dial role's send place, and run `then` before it lets go.
+/// while its dial role's send place is held, and run `then` before it is let go of.
 fn read_while_its_place_is_held(engine: &SimEngine, datagrams: usize, then: impl FnOnce()) {
     while_its_place_is_held(engine, || {
         for _ in 0..datagrams.saturating_mul(2) {
@@ -66,26 +60,14 @@ fn read_while_its_place_is_held(engine: &SimEngine, datagrams: usize, then: impl
     });
 }
 
-/// Run `run` while another thread holds the send place of `engine`'s dial role.
+/// Run `run` while this thread holds the send place of `engine`'s dial role, as a send of the
+/// program's does: a read tries the place, and one that would wait for it fails at once.
 fn while_its_place_is_held(engine: &SimEngine, run: impl FnOnce()) {
-    std::thread::scope(|scope| {
-        let (held, holds) = channel();
-        let (go, told) = channel::<()>();
-        let holder = scope.spawn(move || {
-            engine.holding_the_send_place_of(0, || {
-                let _ = held.send(());
-                told.recv_timeout(HELD_AT_MOST).is_ok()
-            })
-        });
-        holds.recv().expect("the dial role's face holds its link");
-        run();
-        let _ = go.send(());
-        assert_eq!(
-            holder.join().expect("the holder"),
-            Some(true),
-            "no read waits for the place another send holds"
-        );
-    });
+    #[cfg(wz_dial_alone)]
+    let ran = engine.holding_the_dial_send_place(run);
+    #[cfg(not(wz_dial_alone))]
+    let ran = engine.holding_the_send_place_of(0, run);
+    ran.expect("the dial role's face holds its link");
 }
 
 /// Two Interests of a peer read while the answer to the first waits for its face's send place

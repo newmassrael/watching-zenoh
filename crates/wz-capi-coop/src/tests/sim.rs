@@ -4688,13 +4688,12 @@ impl Sim {
     #[cfg(all(
         feature = "std",
         feature = "interest-answer",
-        feature = "listen",
+        any(feature = "listen", wz_dial_alone),
         feature = "query",
         feature = "queryable",
         feature = "push",
         debug_assertions,
-        wz_plans,
-        wz_face_places
+        wz_place_waits
     ))]
     pub(super) fn overtake(&self, from: SocketAddr, ahead: usize) {
         let mut net = self.net.state();
@@ -4790,10 +4789,9 @@ impl Sim {
         ),
         all(
             wz_place_waits,
-            wz_face_places,
+            not(wz_dial_alone),
             wz_runtime_link_owes,
-            feature = "push",
-            any(feature = "listen", feature = "group")
+            feature = "push"
         )
     ))]
     pub(super) fn beside_stream_writes(&self, beside: impl FnMut() + 'static) {
@@ -4818,10 +4816,9 @@ impl Sim {
         ),
         all(
             wz_place_waits,
-            wz_face_places,
+            not(wz_dial_alone),
             wz_runtime_link_owes,
-            feature = "push",
-            any(feature = "listen", feature = "group")
+            feature = "push"
         )
     ))]
     pub(super) fn stop_beside_stream_writes(&self) {

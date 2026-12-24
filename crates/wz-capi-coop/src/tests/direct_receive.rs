@@ -3175,13 +3175,13 @@ fn a_put_that_leaves_bytes_owed_ends_the_wait_beside_it() {
 /// and a read made there with nothing to take waits out its bound, though the link has room: it
 /// does not turn on that room without end. Turned red by a wait that leaves out the input of a
 /// link whose reader waits for its place (`ReadFacts::waits_for_place` read as a wait for a
-/// buffer), which hands on the second message once a read's bound is spent.
+/// buffer), which hands on the second message once a read's bound is spent. The dial role's face
+/// alone has no such read: its put writes under the session's lock, which the read waits for.
 #[cfg(all(
     wz_place_waits,
-    wz_face_places,
+    not(wz_dial_alone),
     wz_runtime_link_owes,
-    feature = "push",
-    any(feature = "listen", feature = "group")
+    feature = "push"
 ))]
 #[test]
 fn what_a_peer_sends_while_a_send_writes_its_link_is_read_at_once() {

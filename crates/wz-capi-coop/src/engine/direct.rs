@@ -19222,13 +19222,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         wz_place_waits,
-        wz_face_places,
+        not(wz_dial_alone),
         wz_runtime_link_owes,
-        feature = "push",
-        any(feature = "listen", feature = "group")
+        feature = "push"
     ))]
     pub(crate) fn dial_waits_for_place(&self) -> bool {
-        Self::waits_for_place(self.direct.dial().site.facts().read())
+        self.direct.dial().site.facts().read().waits_for_place
     }
 
     /// Have the dial role's facts say its link waits for another link's receive buffer, as its read

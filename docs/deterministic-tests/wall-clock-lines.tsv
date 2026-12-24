@@ -23,7 +23,7 @@ crates/wz-capi-coop/src/engine/push/rows_moved.rs::host_tests	1
 crates/wz-capi-coop/src/host_group.rs::tests	2
 crates/wz-capi-coop/src/quic/tests.rs	3
 crates/wz-capi-coop/src/scout/tests.rs	3
-crates/wz-capi-coop/src/tests.rs	33
+crates/wz-capi-coop/src/tests.rs	28
 crates/wz-capi-coop/src/tests/access_rules_host.rs	3
 crates/wz-capi-coop/src/tests/arena_host.rs	5
 crates/wz-capi-coop/src/tests/congestion.rs	12
