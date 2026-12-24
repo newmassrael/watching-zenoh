@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The loan of a place to the program's stack has a model, and the pinned judge ran it. LentPlaceService is the promise a program reads in the header, and LentPlaces is the protocol of zext_transport_receive_lend and zext_transport_receive_commit, which refines it. Its first sentence is that no drained is lost: a program told that no place is free has one owed from the moment one is. Each of the eight parts the protocol stands on is taken out in a run of its own, and TLC finds what is lost without it. Step 4 of 5 of the structural replacement app-transport-lend; the ABI record's check follows the landing's number.
+'''
+changes = '''
+- docs/formal/app-transport/LentPlaceService.tla, LentPlaces.tla: the promise and the protocol, with a close of the session while a loan is out, asks that overlap, and a refusal owed its drained
+- docs/formal/app-transport/LentPlaces*.cfg: twelve runs; two hold, one goes without the fairness, nine go without one of the eight parts
+- docs/formal/app-transport/models.json, README.md section 14: the runs, what each is to find, the states of the two that hold, and what is not modelled
+- docs/size/steps/link-reads-into-the-place.md and rows app-transport-lend-4 of the size register
+'''
+verification = '''
+- The pinned judge of the formal models, run once on the fleet at 91dfc8a7126 by the coordinating session: LentPlaces.cfg holds, 53,928 distinct states; LentPlaces_live.cfg holds, 17,008. The ten other runs violate what they name, and the judge accepted each as breaking or keeping the promise as declared. It refused only the two entries whose states were not yet written
+- The commit after it, the tip 772dd8e42c4, writes those two counts and two lines of prose. The judge was not run again there; no module and no configuration changed
+- 18 static gates exit 0 at 772dd8e42c4
+- An earlier run, at the tip before 7556c1d6a9c, was refused because LentPlaces_live.cfg did not check Refines; it checks it now
+- No Rust and no header changed since step 3, so nothing was compiled, tested or measured for this step
+- The model is of the design as this lane read it from the code. No tool ties it to the Rust: a change of receive_place.rs or app_link_table.rs does not turn the model red
+'''
+carry = '''
+- Step 5 of app-transport-lend: read the ABI record after the landing has numbered it.
+- What a build with the capability costs in flash and saves in instructions is not measured; the replacement is judged with the functions in.
+- Not modelled: a commit that names another link, zext_transport_received between loans, and the mark that wakes the reader.
+- A program that asks again before its drained came may be lent a place, fill both and be refused again. The drained of the first refusal then finds no place free, and another is owed for the second. The model allows it as the design does.
+- The race of a program's call with the session in a host library built for one thread stands as step 3's round says, until the LC steps give the table a lock that keeps threads out there. The model takes the lock as one that holds.
+'''
