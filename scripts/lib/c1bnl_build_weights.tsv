@@ -44,15 +44,12 @@ wz-app-schema:message_catalog_table:::43253f51 9 wz-app-schema:18721788
 wz-auth:pubkey:::711afbe4 19 wz-auth:f9a6a0d2
 wz-capi-c:*:262a6fb0 59 wz-capi-c:5160d58f
 wz-capi-c:*:ad9df26f 52 wz-capi-c:64ec5fa8
-wz-capi-c:--test=session_roles:3bd2a72b 48 wz-capi-c:b95dd9d4
 wz-capi-c:29f911dd 30
 wz-capi-c:2e8ed813 31
 wz-capi-c:30ba2d52 21
 wz-capi-c:6b1f8698 27
 wz-capi-c:config::tests::wz_member:::821ad718 55 wz-capi-c:ea27de3e
 wz-capi-c:fbcb5121 8
-wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202 42 wz-capi-c:70aaf891
-wz-capi-c:files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background:5c53e30c 51 wz-capi-c:2848363a
 wz-capi-c:publisher::congestion_tests:::dcea5959 21 wz-capi-c:bf78413e
 wz-capi-c:serde::tests:::7a87c73a 48 wz-capi-c:7d47c63a
 wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff 40 wz-capi-c:fececa9f
@@ -472,7 +469,6 @@ wz-capi-pico:--test=memory_provider_session_door:2ecee502 27 wz-capi-pico:4b78e3
 wz-capi-pico:--test=no_heap_after_open:50997a15 33 wz-capi-pico:3ea8a738
 wz-capi-pico:--test=object_pool_doors:a031b592 4 wz-capi-pico:8fd71221
 wz-capi-pico:--test=object_pool_doors:d3759313 4 wz-capi-pico:dbd1de6e
-wz-capi-pico:--test=open_scouts_for_a_locator:71be70df 29 wz-capi-pico:2230d2ca
 wz-capi-pico:--test=session_region_door:f1340a37 25 wz-capi-pico:c380d7f7
 wz-capi-pico:--test=subscriber_bound:93e587a6 28 wz-capi-pico:497efe18
 wz-capi-pico:00446912 23

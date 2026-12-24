@@ -1252,8 +1252,9 @@ tempfile = "3"
 # The model checker the tests of two threads run under: every order of their locks, waits and starts.
 wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 # The in-memory groups the tests of a session in several groups run over (`test-groups`), the
-# same network the cooperative engine's tests take.
-wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks", "test-groups"] }
+# same network the cooperative engine's tests take, and the node a get of the tokens may name
+# (`addressed-tokens`), so its refusal is read.
+wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks", "test-groups", "addressed-tokens"] }
 # Paused time (`test-util`) for the multicast face's tests, whose beacons and lease then run
 # on their own schedule at no cost; the demo's group tests take it the same way.
 tokio = { version = "1", features = ["test-util"] }

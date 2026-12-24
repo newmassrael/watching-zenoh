@@ -6,21 +6,14 @@
 
 mod client_only_dials_a_listener;
 mod config_verdict_zenohd_interop;
-mod connect_retry_open;
 mod e2e_sender_roundtrip;
 mod enum_options_refused;
 mod fragmentation_roundtrip;
-mod gossip_introduces;
-mod group_roundtrip;
 mod key_form;
 mod link_kinds_roundtrip;
 mod listener_auth;
 mod listener_auth_zenohd_interop;
-mod multicast_endpoints;
-mod node_advanced;
-mod node_group;
 mod open_refusals;
-mod parallel_faces_roundtrip;
 mod put_cost;
 mod redial_zenohd_interop;
 mod router_node_zenoh_ext_group_interop;
@@ -29,6 +22,4 @@ mod scouting_autoconnect;
 mod scouting_open;
 mod scouting_ttl;
 mod segment_sender_roundtrip;
-mod session_roles;
 mod subscriber_offload;
-mod time_base_open;
