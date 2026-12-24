@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The fuzz target of what a program states held a stated count of payload bytes to a refusal. Since the payload memory is stated as one count of bytes, the count is the size of the arena the object pools are reserved with, so the harness was wrong and the library right. It now holds the present contract: the bytes are taken wherever the counts beside them are, and the reserved arena reports exactly the bytes stated.
+'''
+changes = '''
+- crates/wz-fuzz/pico-ext pico_statements: the present contract of the payload bytes
+- scripts/lib/fuzz_seeds.py and its port: the input the last run failed on is a seed of every replay
+- no product code is changed
+'''
+verification = '''
+- the exact input through both bodies on a throwaway branch: the old one fails at the assertion of the hosted run, the new one passes
+- clippy of wz-fuzz-pico-ext, all targets, exit 0; the seed-count test of wz-verify passed
+- fuzz_seeds.py --selftest exit 0
+- 18 static gates exit 0; fact_owner_gate --entities exit 1 on its list of duplicate names
+'''
+carry = '''
+- none
+'''
