@@ -1029,6 +1029,10 @@ asked: two frames. zenoh-pico does it in the same order. The key now waits and g
 - **A client keeps the two frames.** Its one link's refusal of the key fails the declaration whole, which has to be
   known before a token is handed.
 
+**The images** of `2d716139ec2` over main `d930f3885dd`, DRX-9 and this step together (M): static rows -224 B, the client
+-176, the whole interface -112; static RAM 0 in each. They tell each row as it is declared and hold no key back, and
+where no key can wait none of their code asks whether one does.
+
 ### 11.1 The cells it moves
 
 Measured at DRX-9, `b39cd0f0879`, many threads (M). The column after is an estimate: the one-message form, and what
