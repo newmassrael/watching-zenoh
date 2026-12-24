@@ -373,17 +373,20 @@ mod ordered {
     //! A callback is therefore run by a task of the receive runtime ([`ZRuntime::RX`]). What an
     //! entity is handed is queued in the order it came, and one task at a time drains the queue,
     //! so a callback is never called twice at once and sees its items in order, as it does on a
-    //! thread of its own. The queue holds what keeps a wait on the entity's group open (its
+    //! thread of its own. A callback still running keeps no delivery waiting, and one that panics
+    //! costs its own item alone. The queue holds what keeps a wait on the entity's group open (its
     //! notifier), so a wait that returns has seen the last callback return and drop what it held.
 
     use std::{
         collections::VecDeque,
-        sync::{
-            atomic::{AtomicBool, Ordering},
-            Arc, Mutex,
-        },
+        panic::{catch_unwind, AssertUnwindSafe},
+        sync::Arc,
     };
 
+    use wz_host_sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    };
     use zenoh_runtime::ZRuntime;
 
     use super::Callback;
@@ -447,38 +450,37 @@ mod ordered {
                 self.callback.call(item);
                 return;
             }
-            self.lock().push_back(item);
-            if !self.running.swap(true, Ordering::AcqRel) {
+            if self.queue(item) {
                 let drain = Arc::clone(self);
                 ZRuntime::RX.spawn(async move { drain.drain() });
             }
         }
 
-        fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<T>> {
-            self.queue
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        /// Queue `item`: whether its caller owes a [`Self::drain`], as nobody makes one.
+        fn queue(&self, item: T) -> bool {
+            self.queue.lock().push_back(item);
+            !self.running.swap(true, Ordering::AcqRel)
         }
 
+        /// The first item queued. A call of its own, so that the queue is let go of before the
+        /// item is called: a guard taken in the head of a `while let` lives as long as its body.
+        fn pop(&self) -> Option<T> {
+            self.queue.lock().pop_front()
+        }
+
+        /// Call the callback with every item queued, in their order.
         fn drain(&self) {
-            /// A callback that panics leaves the entity able to run its next item: the flag is
-            /// let go.
-            struct Release<'a>(&'a AtomicBool);
-            impl Drop for Release<'_> {
-                fn drop(&mut self) {
-                    self.0.store(false, Ordering::Release);
-                }
-            }
             loop {
-                let release = Release(&self.running);
-                while let Some(item) = self.lock().pop_front() {
-                    self.callback.call(item);
+                while let Some(item) = self.pop() {
+                    // A panic is the panic hook's to tell, as that of a task is: what is queued
+                    // behind the item has no other call to come.
+                    let _ = catch_unwind(AssertUnwindSafe(|| self.callback.call(item)));
                 }
-                drop(release);
+                self.running.store(false, Ordering::Release);
                 // An item delivered after the last pop and before the flag fell found the flag set
                 // and started nothing: it is taken here, unless a delivery has started a task for
                 // it.
-                if self.lock().is_empty() || self.running.swap(true, Ordering::AcqRel) {
+                if self.queue.lock().is_empty() || self.running.swap(true, Ordering::AcqRel) {
                     return;
                 }
             }
@@ -487,15 +489,68 @@ mod ordered {
 
     #[cfg(test)]
     mod tests {
-        use std::{sync::mpsc, time::Duration};
+        use std::{
+            sync::{mpsc, OnceLock, Weak},
+            time::Duration,
+        };
+
+        use wz_host_sync::model;
 
         use super::*;
 
+        /// A delivery made while the callback runs waits for nothing: the face goes on reading,
+        /// which the callback may be waiting for. The model names the thread that waits for
+        /// itself where the queue is held during the call.
+        #[test]
+        fn a_delivery_made_while_the_callback_runs_waits_for_nothing() {
+            model::simulate(|| {
+                let called = Arc::new(Mutex::new(Vec::new()));
+                let entity = Arc::new(OnceLock::<Weak<Ordered<u32>>>::new());
+                let (calls, delivers_to) = (called.clone(), entity.clone());
+                let ordered = Ordered::new(
+                    Callback::from(move |item: u32| {
+                        calls.lock().push(item);
+                        if item == 0 {
+                            let entity = delivers_to.get().and_then(Weak::upgrade).unwrap();
+                            assert!(!entity.queue(1), "the drain under way takes it");
+                            calls.lock().push(item);
+                        }
+                    }),
+                    None,
+                );
+                entity.set(Arc::downgrade(&ordered)).unwrap();
+                assert!(ordered.queue(0));
+                ordered.drain();
+                assert_eq!(*called.lock(), [0, 0, 1]);
+            });
+        }
+
+        /// A callback that panics costs its own item alone: what was queued behind it is called by
+        /// the same drain, and the next delivery owes a drain again.
+        #[test]
+        fn a_callback_that_panics_keeps_no_item_behind_it() {
+            let called = Arc::new(Mutex::new(Vec::new()));
+            let calls = called.clone();
+            let ordered = Ordered::new(
+                Callback::from(move |item: u32| {
+                    assert!(item != 0, "the first item is refused");
+                    calls.lock().push(item);
+                }),
+                None,
+            );
+            assert!(ordered.queue(0));
+            assert!(!ordered.queue(1));
+            ordered.drain();
+            assert_eq!(*called.lock(), [1]);
+            assert!(ordered.queue(2));
+            ordered.drain();
+            assert_eq!(*called.lock(), [1, 2]);
+        }
+
         fn ordered(sender: mpsc::Sender<u32>) -> Arc<Ordered<u32>> {
-            let sender = Mutex::new(sender);
             Ordered::new(
                 Callback::from(move |item: u32| {
-                    let _ = sender.lock().unwrap().send(item);
+                    let _ = sender.send(item);
                 }),
                 None,
             )
@@ -522,10 +577,9 @@ mod ordered {
         #[test]
         fn a_delivery_from_a_thread_that_may_block_is_called_there() {
             let (sender, received) = mpsc::channel();
-            let sender = Mutex::new(sender);
             let ordered = Ordered::new(
                 Callback::from(move |_: u32| {
-                    let _ = sender.lock().unwrap().send(std::thread::current().id());
+                    let _ = sender.send(std::thread::current().id());
                 }),
                 None,
             );
@@ -555,7 +609,6 @@ mod ordered {
         #[test]
         fn a_callback_may_block_in_place() {
             let (sender, received) = mpsc::channel();
-            let sender = Mutex::new(sender);
             let ordered = Ordered::new(
                 Callback::from(move |item: u32| {
                     // What upstream's tests do in a callback: wait for a thread that is not this
@@ -563,7 +616,7 @@ mod ordered {
                     tokio::task::block_in_place(|| {
                         std::thread::sleep(Duration::from_millis(10));
                     });
-                    let _ = sender.lock().unwrap().send(item);
+                    let _ = sender.send(item);
                 }),
                 None,
             );
@@ -574,11 +627,10 @@ mod ordered {
         #[test]
         fn a_callback_that_panics_does_not_stop_the_next_item() {
             let (sender, received) = mpsc::channel();
-            let sender = Mutex::new(sender);
             let ordered = Ordered::new(
                 Callback::from(move |item: u32| {
                     assert!(item != 0, "the first item is refused");
-                    let _ = sender.lock().unwrap().send(item);
+                    let _ = sender.send(item);
                 }),
                 None,
             );

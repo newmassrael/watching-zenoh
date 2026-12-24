@@ -571,8 +571,10 @@ zenoh-util = { path = "../wz-zenoh-util" }
 [target.'cfg(unix)'.dependencies]
 wz-driver-tokio = { path = "../wz-driver-tokio", optional = true }
 
-# The tests of the cancellation token run on a runtime of several threads.
 [dev-dependencies]
+# The model checker: a test whose subject is the order of threads runs them under every schedule up
+# to its bound, and one whose thread waits for itself is told so.
+wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 # The one codec of a compressed admin reply's content encoding, which the admin space's tests read
 # the gzipped metrics back with, as a client of a node that compressed them does.
 wz-admin = { path = "../wz-admin", default-features = false, features = ["metrics-gzip"] }
