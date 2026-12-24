@@ -17329,9 +17329,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How often the session moved its links on since the open (`EngineHalf::link_polls`): what a
-    /// test of a step that owes no row a turn counts (`tests::redial_wait`). Read under the lock,
-    /// uncounted as a take.
-    #[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
+    /// test of a step that owes no row a turn counts (`tests::redial_wait`), and one of what a
+    /// session's samples cost (`tests::work_counts`). Read under the lock, uncounted as a take.
+    #[cfg(all(
+        test,
+        feature = "std",
+        any(feature = "listen", feature = "group", feature = "push")
+    ))]
     pub(crate) fn link_polls(&self) -> usize {
         self.lock().0.engine.link_polls.get()
     }
