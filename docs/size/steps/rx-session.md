@@ -1079,7 +1079,7 @@ repeat reads those by the codecs' own readers; the key, its row and the call com
 - A Put with an attachment, a source or any other extension is read whole, and keeps its own cell.
 - A kept Push holds no more bytes than it did.
 - A Put whose numbers are not written shortest is not kept: its header is found by counting back from its end.
-- The build of one thread has no kept Push yet. That is the next step.
+- The build of one thread hands its repeats by the same body, in a step of its own below.
 
 **Two estimates of it.** 2.17 says 4,100 to 4,460; d9's design says 3,750 to 3,800.
 
@@ -1107,6 +1107,14 @@ So the sum for the scene is 4,100 to 4,140, less 120 to 160 by rxs-O, less about
 3,880 to 3,960 against 3,952. That is at the line and not a win that is shown; the 63 of the copies are the next thing to
 read. All of it is an estimate.
 
+**The build of one thread** hands repeats by the same body: `push-runs` no longer asks for `threads`, and the single-threaded
+profiles that are twins of one with the capability carry it. Its link keeps one Push where the others keep four, so what a
+link holds grows by one kept Push, about 240 B by its fields, and nothing by the messages. Left of a receive there are 647
+instructions, all in the read (d9, `904b84d5d7c`): the walk of the extensions 309, `pin_walk` 177, `MsgPutView` 146,
+`read_push` 136, `KeyFacts::of` 112. A repeat runs none of them. In a batch of
+sixteen the target takes 18,432 instructions and this build 43,587, 2,724 a message, where the build of threads takes 469
+(d9, main `3d42cc1a496`). That distance is the kept Push's. This step is not measured yet.
+
 ### 2.20 One way of making a wait (rxs-W), not designed yet
 
 The steps rxs-K to rxs-M grew the wait and nothing took it back. From main `9abbb284680` to `b8bb984f012`, bytes:
@@ -1125,6 +1133,75 @@ The way: a wait is made one way, and the one that puts its entries anew at each 
 links whose stacks move an entry by their own timer and tell no row of it, QUIC's and DTLS's. **The design answers
 first** which row tells their dues: whether each stack writes its due into the row's one due cell, so that the wait
 reads the least of the rows' cells and nothing of a stack. It is written after rxs-F1.
+
+### 2.23 One body reads what a publication says after its key (rxs-V), before any code
+
+d9's cells of main `3d42cc1a496`, the build of threads, the program reading the attachment and the encoding it is handed.
+Sixteen messages in one batch, the target's and then ours:
+
+| what each message says | instructions | L1 misses |
+|---|---:|---:|
+| a payload | 20,371 / 7,506 | 215 / 257 |
+| a time | 24,899 / 39,994 | 258 / 476 |
+| an attachment | 40,675 / 47,026 | 328 / 478 |
+| an encoding | 21,731 / 39,884 | 242 / 465 |
+| a payload in two slices | 20,371 / 7,736 | 253 / 301 |
+| a deletion | 43,187 / 33,552 | 345 / 427 |
+
+One message by itself: an attachment 4,960 / 6,473, an encoding 3,776 / 6,035, a deletion 5,179 / 5,628.
+
+**The cause is one.** A message that is no repeat is read whole, and only a plain Put repeated before rxs-F1. rxs-F1 takes the
+time and the encoding in, but hands each such message in a call and a delivery of its own, and reads the same encoding each
+time. An attachment and a deletion are still read whole.
+
+**The structure.** What a publisher's messages share is what comes before the body: the Push's header, its key and its own
+chain. What each says of itself is the body: a Put or a Del, its time, its encoding, its chain, its payload. So:
+
+| part | what it is |
+|---|---|
+| the front kept | the bytes up to the body's header, that byte among them; a Push that begins with them has the same key, QoS, rows and parts |
+| the encoding kept | its bytes. A body whose encoding begins with them takes the one kept, and reads none. Where no time comes before it, it is part of the front, and the message costs what one with a payload alone does |
+| the tail | one body reads the rest in the order of the wire: the time, the encoding where it is another, the chain once, the payload. An entry is judged where it is read, so one the rules refuse ends the read there |
+| the stretch | every message of one front is handed in one delivery and one call, whatever its tail says |
+
+A Push whose front is not kept reads its key and its chain, and then its body by the same tail. The two ways differ in who
+says the key and the rows, and in nothing after it.
+
+**The stretch asks for one store.** `SampleCallback::hand_each` asks today that its samples differ in their payload alone,
+because the C sample's views of the other parts are written when a program first asks (`SampleMarshal::bound`), and one
+written of the first sample would answer for the second. A stretch whose tails say other parts clears those bits before
+each call; the encoding's bit stays while the encoding is the one kept.
+
+**The chains.** `walk_chain_with` at 416 for an attachment is two chains walked once each, the Push's own (its QoS) and the
+body's, read from the source. The front takes the first away. The second is one entry, for which the walk of a chain
+of any length costs 206. The straight read is SCE's to give (`read_frame_by`, asked for as F2). Until it stands the tail
+calls the walk that is there. `admit_judged` is not a chain's: it admits a frame's sequence number (`sn.rs`), 103
+a frame.
+
+**What it deletes** from the receive of a lent Push:
+
+- `PushView::decode_with` in the walk's read of a Push, and with it `MsgPutView` and `MsgDelView` there. The owned parse and
+  the observer keep them.
+- `PublicationBody::lent` for a Push, and the part of `sample_of` that copies a body's fields.
+- `says_no_more`, `bytes_after_header`, `bytes_of` and `read_parts` of `repeated_push.rs`: the tail says where it began.
+- `FrameRepeat::says_payload_alone` and the delivery of one message it makes.
+
+**Target**: a message in a batch below 1,534 for each part it may say, and each batch above at or below the target's
+instructions. The estimate, not measured: a plain repeat is 469 a message now (7,506 over 16, the batch's share in it). A
+time adds its read and one store, 105 to 135 by 2.17; an encoding that is the one kept, a compare, about 20; an attachment, the
+walk's 206 and its field, about 240; a deletion, less a payload. So each comes to 490 to 720.
+
+**The images**: each step is written with its four. A build with no `push-runs` keeps no front, and has the tail alone in
+the place of the views: the target there is no byte more.
+
+**L1.** Our batches miss more in every form, the plain one too: 257 to 215, 42 a batch and not a message's (16 repeats run the
+same lines). Which they are is not known. Two guesses from the source: the four kept Pushes are about 1,000 B that a
+look for the front walks, a line or two of each; and a batch's first message runs the bodies of a repeat beside those of the
+read. The next reading that parts code lines from data lines says which.
+
+**Order**, each landing by itself: V1, the stretch takes any part, and an encoding with no time before it is of the front;
+V2, the tail reads the body of a repeat, an attachment and a deletion with it; V3, the Push read whole reads its body by the tail, and
+the bodies above go. V1 needs nothing of SCE. V2 gains more with F2.
 
 ## 3. Axis 1: the read of the link
 
