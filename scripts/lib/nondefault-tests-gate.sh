@@ -327,6 +327,10 @@ Layer C1mq's, presubmit and bounded; a search of the model checker this table wo
 Layer C1mq's, presubmit and bounded; a search of the model checker this table would run again"
     "wz-capi-pico|files::app_transport_doors::link_cause::each_end_of_a_failed_datagram_link_is_told_why_it_went|\
 Layer C1mq's, presubmit and bounded; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::lent::a_sequence_and_a_get_are_received_into_the_places_the_sessions_lend|\
+Layer C1mq's, presubmit and bounded; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::lent::receives_that_end_after_the_sessions_and_the_references_give_each_transport_back|\
+Layer C1mq's, presubmit and bounded; a search of the model checker this table would run again"
     "wz-capi-pico|files::app_transport_doors::time_base::a_dial_the_program_reports_up_later_opens_while_its_time_stands_still|\
 Layer C1mq's, presubmit and bounded; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_subscriber_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule|\

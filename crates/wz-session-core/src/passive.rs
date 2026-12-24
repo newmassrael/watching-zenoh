@@ -1540,6 +1540,15 @@ pub struct PassiveFrame {
     /// Whether what this message carried is still what was sent. A reader of
     /// content asks here first: see [`Body`].
     pub body: Body,
+    /// How many bytes of the payload this row ends in were left unread, which a
+    /// reader asks for (`Messages::by_front`) and no other reading does.
+    ///
+    /// The payload is the LAST record's, and of a `Fragment` that completed no
+    /// message the piece it carries. The bytes that were read are what was sent,
+    /// up to where they stop, and every span and length of the row is the
+    /// whole's but one: the decoded message's own `payload_len` counts the bytes
+    /// it holds.
+    pub payload_unread: usize,
     /// R311y583 (A2) — what this frame carried ABOVE the transport layer.
     ///
     /// Before A2 the tracker stopped here and every consumer re-did the same
@@ -2016,6 +2025,57 @@ impl PassiveFrame {
     /// worth letting go stays, whatever became of the rest of the row.
     pub fn payload_let_go(&self, len: usize) -> bool {
         self.body.is_let_go() && len >= crate::unit_skeleton::LEAST_BODY
+    }
+
+    /// How many bytes of record `record`'s payload were left unread: see
+    /// [`Self::payload_unread`].
+    pub fn payload_unread_of(&self, record: usize) -> usize {
+        let records = match &self.carried {
+            Carried::Batch(batch) => batch.messages.len(),
+            #[cfg(feature = "reassembly")]
+            Carried::Reassembled { batch, .. } => batch.messages.len(),
+            _ => 0,
+        };
+        if records.checked_sub(1) == Some(record) {
+            self.payload_unread
+        } else {
+            0
+        }
+    }
+
+    /// Make this row, read out of a unit cut short, the row of the unit that was
+    /// sent: the row's message begins `sent` and its last payload goes on for
+    /// `unread` bytes past it.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn of_a_longer_message(&mut self, sent: &[u8], unread: usize) {
+        // The payload of a row that completed a message is that message's.
+        self.payload_unread = match &self.carried {
+            #[cfg(feature = "reassembly")]
+            Carried::Reassembled { .. } => 0,
+            _ => unread,
+        };
+        let tail = |len: usize| {
+            let from = sent.len().saturating_sub(len);
+            sent.get(from..).unwrap_or_default().to_vec()
+        };
+        match &mut self.frame {
+            Ok(InboundFrame::Frame { payload, .. }) => *payload = tail(payload.len()).into(),
+            Ok(InboundFrame::Network { payload }) => *payload = tail(payload.len()),
+            _ => {}
+        }
+        if let Carried::Batch(batch) = &mut self.carried {
+            batch.ends_later(unread);
+        }
+    }
+
+    /// [`Self::of_a_longer_message`] for the message a `Fragment` completed.
+    #[cfg(all(feature = "dissect", feature = "reassembly"))]
+    pub(crate) fn of_a_longer_join(&mut self, sent: Vec<u8>, unread: usize) {
+        if let Carried::Reassembled { batch, joined, .. } = &mut self.carried {
+            self.payload_unread = unread;
+            *joined = sent;
+            batch.ends_later(unread);
+        }
     }
 
     /// Heap bytes the frame holds of what its message carried: the payload it
@@ -2587,7 +2647,7 @@ pub struct PassiveSession {
 /// Spelled here as well as in [`crate::compression`], because the observer has
 /// to FIND the header in every build and that module exists only with
 /// `transport-compression`. The two are held equal below wherever both exist.
-const BATCH_HEADER_COMPRESSION: u8 = 0x01;
+pub(crate) const BATCH_HEADER_COMPRESSION: u8 = 0x01;
 
 #[cfg(feature = "transport-compression")]
 const _: () = assert!(BATCH_HEADER_COMPRESSION == crate::compression::BATCH_HEADER_COMPRESSION);
@@ -3506,6 +3566,7 @@ impl PassiveSession {
                 opened: None,
             },
             resync,
+            0,
         )
     }
 
@@ -4591,10 +4652,14 @@ impl UnitJudge for LiveJudge<'_, '_> {
 /// holds; what does not is asked of `judge` (see [`UnitJudge`]). That split is
 /// what lets a unit be read a second time, from its bytes and the first
 /// reading's answers, and come out the same ([`redecode_unit`]).
+///
+/// `unread` is how much longer the unit was than `input`'s bytes, which then
+/// end inside its last payload.
 fn walk_unit(
     judge: &mut dyn UnitJudge,
     input: UnitInput<'_>,
     mut resync: Option<StreamResync>,
+    unread: usize,
 ) -> Vec<PassiveFrame> {
     let UnitInput {
         direction,
@@ -4604,7 +4669,7 @@ fn walk_unit(
         handshake,
         opened,
     } = input;
-    let wire_len = opened.unwrap_or(bytes.len());
+    let wire_len = opened.unwrap_or(bytes.len().saturating_add(unread));
     let Anchor {
         offset,
         space: offset_space,
@@ -4724,6 +4789,7 @@ fn walk_unit(
                     context: *judge.context(),
                     exceeds_negotiated_batch,
                     body: Body::Held,
+                    payload_unread: 0,
                     carried: Carried::Undecompressible,
                     inadmissible_on_link: false,
                     #[cfg(feature = "codec-frame")]
@@ -4882,7 +4948,7 @@ fn walk_unit(
             offset_space,
             batch_index,
             unit_offset: pos,
-            unit_len: unit.len(),
+            unit_len: unit.len().saturating_add(unread),
             wire_end,
             batch_offset,
             undefined_mandatory_ext,
@@ -4892,6 +4958,7 @@ fn walk_unit(
             context: *judge.context(),
             exceeds_negotiated_batch,
             body: Body::Held,
+            payload_unread: 0,
             carried,
             inadmissible_on_link: inadmissible,
             #[cfg(feature = "codec-frame")]
@@ -5179,16 +5246,18 @@ impl MessageFacts {
 }
 
 /// [`redecode_unit`]'s judge: the first reading's answers, replayed.
-struct Recorded<'f> {
+struct Recorded {
     context: FlowContext,
     prefix_width: usize,
-    facts: &'f UnitFacts,
+    /// The first reading's answers. A completed message's bytes are taken out of
+    /// them as the walk asks for them.
+    facts: UnitFacts,
     /// Set when the walk asked for an answer `facts` does not hold, which says
     /// the facts are not this unit's.
     unanswered: bool,
 }
 
-impl UnitJudge for Recorded<'_> {
+impl UnitJudge for Recorded {
     fn context(&mut self) -> &mut FlowContext {
         &mut self.context
     }
@@ -5230,8 +5299,8 @@ impl UnitJudge for Recorded<'_> {
         index: usize,
         _fragment: FragmentView<'_>,
     ) -> FragmentReading {
-        match self.facts.messages.get(index).and_then(|m| {
-            m.fragment.clone().map(|fate| FragmentReading {
+        match self.facts.messages.get_mut(index).and_then(|m| {
+            m.fragment.take().map(|fate| FragmentReading {
                 fate,
                 displaced: m.displaced,
             })
@@ -5284,17 +5353,30 @@ pub fn redecode_unit(
     input: UnitInput<'_>,
     facts: &UnitFacts,
 ) -> Result<Vec<PassiveFrame>, RedecodeError> {
+    redecode_unit_with(input, facts.clone(), 0)
+}
+
+/// [`redecode_unit`] with the facts handed over, whose joined messages the
+/// records then own, and of a unit that goes on for `unread` bytes past
+/// `input`'s, inside its last payload.
+pub(crate) fn redecode_unit_with(
+    input: UnitInput<'_>,
+    facts: UnitFacts,
+    unread: usize,
+) -> Result<Vec<PassiveFrame>, RedecodeError> {
+    let messages = facts.messages.len();
+    let resync = facts.resync;
     let mut judge = Recorded {
         context: facts.start,
         prefix_width: input.prefix_width,
         facts,
         unanswered: false,
     };
-    let frames = walk_unit(&mut judge, input, facts.resync);
-    if judge.unanswered || frames.len() != facts.messages.len() {
+    let frames = walk_unit(&mut judge, input, resync, unread);
+    if judge.unanswered || frames.len() != messages {
         return Err(RedecodeError {
             records: frames.len(),
-            facts: facts.messages.len(),
+            facts: messages,
         });
     }
     Ok(frames)
@@ -5309,11 +5391,8 @@ pub(crate) fn open_unit(wire: &[u8]) -> Option<Vec<u8>> {
 /// The piece the `Fragment` at `at` of a unit's plain bytes carries, `None`
 /// when no `Fragment` stands there.
 #[cfg(feature = "reassembly")]
-pub(crate) fn piece_at(unit: &[u8], at: usize) -> Option<Vec<u8>> {
-    match parse_inbound_observed(unit.get(at..)?) {
-        Ok((InboundFrame::Fragment { payload, .. }, _)) => Some(payload),
-        _ => None,
-    }
+pub(crate) fn piece_at(unit: &[u8], at: usize) -> Option<&[u8]> {
+    crate::inbound::fragment_piece(unit.get(at..)?)
 }
 
 /// [`redecode_unit`] was handed facts that are not the unit's.

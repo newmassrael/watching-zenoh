@@ -81,9 +81,10 @@ refusal, as no other relation between two members of time is one but the send wa
 lease, which a waiting write would otherwise outlive.
 
 The bound of a dial is read when the dial is asked for (`FaceIo::life_times`): each dial of
-a walk over several endpoints carries its own endpoint's bound, and the handshake machine of the
-link is held to the same bound in either role (`SessionTimeouts::opening_ms` and
-`accepting_inactivity_ms`), so the life and the machine never disagree on when it is over.
+a walk over several endpoints carries its own endpoint's bound. The whole bound of a dialled
+handshake is the life's alone: two holders count it from instants of their own, and a read that
+woke past both had the machine close the link where the life would have said no one answered. The
+machine of a link taken on the endpoint is held to it too (`accepting_inactivity_ms`).
 
 The buffers of a link's socket are no member: upstream states them on the endpoint itself
 (`#so_sndbuf=`, `#so_rcvbuf=`, `io/zenoh-link-commons/src/lib.rs` @

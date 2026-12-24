@@ -79,18 +79,28 @@ use crate::byte_log::{LentBytes, LogPlace, UnitLog, MASK_KEY_LEN};
 use crate::chunk_log::{ChunkLog, Iter};
 use crate::column_log::{ColumnLog, Kind};
 use crate::inbound::InboundFrame;
+#[cfg(feature = "dissect")]
+use crate::passive::BATCH_HEADER_COMPRESSION;
 use crate::passive::{
-    open_unit, redecode_unit, Anchor, Body, Direction, FlowContext, LinkHandshake, MessageFacts,
-    OffsetSpace, PassiveFrame, ReadUnit, SnVerdict, StreamResync, UnitFacts, UnitInput,
+    open_unit, redecode_unit_with, Anchor, Body, Direction, FlowContext, LinkHandshake,
+    MessageFacts, OffsetSpace, PassiveFrame, ReadUnit, SnVerdict, StreamResync, UnitFacts,
+    UnitInput,
 };
 #[cfg(feature = "reassembly")]
 use crate::passive::{piece_at, FragmentFate};
 #[cfg(feature = "reassembly")]
 use crate::reassembly_dispatch::IngestOutcome;
 use crate::sorted_chunks::SortedChunks;
+#[cfg(feature = "dissect")]
+use crate::unit_front::{Reach, Short, Stands};
 #[cfg(feature = "reassembly")]
 use crate::unit_skeleton::bodies_of_batch;
 use crate::unit_skeleton::{bodies_of_message, remainder, Skeleton};
+
+#[cfg(feature = "dissect")]
+mod last_payload;
+#[cfg(feature = "dissect")]
+pub use last_payload::LastPayload;
 
 /// Decoded transport messages, in the order the observer produced them.
 ///
@@ -1275,6 +1285,16 @@ impl MessageList {
             }),
             _ => None,
         };
+        let length = |offset: u64| match &frame.carried {
+            // The completed message ends with this piece. A reading by a front
+            // that stopped inside the piece says how much it left of the message
+            // alone ([`PassiveFrame::payload_unread`]).
+            crate::passive::Carried::Reassembled { joined, .. } => {
+                let message = joined.len().saturating_add(frame.payload_unread);
+                (message as u64).saturating_sub(offset)
+            }
+            _ => payload.len().saturating_add(frame.payload_unread) as u64,
+        };
         Some(ChainFact {
             outcome: row.outcome,
             chain_id: row.chain_id,
@@ -1282,7 +1302,7 @@ impl MessageList {
             placed: row.placed.map(|(index, offset)| Placed {
                 index,
                 offset,
-                length: payload.len() as u64,
+                length: length(offset),
             }),
             held_at_abort,
         })
@@ -1844,6 +1864,7 @@ impl MessageList {
                         row,
                         chain_id,
                         pieces,
+                        whole: joined.len(),
                     });
                 }
             }
@@ -2001,7 +2022,11 @@ impl MessageList {
     /// released by it.
     #[inline]
     pub fn read<'a>(&'a self, source: &'a dyn UnitBytes) -> Messages<'a> {
-        Messages { list: self, source }
+        Messages {
+            list: self,
+            source,
+            reading: Reading::Whole,
+        }
     }
 }
 
@@ -2054,6 +2079,19 @@ struct Completed {
     chain_id: u64,
     /// The produced-indices of its pieces, in order, the completing row last.
     pieces: Vec<u64>,
+    /// How long the message they join to is.
+    whole: usize,
+}
+
+/// How much of a row a reader asks a list for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// All of it.
+    Whole,
+    /// All of it but the end of the payload it ends in
+    /// ([`Messages::by_front`]).
+    #[cfg(feature = "dissect")]
+    Front(Reach),
 }
 
 /// What a row kept as a decoded frame holds of a body.
@@ -2775,6 +2813,18 @@ struct Joins {
 
 #[cfg(feature = "reassembly")]
 impl Joins {
+    /// How long the message `row` completed is, whatever holds it.
+    #[cfg(feature = "dissect")]
+    fn len_of(&self, row: u64) -> Option<usize> {
+        if let Some(own) = self.own.get(&row) {
+            return Some(own.bytes.len());
+        }
+        if let Some(skeleton) = self.skeletons.get(&row) {
+            return Some(skeleton.len());
+        }
+        self.pieces.get(&row).map(|completed| completed.whole)
+    }
+
     /// Forget how the message `row` completed is read: the row goes. Says how
     /// many bytes of body went with it.
     fn forget(&mut self, row: u64) -> usize {
@@ -3223,6 +3273,32 @@ impl UnitRow {
     }
 }
 
+/// A message joined out of its pieces, as a reading asked for it
+/// ([`Index::read_joined`]).
+#[cfg(feature = "reassembly")]
+struct ReadJoined {
+    /// The bytes its records are read from.
+    bytes: Vec<u8>,
+    /// How many bytes of the whole message are a stand-in for what was let go.
+    went: u64,
+    /// For a message cut short inside its last payload, the bytes read as they
+    /// were sent, and how many follow them.
+    #[cfg(feature = "dissect")]
+    cut: Option<(Vec<u8>, usize)>,
+}
+
+#[cfg(feature = "reassembly")]
+impl ReadJoined {
+    /// Whether the message is not, whole, what was sent.
+    fn is_less(&self) -> bool {
+        #[cfg(feature = "dissect")]
+        let cut = self.cut.is_some();
+        #[cfg(not(feature = "dissect"))]
+        let cut = false;
+        self.went > 0 || cut
+    }
+}
+
 /// One framing unit an [`Index`] read again, and where its rows stand.
 struct ReadAgain {
     /// The list position of the unit's first row still held.
@@ -3373,53 +3449,170 @@ impl Index {
         self.entry(usize::try_from(position).ok()?)
     }
 
-    /// The message the row at `row` completed, joined, and how many bytes of it
-    /// are a stand-in for what was let go.
+    /// The message the row at `row` completed, joined, or its first bytes as far
+    /// as `reading` reaches; and how many bytes of the whole message are a
+    /// stand-in for what was let go.
     #[cfg(feature = "reassembly")]
     fn joined(
         &self,
         row: u64,
         first_produced: u64,
         source: &dyn UnitBytes,
+        reading: Reading,
     ) -> Result<(Vec<u8>, u64), ReadAgainRefused> {
+        let (first, head) = match reading {
+            Reading::Whole => (usize::MAX, 0),
+            #[cfg(feature = "dissect")]
+            Reading::Front(reach) => (reach.first(), reach.head),
+        };
         if let Some(own) = self.joins.own.get(&row) {
-            return Ok((own.bytes.to_vec(), 0));
+            return Ok((up_to(first, &own.bytes).to_vec(), 0));
         }
         if let Some(skeleton) = self.joins.skeletons.get(&row) {
-            return Ok((skeleton.filled(source.filler()), skeleton.let_go()));
+            let bytes = skeleton.filled(source.filler(), first);
+            return Ok((bytes, skeleton.let_go()));
         }
         let pieces = self
             .joins
             .pieces
             .get(&row)
             .ok_or(ReadAgainRefused::PieceGone)?;
-        let mut joined = Vec::new();
+        let mut joined = Vec::with_capacity(pieces.whole.min(first));
         // The unit last opened, by its key: the pieces of a small message can be
         // one batch's.
         let mut opened: Option<(u64, Vec<u8>)> = None;
         for &piece in &pieces.pieces {
+            let left = first.saturating_sub(joined.len());
+            if left == 0 {
+                break;
+            }
             let Some(Entry::Unit(at)) = self.entry_at(piece, first_produced) else {
                 return Err(ReadAgainRefused::PieceGone);
             };
-            let from = at.unit_offset as usize;
-            let bytes = if at.flags & DECOMPRESSED == 0 {
-                let (unit, _) = self.unit_bytes(&at, piece, source)?;
-                piece_at(&unit, from)
-            } else {
-                let key = at.unit_key(piece);
-                if opened.as_ref().is_none_or(|(held, _)| *held != key) {
-                    let (unit, plain) = self.unit_bytes(&at, piece, source)?;
-                    let unit = match plain {
-                        Some(_) => Some(unit.into_owned()),
-                        None => open_unit(&unit),
-                    };
-                    opened = unit.map(|unit| (key, unit));
-                }
-                opened.as_ref().and_then(|(_, unit)| piece_at(unit, from))
-            };
-            joined.extend_from_slice(&bytes.ok_or(ReadAgainRefused::PieceGone)?);
+            if at.flags & DECOMPRESSED == 0 {
+                self.join_piece(&at, piece, source, (left, head), &mut joined)?;
+                continue;
+            }
+            let key = at.unit_key(piece);
+            if opened.as_ref().is_none_or(|(held, _)| *held != key) {
+                let (unit, plain) = self.unit_bytes(&at, piece, source, usize::MAX)?;
+                let unit = match plain {
+                    Some(_) => Some(unit.into_owned()),
+                    None => open_unit(&unit),
+                };
+                opened = unit.map(|unit| (key, unit));
+            }
+            let bytes = opened
+                .as_ref()
+                .and_then(|(_, unit)| piece_at(unit, at.unit_offset as usize))
+                .ok_or(ReadAgainRefused::PieceGone)?;
+            joined.extend_from_slice(up_to(left, bytes));
         }
         Ok((joined, 0))
+    }
+
+    /// Append to `joined` the first `left` bytes of the piece that `at`, the row
+    /// at `piece`, carries, all of it when it is no longer. No more of its unit
+    /// is read than they and `head` bytes in front of them take, unless the piece
+    /// begins further on.
+    #[cfg(feature = "reassembly")]
+    fn join_piece(
+        &self,
+        at: &UnitRow,
+        piece: u64,
+        source: &dyn UnitBytes,
+        (left, head): (usize, usize),
+        joined: &mut Vec<u8>,
+    ) -> Result<(), ReadAgainRefused> {
+        let from = at.unit_offset as usize;
+        let near = from.saturating_add(head).saturating_add(left);
+        for first in [near, usize::MAX] {
+            let (unit, _) = self.unit_bytes(at, piece, source, first)?;
+            let whole = unit.len() >= at.wire_len as usize;
+            if let Some(bytes) = piece_at(&unit, from) {
+                if whole || bytes.len() >= left {
+                    joined.extend_from_slice(up_to(left, bytes));
+                    return Ok(());
+                }
+            }
+            if whole {
+                break;
+            }
+        }
+        Err(ReadAgainRefused::PieceGone)
+    }
+
+    /// The message the row at `row` completed, as `reading` asks for it.
+    #[cfg(feature = "reassembly")]
+    fn read_joined(
+        &self,
+        row: u64,
+        first_produced: u64,
+        source: &dyn UnitBytes,
+        reading: Reading,
+    ) -> Result<ReadJoined, ReadAgainRefused> {
+        #[cfg(feature = "dissect")]
+        if let Reading::Front(reach) = reading {
+            let whole = self.joins.len_of(row);
+            if let Some(whole) = whole.filter(|whole| *whole > reach.first()) {
+                let (front, went) = self.joined(row, first_produced, source, reading)?;
+                let front = Cow::Owned(front);
+                if let Some(short) = Short::of(front, 0, whole, reach.keep, Stands::Records) {
+                    return Ok(ReadJoined {
+                        bytes: short.as_a_whole().into_owned(),
+                        went,
+                        cut: Some((short.sent.into_owned(), short.unread)),
+                    });
+                }
+            }
+        }
+        #[cfg(not(feature = "dissect"))]
+        let _ = reading;
+        let (bytes, went) = self.joined(row, first_produced, source, Reading::Whole)?;
+        Ok(ReadJoined {
+            bytes,
+            went,
+            #[cfg(feature = "dissect")]
+            cut: None,
+        })
+    }
+
+    /// The unit of `row`, the row at `produced`, cut short inside the payload its
+    /// last record ends in, where `reach` says; `None` for a unit to read whole.
+    /// `last` is where that record stands in the unit, and
+    /// its kind; `start` the context the unit was read in.
+    #[cfg(feature = "dissect")]
+    fn short_unit<'a>(
+        &'a self,
+        row: &UnitRow,
+        produced: u64,
+        source: &'a dyn UnitBytes,
+        reach: Reach,
+        start: &FlowContext,
+        last: (usize, u8),
+    ) -> Option<Short<'a>> {
+        let whole = row.wire_len as usize;
+        // An lz4 batch opens whole or not at all.
+        if whole <= reach.first() || row.flags & DECOMPRESSED != 0 {
+            return None;
+        }
+        let (at, kind) = last;
+        let stands = match kind {
+            InboundFrame::KIND_FRAME | InboundFrame::KIND_FRAGMENT => Stands::Transport,
+            InboundFrame::KIND_NETWORK => Stands::Network,
+            _ => return None,
+        };
+        let first = reach.first();
+        let (front, _) = self.unit_bytes(row, produced, source, first).ok()?;
+        // With no Init in the capture, a unit that can open with a batch header is
+        // read both ways to tell which it has, and only a whole one can be.
+        let could_be_headed = front
+            .first()
+            .is_some_and(|byte| byte & !BATCH_HEADER_COMPRESSION == 0);
+        if start.holds_no_init() && could_be_headed {
+            return None;
+        }
+        Short::of(front, at, whole, reach.keep, stands)
     }
 
     /// Stop reading the message `row` completed from its pieces, one of which is
@@ -3431,7 +3624,7 @@ impl Index {
         if !reads_pieces && !(let_go && self.joins.own.contains_key(&row)) {
             return;
         }
-        let joined = self.joined(row, first_produced, source);
+        let joined = self.joined(row, first_produced, source, Reading::Whole);
         self.bodies = self.bodies.saturating_sub(self.joins.forget(row));
         // A message that no longer joins is refused as it is read.
         let Ok((joined, _)) = joined else {
@@ -3526,7 +3719,7 @@ impl Index {
             return LetGo::default();
         };
         let position = usize::try_from(from.saturating_sub(first_produced)).unwrap_or(usize::MAX);
-        let read = self.read_unit(row, position, first_produced, source);
+        let read = self.read_unit(row, position, first_produced, source, Reading::Whole);
         let skeleton = read
             .as_ref()
             .ok()
@@ -3545,7 +3738,9 @@ impl Index {
             let again = self
                 .entry(position)
                 .and_then(|entry| match entry {
-                    Entry::Unit(row) => self.read_unit(row, position, first_produced, source).ok(),
+                    Entry::Unit(row) => self
+                        .read_unit(row, position, first_produced, source, Reading::Whole)
+                        .ok(),
                     Entry::Held => None,
                 })
                 .filter(|again| {
@@ -3613,7 +3808,7 @@ impl Index {
         read: &ReadAgain,
         source: &dyn UnitBytes,
     ) -> Option<Skeleton> {
-        let (wire, _) = self.unit_bytes(row, produced, source).ok()?;
+        let (wire, _) = self.unit_bytes(row, produced, source, usize::MAX).ok()?;
         let opened = (row.flags & DECOMPRESSED != 0).then_some(wire.len());
         let plain = match opened {
             Some(_) => Cow::Owned(open_unit(&wire)?),
@@ -3775,7 +3970,8 @@ impl Index {
                 break;
             }
             let produced = first_produced.saturating_add(position as u64);
-            let bytes = self.unit_bytes(&row, produced, source)?.0.into_owned();
+            let (bytes, _) = self.unit_bytes(&row, produced, source, usize::MAX)?;
+            let bytes = bytes.into_owned();
             // The row's anchor and not where the unit is read: a plaintext's
             // offsets are no stream's, and its row stands at its record.
             let packet = usize::try_from(row.anchor)
@@ -3859,6 +4055,7 @@ impl Index {
         position: usize,
         first_produced: u64,
         source: &dyn UnitBytes,
+        reading: Reading,
     ) -> Result<ReadAgain, ReadAgainRefused> {
         let batch = row.batch_index as usize;
         // Rows of a unit sit together, so the unit's rows begin `batch` rows
@@ -3870,15 +4067,22 @@ impl Index {
         };
         let mut messages: Vec<MessageFacts> = self.cut.get(..cut).unwrap_or_default().to_vec();
         let mut resync = if cut > 0 { self.cut_resync } else { None };
-        // The rows whose joined message was let go, by their place in the unit.
+        // The rows whose joined message is not what was sent, by their place in the
+        // unit.
         #[cfg(feature = "reassembly")]
-        let mut joined_less: Vec<(usize, u64)> = Vec::new();
+        let mut joined_less: Vec<(usize, ReadJoined)> = Vec::new();
+        #[cfg(feature = "dissect")]
+        let mut last_kind = 0;
         for (at, entry) in self.entries.iter_from(from).enumerate() {
             let Entry::Unit(member) = entry.entry() else {
                 break;
             };
             if member.batch_index as usize != messages.len() {
                 break;
+            }
+            #[cfg(feature = "dissect")]
+            {
+                last_kind = member.kind;
             }
             let member_produced = first_produced.saturating_add(from.saturating_add(at) as u64);
             let sparse = (member.flags & SPARSE != 0)
@@ -3893,11 +4097,13 @@ impl Index {
                 .flatten()
             {
                 Some(FateClass::Joined) => {
-                    let (joined, went) = self.joined(member_produced, first_produced, source)?;
-                    if went > 0 {
-                        joined_less.push((messages.len(), went));
+                    let mut read =
+                        self.read_joined(member_produced, first_produced, source, reading)?;
+                    let bytes = core::mem::take(&mut read.bytes);
+                    if read.is_less() {
+                        joined_less.push((messages.len(), read));
                     }
-                    Some(FragmentFate::Joined(joined))
+                    Some(FragmentFate::Joined(bytes))
                 }
                 Some(&fate) => Some(fate.with(Vec::new())),
                 None => None,
@@ -3918,8 +4124,35 @@ impl Index {
         };
         let direction = row.direction();
         let produced = first_produced.saturating_add(position as u64);
-        let (bytes, opened) = self.unit_bytes(&row, produced, source)?;
-        let mut frames = redecode_unit(
+        #[cfg(feature = "dissect")]
+        let short = match (reading, facts.messages.last()) {
+            (Reading::Front(reach), Some(last)) => self.short_unit(
+                &row,
+                produced,
+                source,
+                reach,
+                &start,
+                (last.unit_offset, last_kind),
+            ),
+            _ => None,
+        };
+        #[cfg(feature = "dissect")]
+        let as_read = short
+            .as_ref()
+            .map(|short| (short.as_a_whole(), short.unread));
+        #[cfg(not(feature = "dissect"))]
+        let as_read: Option<(Cow<'_, [u8]>, usize)> = {
+            let _ = reading;
+            None
+        };
+        let (bytes, opened, unread) = match as_read {
+            Some((bytes, unread)) => (bytes, None, unread),
+            None => {
+                let (bytes, opened) = self.unit_bytes(&row, produced, source, usize::MAX)?;
+                (bytes, opened, 0)
+            }
+        };
+        let mut frames = redecode_unit_with(
             UnitInput {
                 direction,
                 bytes: &bytes,
@@ -3934,9 +4167,14 @@ impl Index {
                 },
                 opened,
             },
-            &facts,
+            facts,
+            unread,
         )
         .map_err(ReadAgainRefused::ReadDifferently)?;
+        #[cfg(feature = "dissect")]
+        if let (Some(short), Some(last)) = (&short, frames.last_mut()) {
+            last.of_a_longer_message(&short.sent, short.unread);
+        }
         // The end a layer below gave the unit is no fact of its bytes.
         if let Some(end) = self.stated_end(&row) {
             for frame in &mut frames {
@@ -3953,9 +4191,15 @@ impl Index {
         // A message joined out of pieces is what its row carries, wherever the
         // bytes of its last piece are.
         #[cfg(feature = "reassembly")]
-        for (at, went) in joined_less {
+        for (at, read) in joined_less {
             if let Some(frame) = frames.get_mut(at) {
-                frame.body = Body::less(went);
+                if read.went > 0 {
+                    frame.body = Body::less(read.went);
+                }
+                #[cfg(feature = "dissect")]
+                if let Some((sent, unread)) = read.cut {
+                    frame.of_a_longer_join(sent, unread);
+                }
             }
         }
         Ok(ReadAgain {
@@ -3969,18 +4213,20 @@ impl Index {
     /// The bytes the unit of `row`, the row at `produced`, is read from: its own,
     /// or, once its bodies were let go, those with a stand-in for each; and, when
     /// they are an lz4 batch opened, the length it had on the wire
-    /// ([`UnitInput::opened`]). Refused where [`Self::read_unit`] says.
+    /// ([`UnitInput::opened`]). The first `first` of them, all when they are no
+    /// more. Refused where [`Self::read_unit`] says.
     fn unit_bytes<'a>(
         &'a self,
         row: &UnitRow,
         produced: u64,
         source: &'a dyn UnitBytes,
+        first: usize,
     ) -> Result<(Cow<'a, [u8]>, Option<usize>), ReadAgainRefused> {
         if let Some(skeleton) = self.skeleton_of(row, produced) {
-            let bytes = skeleton.filled(source.filler());
+            let bytes = skeleton.filled(source.filler(), first);
             return Ok((Cow::Owned(bytes), skeleton.opened()));
         }
-        match self.held_unit_bytes(row, produced, source) {
+        match self.held_unit_bytes(row, produced, source, first) {
             Some(bytes) => Ok((bytes, None)),
             None if row.logged() || row.kept() => Err(ReadAgainRefused::LogGone {
                 len: row.wire_len as usize,
@@ -4004,29 +4250,32 @@ impl Index {
             .flatten()
     }
 
-    /// The bytes of the unit of `row`, the row at `produced`, as they crossed the
-    /// wire, when the list or `source` still holds them all.
+    /// The first `first` bytes of the unit of `row`, the row at `produced`, as they
+    /// crossed the wire, all of them when they are no more; `None` when neither
+    /// the list nor `source` holds them.
     fn held_unit_bytes<'a>(
         &'a self,
         row: &UnitRow,
         produced: u64,
         source: &'a dyn UnitBytes,
+        first: usize,
     ) -> Option<Cow<'a, [u8]>> {
         if row.kept() {
             let unit = row.unit_key(produced);
             return match self.kept.get(&unit) {
-                Some(kept) => Some(Cow::Borrowed(&*kept.bytes)),
+                Some(kept) => Some(Cow::Borrowed(up_to(first, &kept.bytes))),
                 None => self
                     .skeletons
                     .get(&unit)
                     .filter(|skeleton| !skeleton.has_holes())
-                    .map(|skeleton| Cow::Owned(skeleton.filled(0))),
+                    .map(|skeleton| Cow::Owned(skeleton.filled(0, first))),
             };
         }
-        let len = row.wire_len as usize;
+        let whole = row.wire_len as usize;
+        let len = whole.min(first);
         if !row.logged() {
-            let (body, end) = row.body();
-            return source.stream_bytes(row.direction(), body, end);
+            let (body, _) = row.body();
+            return source.stream_bytes(row.direction(), body, body.saturating_add(len));
         }
         match LogPlace::of(row.locator) {
             // The unit is the stream's own bytes: the holder's source reads it.
@@ -4037,7 +4286,7 @@ impl Index {
             // before them: read both and unmask, a copy that lives for this read.
             LogPlace::StreamMasked(at) => StreamSpan {
                 at,
-                len: row.wire_len,
+                len: u32::try_from(len).unwrap_or(row.wire_len),
                 masked: true,
             }
             .read(row.direction(), source),
@@ -4046,14 +4295,22 @@ impl Index {
             LogPlace::Frames(_) => {
                 let mut joined = Vec::with_capacity(len);
                 for span in self.spans.get(&row.end_key())? {
+                    let left = len.saturating_sub(joined.len());
+                    if left == 0 {
+                        break;
+                    }
+                    let span = StreamSpan {
+                        len: u32::try_from(left).map_or(span.len, |left| span.len.min(left)),
+                        ..*span
+                    };
                     joined.extend_from_slice(&span.read(row.direction(), source)?);
                 }
                 (joined.len() == len).then_some(Cow::Owned(joined))
             }
             place => self
                 .log
-                .get(place, len, source.container())
-                .map(Cow::Borrowed),
+                .get(place, whole, source.container())
+                .map(|unit| Cow::Borrowed(up_to(len, unit))),
         }
     }
 
@@ -4064,6 +4321,7 @@ impl Index {
         position: usize,
         first_produced: u64,
         source: &dyn UnitBytes,
+        reading: Reading,
     ) -> Result<Option<Row<'a>>, ReadAgainRefused> {
         let produced = first_produced.saturating_add(position as u64);
         let Some(entry) = self.entry(position) else {
@@ -4074,7 +4332,7 @@ impl Index {
                 .held(position, first_produced)
                 .map(|frame| Row::held(frame, produced)),
             Entry::Unit(row) => self
-                .read_unit(row, position, first_produced, source)?
+                .read_unit(row, position, first_produced, source, reading)?
                 .take(position)
                 .map(|frame| Row::read(frame, produced)),
         })
@@ -4123,7 +4381,7 @@ impl Index {
             }
             Entry::Unit(row) => {
                 let frame = self
-                    .read_unit(row, 0, first_produced, source)
+                    .read_unit(row, 0, first_produced, source, Reading::Whole)
                     .map(|mut unit| unit.take(0));
                 let _ = self.entries.pop_front();
                 #[cfg(feature = "reassembly")]
@@ -4250,6 +4508,7 @@ fn kind_of(frame: &PassiveFrame) -> u8 {
 pub struct Messages<'a> {
     list: &'a MessageList,
     source: &'a dyn UnitBytes,
+    reading: Reading,
 }
 
 impl core::fmt::Debug for Messages<'_> {
@@ -4261,6 +4520,26 @@ impl core::fmt::Debug for Messages<'_> {
 }
 
 impl<'a> Messages<'a> {
+    /// These messages for a reader that shows no more than `reach.keep` bytes of
+    /// a payload, and is not to pay for the rest.
+    ///
+    /// Every row reads as it does whole, its lengths and coordinates among it,
+    /// but for the payload it ends in: of one that goes on past what was read,
+    /// the first `reach.keep` bytes are there and [`PassiveFrame::payload_unread`] says
+    /// how many are not. What a row costs is then bound by `reach` and not by the
+    /// payload's size. A row whose size is in something else (an extension, a
+    /// payload laid out in slices, a large record in front of others, an lz4
+    /// batch) is read whole, and so is a row the list keeps decoded, which costs
+    /// nothing to hand out.
+    #[cfg(feature = "dissect")]
+    #[must_use]
+    pub fn by_front(self, reach: Reach) -> Self {
+        Self {
+            reading: Reading::Front(reach),
+            ..self
+        }
+    }
+
     /// Messages held: [`MessageList::len`].
     #[inline]
     pub fn len(&self) -> usize {
@@ -4312,7 +4591,9 @@ impl<'a> Messages<'a> {
         let produced = self.first_produced().saturating_add(index as u64);
         match &list.rows {
             Store::Held(log) => Ok(log.get(index).map(|frame| Row::held(frame, produced))),
-            Store::Indexed(entries) => entries.row(index, self.first_produced(), self.source),
+            Store::Indexed(entries) => {
+                entries.row(index, self.first_produced(), self.source, self.reading)
+            }
         }
     }
 
@@ -4325,11 +4606,17 @@ impl<'a> Messages<'a> {
     /// let go ([`Body::LetGo`]) or whose source no longer holds it, and past the
     /// end.
     pub fn unit_bytes(&self, index: usize) -> Option<Cow<'a, [u8]>> {
+        self.unit_front(index, usize::MAX)
+    }
+
+    /// The first `first` of [`Self::unit_bytes`], all of them when they are no
+    /// more.
+    pub fn unit_front(&self, index: usize, first: usize) -> Option<Cow<'a, [u8]>> {
         let list: &'a MessageList = self.list;
         let source: &'a dyn UnitBytes = self.source;
         let whole = || {
             list.whole_unit(self.first_produced().saturating_add(index as u64))
-                .map(Cow::Borrowed)
+                .map(|unit| Cow::Borrowed(up_to(first, unit)))
         };
         match &list.rows {
             Store::Held(log) => log.get(index).and_then(|_| whole()),
@@ -4337,7 +4624,7 @@ impl<'a> Messages<'a> {
                 Entry::Held => whole(),
                 Entry::Unit(row) => {
                     let produced = self.first_produced().saturating_add(index as u64);
-                    entries.held_unit_bytes(&row, produced, source)
+                    entries.held_unit_bytes(&row, produced, source, first)
                 }
             },
         }
@@ -4484,6 +4771,7 @@ enum Walk<'a> {
         index: &'a Index,
         first_produced: u64,
         source: &'a dyn UnitBytes,
+        reading: Reading,
         front: usize,
         back: usize,
         /// The unit last read walking forward, until its rows are taken.
@@ -4513,6 +4801,7 @@ impl Clone for RowIter<'_> {
                 index,
                 first_produced,
                 source,
+                reading,
                 front,
                 back,
                 ahead: _,
@@ -4520,6 +4809,7 @@ impl Clone for RowIter<'_> {
                 index,
                 first_produced: *first_produced,
                 source: *source,
+                reading: *reading,
                 front: *front,
                 back: *back,
                 ahead: None,
@@ -4535,6 +4825,7 @@ fn walk_row<'a>(
     index: &'a Index,
     first_produced: u64,
     source: &dyn UnitBytes,
+    reading: Reading,
     position: usize,
     ahead: &mut Option<ReadAgain>,
 ) -> Option<Row<'a>> {
@@ -4550,7 +4841,7 @@ fn walk_row<'a>(
             // A unit its source let go of ends the walk: the rows it would hand
             // out are not the ones the capture holds.
             let mut unit = index
-                .read_unit(row, position, first_produced, source)
+                .read_unit(row, position, first_produced, source, reading)
                 .ok()?;
             let frame = unit.take(position);
             *ahead = Some(unit);
@@ -4575,6 +4866,7 @@ impl<'a> Iterator for RowIter<'a> {
                 index,
                 first_produced,
                 source,
+                reading,
                 front,
                 back,
                 ahead,
@@ -4584,7 +4876,7 @@ impl<'a> Iterator for RowIter<'a> {
                 }
                 let position = *front;
                 *front = position.saturating_add(1);
-                walk_row(index, *first_produced, *source, position, ahead)
+                walk_row(index, *first_produced, *source, *reading, position, ahead)
             }
         }
     }
@@ -4635,6 +4927,7 @@ impl DoubleEndedIterator for RowIter<'_> {
                 index,
                 first_produced,
                 source,
+                reading,
                 front,
                 back,
                 ..
@@ -4643,7 +4936,10 @@ impl DoubleEndedIterator for RowIter<'_> {
                     return None;
                 }
                 *back = back.saturating_sub(1);
-                index.row(*back, *first_produced, *source).ok().flatten()
+                index
+                    .row(*back, *first_produced, *source, *reading)
+                    .ok()
+                    .flatten()
             }
         }
     }
@@ -4702,6 +4998,7 @@ impl<'a> Rows<'a> {
                     index,
                     first_produced: self.messages.first_produced(),
                     source: self.messages.source,
+                    reading: self.messages.reading,
                     front: self.from.min(len),
                     back: len,
                     ahead: None,
@@ -5033,6 +5330,11 @@ impl Drop for Discarded {
              that discards silently reports a floor as a total."
         );
     }
+}
+
+/// The first `first` of `bytes`, all of them when they are no more.
+fn up_to(first: usize, bytes: &[u8]) -> &[u8] {
+    bytes.get(..first).unwrap_or(bytes)
 }
 
 /// The sum of counts of one kind (bytes, messages), which saturates rather than wrap.
@@ -6272,6 +6574,136 @@ mod tests {
             assert!(matches!(list.rows, Store::Indexed(_)), "{door:?}: entries");
             assert_eq!(list.len(), kept.len());
             (list, kept)
+        }
+
+        /// Every row of `list` read as far as `reach` is the row read whole, but
+        /// for the payload it ends in, which says how much of it is not there.
+        /// Says how many rows left some of one unread.
+        fn assert_fronts(
+            list: &MessageList,
+            source: &dyn UnitBytes,
+            reach: crate::unit_front::Reach,
+        ) -> usize {
+            fn carried(row: &PassiveFrame) -> &[u8] {
+                match (&row.carried, &row.frame) {
+                    (Carried::Reassembled { joined, .. }, _) => joined,
+                    (_, Ok(InboundFrame::Frame { payload, .. })) => payload,
+                    (_, Ok(InboundFrame::Fragment { payload, .. })) => payload,
+                    _ => &[],
+                }
+            }
+            fn records(row: &PassiveFrame) -> Option<&crate::network_message::BatchParse> {
+                match &row.carried {
+                    Carried::Batch(batch) | Carried::Reassembled { batch, .. } => Some(batch),
+                    _ => None,
+                }
+            }
+            let rows = list.read(source);
+            let fronts = rows.by_front(reach);
+            let mut cut = 0;
+            for (k, front) in fronts.iter().enumerate() {
+                let whole = rows.get(k).expect("reads again");
+                let what = alloc::format!("row {k} by {reach:?}");
+                assert_eq!(RowHead::of(&front), RowHead::of(&whole), "{what}");
+                assert_eq!(front.body, whole.body, "{what}");
+                assert!(front.reads_alike(&whole), "{what}: {:?}", *front);
+                let produced = list.produced() - list.len() as u64 + k as u64;
+                let place = |row: &PassiveFrame| {
+                    let fact = list.chain_of(produced, row)?;
+                    Some((fact.placed?, fact))
+                };
+                assert_eq!(place(&front), place(&whole), "{what}");
+                let row: &PassiveFrame = &whole;
+                if let (Some((placed, _)), Ok(InboundFrame::Fragment { payload, .. })) =
+                    (place(row), &row.frame)
+                {
+                    assert_eq!(placed.length, payload.len() as u64, "{what}");
+                }
+                let (read, sent) = (carried(&front), carried(&whole));
+                assert_eq!(read.len() + front.payload_unread, sent.len(), "{what}");
+                assert_eq!(read, &sent[..read.len()], "{what}");
+                let (Some(parsed), Some(sent)) = (records(&front), records(&whole)) else {
+                    cut += usize::from(front.payload_unread > 0);
+                    continue;
+                };
+                assert_eq!(parsed.spans, sent.spans, "{what}");
+                let last = parsed.messages.len() - 1;
+                for (at, message) in parsed.messages.iter().enumerate() {
+                    let (read, sent) = (payload_of(message), payload_of(&sent.messages[at]));
+                    let unread = front.payload_unread_of(at);
+                    assert!(
+                        unread == 0 || (at == last && read.len() == reach.keep),
+                        "{what}"
+                    );
+                    assert_eq!(read.len() + unread, sent.len(), "{what}, record {at}");
+                    assert_eq!(read, &sent[..read.len()], "{what}, record {at}");
+                    cut += usize::from(unread > 0);
+                    if at == last {
+                        assert_last_payload(&rows, k, &whole, sent);
+                    }
+                }
+            }
+            cut
+        }
+
+        /// The payload `sent` the row at `k` ends in is read where it stands, from
+        /// any byte on, unless it was let go of or came in an lz4 batch.
+        fn assert_last_payload(rows: &Messages<'_>, k: usize, whole: &PassiveFrame, sent: &[u8]) {
+            let found = rows.last_payload(k, sent.len());
+            let joined = matches!(whole.carried, Carried::Reassembled { .. });
+            if whole.payload_let_go(sent.len()) || (whole.decompressed.is_some() && !joined) {
+                assert!(found.and_then(|found| found.whole()).is_none(), "row {k}");
+                return;
+            }
+            let found = found.expect("the payload stands");
+            assert_eq!(found.len(), sent.len(), "row {k}");
+            assert_eq!(found.whole().expect("reads"), sent, "row {k}");
+            for at in (0..sent.len()).step_by(97).chain([sent.len() - 1]) {
+                let some = found.from(at).expect("reads");
+                assert!(!some.is_empty(), "row {k} from {at}");
+                assert_eq!(*some, sent[at..at + some.len()], "row {k} from {at}");
+            }
+            assert_eq!(found.from(sent.len()).as_deref(), Some(&[][..]));
+            assert!(found.from(sent.len() + 1).is_none());
+            assert!(rows.last_payload(k, usize::MAX).is_none());
+        }
+
+        fn payload_of(message: &crate::network_message::NetworkMessage) -> &[u8] {
+            use wz_codecs::push::PushOwnedVariant;
+            let crate::network_message::NetworkMessage::Push(push) = message else {
+                panic!("a push: {message:?}");
+            };
+            let PushOwnedVariant::CodecZenohMsgPut(put) = &push.body else {
+                panic!("a put: {push:?}");
+            };
+            crate::put_payload::inline_bytes(put).expect("bytes in the message")
+        }
+
+        /// Wherever the bytes are (the unit in the list, a message in its pieces,
+        /// in a copy because a piece's row went, or with its bodies let go), a row
+        /// read by its front is the row read whole but for its payload.
+        #[test]
+        fn a_row_read_by_its_front_differs_in_its_payload_alone() {
+            use crate::unit_front::Reach;
+            for door in [Door::Logged, Door::Streamed] {
+                let units = units(2, door);
+                for let_go in [false, true] {
+                    let (mut list, kept) = read(&units, door);
+                    let mut census = DroppedFrameCensus::default();
+                    for step in 0..kept.len() {
+                        for (keep, head) in [(0, 2), (0, 40), (7, 16), (100, 300), (64, 4096)] {
+                            let cut = assert_fronts(&list, &Gone(0xEE), Reach { keep, head });
+                            let expects = head == 40 && step == 0;
+                            assert!(cut > 0 || !expects, "{door:?}: nothing was cut");
+                        }
+                        if let_go {
+                            let _ = list.let_go_oldest_body(&Gone(0));
+                        } else {
+                            census.absorb(list.discard_oldest(&Gone(0)).expect("a row"));
+                        }
+                    }
+                }
+            }
         }
 
         /// Every row of `list` is `kept`'s from `from` on: the whole of it while

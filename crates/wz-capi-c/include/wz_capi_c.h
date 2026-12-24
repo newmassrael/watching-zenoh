@@ -223,8 +223,9 @@ z_result_t wz_capi_c_config_disposition(const char *path, int32_t *out);
  * as the JSON5 `zenohd -c` reads.
  *
  * NOT zc_config_to_string, which echoes back EXACTLY the keys YOU
- * stated and nothing else. This one RESOLVES them, so the document it
- * writes also carries every honoured key you never mentioned -- which
+ * stated and nothing else, less the key material (the *_base64 members)
+ * and what else upstream writes in no document. This one RESOLVES them,
+ * so the document it writes also carries every honoured key you never mentioned -- which
  * is what a real zenoh node would have run with. A caller writing a
  * file for zenohd wants this one; a caller echoing its own
  * configuration wants that one.

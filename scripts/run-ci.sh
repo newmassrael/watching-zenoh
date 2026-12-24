@@ -6759,6 +6759,14 @@ layer_c1mq_model_checked_doors() {
         _runci_guarded_test "C1mq app-transport-group-declarations" \
         timeout --kill-after=10 300 cargo test -p wz-capi-pico --features "$features,multicast-declarations" \
         --test wz_capi_pico_it -- files::app_transport_doors::a_two_member_group_carries_a_put_and_a_get --test-threads=1
+    # Every door again where a stream's bytes lie in the two places a program's stack may receive
+    # into (`app-transport-lend`), and the sessions whose streams are received so.
+    _runci_leg build-lent-doors -- _c1mq_cargo test -p wz-capi-pico \
+        --features "$features,app-transport-lend" --test wz_capi_pico_it --no-run --quiet
+    _runci_leg app-transport-lent-doors --after build-lent-doors -- \
+        _runci_guarded_test "C1mq app-transport-lent-doors" \
+        timeout --kill-after=10 300 cargo test -p wz-capi-pico --features "$features,app-transport-lend" \
+        --test wz_capi_pico_it -- files::app_transport_doors:: --test-threads=1
     _runci_legs_close
 }
 
@@ -7303,6 +7311,11 @@ layer_c0i_impact_ref_gate() {
     # is filed.
     if ! python3 -I scripts/lib/round_descriptor.py --selftest >/dev/null; then
         echo "  Layer C0i FAIL: scripts/lib/round_descriptor.py --selftest failed" >&2
+        return 1
+    fi
+    # The inventory's changes the same filing applies: what an edit is, and when it is refused.
+    if ! python3 -I scripts/lib/inventory_edits.py --selftest >/dev/null; then
+        echo "  Layer C0i FAIL: scripts/lib/inventory_edits.py --selftest failed" >&2
         return 1
     fi
     # THE STORE'S VALIDATION, ONCE PER STATE (`scripts/lib/validate_once.py`, the door
@@ -28572,6 +28585,22 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_refused_config_document_names_the_member_that_was_refused"
+    # The same binary's read-back: each path of upstream's default config, asked of a config that
+    # states nothing and of ones that state some, answers what the real library answers.
+    wz_test_args wz-integration-tests zenoh_c_config_document_oracle
+    _runci_leg a-config-get-answers-the-default-of-what-the-config-does-not-state --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_config_get_answers_the_default_of_what_the_config_does_not_state" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_config_get_answers_the_default_of_what_the_config_does_not_state"
+    # The same binary's writer: of the members stated, the document holds the ones the real
+    # library's holds, and so no key material.
+    wz_test_args wz-integration-tests zenoh_c_config_document_oracle
+    _runci_leg a-config-document-writes-no-key-material --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_config_document_writes_no_key_material" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_config_document_writes_no_key_material"
     # R311y564 — the DROP-IN CENSUS, the question the corpus report cannot ask.
     # `capi_c_coverage.py` above counts upstream EXAMPLES that link (29 of 29);
     # this counts SYMBOLS the real library defines and wz does not (180 of 568 at

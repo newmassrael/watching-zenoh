@@ -2245,9 +2245,11 @@ local = "never"
 # `test-legs-owed` writes the tests no leg runs, which no other reads; it runs after the two that
 # write a source.
 #
-# `window_max` is 1, so the integrator does not speculate: the hook is heavy and the workstation's
-# cores are shared, and a window above 1 runs several hook runs at once. Raise it when the queue
-# has measured a wait that speculation would remove (`bx --land-queue --stats`).
+# `window_max` is 2 (owner, 2026-12-24): a round judges the whole batch and the half of it at once, so
+# a batch red past its half still lands the half. With 1, three batches in a row were red or withdrawn
+# on 2026-12-24 and nothing landed in the 50 minutes they took. Two judgments share the fleet, so each
+# is slower: go back to 1 if the median round of `bx --land-queue --stats` comes near twice what it
+# was before this value landed.
 #
 # `strategy = "merge"` (owner decision 2026-11-15): the integrator puts a merge commit on the tip
 # instead of replaying the item's commits. Several sessions build integration branches that merge
@@ -2300,11 +2302,18 @@ derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "cen
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
-window_max     = 1
+window_max     = 2
 # Each item is also judged alone beside the round (bx RFC 0024, 4.7f), so one that is red by itself is
 # returned without holding the others. Its commits are the round's own since bx d9aae5f6; before that
 # gate 0c of the hook refused every item judged so (2026-12-20).
 alone          = true
+
+# `units = 1` waits for no batch to fill; the table is here for `bisect`: the second place of a round
+# judges the half of the batch, and a red batch is narrowed by halves (bx RFC 0109, 4.2).
+[land.batch]
+units   = 1
+minutes = 1
+bisect  = true
 
 # THE MERGES ARE DECLARED HERE ONCE. A [land.merge.<name>] is a merge's one declaration: its paths
 # and its command. bx installs it in the integrator's clone as `merge.bx-land-<name>`, with a line
@@ -2378,14 +2387,20 @@ driver = "python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-s
 # without its leg is refused there too. What a merge cannot judge (a feature the merged manifests
 # no longer declare) the legs' and the census's own checks judge on the merged tree. The replay of
 # the merges that met in the two tables before they were rows is the driver's --selftest.
-# The tab-separated tables, one line a row under its first cell, merge by the same driver
-# (row_table.py, "Tables of one line a row"): every lane writes rows of them, and neighbouring
-# rows met as text.
+# The tables of one line a row under a key merge by the same driver (row_table.py, "Tables of one
+# line a row"): every lane writes rows of them, and neighbouring rows met as text. Its --check
+# refuses a tracked .tsv of keyed rows that is not among them.
 # .gitattributes names the same driver as `wz-row-table` for a session's own clone.
 [land.merge.row-table]
 paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml",
           "scripts/lib/lane_forms.toml", "deploy/test-sets/removed.toml",
           "docs/crossimpl/links.toml", "deploy/neutral-basis-owed.toml",
+          "deploy/c11/footprint.tsv", "deploy/c11/refusals.tsv", "docs/config-key-effect-witnesses.tsv",
+          "docs/z8-examples-expected.tsv", "docs/z8-expected-coop.tsv", "docs/z8-expected.tsv",
+          "scripts/lib/c1bnl_build_weights.tsv", "scripts/lib/c1bnl_leg_weights.tsv",
+          "scripts/lib/c1bzr_crate_weights.tsv", "scripts/lib/c1cf_member_weights.tsv",
+          "scripts/lib/c1cn_census_weights.tsv", "scripts/lib/c1cs_case_weights.tsv",
+          "scripts/lib/verdict_leg_killers.tsv", "scripts/lib/z8_row_weights.tsv",
           "docs/deterministic-tests/python-nondeterministic.tsv", "docs/deterministic-tests/python-system-layer.tsv",
           "tools/wz-verify/retired-scripts.tsv",
           "deploy/test-sets/pending", "docs/test-legs/owed.toml"]

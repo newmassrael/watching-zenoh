@@ -39,7 +39,9 @@ before submission: nothing of them has to wait for the integrator.
      the round of an item that was returned or never submitted; a new round beside it would file the
      same work twice, so `land.sh` takes those `--ahead` names (`rounds_left`) out in the commit
      of its own round. A branch submitted again while its item is open carries
-     that item's round, which is no refusal (docs/design/land-submit-side.md, 7);
+     that item's round, which is no refusal (docs/design/land-submit-side.md, 7). A file of inventory
+     edits beside them (`inventory_edits.py`) is a lane's own change and no round: it stays, unless
+     main has held its path, so that the filing applied it already;
   4. what is the item's own: the paths its merge changes of the tip, round descriptors aside, on
      main and then on the tip of 2. An item that changes nothing main and the items ahead do not
      make already would land a round that tells another item's work (the folder was not on the
@@ -180,6 +182,7 @@ from merge_keeps_parents_gate import (  # noqa: E402
     run_within,
 )
 import hosted_artifacts  # noqa: E402
+import inventory_edits  # noqa: E402
 import opcount_lowered  # noqa: E402
 import opcount_ratchet  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
@@ -632,10 +635,19 @@ def _touched(root: Path, base: str, commit: str) -> set[str]:
 
 
 def _changed(root: Path, before: str, after: str) -> list[str]:
-    """The paths whose entries differ between two trees, round descriptors aside, sorted."""
+    """The paths whose entries differ between a commit and a tree made on it, sorted, the round descriptors
+    aside and the inventory edits the commit's history applied (`_applied`)."""
     out = _text(root, "diff-tree", "-r", "-z", "--no-renames", "--name-only", f"{before}^{{tree}}",
                 f"{after}^{{tree}}")
-    return sorted(p for p in out.split("\0") if p and not p.startswith(ROUNDS_PENDING))
+    return sorted(p for p in out.split("\0") if p and not (
+        p.startswith(ROUNDS_PENDING) and (not inventory_edits.is_edits(p) or _applied(root, before, p))))
+
+
+def _applied(root: Path, base: str, path: str) -> bool:
+    """Whether a file of inventory edits landed with `base`: its history held the path, and the filing
+    deletes the file it applies. The whole history is read: a merge that takes the file out of the side
+    that brought it is otherwise read by its other side alone."""
+    return bool(_text(root, "log", "--max-count=1", "--full-history", "--format=%h", base, "--", path).strip())
 
 
 def _commits_on(root: Path, path: str, side: str, *lacking: str) -> list[str]:
@@ -900,13 +912,15 @@ def _blob(root: Path, rev: str, path: str) -> str | None:
 
 def added_rounds(root: Path, base: str, head: str) -> list[str]:
     """The round descriptors `head` adds to `base`: those of its tree that their merge base lacks. One
-    the merge base holds came to main with the item that carried it, and the filing took it out."""
+    the merge base holds came to main with the item that carried it, and the filing took it out. A file
+    of inventory edits is among them only where `base` applied it (`_applied`)."""
     def held(rev: str) -> list[str]:
         listed = _text(root, "ls-tree", "-r", "--name-only", rev, "--", ROUNDS_PENDING)
         return [p for p in listed.splitlines() if p.endswith(".toml")]
 
     before = set(held(_text(root, "merge-base", base, head).strip()))
-    return [p for p in held(head) if p not in before]
+    return [p for p in held(head) if p not in before
+            and (not inventory_edits.is_edits(p) or _applied(root, base, p))]
 
 
 def uncarried_rounds(root: Path, base: str, head: str, queue: list[Queued] | None) -> list[str]:
@@ -1556,6 +1570,14 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                rc == 0 and took == [after] and len(rounds_of(after)) == 1 and old not in rounds_of(after)
                and _text(root, "rev-parse", f"{after}^").strip() == carried and f"land: {old} is no open item's round" in said
                and f"asked of {old}" not in said and not _text(root, "status", "--porcelain", "--", "docs").strip(), (rc, said))
+        lanes = f"docs/rounds/pending/lane{inventory_edits.SUFFIX}"
+        both = fx.commit({lanes: "shaped\n"})
+        rc, said, took, after = land(both, "--commit", both, *told)
+        # Red when the landing's own round takes a lane's edits out of the branch, or the filing is not asked of them.
+        expect("land.sh: a lane's inventory edits stay beside the new round, and are asked",
+               rc == 0 and took == [after] and old not in rounds_of(after) and lanes in rounds_of(after)
+               and f"asked of {lanes}" in said and f"land: {lanes}" not in said, (rc, said))
+        git(root, "reset", "-q", "--hard", carried)
         rc, said, took, after = land(carried, "--commit", carried, "--ledger-only", *told)
         expect("land.sh: nor does a refused item lose it",
                rc == 1 and took == [] and after == carried and f"land: {old} is no open item's round" in said
@@ -2505,6 +2527,22 @@ def selftest() -> int:
         expect("a change main already made in another commit is refused, and main named",
                r.refused() and any(f"{main} already holds every change of it" in ln for ln in r.lines()),
                r.lines())
+        at(main)
+        edits = f"{ROUNDS_PENDING}lane{inventory_edits.SUFFIX}"
+        lane = fx.commit({edits: "a lane's\n"})
+        r = preflight(root, main, lane, [], {}, new_round=True)
+        # Red when a lane's edits are taken for a returned item's round, or for nothing of its own.
+        expect("a lane's inventory edits are its own change, and no round",
+               not r.refused() and r.left == [edits] and rounds_left(root, main, lane, []) == ([], ""), r.lines())
+        # As the landing makes it where the merge itself holds what the filing left.
+        applied = git(root, "commit-tree", f"{main}^{{tree}}", "-p", main, "-p", lane, "-m", "landed",
+                      env=FIXTURE_COMMIT_ENV).decode("ascii").strip()
+        at(main)
+        stale = fx.commit({edits: "a lane's\n", "d.txt": "since\n"})
+        # Red when edits main applied are filed again by the branch's next landing.
+        expect("edits main applied are left out, and are nothing of its own",
+               rounds_left(root, applied, stale, []) == ([edits], "")
+               and preflight(root, applied, stale, [], {}).left == ["d.txt"], rounds_left(root, applied, stale, []))
         at(main)
         alone = fx.commit({f"{ROUNDS_PENDING}alone.toml": "a round\n"})
         expect("a round with no change beside it is refused", preflight(root, main, alone, [], {}).refused())
