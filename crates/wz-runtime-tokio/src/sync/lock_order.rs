@@ -1002,6 +1002,32 @@ mod tests {
         assert_eq!(twice[0], twice[1]);
     }
 
+    /// Every lock the runtime makes for the session core is classed by where its maker was called,
+    /// not by the line of the runtime that builds it. Turned red by a maker without its
+    /// `track_caller`, whose locks are one class whatever they guard.
+    #[test]
+    fn a_lock_the_runtime_makes_is_classed_by_its_makers_caller() {
+        use crate::runtime_impl::TokioRuntime;
+        use wz_runtime_core::Runtime;
+        use wz_session_core::link::{SessionRuntime, TxQueueShape};
+
+        let made = [
+            ("new_mutex", TokioRuntime::new_mutex(0u8).made.at),
+            (
+                "new_mutex_held_across_waits",
+                TokioRuntime::new_mutex_held_across_waits(0u8).made.at,
+            ),
+            ("new_local", TokioRuntime::new_local(0u8).made.at),
+            (
+                "own_lock",
+                TokioRuntime::own_lock(None::<TxQueueShape>).made.at,
+            ),
+        ];
+        for (maker, at) in made {
+            assert_eq!(at.file(), file!(), "{maker}");
+        }
+    }
+
     /// The release at exit frees every order, nesting and stack the process holds, and leaves
     /// them to a thread that holds the process's lock. A process of its own: the one the
     /// other tests record into is not emptied under them.

@@ -8303,6 +8303,53 @@ mod reconnect_tx_tests {
         actions.enter_established();
     }
 
+    /// A session that counted a batch it drained replays its declarations on the next link. The
+    /// drain counts into the transport's partition under a conduit, and the replay waits for a
+    /// conduit under the cache: two locks, taken in one order each. Turned red by the two classed
+    /// as one lock (`SessionRuntime::own_lock` without its `track_caller`), which the lock-order
+    /// check of a debug build refuses as a cycle, ending the thread that replays.
+    #[cfg(all(feature = "transport-batching", feature = "transport-stats"))]
+    #[test]
+    fn a_replay_after_a_counted_drain_closes_no_cycle_of_locks() {
+        use wz_session_core::link::{
+            BoxedLinkDriver, CloseWait, IdleFlush, LinkEnds, LinkKind, LinkSendOutcome,
+        };
+        use wz_session_core::reliability::Reliability;
+
+        /// The recorder under a link that names its ends, which is what the session counts by.
+        struct Named(Arc<crate::test_fixtures::RecordingLinkDriver>);
+        impl BoxedLinkDriver for Named {
+            fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
+                self.0.send_blocking(bytes, reliability)
+            }
+            fn open_blocking(&self) {}
+            fn close(&self, _: CloseWait) {}
+            fn link_ends(&self) -> Option<LinkEnds<'_>> {
+                Some(LinkEnds::named(LinkKind::Unixpipe, "/here", "/there"))
+            }
+        }
+
+        let driver = crate::test_fixtures::recording_driver();
+        let actions = crate::test_fixtures::established_actions(
+            Arc::new(Named(driver.clone())),
+            wz_runtime_tokio_test_support::fixture_session_init_params(),
+        );
+        actions.set_auto_batching(true);
+        paced_fixture_declarations(&actions, &driver, 1);
+        let uncounted = actions.stats_metrics();
+        assert_eq!(actions.flush_staged(), IdleFlush::Drained);
+        assert_ne!(
+            actions.stats_metrics(),
+            uncounted,
+            "CONTROL: the drain counted its batch"
+        );
+        let first = driver.frame_count();
+        reopened(&actions);
+        assert_eq!(actions.replay_declarations().expect("replay"), 3);
+        actions.flush_staged();
+        assert!(driver.frame_count() > first, "the next link was sent it");
+    }
+
     /// The id `actions` names `key`, declared under `id`, by: 0 where it goes whole.
     fn named_id(
         actions: &super::SessionLinkActions,
