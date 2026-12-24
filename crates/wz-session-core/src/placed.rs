@@ -243,7 +243,7 @@ impl<'r, D> ValuePlace<'r, D> {
     /// `value` written whole at the place.
     #[inline(always)]
     pub fn write(self, value: D) -> ValueWritten<'r, D> {
-        ValueWritten(NonNull::from(self.0.write(value)), PhantomData)
+        ValueWritten::at(self.0.write(value))
     }
 
     /// The value `write` writes at the place part by part (`write_fields!`), where a value of it
@@ -256,7 +256,7 @@ impl<'r, D> ValuePlace<'r, D> {
     pub unsafe fn write_with(self, write: impl FnOnce(*mut D)) -> ValueWritten<'r, D> {
         write(self.0.as_mut_ptr());
         // SAFETY: the caller's contract: `write` wrote it whole.
-        ValueWritten(unsafe { self.0.assume_init_mut() })
+        ValueWritten::at(unsafe { self.0.assume_init_mut() })
     }
 }
 
@@ -269,9 +269,22 @@ impl<'r, D> ValuePlace<'r, D> {
 /// address and no reference: a reference an argument holds is the only way to its value until the
 /// call returns, whether the call still uses it or not.
 #[must_use = "dropped, it drops the value at its place: `keep` it, or hold it until the making is whole"]
-pub struct ValueWritten<'r, D>(NonNull<D>, PhantomData<&'r mut D>);
+pub struct ValueWritten<'r, D> {
+    // Named, so no part of the value a holder reads through it is hidden behind one of its own.
+    at: NonNull<D>,
+    _lent: PhantomData<&'r mut D>,
+}
 
-impl<D> ValueWritten<'_, D> {
+impl<'r, D> ValueWritten<'r, D> {
+    /// The owner of the value written at `value`.
+    #[inline(always)]
+    fn at(value: &'r mut D) -> Self {
+        Self {
+            at: NonNull::from(value),
+            _lent: PhantomData,
+        }
+    }
+
     /// The making is whole: the value stays at its place, its owner's to drop.
     #[inline(always)]
     pub fn keep(self) {
@@ -281,7 +294,7 @@ impl<D> ValueWritten<'_, D> {
     /// Where the value lies.
     #[inline(always)]
     pub fn lies_at(&self) -> NonNull<D> {
-        self.0
+        self.at
     }
 }
 
@@ -292,7 +305,7 @@ impl<D> Deref for ValueWritten<'_, D> {
     fn deref(&self) -> &D {
         // SAFETY: the value was written whole at its place (`ValuePlace::write`), lent for the
         // lifetime this one carries, and nothing else reaches it while this one is used.
-        unsafe { self.0.as_ref() }
+        unsafe { self.at.as_ref() }
     }
 }
 
@@ -300,7 +313,7 @@ impl<D> core::ops::DerefMut for ValueWritten<'_, D> {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut D {
         // SAFETY: as `deref`, and `self` is borrowed for the change.
-        unsafe { self.0.as_mut() }
+        unsafe { self.at.as_mut() }
     }
 }
 
@@ -308,7 +321,7 @@ impl<D> Drop for ValueWritten<'_, D> {
     fn drop(&mut self) {
         // SAFETY: the value was written whole at its place (`ValuePlace::write`) and is owned by
         // this one alone, which nothing reads after this.
-        unsafe { core::ptr::drop_in_place::<D>(self.0.as_ptr()) }
+        unsafe { core::ptr::drop_in_place::<D>(self.at.as_ptr()) }
     }
 }
 
