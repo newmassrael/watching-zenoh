@@ -269,19 +269,13 @@ impl<'k> Reach<'k> {
     }
 
     /// This reach of a snapshot of the tokens that asks `of`: narrowed to the face of the node it
-    /// addresses, as [`Self::of_query`] narrows a query; as it is where it addresses none, and in a
-    /// build that asks no addressed get.
-    #[cfg(feature = "query")]
+    /// addresses, as [`Self::of_query`] narrows a query; as it is where it addresses none.
+    #[cfg(feature = "get-to-peer")]
     pub(super) fn of_snapshot(self, of: &wz_capi_port::GetOf<'_>) -> Self {
-        #[cfg(all(feature = "get-to-peer", feature = "liveliness-get"))]
-        if let wz_capi_port::GetOf::Tokens { target_peer, .. } = of {
-            return Self {
-                node: *target_peer,
-                ..self
-            };
+        Self {
+            node: of.tokens_node().copied().or(self.node),
+            ..self
         }
-        let _ = of;
-        self
     }
 
     /// Whether a snapshot this reach is of takes the tokens of the session itself, the node `own`:

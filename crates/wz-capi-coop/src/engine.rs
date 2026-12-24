@@ -20832,17 +20832,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(feature = "liveliness-get")]
             wz_capi_port::GetOf::Tokens {
-                timeout_ms,
-                told,
-                target_peer,
+                timeout_ms, told, ..
             } => {
                 // In the router role the tokens alive are the router's, of every node, and the
                 // routers above are asked: neither is one node's link.
-                #[cfg(feature = "router")]
-                let one_node = self.router().is_none();
-                #[cfg(not(feature = "router"))]
-                let one_node = true;
-                link_sets::refused_of_snapshot(target_peer.as_ref(), one_node)?;
+                if wz_capi_port::GetOf::TOKENS_NAME_A_NODE {
+                    #[cfg(feature = "router")]
+                    let one_node = self.router().is_none();
+                    #[cfg(not(feature = "router"))]
+                    let one_node = true;
+                    link_sets::refused_of_snapshot(order.of.tokens_node(), one_node)?;
+                }
                 let timeout_ms = match *timeout_ms {
                     0 => DEFAULT_QUERY_TIMEOUT_MS,
                     set => set,
@@ -20903,7 +20903,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             let reach = match query {
                 Some(query) => reach.of_query(query),
+                #[cfg(feature = "get-to-peer")]
                 None => reach.of_snapshot(&order.of),
+                #[cfg(not(feature = "get-to-peer"))]
+                None => reach,
             };
             // What the get reads of the session before its first leg (the row of its own Final, the
             // timestamp policy) is read under the hold of that leg, the faces' places taken before the

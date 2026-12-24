@@ -1787,6 +1787,7 @@ pub(crate) unsafe fn snapshot_on_session(
             wz_capi_port::GetOf::Tokens {
                 timeout_ms: saturated_ms(standing_ms),
                 told: wz_session_core::reply_sink::DeadlineTold::Silent,
+                #[cfg(feature = "get-to-peer")]
                 target_peer: asked.target_peer,
             },
         )

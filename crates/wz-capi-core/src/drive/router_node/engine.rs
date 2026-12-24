@@ -797,9 +797,9 @@ impl wz_capi_port::SessionApi for RouterState {
                 self.query_get(order.keyexpr, query, own.as_deref().or(fan), callback)
             }
             #[cfg(feature = "liveliness-get")]
-            wz_capi_port::GetOf::Tokens { target_peer, .. } => {
+            wz_capi_port::GetOf::Tokens { .. } => {
                 // The node answers from its own tables, which hold every node's tokens.
-                StatementNotHonoured::of_tokens(target_peer.as_ref())?;
+                StatementNotHonoured::of_tokens(order.of.tokens_node())?;
                 let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
                 self.tokens_get(order.keyexpr, fan, callback)
             }

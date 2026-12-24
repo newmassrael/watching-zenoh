@@ -184,18 +184,35 @@ pub enum GetOf<'a> {
         told: DeadlineTold,
         /// The one node whose link the tokens are asked on, as a query's
         /// (`QueryAsk::target_peer`); `None` for every link.
+        #[cfg(feature = "addressed-tokens")]
         target_peer: Option<SessionZid>,
     },
 }
 
 impl GetOf<'_> {
+    /// Whether an order of this build may name the node its tokens are asked of, so an engine keeps
+    /// no reading of one where none can.
+    pub const TOKENS_NAME_A_NODE: bool = cfg!(feature = "addressed-tokens");
+
     /// The tokens alive on the key, asked on every link the order names.
     pub const fn tokens(timeout_ms: u32, told: DeadlineTold) -> Self {
         Self::Tokens {
             timeout_ms,
             told,
+            #[cfg(feature = "addressed-tokens")]
             target_peer: None,
         }
+    }
+
+    /// The one node whose link a get of the tokens is asked on; `None` for one asked on every
+    /// link, for a query, whose own record names its node, and in a build whose orders name none.
+    #[inline(always)]
+    pub const fn tokens_node(&self) -> Option<&SessionZid> {
+        #[cfg(feature = "addressed-tokens")]
+        if let Self::Tokens { target_peer, .. } = self {
+            return target_peer.as_ref();
+        }
+        None
     }
 }
 
