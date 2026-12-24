@@ -23,6 +23,7 @@ pub(crate) struct Room {
     holds: Cell<bool>,
 }
 
+#[cfg(feature = "dissect")]
 impl Room {
     /// The room `buffer` gives, holding no payload.
     pub(crate) fn of(buffer: Vec<u8>) -> Self {
@@ -88,6 +89,7 @@ impl<'p> PayloadRun<'p> {
 
     /// The payload put together in `room` when a reader needs it whole. A room is
     /// one payload's: what holds it reads no other's.
+    #[cfg(feature = "dissect")]
     pub(crate) fn in_room<'r>(self, room: &'r Room) -> PayloadRun<'r>
     where
         'p: 'r,
@@ -361,7 +363,9 @@ pub(crate) mod in_pieces {
 
 #[cfg(test)]
 mod tests {
-    use super::{PayloadPieces, PayloadReader, PayloadRun, Room};
+    #[cfg(feature = "dissect")]
+    use super::Room;
+    use super::{PayloadPieces, PayloadReader, PayloadRun};
     use alloc::borrow::Cow;
     use alloc::vec::Vec;
     use core::cell::Cell;
@@ -384,6 +388,7 @@ mod tests {
         run.with_whole(<[u8]>::to_vec)
     }
 
+    #[cfg(feature = "dissect")]
     #[test]
     fn a_room_holds_one_payload_after_another_and_puts_each_together_once() {
         let (long, short): (Vec<u8>, Vec<u8>) = ((0..20).collect(), (40..49).collect());

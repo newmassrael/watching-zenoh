@@ -78715,7 +78715,8 @@ mod tests {
             // To 3 when it gained `values`, what the values door keeps, and
             // `e2e`, what the end-to-end judge keeps: two keys, no word moves
             // and nothing retires.
-            (MEMORY, 3),
+            // To 4 when it counted the buffer a payload is put together in.
+            (MEMORY, 4),
             // The typed values of a few payload field paths.
             // To 3 when a reply's pieces were joined per query, apart from the
             // live ones, and a request's or an error's were joined no more.
