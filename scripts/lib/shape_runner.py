@@ -36,8 +36,19 @@ as the run lives (a run that is killed lets go of it). With none free it waits f
 
 The directory is given to cargo as `--target-dir` and not as `CARGO_TARGET_DIR`: the compiler cache of
 the fleet keys a compile by every `CARGO_*` variable the compiler sees, and a directory in one would give
-each slot a cache of its own. `WZ_FORM_TARGETS` names another place for the slots (an absolute path, a
-tmpfs for one) and `WZ_FORM_SLOTS` another number of them; a unit's key does not hold the slot it ran in.
+each slot a cache of its own. A unit's key does not hold the slot it ran in.
+
+bx runs units at once in copies of the checkout, and binds into each the checkout's own build caches: the
+directories git ignores that hold a `CACHEDIR.TAG`. Cargo tags the directory it is given, a slot, so a run
+tags the checkout's `target` itself before it takes one. Without it each copy has slots of its own, which
+start empty and which no other run waits for. In a checkout whose `target` no run has tagged yet, the
+units of the first batch are such copies.
+
+`WZ_FORM_TARGETS` names another place for the slots (an absolute path) and `WZ_FORM_SLOTS` another number of
+them. A tmpfs is such a place for a measurement and for nothing else: the slots are kept for the next run,
+so no run knows itself the last and none removes them, a killed one least of all, and bx, whose runs see no
+tmpfs but `/dev/shm`, removes nothing there. Whoever measures removes the directory they named; the landing
+names none and keeps its slots on the disk, where bx keeps and trims a tree's build caches.
 
 ## The key's soundness, checked on every pass
 
@@ -113,6 +124,10 @@ SLOTS_ENV = "WZ_FORM_SLOTS"
 #: Where they are below the checkout, and the variable that names another place, by its absolute path.
 SLOT_PLACE = "target/forms"
 PLACE_ENV = "WZ_FORM_TARGETS"
+#: What marks a directory a build cache, and how such a file begins (the Cache Directory Tagging Specification).
+TAG = "CACHEDIR.TAG"
+TAG_TEXT = ("Signature: 8a477f597d28d172789f06886806bc55\n"
+            "# Target directories of cargo builds (scripts/lib/shape_runner.py): what is lost is built again.\n")
 #: How often a run that found every slot held asks again, in seconds.
 SLOT_ASK_SECS = 0.2
 
@@ -199,6 +214,18 @@ def slots_of(root: Path, env: dict[str, str]) -> tuple[Path, int]:
     if not count.isdecimal() or int(count) < 1:
         raise ValueError(f"{SLOTS_ENV} takes a number from 1, and was given {count!r}")
     return Path(place) if place else root / SLOT_PLACE, int(count)
+
+
+def tag(target: Path) -> None:
+    """Marks the checkout's `target` a build cache, unless it is marked: whole or not at all, whoever else does."""
+    at = target / TAG
+    if at.is_file():
+        return
+    target.mkdir(parents=True, exist_ok=True)
+    # Two copies that share the directory may give two runs one process id.
+    made = at.with_name(f"{TAG}.{os.getpid()}.{time.time_ns()}.tmp")
+    made.write_text(TAG_TEXT, encoding="utf-8")
+    os.replace(made, at)
 
 
 def slot_order(name: str, count: int) -> list[int]:
@@ -446,6 +473,8 @@ def run_shape(root: Path, cwd: str, env: list[str], argv: list[str], inputs: str
             except ValueError as err:
                 print(f"{SAY} {err}", file=sys.stderr)
                 return 2
+            if place == root / SLOT_PLACE:
+                tag(place.parent)
             target = held.enter_context(slot(name, place, count))
             print(f"{SAY} slot {target.name} of {count} in {place}, after {round(time.monotonic() - asked)}s", flush=True)
             command, argv = into(command, target), into(argv, target)
@@ -552,6 +581,18 @@ def _slot_cases(expect: Callable[..., None]) -> None:
                                 str(saw)], name="c")
         expect("a run builds into its slot and says it", status == 0 and saw.read_text(encoding="utf-8") == str(place / str(own))
                and f"slot {own} of 2 in {place}" in told.getvalue(), told.getvalue())
+        # Red if a run leaves the checkout's target unmarked, whose slots each copy of it then has alone, or
+        # writes over the mark that is there, or marks a place the environment named.
+        expect("a place the environment names is not marked", not (Path(tmp) / "target").exists() and not (place / TAG).exists())
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = run_shape(Path(tmp), ".", [f"{PLACE_ENV}="], [sys.executable, "-c", ""], name="c")
+        marked = Path(tmp) / "target" / TAG
+        expect("the checkout's target is marked a build cache before a slot of it is taken",
+               status == 0 and marked.read_text(encoding="utf-8") == TAG_TEXT
+               and sorted(p.name for p in marked.parent.iterdir()) == [TAG, "forms"])
+        marked.write_text("another's", encoding="utf-8")
+        tag(marked.parent)
+        expect("a mark that is there is left as it is", marked.read_text(encoding="utf-8") == "another's")
         with contextlib.redirect_stderr(io.StringIO()) as why:
             status = run_shape(Path(tmp), ".", [f"{SLOTS_ENV}=none"], [sys.executable, "-c", ""], name="c")
         expect("a number of slots that is none runs nothing", status == 2 and SLOTS_ENV in why.getvalue(), why.getvalue())

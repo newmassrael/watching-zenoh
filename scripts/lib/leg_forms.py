@@ -116,13 +116,14 @@ WHOLE = frozenset({"struct", "enum", "union", "trait", "macro_rules!"})
 BLOCK = re.compile(r"\b((?:impl\b|trait\s)[^{};]*)\{")
 IMPL_FOR = re.compile(r"\bfor\s+(?!<)")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-#: The memory a form is planned by, in GiB, until bx has measured one: a crate's check holds a few GB
-#: (bx.toml, "NO REPOSITORY-WIDE RAM FLOOR").
-FORM_MEM_GB = 4.0
 #: What the caller says a slot of its forms holds in memory, in GiB, where the slots are no disk's
 #: (`shape_runner.PLACE_ENV` names a tmpfs): bytes written there are the run's own, so each form asks
-#: for its slot's beside the compiler's.
+#: for its slot's beside the compiler's. For a measurement alone: a unit that names its memory is one bx
+#: reads none of its measurements of, so no other caller sets it.
 SLOT_GB_ENV = "WZ_FORM_SLOT_GB"
+#: The compiler's part of that request: nine in ten of the forms of six hours' landings held less
+#: (486 units, 2026-12-24: the median 1,148 MB, nine in ten below 1,562).
+FORM_MEM_GB = 1.6
 #: How many forms of a candidate the landing queue compiles before it lands it; the rest compile
 #: right after the landing. Measured 2026-12-19: changes asked for 1, 5, 92 and 233 forms.
 LAND_FIRST = 30
@@ -809,9 +810,14 @@ def inputs(form: Form, tree: GitTree) -> list[str]:
     return patterns(tree.entries, files, {row[0] for row in record["inputs"]["gitlinks"]}, listed | {place})
 
 
-def form_mem_gb(env: Mapping[str, str]) -> float:
-    """The memory a form's unit asks for: the compiler's, and its slot's where `SLOT_GB_ENV` says one."""
-    said = env.get(SLOT_GB_ENV) or "0"
+def form_mem_gb(env: Mapping[str, str]) -> float | None:
+    """The memory a form's unit asks for by name: the compiler's and its slot's where `SLOT_GB_ENV` says
+    one, else None. bx learns each form's own from its runs, and they differ sevenfold (1.1 GB the
+    median, 8 GB the most, one crate's), so a number written here is too small for one or too large for
+    the rest."""
+    said = env.get(SLOT_GB_ENV)
+    if not said:
+        return None
     try:
         slot = float(said)
     except ValueError:
@@ -834,8 +840,11 @@ def unit(form: Form, tree: GitTree) -> dict:
     for word in form.env:
         argv += ["--env", word]
     out = {"name": form.unit_id(), "argv": argv + ["--", "cargo", *form.cargo()],
-           "mem_gb": form_mem_gb(os.environ), "env": [shape_runner.PLACE_ENV, shape_runner.SLOTS_ENV],
+           "env": [shape_runner.PLACE_ENV, shape_runner.SLOTS_ENV],
            "unmeasured_status": list(preflight_shapes.UNMEASURED_STATUSES)}
+    asked = form_mem_gb(os.environ)
+    if asked is not None:
+        out["mem_gb"] = asked
     try:
         out["inputs"] = inputs(form, tree)
     except Unread as err:
@@ -1419,8 +1428,10 @@ def selftest() -> None:
     # Red if a form excludes the others while it has a target directory to itself, or shares one with them
     # and excludes none: they would wait for cargo's lock on machines given to them.
     assert "exclusive" not in locked_unit and shape_runner.parse(locked_unit["argv"][2:])[4] == "engine", locked_unit
-    # Red if the bytes of a slot in memory are asked of no one, or a word that is no number is read as none.
-    assert (form_mem_gb({}), form_mem_gb({SLOT_GB_ENV: "2.5"})) == (FORM_MEM_GB, FORM_MEM_GB + 2.5)
+    # Red if a form names its memory where bx has measured it, the bytes of a slot in memory are asked of
+    # no one, or a word that is no number is read as none.
+    assert SLOT_GB_ENV in os.environ or "mem_gb" not in locked_unit, locked_unit
+    assert (form_mem_gb({}), form_mem_gb({SLOT_GB_ENV: "2.5"})) == (None, FORM_MEM_GB + 2.5)
     for word in ("much", "-1", "inf", "nan"):
         try:
             form_mem_gb({SLOT_GB_ENV: word})
