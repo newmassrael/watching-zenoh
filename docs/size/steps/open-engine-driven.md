@@ -310,6 +310,22 @@ designed so far is less (the plan's first rows, 2,300; the document's names, bla
 2,950; the config's keys in one walk, 700, all **E** of the readings at d2cae01c119), so **the
 cell is not proven won by any design yet**.
 
+**The three bodies the 8,311 has to come from, in the order they are built.** The first column is
+read **M** at 673a74dc849; the second is what each has to come to for the sum, a budget and not a
+count of its design:
+
+| body | is **M** | has to be | less | what goes | step, owner |
+|---|---:|---:|---:|---|---|
+| the plan counted at the open: `Session::from_config` 3,731, `table_rows` 378, `abi_rows` 350 | 4,459 | 400 | 4,059 | every offset is the build's; the open compares what the config states with it | the plan laid out when the build is compiled, the allocation's lane; then ST-8a1, ST-8a2 |
+| the config read again: `read_open` 4,669, `state_input` 634, `place_session`'s own 490, a second `LinkStatements::of_node` 116 | 5,909 | 3,700 | 2,209 | the keys found one by one (`ConfigEntries::get`, `open_persistence`), the snapshots composed twice (608), the input built from the reading (634): each value written once in the session's head | ST-8j, this lane |
+| the tables lent: the assembly's own 1,242, `PicoPlaces::laid` 632, `FaceTable::take` 618, `engine_of` 405, `lay_peer_pools` 270, the program's queues 236, `TransportRows::laid` 221, the runtime's 177, the ports' closure 104 | 3,905 | 1,860 | 2,045 | a table's words computed, returned and written again; a head zero bytes state already | ST-8c built, ST-8f, this lane |
+| **sum** | **14,273** | **5,960** | **8,313** | | |
+
+The budget leaves nothing over. ST-8c, the plan's first rows and the document read in place took the
+assembly from 10,447 to 8,391 and the rest of the whole call 2,871 **M** (78e6abb20fb against
+cbb475cae40, other steps between them). A body that stops above its budget has to be paid by the
+declarations' writes in the tables, 6,711, or the dial, 3,912, and this table is then drawn again.
+
 ## 8. The steps
 
 Each is one landing with its tests; the deltas of the images go to the step's file.

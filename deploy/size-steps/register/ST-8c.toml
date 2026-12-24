@@ -7,18 +7,22 @@ change = "Ifc3390abe8d972ed5ce724982ed2d67870e0fe5b"
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-owner"
-# This step does not win the open's stack: with it the listening session's open is 5,296 B by the
-# count in the single-threaded package form, from 6,072, against 3,224. The lend made the
-# transport's tables (440 B), the links' waits (272), the ABI's places (64), the look's place (72)
-# and the program's queues (48) as values of its frame and answered with them; the open that called
-# it wrote each where the engine keeps it. Each is now made at that write, the admission and the
-# rooms among them. Lent, LentBeside and OpenPlaces stay, lesser: what is left in them is read once
-# more after the lend. EngineParts stays for ST-8f. Images at 2b4260cc5a4 against 673a74dc849 with
-# RL-10l, RL-10t and RL-10e under it: nostd -128, api -560, pdef -720, RAM 0; those three were 0, -272
-# and -320 of it at their own tips, so this step is -128, -288 and -400 by the difference. The frames
-# are not measured yet.
+# This step does not win the open's stack: with it the listening session's open is 5,472 B in the
+# single-threaded package form, from 6,240 at cbb475cae40 and 5,992 at a7f89afbc80, against 3,224,
+# and the second session's is 5,824, from 6,272 and 5,992. The lend made the transport's tables
+# (440 B), the links' waits (272), the ABI's places (64), the look's place (72) and the program's
+# queues (48) as values of its frame and answered with them; the open that called it wrote each
+# where the engine keeps it. Each is now made at that write, the admission and the rooms among them.
+# The assembly's body is 1,664 B, from 2,336, and is no longer on the deepest chain: that is the
+# reading of the config, 3,168 of the open's own body under a TLS stage of 1,312 (ST-8j). Lent,
+# LentBeside and OpenPlaces stay, lesser: what is left in them is read once more after the lend.
+# EngineParts stays for ST-8f. The stacks are read at 78e6abb20fb, which held other steps too: the
+# document read in place, the plan's first rows and the open's let-go since cbb475cae40. The second
+# session's open call was read there 3,239 instructions less, 368 of the config and 2,871 of the
+# rest, the assembly 8,391 from 10,447; how much of it is this step's was not read apart. Images at
+# cc57128a354 against 404df62b5f2, RAM 0.
 estimate = [-100, 100]
-measured = ["nostd=-128", "api=-288", "pdef=-400"]
+measured = ["nostd=-128", "api=-272", "pdef=-368"]
 deletes = [
     "TransportRows::laid and the value of all the transport's tables where the arena holds them",
     "session_waits, the waits returned by value to the open that writes them",

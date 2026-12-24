@@ -540,6 +540,12 @@ steps are for. s1's open is 6,240 B at cbb475cae40 and 6,072 at 10b58cbeeeb **M*
 whole session peaks at 3,224 in that run, and that is the target. **The open's chain does not win
 s1's cell alone**: its telling and its receive stand at 3,816 to 3,960 beside it, other steps'.
 
+With ST-8c s1's open is 5,472 and s2's 5,824 **M** (78e6abb20fb). The assembly's body is 1,664, 104
+more than its count below, and its chain is no longer the deepest: the config's reading is, the
+open's own body 3,168, `read_open` 912 and `resolve_session_tls` 1,312, which a session that
+states nothing of TLS passes through too. A stage shortened in the table lessens the peak only down
+to the reading's chain, so ST-8j takes that one first.
+
 | frame | 10b58cbeeeb **M** | ST-8c **E** | ST-8a1, ST-8a2 **E** | ST-8j **E** | ST-8f **E** |
 |---|---:|---:|---:|---:|---:|
 | the open's own body | 3,136 | 3,136 | 3,136 | 1,900 | 1,040 |
