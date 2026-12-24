@@ -11,6 +11,10 @@
 //! with which values, is the list the key's node heads. A declaration takes no block of its own and
 //! names its key by the key's node, whose text every declaration on the key shares.
 //!
+//! The tree is the router's one, which every table of declarations stands on, so a key is held once
+//! whatever the planes and the regions that declare it. It is not the rows': a write is lent it, and
+//! what reads a key reads the rows with it ([`DeclaredRows::on`]).
+//!
 //! The router's tables, which hold these, can be copied as a version and the copy written: a change
 //! copies the leaves of the rows it writes and not the rows
 //! (`docs/router-table-snapshots.md`, phase 6).
@@ -22,8 +26,8 @@ use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::queryable_info::QueryableInfo;
 
 use crate::face::FaceId;
-use crate::hash::{LocalKeySet, RemoteKeyHasher};
-use crate::key_tree::{KeyTree, TreeKey};
+use crate::hash::LocalKeySet;
+use crate::key_tree::{KeyTree, Store, TreeKey};
 use crate::persistent_map::AssignedKeyMap;
 use crate::rows::{Chained, Chains, Place, Rows};
 
@@ -94,14 +98,27 @@ pub struct DeclaredRows<V> {
     by_id: Chains,
     /// The first declaration of each face that holds one.
     by_face: AssignedKeyMap<FaceId, Place>,
-    /// The keys some face declares, each heading its declarations and counting the faces they are
-    /// of.
-    keys: KeyTree,
+    /// Whose heads they are on the tree of the keys, each key counting the faces that declare it.
+    store: Store,
 }
+
+/// The declarations with the tree they stand on, for reading.
+pub struct Declared<'s, V> {
+    rows: &'s DeclaredRows<V>,
+    keys: &'s KeyTree,
+}
+
+impl<V> Clone for Declared<'_, V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V> Copy for Declared<'_, V> {}
 
 /// The declarations on one key some face declares.
 pub struct Holders<'s, V> {
-    store: &'s DeclaredRows<V>,
+    declared: Declared<'s, V>,
     node: Place,
 }
 
@@ -115,11 +132,10 @@ impl<V> Copy for Holders<'_, V> {}
 
 impl<'s, V> Holders<'s, V> {
     fn rows(self) -> impl Iterator<Item = &'s Declaration<V>> {
-        let rows = &self.store.declarations;
-        core::iter::successors(self.store.keys.first(self.node), |at| {
-            rows[*at].on_key.after
-        })
-        .map(|at| &rows[at])
+        let Declared { rows, keys } = self.declared;
+        let first = keys.first(self.node, rows.store);
+        let rows = &rows.declarations;
+        core::iter::successors(first, |at| rows[*at].on_key.after).map(|at| &rows[at])
     }
 
     /// Every declaration on the key: its face and its value, a face's declarations side by side.
@@ -147,21 +163,20 @@ impl<V: Held> Holders<'_, V> {
 }
 
 impl<V> DeclaredRows<V> {
-    /// No declaration, for the router whose keys are `hasher`: the keys and the ids are the
-    /// faces' to choose, so both are hashed under them.
-    pub fn new(hasher: RemoteKeyHasher) -> Self {
+    /// No declaration, on the tree `keys`, whose hasher the ids are hashed under too: both are the
+    /// faces' to choose.
+    pub fn new(keys: &mut KeyTree) -> Self {
         Self {
             declarations: Rows::new(),
             by_id: Chains::new(),
             by_face: AssignedKeyMap::default(),
-            keys: KeyTree::new(hasher),
+            store: keys.store(),
         }
     }
 
-    /// The keys of the router these are of, which the tests hold to the router's.
-    #[cfg(test)]
-    pub(crate) fn key_hasher(&self) -> RemoteKeyHasher {
-        self.keys.hasher()
+    /// These with `keys`, the tree they were made on, for reading.
+    pub fn on<'s>(&'s self, keys: &'s KeyTree) -> Declared<'s, V> {
+        Declared { rows: self, keys }
     }
 
     /// Whether no face declares anything.
@@ -174,77 +189,91 @@ impl<V> DeclaredRows<V> {
         self.by_face.keys().copied()
     }
 
-    fn rows_of(&self, face: FaceId) -> impl Iterator<Item = Place> + '_ {
-        core::iter::successors(self.by_face.get(&face).copied(), |at| {
-            self.declarations[*at].of_face.after
-        })
-    }
-
     /// Whether `face` holds any declaration.
     pub fn declares(&self, face: FaceId) -> bool {
         self.by_face.contains_key(&face)
     }
 
+    /// How many declarations the store holds, counting each id of each face.
+    pub fn declarations(&self) -> usize {
+        self.declarations.len()
+    }
+}
+
+impl<'s, V> Declared<'s, V> {
+    fn rows_of(self, face: FaceId) -> impl Iterator<Item = Place> + 's {
+        let rows = self.rows;
+        core::iter::successors(rows.by_face.get(&face).copied(), |at| {
+            rows.declarations[*at].of_face.after
+        })
+    }
+
     /// The key and the value of each declaration of `face`, a key it declares under two ids twice.
-    pub fn of_face(&self, face: FaceId) -> impl Iterator<Item = (&TreeKey, &V)> + '_ {
-        self.rows_of(face).map(|at| {
-            let held = &self.declarations[at];
-            (self.keys.key(held.node), &held.value)
+    pub fn of_face(self, face: FaceId) -> impl Iterator<Item = (&'s TreeKey, &'s V)> + 's {
+        self.ids_of(face).map(|(_, key, value)| (key, value))
+    }
+
+    /// Each declaration of `face`: its id, its key and its value.
+    pub fn ids_of(self, face: FaceId) -> impl Iterator<Item = (u64, &'s TreeKey, &'s V)> + 's {
+        self.rows_of(face).map(move |at| {
+            let held = &self.rows.declarations[at];
+            (held.id, self.keys.key(held.node), &held.value)
         })
     }
 
     /// The key of each declaration of `face`, a key it declares under two ids twice.
-    pub fn keys_of(&self, face: FaceId) -> impl Iterator<Item = &TreeKey> + '_ {
+    pub fn keys_of(self, face: FaceId) -> impl Iterator<Item = &'s TreeKey> + 's {
         self.of_face(face).map(|(key, _)| key)
     }
 
-    fn hash_of(&self, face: FaceId, id: u64) -> u32 {
+    fn hash_of(self, face: FaceId, id: u64) -> u32 {
         self.keys.hasher().hash_one((face, id)) as u32
     }
 
-    fn place_of(&self, face: FaceId, id: u64) -> Option<Place> {
-        self.by_id
-            .find(&self.declarations, self.hash_of(face, id), |held| {
+    fn place_of(self, face: FaceId, id: u64) -> Option<Place> {
+        self.rows
+            .by_id
+            .find(&self.rows.declarations, self.hash_of(face, id), |held| {
                 held.face == face && held.id == id
             })
             .map(|(place, _)| place)
     }
 
     /// Whether `face` holds `id`.
-    pub fn holds(&self, face: FaceId, id: u64) -> bool {
+    pub fn holds(self, face: FaceId, id: u64) -> bool {
         self.place_of(face, id).is_some()
     }
 
     /// The key `id` of `face` names.
-    pub fn key_of(&self, face: FaceId, id: u64) -> Option<&TreeKey> {
+    pub fn key_of(self, face: FaceId, id: u64) -> Option<&'s TreeKey> {
         let at = self.place_of(face, id)?;
-        Some(self.keys.key(self.declarations[at].node))
+        Some(self.keys.key(self.rows.declarations[at].node))
     }
 
     /// A declaration of `face` on the key of `node`, the first of them on the key. Looked for on
     /// the key and among the face's at once, so that neither a key of many faces nor a face of many
     /// keys is walked past the end of the other.
-    fn first_on(&self, face: FaceId, node: Place) -> Option<Place> {
-        let mut on_key = self.keys.first(node);
-        let mut of_face = self.by_face.get(&face).copied();
+    fn first_on(self, face: FaceId, node: Place) -> Option<Place> {
+        let mut on_key = self.keys.first(node, self.rows.store);
+        let mut of_face = self.rows.by_face.get(&face).copied();
         while let (Some(here), Some(there)) = (on_key, of_face) {
-            if self.declarations[here].face == face {
+            if self.rows.declarations[here].face == face {
                 return Some(here);
             }
-            if self.declarations[there].node == node {
+            if self.rows.declarations[there].node == node {
                 return Some(self.first_beside(there));
             }
-            on_key = self.declarations[here].on_key.after;
-            of_face = self.declarations[there].of_face.after;
+            on_key = self.rows.declarations[here].on_key.after;
+            of_face = self.rows.declarations[there].of_face.after;
         }
         None
     }
 
     /// The first of the declarations that lie beside `at` on its key and are its face's.
-    fn first_beside(&self, mut at: Place) -> Place {
-        let face = self.declarations[at].face;
-        while let Some(before) = self.declarations[at].on_key.before {
-            if self.declarations[before].face != face {
+    fn first_beside(self, mut at: Place) -> Place {
+        let face = self.rows.declarations[at].face;
+        while let Some(before) = self.rows.declarations[at].on_key.before {
+            if self.rows.declarations[before].face != face {
                 break;
             }
             at = before;
@@ -253,77 +282,166 @@ impl<V> DeclaredRows<V> {
     }
 }
 
-impl<V: Held> DeclaredRows<V> {
+impl<'s, V: Held> Declared<'s, V> {
     /// The value `face` holds on exactly `keyexpr`: the merge of its ids on it, `None` when it holds
     /// none.
-    pub fn face_value(&self, face: FaceId, keyexpr: &str) -> Option<V> {
+    pub fn face_value(self, face: FaceId, keyexpr: &str) -> Option<V> {
         let node = self.keys.find(keyexpr)?;
         core::iter::successors(self.first_on(face, node), |at| {
-            self.declarations[*at].on_key.after
+            self.rows.declarations[*at].on_key.after
         })
-        .map(|at| &self.declarations[at])
+        .map(|at| &self.rows.declarations[at])
         .take_while(|held| held.face == face)
         .map(|held| held.value.clone())
         .reduce(Held::merge)
     }
 
     /// The value every face together holds on exactly `keyexpr`, `None` when none holds it.
-    pub fn key_value(&self, keyexpr: &str) -> Option<V> {
+    pub fn key_value(self, keyexpr: &str) -> Option<V> {
         self.holders(keyexpr)?.value(None)
     }
 }
 
-impl<V: Clone> DeclaredRows<V> {
-    /// How many declarations the store holds, counting each id of each face.
-    pub fn declarations(&self) -> usize {
-        self.declarations.len()
+impl<'s, V: Clone> Declared<'s, V> {
+    /// Whether any face declares the key of `node`, a node of the tree: the resource question every
+    /// route cache asks on a miss.
+    #[cfg(feature = "router")]
+    pub(crate) fn names_node(self, node: Place) -> bool {
+        self.keys.first(node, self.rows.store).is_some()
     }
 
-    /// Whether any face declares exactly `keyexpr`: the resource question every route cache asks
-    /// on a miss.
-    pub fn names_key(&self, keyexpr: &str) -> bool {
+    /// Whether any face declares exactly `keyexpr`.
+    pub fn names_key(self, keyexpr: &str) -> bool {
         self.holders(keyexpr).is_some()
     }
 
     /// The declarations on exactly `keyexpr`; `None` when no face declares it.
-    pub fn holders(&self, keyexpr: &str) -> Option<Holders<'_, V>> {
-        let node = self.keys.heading(keyexpr)?;
-        Some(Holders { store: self, node })
+    pub fn holders(self, keyexpr: &str) -> Option<Holders<'s, V>> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let node = self.keys.heading(keyexpr, self.rows.store)?;
+        Some(Holders {
+            declared: self,
+            node,
+        })
     }
 
     /// How many faces declare exactly `keyexpr`, however many ids each holds on it: a count the
     /// key keeps, where counting the faces whose ids name it is a scan of every face.
-    pub fn faces_naming(&self, keyexpr: &str) -> usize {
-        self.holders(keyexpr)
-            .map_or(0, |holders| self.keys.count(holders.node) as usize)
+    pub fn faces_naming(self, keyexpr: &str) -> usize {
+        self.holders(keyexpr).map_or(0, |holders| {
+            self.keys.count(holders.node, self.rows.store) as usize
+        })
     }
 
     /// How many declarations name exactly `keyexpr`, counting each id of each face.
-    pub fn ids_naming(&self, keyexpr: &str) -> usize {
+    pub fn ids_naming(self, keyexpr: &str) -> usize {
         self.holders(keyexpr)
             .map_or(0, |holders| holders.rows().count())
     }
 
     /// Whether `face` declares exactly `keyexpr` under any id.
-    pub fn face_names(&self, face: FaceId, keyexpr: &str) -> bool {
+    pub fn face_names(self, face: FaceId, keyexpr: &str) -> bool {
         self.keys
             .find(keyexpr)
             .is_some_and(|node| self.first_on(face, node).is_some())
     }
 
-    /// Declare `id` of `face` on `keyexpr` with `value`, returning that key as it is held, and the
+    /// What `face` holds on `keyexpr`, of an owner that keeps one declaration a face and key
+    /// ([`set_only`](Self::set_only)).
+    pub(crate) fn only(self, face: FaceId, keyexpr: &str) -> Option<&'s V> {
+        let node = self.keys.find(keyexpr)?;
+        let at = self.place_of(face, node.number())?;
+        Some(&self.rows.declarations[at].value)
+    }
+
+    /// The faces with a declaration that intersects `keyexpr`, in face order.
+    pub fn faces_intersecting(self, keyexpr: &str) -> Vec<FaceId> {
+        let mut faces: Vec<FaceId> = self
+            .keys_intersecting(keyexpr)
+            .into_iter()
+            .flat_map(|(_, holders)| holders.faces())
+            .collect();
+        faces.sort_unstable();
+        faces.dedup();
+        faces
+    }
+
+    /// Every key some face declares that intersects `keyexpr`, with its holders.
+    ///
+    /// The index finds the keys that may intersect and the intersection test the scan always used
+    /// decides each, so the answer is the set a scan of every key gives.
+    pub fn keys_intersecting(self, keyexpr: &str) -> Vec<(&'s str, Holders<'s, V>)> {
+        self.every_meeting(keyexpr)
+            .filter(|(key, _)| keyexpr_intersects(key, keyexpr))
+            .collect()
+    }
+
+    /// Every key the tree finds may intersect `keyexpr`, with its holders.
+    fn every_meeting(self, keyexpr: &str) -> impl Iterator<Item = (&'s str, Holders<'s, V>)> + 's {
+        let Self { rows, keys } = self;
+        // The tree is walked for the other tables' keys too, and not at all for a table of none.
+        let met = (!rows.is_empty())
+            .then(|| keys.meeting(keyexpr, rows.store, usize::MAX))
+            .flatten()
+            .unwrap_or_default();
+        met.into_iter().map(move |node| {
+            let declared = self;
+            (&**keys.key(node), Holders { declared, node })
+        })
+    }
+
+    /// Whether some face declares a key that intersects `keyexpr`.
+    fn any_intersecting(self, keyexpr: &str) -> bool {
+        self.every_meeting(keyexpr)
+            .any(|(key, _)| keyexpr_intersects(key, keyexpr))
+    }
+
+    /// Whether some declaration backs a reply for `keyexpr`: one that intersects it when the
+    /// reply is `aggregate` (it stands for everything its keyexpr meets), else one on that very key,
+    /// as a resource is one keyexpr and nothing else keeps it declared.
+    pub fn backs(self, keyexpr: &str, aggregate: bool) -> bool {
+        if aggregate {
+            self.any_intersecting(keyexpr)
+        } else {
+            self.names_key(keyexpr)
+        }
+    }
+
+    /// The keys that back a reply for `keyexpr` ([`backs`](Self::backs)), with their holders.
+    pub fn keys_backing(self, keyexpr: &str, aggregate: bool) -> Vec<(&'s str, Holders<'s, V>)> {
+        if aggregate {
+            return self.keys_intersecting(keyexpr);
+        }
+        self.holders(keyexpr)
+            .map(|holders| (&**self.keys.key(holders.node), holders))
+            .into_iter()
+            .collect()
+    }
+
+    /// Every key some face declares, with its holders: the answer to an unrestricted interest.
+    pub fn every_key(self) -> Vec<(&'s str, Holders<'s, V>)> {
+        // Every key meets `**` on the tree, which is all the walk asks.
+        self.every_meeting("**").collect()
+    }
+}
+
+impl<V: Clone> DeclaredRows<V> {
+    /// Declare, on the tree `keys` these were made on, `id` of `face` on `keyexpr` with `value`, returning that key as it is held, and the
     /// key `id` named before if it named one (the same key when the id is declared again).
     pub fn insert(
         &mut self,
+        keys: &mut KeyTree,
         face: FaceId,
         id: u64,
         keyexpr: &str,
         value: V,
     ) -> (TreeKey, Option<TreeKey>) {
-        let node = self.keys.make(keyexpr);
-        let key = self.keys.key(node).clone();
-        let Some(at) = self.place_of(face, id) else {
-            self.add(face, id, node, value);
+        let node = keys.make(keyexpr);
+        let key = keys.key(node).clone();
+        let Some(at) = self.on(keys).place_of(face, id) else {
+            self.add(keys, face, id, node, value);
             return (key, None);
         };
         self.declarations.at_mut(at).value = value;
@@ -331,22 +449,22 @@ impl<V: Clone> DeclaredRows<V> {
         if old == node {
             return (key.clone(), Some(key));
         }
-        let displaced = self.keys.key(old).clone();
+        let displaced = keys.key(old).clone();
         // The old key goes once the declaration stands on the new one, which may lie on its path.
-        self.unlink_key(at);
-        self.enter_key(at, node);
-        self.keys.release(old);
+        self.unlink_key(keys, at);
+        self.enter_key(keys, at, node);
+        keys.release(old);
         (key, Some(displaced))
     }
 
     /// A new declaration, in its face's list and its key's.
-    fn add(&mut self, face: FaceId, id: u64, node: Place, value: V) {
+    fn add(&mut self, keys: &mut KeyTree, face: FaceId, id: u64, node: Place, value: V) {
         let after = self.by_face.get(&face).copied();
         let at = self.declarations.insert(Declaration {
             face,
             id,
             value,
-            hash: self.hash_of(face, id),
+            hash: self.on(keys).hash_of(face, id),
             next_in_chain: None,
             node,
             on_key: Beside::default(),
@@ -356,7 +474,7 @@ impl<V: Clone> DeclaredRows<V> {
             },
         });
         self.by_id.enter(&mut self.declarations, at);
-        self.enter_key(at, node);
+        self.enter_key(keys, at, node);
         if let Some(after) = after {
             self.declarations.at_mut(after).of_face.before = Some(at);
         }
@@ -366,13 +484,14 @@ impl<V: Clone> DeclaredRows<V> {
     /// Put the declaration at `at`, which is on no key's list, on the list of the key of `node`:
     /// after its face's first there, or in front, one face more on the key. Its face's list does
     /// not say yet that it names that key.
-    fn enter_key(&mut self, at: Place, node: Place) {
+    fn enter_key(&mut self, keys: &mut KeyTree, at: Place, node: Place) {
         let face = self.declarations[at].face;
-        let first = self.keys.first(node);
-        let (before, after) = match self.first_on(face, node) {
+        let first = keys.first(node, self.store);
+        let (before, after) = match self.on(keys).first_on(face, node) {
             Some(beside) => (Some(beside), self.declarations[beside].on_key.after),
             None => {
-                self.keys.head(node, Some(at), self.keys.count(node) + 1);
+                let faces = keys.count(node, self.store) + 1;
+                keys.head(node, self.store, Some(at), faces);
                 (None, first)
             }
         };
@@ -389,61 +508,60 @@ impl<V: Clone> DeclaredRows<V> {
 
     /// Take the declaration at `at` off its key's list, for the caller to
     /// [`release`](KeyTree::release) the key's node.
-    fn unlink_key(&mut self, at: Place) {
+    fn unlink_key(&mut self, keys: &mut KeyTree, at: Place) {
         let Declaration {
             face, node, on_key, ..
         } = self.declarations[at];
         let beside = |of: Option<Place>| of.is_some_and(|of| self.declarations[of].face == face);
-        let faces =
-            self.keys.count(node) - u32::from(!beside(on_key.before) && !beside(on_key.after));
+        let last = !beside(on_key.before) && !beside(on_key.after);
+        let faces = keys.count(node, self.store) - u32::from(last);
         let first = match on_key.before {
             Some(before) => {
                 self.declarations.at_mut(before).on_key.after = on_key.after;
-                self.keys.first(node)
+                keys.first(node, self.store)
             }
             None => on_key.after,
         };
         if let Some(after) = on_key.after {
             self.declarations.at_mut(after).on_key.before = on_key.before;
         }
-        self.keys.head(node, first, faces);
-    }
-
-    /// What `face` holds on `keyexpr`, of an owner that keeps one declaration a face and key
-    /// ([`set_only`](Self::set_only)).
-    pub(crate) fn only(&self, face: FaceId, keyexpr: &str) -> Option<&V> {
-        let node = self.keys.find(keyexpr)?;
-        let at = self.place_of(face, node.number())?;
-        Some(&self.declarations[at].value)
+        keys.head(node, self.store, first, faces);
     }
 
     /// Say what `face` holds on `keyexpr`, in place of what it held there. Such a declaration has
     /// no id of its own: it goes under the number of its key's place, which is that key's while
     /// anything stands on it. An owner that calls this numbers none of its declarations.
-    pub(crate) fn set_only(&mut self, face: FaceId, keyexpr: &str, value: V) {
-        let node = self.keys.make(keyexpr);
-        match self.place_of(face, node.number()) {
+    pub(crate) fn set_only(&mut self, keys: &mut KeyTree, face: FaceId, keyexpr: &str, value: V) {
+        let node = keys.make(keyexpr);
+        match self.on(keys).place_of(face, node.number()) {
             Some(at) => self.declarations.at_mut(at).value = value,
-            None => self.add(face, node.number(), node, value),
+            None => self.add(keys, face, node.number(), node, value),
         }
     }
 
     /// Withdraw what `face` holds on `keyexpr` ([`set_only`](Self::set_only)), returning it.
-    pub(crate) fn remove_only(&mut self, face: FaceId, keyexpr: &str) -> Option<V> {
-        let id = self.keys.find(keyexpr)?.number();
-        let value = self.declarations[self.place_of(face, id)?].value.clone();
-        self.remove_id(face, id);
+    pub(crate) fn remove_only(
+        &mut self,
+        keys: &mut KeyTree,
+        face: FaceId,
+        keyexpr: &str,
+    ) -> Option<V> {
+        let id = keys.find(keyexpr)?.number();
+        let value = self.declarations[self.on(keys).place_of(face, id)?]
+            .value
+            .clone();
+        self.remove_id(keys, face, id);
         Some(value)
     }
 
     /// Withdraw `id` of `face`, returning the key it named.
-    pub fn remove_id(&mut self, face: FaceId, id: u64) -> Option<TreeKey> {
+    pub fn remove_id(&mut self, keys: &mut KeyTree, face: FaceId, id: u64) -> Option<TreeKey> {
         // Looked up before anything is written, so that an id the face does not hold copies
         // nothing.
-        let at = self.place_of(face, id)?;
-        let key = self.keys.key(self.declarations[at].node).clone();
-        self.unlink_key(at);
-        self.keys.release(self.declarations[at].node);
+        let at = self.on(keys).place_of(face, id)?;
+        let key = keys.key(self.declarations[at].node).clone();
+        self.unlink_key(keys, at);
+        keys.release(self.declarations[at].node);
         let Beside { before, after } = self.declarations[at].of_face;
         if let Some(after) = after {
             self.declarations.at_mut(after).of_face.before = before;
@@ -464,7 +582,12 @@ impl<V: Clone> DeclaredRows<V> {
 
     /// Withdraw every declaration of `face`, telling `gone` each distinct key it held, and say
     /// whether it held any.
-    pub fn remove_face(&mut self, face: FaceId, mut gone: impl FnMut(&TreeKey)) -> bool {
+    pub fn remove_face(
+        &mut self,
+        keys: &mut KeyTree,
+        face: FaceId,
+        mut gone: impl FnMut(&TreeKey),
+    ) -> bool {
         let Some(first) = self.by_face.remove(&face) else {
             return false;
         };
@@ -474,79 +597,14 @@ impl<V: Clone> DeclaredRows<V> {
             let Declaration { node, of_face, .. } = self.declarations[place];
             at = of_face.after;
             if seen.insert(node) {
-                gone(self.keys.key(node));
+                gone(keys.key(node));
             }
-            self.unlink_key(place);
-            self.keys.release(node);
+            self.unlink_key(keys, place);
+            keys.release(node);
             self.by_id.leave(&mut self.declarations, place);
             self.declarations.remove(place);
         }
         true
-    }
-
-    /// The faces with a declaration that intersects `keyexpr`, in face order.
-    pub fn faces_intersecting(&self, keyexpr: &str) -> Vec<FaceId> {
-        let mut faces: Vec<FaceId> = self
-            .keys_intersecting(keyexpr)
-            .into_iter()
-            .flat_map(|(_, holders)| holders.faces())
-            .collect();
-        faces.sort_unstable();
-        faces.dedup();
-        faces
-    }
-
-    /// Every key some face declares that intersects `keyexpr`, with its holders.
-    ///
-    /// The index finds the keys that may intersect and the intersection test the scan always used
-    /// decides each, so the answer is the set a scan of every key gives.
-    pub fn keys_intersecting(&self, keyexpr: &str) -> Vec<(&str, Holders<'_, V>)> {
-        self.every_meeting(keyexpr)
-            .filter(|(key, _)| keyexpr_intersects(key, keyexpr))
-            .collect()
-    }
-
-    /// Every key the tree finds may intersect `keyexpr`, with its holders.
-    fn every_meeting(&self, keyexpr: &str) -> impl Iterator<Item = (&str, Holders<'_, V>)> + '_ {
-        self.keys
-            .meeting(keyexpr, usize::MAX)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|node| (&**self.keys.key(node), Holders { store: self, node }))
-    }
-
-    /// Whether some face declares a key that intersects `keyexpr`.
-    fn any_intersecting(&self, keyexpr: &str) -> bool {
-        self.every_meeting(keyexpr)
-            .any(|(key, _)| keyexpr_intersects(key, keyexpr))
-    }
-
-    /// Whether some declaration backs a reply for `keyexpr`: one that intersects it when the
-    /// reply is `aggregate` (it stands for everything its keyexpr meets), else one on that very key,
-    /// as a resource is one keyexpr and nothing else keeps it declared.
-    pub fn backs(&self, keyexpr: &str, aggregate: bool) -> bool {
-        if aggregate {
-            self.any_intersecting(keyexpr)
-        } else {
-            self.names_key(keyexpr)
-        }
-    }
-
-    /// The keys that back a reply for `keyexpr` ([`backs`](Self::backs)), with their holders.
-    pub fn keys_backing(&self, keyexpr: &str, aggregate: bool) -> Vec<(&str, Holders<'_, V>)> {
-        if aggregate {
-            return self.keys_intersecting(keyexpr);
-        }
-        self.holders(keyexpr)
-            .map(|holders| (&**self.keys.key(holders.node), holders))
-            .into_iter()
-            .collect()
-    }
-
-    /// Every key some face declares, with its holders: the answer to an unrestricted interest.
-    pub fn every_key(&self) -> Vec<(&str, Holders<'_, V>)> {
-        // Every key meets `**` on the tree, which is all the walk asks.
-        self.every_meeting("**").collect()
     }
 }
 
@@ -555,39 +613,45 @@ mod tests {
     use alloc::string::ToString;
 
     use super::*;
+    use crate::hash::RemoteKeyHasher;
 
-    fn rows() -> DeclaredRows<()> {
-        DeclaredRows::new(RemoteKeyHasher::new(0xdec1_0001, 0xdec1_0002))
+    fn tree() -> KeyTree {
+        KeyTree::new(RemoteKeyHasher::new(0xdec1_0001, 0xdec1_0002))
     }
 
     /// A declaration hashes under the keys of the router that holds it: the ids are the remote's to
     /// choose.
     #[test]
     fn a_declaration_hashes_under_the_routers_keys() {
-        let held = rows();
-        let other: DeclaredRows<()> =
-            DeclaredRows::new(RemoteKeyHasher::new(0xdec1_0001, 0xdec1_0003));
-        assert_ne!(held.hash_of(FaceId(1), 7), other.hash_of(FaceId(1), 7));
-        assert_ne!(held.hash_of(FaceId(1), 7), held.hash_of(FaceId(2), 7));
+        let mut keys = tree();
+        let held: DeclaredRows<()> = DeclaredRows::new(&mut keys);
+        let other = KeyTree::new(RemoteKeyHasher::new(0xdec1_0001, 0xdec1_0003));
+        let hash = held.on(&keys).hash_of(FaceId(1), 7);
+        assert_ne!(hash, held.on(&other).hash_of(FaceId(1), 7));
+        assert_ne!(hash, held.on(&keys).hash_of(FaceId(2), 7));
     }
 
     /// Turned red by an id declared again that is held twice, or whose old key is not told, and by
     /// a withdrawal that names another key than the id's last.
     #[test]
     fn an_id_names_the_key_it_was_last_declared_on() {
-        let mut held = rows();
+        let mut keys = tree();
+        let mut held = DeclaredRows::new(&mut keys);
         let (a, b) = (FaceId(1), FaceId(2));
-        assert!(held.insert(a, 7, "demo/a", ()).1.is_none());
-        assert!(held.insert(b, 7, "demo/a", ()).1.is_none());
-        let (key, displaced) = held.insert(a, 7, "demo", ());
+        assert!(held.insert(&mut keys, a, 7, "demo/a", ()).1.is_none());
+        assert!(held.insert(&mut keys, b, 7, "demo/a", ()).1.is_none());
+        let (key, displaced) = held.insert(&mut keys, a, 7, "demo", ());
         assert_eq!((&*key, displaced.as_deref()), ("demo", Some("demo/a")));
         assert_eq!(held.declarations(), 2);
-        assert_eq!(held.key_of(a, 7).map(|key| &**key), Some("demo"));
-        assert_eq!(held.key_of(b, 7).map(|key| &**key), Some("demo/a"));
-        assert!(!held.holds(a, 8));
-        assert!(held.remove_id(a, 8).is_none());
-        assert_eq!(held.remove_id(a, 7).as_deref(), Some("demo"));
-        assert!(!held.names_key("demo"));
+        assert_eq!(held.on(&keys).key_of(a, 7).map(|key| &**key), Some("demo"));
+        assert_eq!(
+            held.on(&keys).key_of(b, 7).map(|key| &**key),
+            Some("demo/a")
+        );
+        assert!(!held.on(&keys).holds(a, 8));
+        assert!(held.remove_id(&mut keys, a, 8).is_none());
+        assert_eq!(held.remove_id(&mut keys, a, 7).as_deref(), Some("demo"));
+        assert!(!held.on(&keys).names_key("demo"));
         assert_eq!(held.faces().collect::<Vec<_>>(), [b]);
     }
 
@@ -596,42 +660,77 @@ mod tests {
     /// that had it before.
     #[test]
     fn a_face_holds_one_declaration_on_a_key_when_set_by_key() {
-        let mut held: DeclaredRows<u8> = DeclaredRows::new(RemoteKeyHasher::new(3, 5));
+        let mut keys = tree();
+        let mut held: DeclaredRows<u8> = DeclaredRows::new(&mut keys);
         let (a, b) = (FaceId(1), FaceId(2));
-        held.set_only(a, "demo/a", 1);
-        held.set_only(a, "demo", 2);
-        held.set_only(b, "demo/a", 3);
-        held.set_only(a, "demo/a", 4);
+        held.set_only(&mut keys, a, "demo/a", 1);
+        held.set_only(&mut keys, a, "demo", 2);
+        held.set_only(&mut keys, b, "demo/a", 3);
+        held.set_only(&mut keys, a, "demo/a", 4);
         assert_eq!(held.declarations(), 3);
-        assert_eq!(held.only(a, "demo/a"), Some(&4));
-        assert_eq!(held.only(a, "demo"), Some(&2));
-        assert_eq!(held.only(b, "demo"), None);
-        assert_eq!(held.remove_only(b, "demo"), None);
-        assert_eq!(held.remove_only(b, "demo/a"), Some(3));
-        assert_eq!(held.remove_only(a, "demo/a"), Some(4));
-        assert_eq!(held.only(a, "demo/a"), None);
-        held.set_only(a, "demo/b", 5);
-        assert_eq!(held.only(a, "demo/a"), None);
-        assert_eq!(held.only(a, "demo/b"), Some(&5));
-        assert_eq!(held.of_face(a).count(), 2);
+        assert_eq!(held.on(&keys).only(a, "demo/a"), Some(&4));
+        assert_eq!(held.on(&keys).only(a, "demo"), Some(&2));
+        assert_eq!(held.on(&keys).only(b, "demo"), None);
+        assert_eq!(held.remove_only(&mut keys, b, "demo"), None);
+        assert_eq!(held.remove_only(&mut keys, b, "demo/a"), Some(3));
+        assert_eq!(held.remove_only(&mut keys, a, "demo/a"), Some(4));
+        assert_eq!(held.on(&keys).only(a, "demo/a"), None);
+        held.set_only(&mut keys, a, "demo/b", 5);
+        assert_eq!(held.on(&keys).only(a, "demo/a"), None);
+        assert_eq!(held.on(&keys).only(a, "demo/b"), Some(&5));
+        assert_eq!(held.on(&keys).of_face(a).count(), 2);
     }
 
     /// Turned red by a face going down that leaves a row of its own, takes one of another face's,
     /// or tells a key it held under two ids twice.
     #[test]
     fn a_face_going_down_tells_each_key_it_held_once() {
-        let mut held = rows();
+        let mut keys = tree();
+        let mut held = DeclaredRows::new(&mut keys);
         let (gone, left) = (FaceId(1), FaceId(2));
         for (id, key) in ["demo/a", "demo/b", "demo/a"].into_iter().enumerate() {
-            held.insert(gone, id as u64, key, ());
+            held.insert(&mut keys, gone, id as u64, key, ());
         }
-        held.insert(left, 0, "demo/a", ());
+        held.insert(&mut keys, left, 0, "demo/a", ());
         let mut told = Vec::new();
-        assert!(held.remove_face(gone, |key| told.push(key.to_string())));
+        assert!(held.remove_face(&mut keys, gone, |key| told.push(key.to_string())));
         told.sort_unstable();
         assert_eq!(told, ["demo/a", "demo/b"]);
         assert_eq!(held.declarations(), 1);
-        assert_eq!(held.faces_naming("demo/a"), 1);
-        assert!(!held.remove_face(gone, |_| panic!("the face holds nothing")));
+        assert_eq!(held.on(&keys).faces_naming("demo/a"), 1);
+        assert!(!held.remove_face(&mut keys, gone, |_| panic!("the face holds nothing")));
+    }
+
+    /// Two tables on one tree hold a key once and answer each for its own: a key one of them lets go
+    /// of stays the other's. Turned red by a table that reads or counts the other's declarations, or
+    /// that takes the key with it.
+    #[test]
+    fn tables_on_one_tree_share_a_key_and_no_declaration() {
+        let mut keys = tree();
+        let mut asked: DeclaredRows<()> = DeclaredRows::new(&mut keys);
+        let mut held: DeclaredRows<u8> = DeclaredRows::new(&mut keys);
+        let face = FaceId(1);
+        assert!(asked.on(&keys).every_key().is_empty());
+        held.insert(&mut keys, face, 7, "demo/a", 3);
+        assert!(!asked.on(&keys).names_key("demo/a"));
+        let (key, _) = asked.insert(&mut keys, face, 7, "demo/a", ());
+        asked.insert(&mut keys, FaceId(2), 7, "demo/b", ());
+        let theirs = held.on(&keys).key_of(face, 7).expect("declared");
+        assert_eq!(key.as_ptr(), theirs.as_ptr(), "one text");
+        assert_eq!(asked.on(&keys).faces_intersecting("demo/*").len(), 2);
+        assert_eq!(held.on(&keys).faces_intersecting("demo/*"), [face]);
+        assert_eq!(held.on(&keys).keys_intersecting("demo/*").len(), 1);
+        assert_eq!(
+            asked.remove_id(&mut keys, face, 7).as_deref(),
+            Some("demo/a")
+        );
+        assert!(held.on(&keys).names_key("demo/a"));
+        assert!(!asked.on(&keys).names_key("demo/a"));
+        assert!(asked.remove_face(&mut keys, FaceId(2), |_| ()));
+        assert_eq!(
+            held.remove_id(&mut keys, face, 7).as_deref(),
+            Some("demo/a")
+        );
+        assert!(keys.is_empty());
     }
 }

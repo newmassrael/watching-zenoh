@@ -12,57 +12,31 @@
 //! (`wz_session_core::keyexpr_match::keyexpr_intersects`), so the answer after the refine is the
 //! answer the full scan gave.
 //!
-//! The members of a keyexpr are rows in a list the keyexpr's node heads, each found by its node and
-//! itself through a hash table over the rows. So the index takes no block a member or a node, and
-//! a version of the tables that shares it copies the leaves of what it writes ([`crate::rows`]).
+//! The index holds a tree of its own beside its members ([`MemberRows`]), and takes no block a
+//! member or a node: a version of the tables that shares it copies the leaves of what it writes.
 
 use alloc::vec::Vec;
 use core::fmt;
-use core::hash::{BuildHasher, Hash};
+use core::hash::Hash;
 
 use crate::hash::RemoteKeyHasher;
-use crate::key_tree::{KeyTree, TreeKey};
-use crate::rows::{Chained, Chains, Place, Rows};
+use crate::key_tree::KeyTree;
+use crate::member_rows::MemberRows;
 
 /// An index of members of type `M` by keyexpr. See the module documentation.
 pub struct KeyexprIndex<M> {
     keys: KeyTree,
-    members: Rows<Member<M>>,
-    /// The members by the node they stand under and themselves.
-    by_member: Chains,
-}
-
-/// A member, in the list of the node of its keyexpr.
-#[derive(Clone)]
-struct Member<M> {
-    member: M,
-    node: Place,
-    hash: u32,
-    next_in_chain: Option<Place>,
-    before: Option<Place>,
-    after: Option<Place>,
-}
-
-impl<M> Chained for Member<M> {
-    fn hash(&self) -> u32 {
-        self.hash
-    }
-    fn next(&self) -> Option<Place> {
-        self.next_in_chain
-    }
-    fn set_next(&mut self, next: Option<Place>) {
-        self.next_in_chain = next;
-    }
+    members: MemberRows<M, ()>,
 }
 
 impl<M> KeyexprIndex<M> {
     /// An empty index of the router whose keys are `hasher`: a chunk and a member are a remote's to
     /// choose, so both are hashed under them.
     pub fn new(hasher: RemoteKeyHasher) -> Self {
+        let mut keys = KeyTree::new(hasher);
         Self {
-            keys: KeyTree::new(hasher),
-            members: Rows::new(),
-            by_member: Chains::new(),
+            members: MemberRows::new(&mut keys),
+            keys,
         }
     }
 
@@ -90,101 +64,34 @@ impl<M> KeyexprIndex<M> {
     /// past that many, a scan of every member it holds elsewhere. A walk visits states, a set of
     /// them kept, and costs more a member found than a scan costs a member tried.
     pub fn intersecting_within(&self, keyexpr: &str, most: usize) -> Option<Vec<&M>> {
-        let nodes = self.keys.meeting(keyexpr, most)?;
+        let nodes = self.members.meeting(&self.keys, keyexpr, most)?;
         Some(
             nodes
                 .into_iter()
-                .flat_map(|node| self.members_of(node))
+                .flat_map(|node| self.members.on_node(&self.keys, node))
+                .map(|(member, ())| member)
                 .collect(),
         )
-    }
-
-    fn members_of(&self, node: Place) -> impl Iterator<Item = &M> + '_ {
-        core::iter::successors(self.keys.first(node), |at| self.members[*at].after)
-            .map(|at| &self.members[at].member)
     }
 }
 
 impl<M: Hash + Eq> KeyexprIndex<M> {
     /// Whether `member` is stored under `keyexpr`.
     pub fn contains(&self, keyexpr: &str, member: &M) -> bool {
-        self.place_of(keyexpr, member).is_some()
-    }
-
-    /// The keyexprs `member` is stored under, found by asking every keyexpr.
-    pub fn keyexprs_of<'s>(&'s self, member: &'s M) -> impl Iterator<Item = &'s TreeKey> + 's {
-        self.keys
-            .heads()
-            .into_iter()
-            .filter(move |node| self.members_of(*node).any(|held| held == member))
-            .map(|node| self.keys.key(node))
-    }
-
-    fn hash_of(&self, node: Place, member: &M) -> u32 {
-        self.keys.hasher().hash_one((node, member)) as u32
-    }
-
-    fn member_at(&self, node: Place, hash: u32, member: &M) -> Option<Place> {
-        self.by_member
-            .find(&self.members, hash, |held| {
-                held.node == node && held.member == *member
-            })
-            .map(|(place, _)| place)
-    }
-
-    fn place_of(&self, keyexpr: &str, member: &M) -> Option<Place> {
-        let node = self.keys.find(keyexpr)?;
-        self.member_at(node, self.hash_of(node, member), member)
+        self.members.get(&self.keys, keyexpr, member).is_some()
     }
 }
 
 impl<M: Hash + Eq + Clone> KeyexprIndex<M> {
     /// Store `member` under `keyexpr`, saying whether it was not there.
     pub fn insert(&mut self, keyexpr: &str, member: M) -> bool {
-        let node = self.keys.make(keyexpr);
-        let hash = self.hash_of(node, &member);
-        if self.member_at(node, hash, &member).is_some() {
-            return false;
-        }
-        let after = self.keys.first(node);
-        let place = self.members.insert(Member {
-            member,
-            node,
-            hash,
-            next_in_chain: None,
-            before: None,
-            after,
-        });
-        if let Some(after) = after {
-            self.members.at_mut(after).before = Some(place);
-        }
-        self.by_member.enter(&mut self.members, place);
-        self.keys.head(node, Some(place), self.keys.count(node) + 1);
-        true
+        self.members.put(&mut self.keys, keyexpr, member, ())
     }
 
     /// Take `member` out from under `keyexpr`, saying whether it was there. A member not there
     /// writes nothing.
     pub fn remove(&mut self, keyexpr: &str, member: &M) -> bool {
-        let Some(place) = self.place_of(keyexpr, member) else {
-            return false;
-        };
-        self.by_member.leave(&mut self.members, place);
-        let gone = self.members.remove(place);
-        if let Some(after) = gone.after {
-            self.members.at_mut(after).before = gone.before;
-        }
-        let first = match gone.before {
-            Some(before) => {
-                self.members.at_mut(before).after = gone.after;
-                self.keys.first(gone.node)
-            }
-            None => gone.after,
-        };
-        self.keys
-            .head(gone.node, first, self.keys.count(gone.node) - 1);
-        self.keys.release(gone.node);
-        true
+        self.members.remove(&mut self.keys, keyexpr, member)
     }
 }
 
@@ -193,7 +100,6 @@ impl<M> Clone for KeyexprIndex<M> {
         Self {
             keys: self.keys.clone(),
             members: self.members.clone(),
-            by_member: self.by_member.clone(),
         }
     }
 }
@@ -263,11 +169,21 @@ mod tests {
 
     /// Every `(keyexpr, member)` the index holds, read off its nodes' lists.
     fn stored(index: &KeyexprIndex<u32>) -> BTreeSet<(String, u32)> {
-        let nodes = index.keys.walk("**", usize::MAX).found;
+        let nodes = index
+            .keys
+            .walk("**", index.members.store(), usize::MAX)
+            .found;
         let mut out = BTreeSet::new();
         for node in nodes {
-            let held: Vec<u32> = index.members_of(node).copied().collect();
-            assert_eq!(held.len(), index.keys.count(node) as usize);
+            let held: Vec<u32> = index
+                .members
+                .on_node(&index.keys, node)
+                .map(|(member, ())| *member)
+                .collect();
+            assert_eq!(
+                held.len(),
+                index.keys.count(node, index.members.store()) as usize
+            );
             out.extend(
                 held.into_iter()
                     .map(|m| (index.keys.key(node).to_string(), m)),
@@ -279,39 +195,6 @@ mod tests {
     /// Drive the index and a plain map of members to keyexprs through the same random inserts and
     /// removals, and after each step require: the same members held, and for random queries every
     /// member the exact matcher accepts among the found ones, each found once.
-    /// Turned red by a listing that gives a keyexpr another member alone stands under, or that
-    /// loses a key under a verbatim chunk, which no wildcard meets.
-    #[test]
-    fn a_member_names_each_keyexpr_it_stands_under() {
-        let mut index: KeyexprIndex<u32> = KeyexprIndex::new(keys());
-        for (keyexpr, member) in [("a/b", 1), ("a/*", 1), ("a/*", 2), ("c", 2), ("@v/x", 1)] {
-            assert!(index.insert(keyexpr, member));
-        }
-        let kept = index.clone();
-        let of = |index: &KeyexprIndex<u32>, member: u32| {
-            index
-                .keyexprs_of(&member)
-                .map(|keyexpr| keyexpr.to_string())
-                .collect::<BTreeSet<_>>()
-        };
-        let named = |keyexprs: &[&str]| keyexprs.iter().map(|k| k.to_string()).collect();
-        assert_eq!(of(&index, 1), named(&["a/b", "a/*", "@v/x"]));
-        assert_eq!(of(&index, 2), named(&["a/*", "c"]));
-        assert_eq!(of(&index, 3), BTreeSet::new());
-        assert!(index.remove("a/*", &1));
-        assert_eq!(of(&index, 1), named(&["a/b", "@v/x"]));
-        assert_eq!(
-            of(&index, 2),
-            named(&["a/*", "c"]),
-            "the other kept its key"
-        );
-        assert_eq!(
-            of(&kept, 1),
-            named(&["a/b", "a/*", "@v/x"]),
-            "so did the copy"
-        );
-    }
-
     #[test]
     fn the_index_finds_every_member_the_full_scan_finds() {
         for seed in 1..=8u64 {
@@ -380,7 +263,9 @@ mod tests {
             index.insert(&format!("mesh/dev_{i}"), i);
         }
         index.insert("mesh/dev_7", 1_000_000);
-        let walk = index.keys.walk("mesh/dev_7", usize::MAX);
+        let walk = index
+            .keys
+            .walk("mesh/dev_7", index.members.store(), usize::MAX);
         let found: BTreeSet<u32> = index
             .intersecting("mesh/dev_7")
             .into_iter()
@@ -401,7 +286,9 @@ mod tests {
         index.insert("mesh/*", 2_000);
         index.insert("**", 3_000);
         index.insert("mesh/**/x", 4_000);
-        let walk = index.keys.walk("mesh/dev_7", usize::MAX);
+        let walk = index
+            .keys
+            .walk("mesh/dev_7", index.members.store(), usize::MAX);
         let found: BTreeSet<u32> = index
             .intersecting("mesh/dev_7")
             .into_iter()

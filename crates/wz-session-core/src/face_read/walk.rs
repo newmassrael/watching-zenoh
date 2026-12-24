@@ -82,6 +82,10 @@ pub trait FaceRx {
     /// walk bounds its run by them, however many one take brings.
     fn take_held<F: EventSink>(&mut self, now_ms: u64, most: usize, sink: &mut F) -> usize;
 
+    /// The walk's hand is done with the Query the last take left it ([`Self::LEAVES_QUERIES`]):
+    /// what the link left it in may be read into again. Nothing for a receive that leaves none.
+    fn let_go(&mut self) {}
+
     /// The session's bookkeeping at `now_ms`, with no input taken: whether the session ended.
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool;
 
@@ -526,7 +530,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // followed it is read (`EventSink::ask_place`).
     let first = if due { 1 } else { RUN_UNITS };
     let mut run = rx.take_held(now_ms, first, hand);
-    hand_left::<R, H>(hand);
+    hand_left(rx, hand);
     let took = run != 0;
     *taken = taken.wrapping_add(run);
     // A unit that took the session out of its establishment (the peer's Close) is served after
@@ -550,7 +554,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
     }
     while rx.takes_on(run) && hand.reads_on() {
         let units = rx.take_held(now_ms, RUN_UNITS.saturating_sub(run), hand);
-        hand_left::<R, H>(hand);
+        hand_left(rx, hand);
         if units == 0 {
             break;
         }
@@ -560,9 +564,10 @@ fn run_rx<R: FaceRx, H: EventSink>(
     Walked::Done
 }
 
-/// Hand `hand` the Query a take of `R` left it, where one may (`FaceRx::LEAVES_QUERIES`).
+/// Hand `hand` the Query a take of `rx` left it, where one may (`FaceRx::LEAVES_QUERIES`), and
+/// have `rx` let go of what it lies in.
 #[inline(always)]
-fn hand_left<R: FaceRx, H: EventSink>(hand: &mut H) {
+fn hand_left<R: FaceRx, H: EventSink>(rx: &mut R, hand: &mut H) {
     let left = hand.ask_place().is_some_and(|place| place.holds());
     if !R::LEAVES_QUERIES {
         debug_assert!(!left, "a Query is left that no walk hands");
@@ -570,6 +575,7 @@ fn hand_left<R: FaceRx, H: EventSink>(hand: &mut H) {
     }
     if left {
         hand.hand_asked();
+        rx.let_go();
     }
 }
 
@@ -584,6 +590,10 @@ impl<R: FaceRx + ?Sized> FaceRx for &mut R {
 
     fn take_held<F: EventSink>(&mut self, now_ms: u64, most: usize, sink: &mut F) -> usize {
         (**self).take_held(now_ms, most, sink)
+    }
+
+    fn let_go(&mut self) {
+        (**self).let_go();
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
