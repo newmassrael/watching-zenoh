@@ -582,8 +582,8 @@ const _: () = assert!(
 /// link never hands the put back for an owned send.
 #[cfg(wz_prepared_puts)]
 #[inline(always)]
-fn send_kept_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    put: &KeptPut<'_>,
+fn send_kept_on<C: ClockSource + 'static, D: ?Sized + DynSink, B>(
+    put: &KeptPut<'_, B>,
     actions: &LinkActions<C, D>,
     how: FaceSend,
 ) -> LegSent {
@@ -602,19 +602,25 @@ fn send_kept_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     }
 }
 
+/// What the legs of a kept put read beside it (`KeptPut::beside`): its caller's report of its
+/// sends, as `LinkLeg::report`.
+#[cfg(all(wz_prepared_puts, wz_write_reports))]
+type KeptReport<'l> = Option<&'l link_report::ReportedLegs<'l>>;
+#[cfg(all(wz_prepared_puts, not(wz_write_reports)))]
+type KeptReport<'l> = core::marker::PhantomData<&'l ()>;
+
 /// The leg each face of a put is sent: a take's, which each link writes as its parts say, or a
 /// kept put's, the one message made of what its take kept.
 #[derive(Clone, Copy)]
 pub(in crate::engine) enum Leg<'l, 'a> {
     Taken(&'l LinkLeg<'a>),
     #[cfg(wz_prepared_puts)]
-    Kept(
-        &'l KeptPut<'a>,
-        /// The caller's report of the put's sends, as `LinkLeg::report`.
-        #[cfg(wz_write_reports)]
-        Option<&'l link_report::ReportedLegs<'l>>,
-    ),
+    Kept(&'l KeptPut<'a, KeptReport<'l>>),
 }
+
+/// A leg is handed down in two registers.
+const _: () =
+    assert!(core::mem::size_of::<Leg<'static, 'static>>() <= 2 * core::mem::size_of::<usize>());
 
 impl<'l, 'a> Leg<'l, 'a> {
     /// Send the leg over the link of `actions`, as `how` says it is sent
@@ -635,7 +641,7 @@ impl<'l, 'a> Leg<'l, 'a> {
         let sent = match self {
             Self::Taken(leg) => leg.send_as(actions, how),
             #[cfg(wz_prepared_puts)]
-            Self::Kept(put, ..) => send_kept_on(put, actions, how),
+            Self::Kept(put) => send_kept_on(put, actions, how),
         };
         if let Some(named) = named {
             actions.set_chain_sender(named);
@@ -650,7 +656,7 @@ impl<'l, 'a> Leg<'l, 'a> {
         match self {
             Self::Taken(leg) => leg.report,
             #[cfg(wz_prepared_puts)]
-            Self::Kept(_, report) => report,
+            Self::Kept(put) => put.beside,
         }
     }
 }
@@ -2399,35 +2405,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Lend `send` the leg each face a write goes to is sent, as `kept` keeps it: the head its take
-    /// kept, on the key that head names, and riding by its own `way` where the write states one
-    /// (`Self::own_way`), on the payload and the body the write brings. `None`, with nothing sent,
-    /// for a put of the groups, which keeps no head.
+    /// What a write sent as `kept` keeps it is made of: the head its take kept, the key that head
+    /// names, and how it rides, by its own `way` where the write states one (`Self::own_way`).
+    /// `None` for a put of the groups, which keeps no head.
     ///
     /// # Safety
     /// As for `Kept::named`: the filter stands across its entity's put.
     #[cfg(wz_prepared_puts)]
     #[inline(always)]
-    unsafe fn lend_kept<R>(
-        (payload, body): (RunRef<'_>, Option<&WriteBody<'_>>),
-        kept: Kept,
+    unsafe fn kept_parts<'k>(
+        kept: &Kept,
         way: Option<PlainPutParams>,
-        send: impl FnOnce(Leg<'_, '_>) -> R,
-    ) -> Option<R> {
+    ) -> Option<(
+        NamedKey<'k>,
+        lent_push::KeptHead,
+        wz_session_core::session_actions::SendAs,
+    )> {
         // SAFETY: the caller's contract.
         let named = unsafe { kept.named() }?;
         let head = kept.head()?;
-        let (head, rides) = match way {
-            None => (head, kept.send()),
-            Some(way) => (head.riding(way.qos)?, way.send()),
-        };
-        Some(KeptPut::lend(named, head, payload, body, rides, |put| {
-            send(Leg::Kept(
-                put,
-                #[cfg(wz_write_reports)]
-                None,
-            ))
-        }))
+        Some(match way {
+            None => (named, head, kept.send()),
+            Some(way) => (named, head.riding(way.qos)?, way.send()),
+        })
     }
 
     /// `put`'s legs sent as a take kept them (`HeldPuts`), with nothing of the session taken but the
@@ -2484,15 +2484,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let droppable = self.kept_drops(&kept, way);
         // SAFETY: the filter stands across its entity's put, as a take's read of its key relies on
         // (`Self::row_key`): its owner, the one that lets it go, cannot while the put runs.
-        let sent = unsafe {
-            Self::lend_kept((payload, own.body), kept, way, |leg| {
-                // Asked once nothing is left that would hand the write to a take, which notes its
-                // report anew.
-                #[cfg(wz_kept_asks)]
-                let leg = self.ask_of_kept(leg, asked, &mut reached)?;
-                Some(self.send_prepared(leg, &reached, droppable))
-            })
-        }??;
+        let (named, head, rides) = unsafe { Self::kept_parts(&kept, way) }?;
+        // Asked once nothing is left that would hand the write to a take, which notes its report
+        // anew.
+        #[cfg(wz_kept_asks)]
+        self.ask_of_kept(asked, &mut reached)?;
+        let report = Self::kept_report(
+            #[cfg(wz_kept_asks)]
+            asked,
+        );
+        let sent = KeptPut::lend(named, head, payload, own.body, rides, report, |put| {
+            self.send_prepared(Leg::Kept(put), &reached, droppable)
+        });
         #[cfg(test)]
         {
             #[cfg(feature = "std")]
@@ -2502,30 +2505,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(sent)
     }
 
-    /// `leg`, a kept put's, with what the write asks of the faces `reached` made of them: the set
-    /// narrowed to those it names and each noted in its report, which the leg then settles
-    /// (`Session::narrow_kept`). `leg` as it is for a write that asks nothing; `None`, with nothing
-    /// noted, where the take is to answer.
+    /// What a write sent from its plan asks of the faces `reached` made of them: the set narrowed to
+    /// those it names and each noted in its report, which its legs then settle
+    /// (`Session::narrow_kept`). `None`, with nothing noted, where the take is to answer.
     #[cfg(wz_kept_asks)]
     #[inline(always)]
-    fn ask_of_kept<'l, 'a>(
+    fn ask_of_kept(
         &self,
-        leg: Leg<'l, 'a>,
-        asked: Option<&'l direct::KeptAsks<'l>>,
+        asked: Option<&direct::KeptAsks<'_>>,
         reached: &mut DroppedOn,
-    ) -> Option<Leg<'l, 'a>> {
-        let Some(asked) = asked else {
-            return Some(leg);
-        };
-        if !self.narrow_kept(asked, reached) {
-            return None;
-        }
+    ) -> Option<()> {
+        asked
+            .is_none_or(|asked| self.narrow_kept(asked, reached))
+            .then_some(())
+    }
+
+    /// What the legs of a write sent from its plan read beside it: the report it asks, if any.
+    #[cfg(wz_prepared_puts)]
+    #[inline(always)]
+    fn kept_report<'l>(
+        #[cfg(wz_kept_asks)] asked: Option<&'l direct::KeptAsks<'l>>,
+    ) -> KeptReport<'l> {
         #[cfg(wz_kept_reports)]
-        let leg = match leg {
-            Leg::Kept(put, _) => Leg::Kept(put, asked.report()),
-            taken => taken,
-        };
-        Some(leg)
+        {
+            asked.and_then(direct::KeptAsks::report)
+        }
+        #[cfg(not(wz_kept_reports))]
+        {
+            #[cfg(wz_kept_asks)]
+            let _ = asked;
+            KeptReport::default()
+        }
     }
 
     /// The legs of a prepared put (`Self::put_prepared`) where each face's leg is sent apart: each
@@ -2617,14 +2627,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         // SAFETY: the filter stands across its entity's put (`Self::row_key`).
-        let sent = unsafe {
-            Self::lend_kept((payload, own.body), kept, way, |leg| {
-                // As where each face's leg is sent apart.
-                #[cfg(wz_kept_asks)]
-                let leg = self.ask_of_kept(leg, asked, &mut reached)?;
-                Some(self.put_by_passes(leg, &reached, &wait, send))
-            })
-        }??;
+        let (named, head, rides) = unsafe { Self::kept_parts(&kept, way) }?;
+        // As where each face's leg is sent apart.
+        #[cfg(wz_kept_asks)]
+        self.ask_of_kept(asked, &mut reached)?;
+        let report = Self::kept_report(
+            #[cfg(wz_kept_asks)]
+            asked,
+        );
+        let sent = KeptPut::lend(named, head, payload, own.body, rides, report, |put| {
+            self.put_by_passes(Leg::Kept(put), &reached, &wait, send)
+        });
         #[cfg(test)]
         {
             #[cfg(feature = "std")]

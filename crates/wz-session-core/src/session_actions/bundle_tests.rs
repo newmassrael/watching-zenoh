@@ -3594,6 +3594,7 @@ mod egress_gate {
                     crate::byte_run::RunRef::of(b"v"),
                     None,
                     SEND,
+                    (),
                     |put| { actions.send_kept(put, PushAsk::Send(EgressAsk::Admission)) }
                 ),
                 Some(Ok(Probed::Sent)),
@@ -5315,7 +5316,7 @@ mod lent_frame_refusal {
             let before = runs();
             assert_eq!(
                 one_frame(&|actions| {
-                    KeptPut::lend(key, kept, parts.value, None, send, |put| {
+                    KeptPut::lend(key, kept, parts.value, None, send, (), |put| {
                         actions.send_kept(put, PushAsk::Send(EgressAsk::Admission))
                     })
                     .map(|sent| sent.map(|_| ()))
@@ -5452,7 +5453,7 @@ mod lent_frame_refusal {
                     )
                 });
                 let got = one_frame(&|actions| {
-                    KeptPut::lend(key, kept, value, body, send, |put| {
+                    KeptPut::lend(key, kept, value, body, send, (), |put| {
                         actions.send_kept(put, PushAsk::Send(EgressAsk::Admission))
                     })
                     .map(|sent| sent.map(|_| ()))
@@ -5491,7 +5492,7 @@ mod lent_frame_refusal {
         };
         let kept = parts.kept_head(key).expect("the key's own head");
         let plain = one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
-        KeptPut::lend(key, kept, parts.value, None, send, |put| {
+        KeptPut::lend(key, kept, parts.value, None, send, (), |put| {
             for link in ["the first link", "the second link"] {
                 assert_eq!(
                     one_frame(&|actions| actions
