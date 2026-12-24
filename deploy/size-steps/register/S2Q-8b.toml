@@ -1,0 +1,22 @@
+title = "an application link's open holds nothing of what its answer leaves due"
+design = "docs/size/steps/session2-stack.md"
+section = "9.3"
+status = "branch"
+branch = "s2-askopen-1225"
+change = "I4ac5ad6409d97ed850683b369c0efe44357347d5"
+families = ["open-close", "links"]
+cases = ["pico-peer-coop"]
+owner = "s2stack-1222"
+# Read at S2Q-8 (ece50d03909), one thread: session 2's open 5,904 B and its recover 5,696, against 5,840
+# and 5,632 of main a3c5f5a8c1c, for S2Q-8's ask_open holds 416 B: the due item, the runs retired and the
+# loop that does what is due, over the link's machine (Link::drive 80, Link::wake 64). An open's answer
+# leaves something due only where the link was waited on or let go of inside the program's open, so the
+# answer is one hold of the table and what is due another, as a send's is (AppTransport::perform). What
+# the frame falls to is not read yet. S2's 5,656 asks 248 of the open and 40 of the recover; the dial's
+# own frames (begin_on_side, begin_next) are the lane of open-engine-driven.md's.
+# None of the four images holds the program's transport, so none reads this step.
+estimate = [0, 0]
+deletes = [
+    "the due item, the retired runs and the perform's loop inlined in the open's frame",
+]
+after = ["S2Q-8"]

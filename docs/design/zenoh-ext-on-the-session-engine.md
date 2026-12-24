@@ -315,9 +315,11 @@ of which changes a reply upstream's cache gives while it stands:
   held by a handle that ends it; it ends with its channels, as the point above has it, and the
   cache answers until its session closes, which is what the builder's `background` says it does.
 
-Their tests: `crates/wz-zenoh-ext/tests/liveliness.rs` is upstream's `tests/liveliness.rs` (the
-querying and the fetching subscriber of liveliness tokens, between two peers and through a router),
-`tests/publication_cache.rs` and `tests/querying_subscriber.rs` hold the cache and the two
-subscribers of publications between two sessions, which upstream has no test of, and
-`src/querying_subscriber/tests.rs` the merge of what a fetch brought with what was published
-meanwhile.
+Their tests: `crates/wz-zenoh-ext/tests/entities/liveliness.rs` takes the steps of upstream's
+`tests/liveliness.rs` (the querying and the fetching subscriber of liveliness tokens, between two
+peers and through a router) in a simulated world,
+`crates/wz-zenoh-ext/tests/entities/querying_subscriber.rs` holds the two subscribers of
+publications and `crates/wz-zenoh-ext/src/publication_cache/tests.rs` the cache, which upstream has
+no test of, and `src/querying_subscriber/tests.rs` the merge of what a fetch brought with what was
+published meanwhile. That a runtime of the host runs the cache's task is the one test of
+`crates/wz-zenoh-ext/tests/system/`.

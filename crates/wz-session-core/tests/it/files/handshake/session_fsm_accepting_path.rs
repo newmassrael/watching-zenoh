@@ -30,8 +30,8 @@ use std::sync::{Arc, Mutex};
 
 use super::world::{
     fixture_session_init_params, new_session_actions, new_session_engine,
-    new_session_engine_drawing, poll_and_dispatch_one, Counting, LifecycleRecordingDriver,
-    QueueDriver, SessionLinkActions, SetClock, TestEngine,
+    new_session_engine_drawing, poll_and_dispatch_one, stray_message_is_selectable, Counting,
+    LifecycleRecordingDriver, QueueDriver, SessionLinkActions, SetClock, TestEngine,
 };
 use wz_session_core::accept_cookie::{
     decode_accept_cookie, encode_accept_cookie, AcceptCookieState, MultilinkAcceptState,
@@ -49,10 +49,6 @@ use wz_session_core::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
 };
 use wz_session_core::session_init_params::SessionInitParams;
-// R311fr — DriverLoopOutcome is referenced only by the
-// transport-keepalive-gated r78 handshake test; gate the import to match
-// so a transport-keepalive-off subset does not see an unused import.
-use wz_session_core::policy_binding::PolicyValue;
 // R311it — craft_initsyn/opensyn_wire + FIXTURE_PEER_ZID come from the
 // shared no_std SSOT (was copy-pasted here and in the sibling session_fsm_*
 // test files + re-rolled in wz-mcu-session-acceptor).
@@ -97,33 +93,15 @@ fn fresh_setup_recording_with(
     (actions, engine, recording)
 }
 
-/// Whether the build's domain holds `handshake-stray-message = ignore`, which the tests that keep
-/// a refused accept pending run under. Where it does not, a selection of it is held to its refusal
-/// here, so a test that stops on `false` has checked what the build does with the value.
-fn ignore_is_selectable() -> bool {
-    let held =
-        <HandshakeStrayMessage as PolicyValue>::DOMAIN.contains(HandshakeStrayMessage::Ignore);
-    if !held {
-        assert!(
-            fixture_session_init_params()
-                .policy
-                .select_handshake_stray_message(HandshakeStrayMessage::Ignore)
-                .is_err(),
-            "a value the build's domain leaves out is refused"
-        );
-    }
-    held
-}
-
 /// Fixture params under `handshake-stray-message = ignore`, where an OpenSyn whose cookie is
 /// refused is dropped and the accept stays pending, so a test can refuse one cookie and then show
-/// the same handshake admits its own. Asked only where [`ignore_is_selectable`].
+/// the same handshake admits its own. Asked only where [`stray_message_is_selectable`] holds it.
 fn params_keeping_a_refused_accept_pending() -> SessionInitParams {
     let mut params = fixture_session_init_params();
     params
         .policy
         .select_handshake_stray_message(HandshakeStrayMessage::Ignore)
-        .expect("the build's domain holds `ignore` (`ignore_is_selectable`)");
+        .expect("the build's domain holds `ignore` (`stray_message_is_selectable`)");
     params
 }
 
@@ -536,7 +514,7 @@ fn a_cookie_from_an_earlier_handshake_is_refused_by_the_next() {
     }
 
     // Under `ignore`, so the refusal below leaves this handshake pending for its own cookie.
-    if !ignore_is_selectable() {
+    if !stray_message_is_selectable(HandshakeStrayMessage::Ignore) {
         return;
     }
     let params = params_keeping_a_refused_accept_pending();
@@ -630,7 +608,7 @@ fn one_bundle_mints_a_different_cookie_for_each_handshake() {
     }
 
     // Under `ignore`, so the first cookie's refusal leaves the second handshake pending for its own.
-    if !ignore_is_selectable() {
+    if !stray_message_is_selectable(HandshakeStrayMessage::Ignore) {
         return;
     }
     let params = params_keeping_a_refused_accept_pending();

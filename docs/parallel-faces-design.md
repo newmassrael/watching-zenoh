@@ -98,12 +98,16 @@ gave 1.8 us on one side and nothing on the other, and was removed.
 
 ## 6. Verification
 
-`crates/wz-capi-c/tests/it/files/parallel_faces_roundtrip.rs`, through the exported `z_*` symbols: callbacks
-of different peers overlap (the first callback of each of two peers waits for the other's to start);
-each of four peers keeps its put order under load; closing the session while peers put leaves no
-callback running and starts none. 20 runs on the build host, 20 passed. The read-gate unit tests
-(`a_stop_waits_for_every_gated_task`, `a_callback_of_one_session_may_stop_another`) cover the
-barrier.
+Each half of the contract is held where it is made, by the cooperative engine's own tests and the
+ABI's: callbacks of different peers overlap, the first of each of two peers waiting for the other's
+to start (`a_read_teams_threads_run_two_peers_callbacks_at_once`,
+`a_driven_teams_owners_run_two_peers_callbacks_at_once`), and a session opened through the exported
+`z_*` symbols reads its faces from several threads
+(`a_session_of_the_zenoh_c_preset_reads_its_faces_from_several_threads`); each peer keeps its put
+order (`a_read_team_hands_each_peers_puts_out_once_and_in_order`); a close leaves no callback running
+and starts none (`a_put_is_heard_through_the_turns_and_a_close_waits_for_the_driver`,
+`a_close_waits_for_a_queryables_call_its_own_get_makes_on_another_thread`,
+`the_close_lets_go_of_every_rows_callback`).
 
 ## 7. Open
 

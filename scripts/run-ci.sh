@@ -11948,6 +11948,33 @@ layer_c1bm_cargo_test_pico_failfast() {
     _runci_legs_close
 }
 
+# The tests of the profile the Windows package is built from, in the build of the library the packager
+# resolves it to: the cargo arguments on the resolver's first line, the limits and policies after. `$1`
+# names the leg to a reader of its log, and the rest is cargo's: the target and which tests.
+pico_host_profile_tests() {
+    local label="$1" resolved line
+    local -a args=() build_lines=() env_config=()
+    shift
+    if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico \
+        configs/profiles/host-peer-ext-admin.conf)"; then
+        echo "  $label FAIL: profile host-peer-ext-admin did not resolve" >&2
+        return 1
+    fi
+    mapfile -t build_lines <<<"$resolved"
+    read -r -a args <<<"${build_lines[0]}"
+    # The limits and policies go to cargo in the command, as its `[env]`: a run bx sends to another
+    # host carries none of the caller's environment but its own `BX_*` variables.
+    for line in "${build_lines[@]:1}"; do
+        [[ -n "$line" ]] || continue
+        env_config+=(--config "env.${line%%=*}=\"${line#*=}\"")
+    done
+    # Built at the profile's limits: at the host defaults instead, a session listening on the
+    # program's transport takes the rows of a thousand faces and a hundred handshakes at its open,
+    # each with two queues of 256 KiB, 0.6 GB of a 32-bit process's address space for one test.
+    _runci_guarded_test "$label pico host-peer-ext-admin (the profile's engine)" \
+        cargo test -p wz-capi-pico "${args[@]}" "${env_config[@]}" "$@" --no-fail-fast
+}
+
 # ─── Layer C1pc — wz-capi-pico on its own ─────────────────────────────────
 #
 # The crate runs every session on the cooperative engine (docs/c-abi-engine-and-memory.md, P1),
@@ -12049,6 +12076,9 @@ layer_c1pc_capi_pico_engines() {
     # The tests are compiled in that build too: a test compiled in the host's builds alone names
     # what the package build has in another form, and is seen first by whoever runs it there.
     _runci_leg provision-kconfiglib -- bash scripts/provision-kconfiglib.sh
+    # The unit tests of the profile's library on this host. Layer C1p32 runs them for a 32-bit target,
+    # which leaves out each one a 64-bit target alone compiles: a length past 32 bits, a layout.
+    _runci_leg host-profile-tests --after provision-kconfiglib -- pico_host_profile_tests C1pc --lib
     _runci_leg release-profiles -- _c1pc_release_profiles
     for release in $releases; do
         _runci_leg "clippy-release.$release" --after provision-kconfiglib,release-profiles -- \
@@ -14472,13 +14502,12 @@ layer_c1co_pico_client_dials_a_listener() {
             "${WZ_TEST_ARGS[@]}"
     done
     # A fifth leg: the cooperative client that scouts. A `z_open` that names no locator looks for
-    # one over the engine's own window, and finds nobody on a group nobody answers
-    # (`crates/wz-capi-pico/tests/open_scouts_for_a_locator.rs`).
-    wz_test_args wz-capi-pico open_scouts_for_a_locator
+    # one and finds nobody on a group nobody answers, on a time base of the test's
+    # (`crates/wz-capi-pico/src/scout_world.rs`).
     _runci_leg scout-os-host -- _runci_guarded_test "C1co scout os-host" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,link-udp,link-tcp,scout,object-pool" \
-        "${WZ_TEST_ARGS[@]}"
+        --features "os-host,link-udp,link-tcp,scout,time-base" \
+        --lib scout_world::
     # A sixth: the observation plane's instruments hosted by the cooperative engine with no task
     # (the supervision instrument). The supervisor and the event log are the node's and not a
     # session's (`wz-capi-port`'s `observation`), so the two door tests run here, one test each,
@@ -14565,7 +14594,9 @@ layer_c1p32_pico_i686() {
     coop+=",advanced,unstable-api,connectivity,app-transport"
     _runci_legs_open C1p32 || return 1
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
-    _runci_leg pico-profile --after kconfig -- _c1p32_pico_profile_tests "$target"
+    # Every test target of the profile's build: `it` requires the pools' door, which its form may name.
+    _runci_leg pico-profile --after kconfig -- pico_host_profile_tests C1p32 \
+        --target "$target" --features object-pool --tests
     _runci_leg pico-coop -- _runci_guarded_test "C1p32 pico cooperative engine" \
         cargo test -p wz-capi-pico --target "$target" --no-default-features --features "$coop" --lib \
         --no-fail-fast
@@ -14589,36 +14620,6 @@ layer_c1p32_pico_i686() {
         -p wz-runtime-posix -p wz-runtime-tokio -p wz-session-core -p wz-session-mcu \
         -p wz-storage -p wz-workload
     _runci_legs_close
-}
-
-# Leg 2 of Layer C1p32: the cargo arguments of the profile the Windows package is built from, as
-# the packager resolves them, and the tests of that build for `$1`.
-_c1p32_pico_profile_tests() {
-    local target="$1" resolved line
-    local -a args=() build_lines=() env_config=()
-    if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico \
-        configs/profiles/host-peer-ext-admin.conf)"; then
-        echo "  C1p32 FAIL: profile host-peer-ext-admin did not resolve" >&2
-        return 1
-    fi
-    # The one resolver's build (`wz_config.py --resolve-build`): the cargo arguments on its first
-    # line, the limits and policies after.
-    mapfile -t build_lines <<<"$resolved"
-    read -r -a args <<<"${build_lines[0]}"
-    # The limits and policies go to cargo in the command, as its `[env]`: a run bx sends to another
-    # host carries none of the caller's environment but its own `BX_*` variables.
-    for line in "${build_lines[@]:1}"; do
-        [[ -n "$line" ]] || continue
-        env_config+=(--config "env.${line%%=*}=\"${line#*=}\"")
-    done
-    # Every test target of the one build, the unit tests and `it` included, at the profile's
-    # limits: built at the host defaults instead, a session listening on the program's transport
-    # takes the rows of a thousand faces and a hundred handshakes at its open, each with two
-    # queues of 256 KiB, 0.6 GB of a 32-bit process's address space for one test. `it` requires
-    # the pools' door (`crates/wz-capi-pico/Cargo.toml`), a door the profile's build may name.
-    _runci_guarded_test "C1p32 pico host-peer-ext-admin (the profile's engine)" \
-        cargo test -p wz-capi-pico --target "$target" "${args[@]}" "${env_config[@]}" \
-        --features object-pool --tests --no-fail-fast
 }
 
 # ─── Layer C1nh — what the pico C ABI allocates after a session opens ──────
@@ -15040,14 +15041,11 @@ layer_c1k_cargo_test_scouting_static() {
         cargo test -p wz-runtime-tokio --features scouting-static "${WZ_TEST_ARGS[@]}" --quiet
     # R2570 — the MULTI-PEER arm. Its feature pair is `scouting-static` PLUS
     # `routing-peer`, so neither of the two legs above can reach it: the module
-    # and its test file are both `#[cfg]`'d out at `--features scouting-static`
+    # is `#[cfg]`'d out at `--features scouting-static`
     # alone, and a cfg'd-out test target exits 0 having selected NOTHING. The
     # guard counts are what make that visible rather than green.
     _runci_leg scouting-static -- _runci_guarded_test "C1k scouting_static" \
         cargo test -p wz-runtime-tokio --features scouting-static,routing-peer --lib scouting_static --quiet
-    wz_test_args wz-runtime-tokio static_peer_faces
-    _runci_leg static-peer-faces -- _runci_guarded_test "C1k static_peer_faces" \
-        cargo test -p wz-runtime-tokio --features scouting-static,routing-peer "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg build-session-core-nodefault.scouting-static -- \
         _c1k_cargo build -p wz-session-core --no-default-features --features scouting-static --quiet
     _runci_leg build-runtime-coop.scouting-static -- \
@@ -15152,25 +15150,18 @@ layer_c1o_keyexpr_gating_behavior() {
 # workspace run, and the FeatureDisabled NEG rides the C1j subsets (their
 # base omits transport-batching).
 #
-# R311ol: the `--features transport-fragmentation` wz-runtime-tokio run also
-# picks up the new `tests/udp_chaos_e2e.rs` (gated `#![cfg(all(
-# transport-fragmentation, transport-link-udp))]`, transport-link-udp is a
-# default feature) — the first LOSSY-link robustness e2e (P3.10 chaos): a
-# deterministically-dropped UDP fragment datagram aborts its reassembly chain
-# (the lossy Put is lost, ReassemblyDropped observed) and the SAME live session
-# reassembles a subsequent clean oversize Put byte-exact. Closes the gap where
-# the reassembly + RX-SN-gate RECOVERY path had only unit-test coverage, never
-# an end-to-end lossy real-socket run (every prior e2e ran over a clean link).
+# A fragment lost, doubled or overtaken on the link, and the messages after it, are
+# judged over the simulated world by wz-capi-coop's `tests::face_rejoin::`.
 # The clippy line below clippy-gates the transport-fragmentation test targets
-# (udp_chaos_e2e + udp_frag_e2e + layer3_reassembly_{tx,rx}); the C2 workspace
+# (layer3_reassembly_{tx,rx}); the C2 workspace
 # clippy resolves DEFAULT features only, so these transport-fragmentation-gated
 # files were rustc-checked by the test build above but never clippy-linted
 # (gate-skew, same shape the C1u/C1v lanes close for tls/ws).
 #
 # The four whole-crate runs pass with hundreds of unrelated cases even when
 # every fragmentation-gated target is empty: under `reassembly` alone
-# udp_chaos_e2e / udp_frag_e2e / layer3_reassembly_tx are 0-test targets (they
-# need transport-fragmentation). So the lane also runs its own subjects
+# layer3_reassembly_tx is a 0-test target (it needs
+# transport-fragmentation). So the lane also runs its own subjects
 # target-scoped.
 layer_c1l_reassembly() {
     _c1l_cargo() {
@@ -15185,10 +15176,6 @@ layer_c1l_reassembly() {
     _runci_leg layer3-reassembly-tx -- _runci_guarded_test "C1l layer3_reassembly_tx" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio layer3_reassembly_rx
     _runci_leg layer3-reassembly-rx-transport-fragmentation -- _runci_guarded_test "C1l layer3_reassembly_rx +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio udp_frag_e2e
-    _runci_leg udp-frag-e2e -- _runci_guarded_test "C1l udp_frag_e2e" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio udp_chaos_e2e
-    _runci_leg udp-chaos-e2e -- _runci_guarded_test "C1l udp_chaos_e2e" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     # R311y474 — the udp leg of the adminspace {src,dst} pairing proof. Only ONE
     # test selects here: the file's other four legs are gated on link features this
     # set does not arm, and each is guarded in ITS OWN transport lane (C1t serial,

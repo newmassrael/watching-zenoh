@@ -145,6 +145,7 @@ fn open(
         PosixEntropy,
         OpenInput::of(
             config,
+            &mut core::mem::MaybeUninit::uninit(),
             &wz_session_core::limits::SessionLimits::defaults(),
             &endpoints,
             &listen,

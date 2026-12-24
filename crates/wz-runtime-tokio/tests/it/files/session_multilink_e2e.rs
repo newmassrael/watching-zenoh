@@ -760,7 +760,7 @@ async fn declared_reliability_segregates_two_tcp_links() {
 /// Open ONE loopback-UDP link both-sides-established with the multilink 0x4
 /// handshake: the datagram twin of [`open_multilink_link`]. The acceptor learns
 /// the initiator from its first datagram, peeked so it stays queued for the wired
-/// read driver, as `udp_frag_e2e` does; the initiator binds an ephemeral port and
+/// read driver; the initiator binds an ephemeral port and
 /// connects it to the acceptor, as `dial_udp` does. Neither end declares a
 /// class, so the link is in its protocol's (UDP: best-effort).
 #[cfg(feature = "transport-link-udp")]
