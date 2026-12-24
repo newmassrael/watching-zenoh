@@ -116,10 +116,10 @@ use wz_capi_pico::{
     z_subscriber_move, z_undeclare_keyexpr, z_view_keyexpr_from_str, z_view_keyexpr_loan,
     z_view_keyexpr_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
-use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::contract::{self, chained, invalid, Moment};
 use wz_fuzz_pico_ext::far_end::FarEnd;
 use wz_fuzz_pico_ext::Reader;
+use wz_host_test_support::fed_input::units;
 
 /// The keys an entity, a put or a get names.
 const KEYS: [&CStr; 3] = [c"demo/links/**", c"demo/links/one", c"**"];

@@ -30,6 +30,9 @@
 use std::ffi::{c_char, CStr};
 
 use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t, Handle};
+use crate::config_defaults::{
+    default_at, document_writes, give_way, turn_of, writes, DefaultAt, TURNS,
+};
 use crate::ffi::guarded;
 use crate::result::{
     ZResult, Z_EGENERIC, Z_EINVAL, Z_EIO, Z_ENULL, Z_EPARSE, Z_EUNAVAILABLE, Z_OK,
@@ -150,11 +153,14 @@ fn below_ext_member(key: &str) -> Option<Option<&str>> {
     Some(Some(rest.strip_prefix('/')?))
 }
 
+/// The path from `key` to `stored`, a key below it; `None` where it is not.
+pub(crate) fn path_below<'a>(stored: &'a str, key: &str) -> Option<&'a str> {
+    stored.strip_prefix(key)?.strip_prefix('/')
+}
+
 /// Whether `stored` is a key below `key`, the two joined by `/`.
-fn is_below(stored: &str, key: &str) -> bool {
-    stored
-        .strip_prefix(key)
-        .is_some_and(|rest| rest.starts_with('/'))
+pub(crate) fn is_below(stored: &str, key: &str) -> bool {
+    path_below(stored, key).is_some()
 }
 
 /// A copy of `values` on the heap of its own, or the refusal of the heap.
@@ -194,7 +200,11 @@ fn any_leaf_at(value: &Json5Value, path: &str, refused: &impl Fn(&Json5Value) ->
 /// object refuses the insert ([`InsertRefused::ThroughAValue`]), as a heap with no room for a
 /// new member refuses it ([`InsertRefused::NoRoom`]); `at` may then hold part of the path, and
 /// the caller drops it.
-fn set_below(at: &mut Json5Value, path: &str, value: Json5Value) -> Result<(), InsertRefused> {
+pub(crate) fn set_below(
+    at: &mut Json5Value,
+    path: &str,
+    value: Json5Value,
+) -> Result<(), InsertRefused> {
     if matches!(at, Json5Value::Null) {
         *at = Json5Value::Object(Vec::new());
     }
@@ -436,47 +446,27 @@ impl ConfigState {
         typed.iter().any(|(path, refused)| {
             if matches!(value, Json5Value::Object(entries) if !entries.is_empty()) {
                 // A leaf is asked of only where `key`'s leaves would reach the typed path.
-                path.strip_prefix(key)
-                    .and_then(|rest| rest.strip_prefix('/'))
-                    .is_some_and(|below| any_leaf_at(value, below, refused))
+                path_below(path, key).is_some_and(|below| any_leaf_at(value, below, refused))
             } else {
                 *path == key && refused(value)
             }
         })
     }
 
-    /// Render one key's value back in the json5 form the insert path accepts,
-    /// or `None` when the key names nothing.
+    /// The value at `key` as compact json5 text the insert path takes back, or `None` when the key
+    /// names nothing.
     ///
-    /// The round trip is the contract: a value renders in the spelling it
-    /// arrived in, so `get` of an inserted value re-inserts identically. A
-    /// renderer that could not be re-parsed would make the pair of exports lossy
-    /// in a way only a caller would notice.
+    /// Upstream holds a config as a tree that begins as its defaults, and a get walks it: a key
+    /// never stated answers its default, a key above others answers the subtree with every member
+    /// of it, and what the program stated stands in its place in that tree. This store holds what
+    /// was stated alone, so the tree at `key` is made here, the stated leaves placed in the
+    /// default ([`default_at`]).
     ///
-    /// # A key is a QUERY OVER THE TREE, not a map lookup
+    /// A stated key upstream's config has no member for is answered all the same, by what was
+    /// stated at it or below it. A subtree two stated keys cannot both stand in is `None`, not a
+    /// partial answer: half of it would be a value the caller could insert again and lose the rest.
     ///
-    /// R2303 (open-debt item 636). Upstream holds its config as a tree and
-    /// `zc_config_get_from_str` walks it, so an INTERIOR path answers with the
-    /// subtree beneath it — measured on `libzenohc.so` 1.10.0, `get("scouting")`
-    /// returns `{"timeout":null,"delay":99,…}`. This store holds the same tree
-    /// as its LEAF SET, so the same question has to be answered by re-nesting
-    /// rather than by finding an entry, and a lookup alone would have made a key
-    /// unreadable at its own path the moment `zc_config_from_str` had read it
-    /// out of a nested document: `{"timestamping":{"enabled":true}}` stores one
-    /// leaf at `timestamping/enabled`, and `get("timestamping")` matches no
-    /// entry at all.
-    ///
-    /// COMPACT, because that is one value rather than a document — the layout
-    /// `zc_config_to_string` writes is for a human diffing a file, and upstream
-    /// answers a `get` with no whitespace either.
-    ///
-    /// A subtree that cannot be re-nested is `None` rather than a partial
-    /// answer. `NestConflict` is reachable here for the same reason it is
-    /// reachable from `render_nested` — this store is a flat map and a tree is
-    /// not — and half a subtree would be a value the caller could re-insert to
-    /// silently lose the rest.
-    ///
-    /// `Err` when the heap has no room for the text, which is not an absent key.
+    /// `Err` when the heap has no room for the tree or its text, which is not an absent key.
     fn render(&self, key: &str) -> Result<Option<String>, CapacityFull<()>> {
         if let Some(below) = below_ext_member(key) {
             return self
@@ -484,30 +474,48 @@ impl ConfigState {
                 .map(Json5Value::try_to_json5_text)
                 .transpose();
         }
-        if let Some(value) = self.value(key) {
-            return value.try_to_json5_text().map(Some);
+        let (default, mut found) = match default_at(key)? {
+            DefaultAt::Held(value) => (value, true),
+            DefaultAt::BelowAValue => return Ok(None),
+            DefaultAt::Unnamed => (Json5Value::Object(Vec::new()), false),
+        };
+        // The stated values are copied into it, and one can be a credential.
+        let mut tree = WipedDocument(default);
+        let stated = || {
+            self.entries
+                .iter()
+                .filter(|(stored, _)| stored == key || is_below(stored, key))
+                .filter(|(stored, _)| writes(key, stored))
+        };
+        let in_turn = |turn| stated().filter(move |(stored, _)| turn_of(stored) == turn);
+        // Before any is placed: what a statement finds in its way is then another statement.
+        for (stored, _) in stated() {
+            give_way(&mut tree.0, key, stored);
         }
-        let mut root = NestNode::default();
-        let mut found = false;
-        for (stored, value) in &self.entries {
-            let Some(below) = stored
-                .strip_prefix(key)
-                .and_then(|rest| rest.strip_prefix('/'))
-            else {
+        for (stored, value) in TURNS.flat_map(in_turn) {
+            found = true;
+            let below = path_below(stored, key);
+            let held = below.map_or(Some(&tree.0), |below| tree.get(below));
+            // An object stated with no member leaves each member of it at its default.
+            let states_none = matches!(value, Json5Value::Object(members) if members.is_empty());
+            if states_none && matches!(held, Some(Json5Value::Object(_))) {
+                continue;
+            }
+            let value = value.try_clone()?;
+            let Some(below) = below else {
+                tree.0 = value;
                 continue;
             };
-            match root.insert(below, value, stored) {
-                Ok(()) => found = true,
-                Err(NestRefused::Conflict(_)) => return Ok(None),
-                Err(NestRefused::NoRoom) => return Err(CapacityFull(())),
+            match set_below(&mut tree.0, below, value) {
+                Ok(()) => {}
+                Err(InsertRefused::ThroughAValue) => return Ok(None),
+                Err(InsertRefused::NoRoom) => return Err(CapacityFull(())),
             }
         }
         if !found {
             return Ok(None);
         }
-        let mut out = HeapText::new();
-        root.write(&mut out, 1, Layout::Compact);
-        out.finish().map(Some)
+        tree.try_to_json5_text().map(Some)
     }
 
     /// Render every entry as the NESTED json5 document — the ONE document this
@@ -542,31 +550,33 @@ impl ConfigState {
     ///
     /// A heap with no room for the document is [`NestRefused::NoRoom`], which no
     /// conflict is.
+    ///
+    /// The members upstream writes in no document are left out ([`document_writes`]).
     pub(crate) fn render_nested(&self) -> Result<String, NestRefused> {
-        let root = self.nested()?;
+        let root = self.nested(document_writes)?;
         let mut out = HeapText::new();
-        root.write(&mut out, 1, Layout::Indented);
+        root.write(&mut out, 1);
         out.finish().map_err(|_| NestRefused::NoRoom)
     }
 
     /// [`Self::render_nested`] for this library's own reader: the document states every
-    /// credential the config does, so it lies in one block, made its size first, and is
-    /// overwritten once it is read.
+    /// member the config does, its credentials among them, so it lies in one block, made its
+    /// size first, and is overwritten once it is read.
     pub(crate) fn read_nested(&self) -> Result<SecretText, NestRefused> {
-        let root = self.nested()?;
+        let root = self.nested(|_| true)?;
         let mut size = TextSize(0);
-        root.write(&mut size, 1, Layout::Indented);
+        root.write(&mut size, 1);
         let mut out = HeapText::with_room(size.0);
-        root.write(&mut out, 1, Layout::Indented);
+        root.write(&mut out, 1);
         out.finish()
             .map(SecretText::new)
             .map_err(|_| NestRefused::NoRoom)
     }
 
-    /// The tree of the stored keys.
-    fn nested(&self) -> Result<NestNode<'_>, NestRefused> {
+    /// The tree of the stored keys that `states` takes.
+    fn nested(&self, states: fn(&str) -> bool) -> Result<NestNode<'_>, NestRefused> {
         let mut root = NestNode::default();
-        for (key, value) in &self.entries {
+        for (key, value) in self.entries.iter().filter(|(key, _)| states(key)) {
             root.insert(key, value, key)?;
         }
         // Each top-level `zext` member as it was stated, so the document read back, here or by any
@@ -727,7 +737,7 @@ fn push_pad<W: TextOut + ?Sized>(out: &mut W, depth: usize) {
 
 /// The first segment of `path` and what follows its `/`, where one does. The `/` is found as a
 /// byte, and an ASCII byte is a char boundary on both sides, so neither half is cut inside a char.
-fn first_segment(path: &str) -> (&str, Option<&str>) {
+pub(crate) fn first_segment(path: &str) -> (&str, Option<&str>) {
     let Some(slash) = path.bytes().position(|byte| byte == b'/') else {
         return (path, None);
     };
@@ -811,8 +821,9 @@ impl<'a> NestNode<'a> {
         }
     }
 
-    /// Write this node at `depth`, in `layout`.
-    fn write<W: TextOut + ?Sized>(&self, out: &mut W, depth: usize, layout: Layout) {
+    /// Write this node at `depth`: two spaces per level and a newline per member, the document
+    /// `zc_config_to_string` writes, which a human diffs against the reference config.
+    fn write<W: TextOut + ?Sized>(&self, out: &mut W, depth: usize) {
         match self {
             NestNode::Leaf(value) => value.write_json5_text(out),
             // Without the key it is repeated under, the value a reader takes: the last.
@@ -826,23 +837,17 @@ impl<'a> NestNode<'a> {
                     out.push_str("{}");
                     return;
                 }
-                let indented = matches!(layout, Layout::Indented);
-                out.push_str(if indented { "{\n" } else { "{" });
+                out.push_str("{\n");
                 let mut written = false;
                 let mut open_member = |out: &mut W, name: &str| {
                     if written {
-                        out.push_str(if indented { ",\n" } else { "," });
+                        out.push_str(",\n");
                     }
                     written = true;
-                    if indented {
-                        push_pad(out, depth);
-                    }
+                    push_pad(out, depth);
                     out.push('"');
                     out.push_str(name);
-                    out.push_str("\":");
-                    if indented {
-                        out.push(' ');
-                    }
+                    out.push_str("\": ");
                 };
                 for (name, child) in children {
                     match child {
@@ -854,35 +859,16 @@ impl<'a> NestNode<'a> {
                         }
                         _ => {
                             open_member(out, name);
-                            child.write(out, depth.saturating_add(1), layout);
+                            child.write(out, depth.saturating_add(1));
                         }
                     }
                 }
-                if indented {
-                    out.push('\n');
-                    push_pad(out, depth.saturating_sub(1));
-                }
+                out.push('\n');
+                push_pad(out, depth.saturating_sub(1));
                 out.push('}');
             }
         }
     }
-}
-
-/// How a nested document is laid out.
-///
-/// Two call sites, one writer, because the STRUCTURE is the thing that has to
-/// be decided once and the whitespace is not: a second writer for the compact
-/// form would be a second place for the nesting to be wrong.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Layout {
-    /// Two spaces per level and a newline per member — the DOCUMENT
-    /// `zc_config_to_string` writes, which a human diffs against the reference
-    /// config.
-    Indented,
-    /// No whitespace — one VALUE handed back through `zc_config_get_from_str`,
-    /// where upstream is compact too and layout would be noise the caller has to
-    /// strip before comparing.
-    Compact,
 }
 
 /// Parse one json5 VALUE, or the door's refusal of it.
@@ -1605,6 +1591,12 @@ pub unsafe extern "C" fn zc_config_insert_json5_from_substr(
 /// and what `zenoh_c_config_document_oracle` holds them to, is that each side's
 /// document is READ by the other with every value arriving intact.
 ///
+/// # Key material is left out
+///
+/// The `*_base64` members of `transport/link/tls` are not written, nor are the two members of
+/// `routing` that no longer have an effect: upstream writes neither. A program that hands the
+/// document on hands the key material on by itself; a config copied with `z_config_clone` keeps it.
+///
 /// # A config that cannot be a document is refused
 ///
 /// `ConfigState` is a flat map, so it can hold `"mode"` and `"mode/router"` at
@@ -1793,6 +1785,54 @@ mod tests {
         let document = state.render_nested().expect("no conflicting keys here");
         assert!(document.contains("wz-fixturex"), "{document}");
         assert!(document.contains("alpha"), "{document}");
+    }
+
+    /// What is written for another reader holds no key material, and what this library's own
+    /// reader opens a session with holds all of it.
+    #[test]
+    fn the_document_leaves_out_the_key_material_the_open_reads() {
+        let mut state = ConfigState::default();
+        for (key, text) in [
+            ("transport/link/tls/listen_private_key_base64", "material"),
+            ("transport/link/tls/root_ca_certificate_base64", "material"),
+            ("transport/link/tls/listen_private_key", "key.pem"),
+            ("routing/peer/mode", "linkstate"),
+            ("routing/peers", "kept"),
+        ] {
+            state.insert_value(key, scalar_of(text).expect("a scalar"));
+        }
+        let document = state.render_nested().expect("no conflicting keys here");
+        for left_out in ["_base64", "material", "linkstate"] {
+            assert!(!document.contains(left_out), "{left_out} in {document}");
+        }
+        assert!(document.contains("key.pem"), "{document}");
+        assert!(document.contains("peers"), "{document}");
+
+        let read = state.read_nested().expect("no conflicting keys here");
+        for held in [
+            "listen_private_key_base64",
+            "root_ca_certificate_base64",
+            "material",
+            "linkstate",
+        ] {
+            assert!(read.expose().contains(held), "the open reads no {held}");
+        }
+    }
+
+    /// A config that states key material alone is written as an empty document.
+    #[test]
+    fn a_config_of_key_material_alone_is_an_empty_document() {
+        let mut state = ConfigState::default();
+        state.insert_value(
+            "transport/link/tls/connect_private_key_base64",
+            scalar_of("material").expect("a scalar"),
+        );
+        assert_eq!(
+            state.render_nested().expect("nothing conflicts"),
+            ConfigState::default()
+                .render_nested()
+                .expect("nothing conflicts")
+        );
     }
 
     #[test]
@@ -2445,14 +2485,8 @@ mod tests {
         }
     }
 
-    /// R2303 (open-debt item 636) — an INTERIOR path answers with the subtree
-    /// beneath it, as upstream's does.
-    ///
-    /// This is what makes the document round trip observationally faithful
-    /// rather than merely successful: reading `{"connect":{"endpoints":[…]}}`
-    /// stores one leaf at `connect/endpoints`, so a store that answered only
-    /// exact entries would have lost `connect` — a key the document plainly
-    /// states — the moment the reader learned to nest.
+    /// An interior path answers with the subtree beneath it, as upstream's does: every member of
+    /// it, the stated ones in their place among the defaults.
     ///
     /// The three cases are asserted together because each one alone can pass
     /// with the others broken: an exact leaf, an interior node above it, and a
@@ -2473,13 +2507,19 @@ mod tests {
             unsafe { get_text(&cfg, CONNECT_KEY) },
             (Z_OK, String::from("[\"tcp/127.0.0.1:17447\"]"))
         );
-        // The interior node ABOVE two leaves, re-nested and compact.
+        // The interior node ABOVE two leaves, compact.
         // SAFETY: as above.
         assert_eq!(
             unsafe { get_text(&cfg, "scouting") },
             (
                 Z_OK,
-                String::from("{\"multicast\":{\"address\":\"224.0.0.224:7446\"},\"timeout\":1234}")
+                String::from(concat!(
+                    r#"{"timeout":1234,"delay":null,"multicast":{"enabled":null,"#,
+                    r#""address":"224.0.0.224:7446","interface":null,"ttl":null,"#,
+                    r#""autoconnect":null,"autoconnect_strategy":null,"listen":null},"#,
+                    r#""gossip":{"enabled":null,"multihop":null,"target":null,"#,
+                    r#""autoconnect":null,"autoconnect_strategy":null}}"#
+                ))
             )
         );
         // And a path naming nothing is still absent — the widening must not
@@ -2493,6 +2533,205 @@ mod tests {
         );
         // SAFETY: the config is live and owned here.
         unsafe { z_config_drop((&mut { cfg } as *mut z_owned_config_t).cast()) };
+    }
+
+    /// A key a config does not state answers upstream's default, and one upstream's config has no
+    /// value at names nothing: `libzenohc.so` 1.10.2's answers for `z_config_default`, which
+    /// `a_config_get_answers_the_default_of_what_the_config_does_not_state` asks of the library
+    /// itself, held here where no oracle is installed. Turned red by a get that answers from what
+    /// was stated alone, or by one that answers below a value upstream holds whole.
+    #[test]
+    fn a_default_config_answers_upstreams_defaults() {
+        let state = ConfigState::default();
+        for (key, answer) in [
+            (
+                "connect",
+                r#"{"timeout_ms":null,"endpoints":[],"exit_on_failure":null,"retry":null}"#,
+            ),
+            (MODE_KEY, "null"),
+            (
+                LISTEN_KEY,
+                r#"{"router":["tcp/[::]:7447"],"peer":["tcp/[::]:0"]}"#,
+            ),
+            ("gateway", r#"{"south":null}"#),
+            ("plugins", "{}"),
+            (
+                "adminspace",
+                r#"{"enabled":false,"permissions":{"read":true,"write":false}}"#,
+            ),
+        ] {
+            assert_eq!(rendered(&state, key).as_deref(), Some(answer), "{key}");
+        }
+        for key in [
+            "",
+            "scout",
+            "connect/endpoints/0",
+            "mode/router",
+            "gateway/south",
+            "listen/endpoints/router",
+            "wz-fixture",
+        ] {
+            assert_eq!(rendered(&state, key), None, "{key:?}");
+        }
+    }
+
+    /// The transmit threads, which upstream counts on the host, are a count wherever a get meets
+    /// them, unless they were stated. Turned red by the `null` the checked-in document has there.
+    #[test]
+    fn the_transmit_threads_are_counted_on_the_host_unless_stated() {
+        let path = ["transport", "link", "tx", "threads"];
+        let whole = path.join("/");
+        let threads = |state: &ConfigState, key: &str| {
+            let text = rendered(state, key).expect("a value");
+            let value = parse_json5_value(&text).expect("json5");
+            let below = path_below(&whole, key).unwrap_or("");
+            value.get(below).map(Json5Value::to_json5_text)
+        };
+        let mut state = ConfigState::default();
+        let counted = threads(&state, &whole).expect("a count");
+        assert!(
+            counted.parse::<usize>().is_ok_and(|count| count > 0),
+            "{counted}"
+        );
+        for depth in 1..path.len() {
+            assert_eq!(
+                threads(&state, &path[..depth].join("/")).as_ref(),
+                Some(&counted)
+            );
+        }
+        state.insert_value(&whole, Json5Value::Number(String::from("300")));
+        for depth in 1..=path.len() {
+            assert_eq!(
+                threads(&state, &path[..depth].join("/")).as_deref(),
+                Some("300")
+            );
+        }
+    }
+
+    /// A value by the node's role is one value of upstream's config: the roles stated replace the
+    /// default whole, whether it is an array, unset or roles of its own, and no role is a key. An
+    /// object stated with no member leaves the members of a section at their defaults and is a
+    /// by-role value of no role. Turned red by the roles joined to the default's, a default that
+    /// is no object refusing them, or an empty statement emptying a section.
+    #[test]
+    fn a_statement_by_role_replaces_the_default_whole() {
+        for (key, stated, above, answer) in [
+            (
+                LISTEN_KEY,
+                r#"{"router":["tcp/127.0.0.1:1"]}"#,
+                "listen",
+                concat!(
+                    r#"{"timeout_ms":null,"endpoints":{"router":["tcp/127.0.0.1:1"]},"#,
+                    r#""exit_on_failure":null,"retry":null}"#
+                ),
+            ),
+            (
+                CONNECT_KEY,
+                r#"{"peer":["tcp/127.0.0.1:1"]}"#,
+                "connect",
+                concat!(
+                    r#"{"timeout_ms":null,"endpoints":{"peer":["tcp/127.0.0.1:1"]},"#,
+                    r#""exit_on_failure":null,"retry":null}"#
+                ),
+            ),
+            (
+                LISTEN_KEY,
+                "{}",
+                "listen",
+                r#"{"timeout_ms":null,"endpoints":{},"exit_on_failure":null,"retry":null}"#,
+            ),
+            (
+                "connect",
+                "{}",
+                "connect",
+                r#"{"timeout_ms":null,"endpoints":[],"exit_on_failure":null,"retry":null}"#,
+            ),
+        ] {
+            let mut state = ConfigState::default();
+            state.insert_value(key, parse_json5_value(stated).expect("json5"));
+            assert_eq!(
+                rendered(&state, above).as_deref(),
+                Some(answer),
+                "{key}={stated}"
+            );
+            for role in ["router", "peer"] {
+                assert_eq!(rendered(&state, &format!("{key}/{role}")), None);
+            }
+        }
+        let mut state = ConfigState::default();
+        state.insert_value(LISTEN_KEY, parse_json5_value(r#"{"peer":[]}"#).unwrap());
+        assert_eq!(
+            rendered(&state, LISTEN_KEY).as_deref(),
+            Some(r#"{"peer":[]}"#)
+        );
+    }
+
+    /// The roles of a by-role value are answered in upstream's order, whichever way they were
+    /// stated. Turned red by the store's key order, which is another.
+    #[test]
+    fn the_roles_of_a_value_are_answered_in_upstreams_order() {
+        let mut state = ConfigState::default();
+        for (role, value) in [("client", "3"), ("router", "1"), ("peer", "2")] {
+            state.insert_value(
+                &format!("connect/timeout_ms/{role}"),
+                Json5Value::Number(String::from(value)),
+            );
+        }
+        let answer = r#"{"router":1,"peer":2,"client":3}"#;
+        assert_eq!(
+            rendered(&state, "connect/timeout_ms").as_deref(),
+            Some(answer)
+        );
+        let above = rendered(&state, "connect").expect("a section");
+        assert!(above.contains(answer), "{above}");
+    }
+
+    /// Key material stated as text is answered at its own key and in no subtree above it, so a
+    /// section a program logs shows none of it. Turned red by a subtree that writes it.
+    #[test]
+    fn key_material_is_answered_at_its_own_key_alone() {
+        let mut state = ConfigState::default();
+        let tls = ["transport", "link", "tls"].join("/");
+        for member in [
+            "root_ca_certificate_base64",
+            "listen_private_key_base64",
+            "listen_certificate_base64",
+            "connect_private_key_base64",
+            "connect_certificate_base64",
+        ] {
+            let key = format!("{tls}/{member}");
+            assert_eq!(rendered(&state, &key).as_deref(), Some("null"), "{member}");
+            state.insert_value(&key, scalar_of("a2V5").expect("a scalar"));
+            assert_eq!(
+                rendered(&state, &key).as_deref(),
+                Some("\"a2V5\""),
+                "{member}"
+            );
+        }
+        state.insert_value(&format!("{tls}/enable_mtls"), Json5Value::Bool(true));
+        for above in ["transport", "transport/link", &tls] {
+            let text = rendered(&state, above).expect("a section");
+            assert!(!text.contains("base64"), "{above}: {text}");
+            assert!(text.contains("\"enable_mtls\":true"), "CONTROL: {text}");
+        }
+    }
+
+    /// Two stated keys that cannot both stand in a subtree leave it with no answer, and the keys
+    /// beside them answered. Turned red by one of the two dropped from the answer.
+    #[test]
+    fn a_subtree_two_stated_keys_cannot_share_is_not_answered() {
+        let mut state = ConfigState::default();
+        let leaf = |text: &str| scalar_of(text).expect("a scalar");
+        state.insert_value("wz-fixture/a/b", leaf("deep"));
+        state
+            .put(String::from("wz-fixture/a"), leaf("shallow"))
+            .expect("room for the key");
+        state.insert_value("wz-fixture/c", leaf("beside"));
+        assert_eq!(rendered(&state, "wz-fixture"), None);
+        assert_eq!(
+            rendered(&state, "wz-fixture/c").as_deref(),
+            Some("\"beside\"")
+        );
     }
 
     /// `ZENOH_CONFIG` is read from the host's environment, and an open of the configuration it names
@@ -2735,8 +2974,8 @@ mod tests {
             // SAFETY: a live owned config, only read here.
             let state =
                 unsafe { config_state(z_config_loan(cfg) as *mut _) }.expect("a live state");
-            let document = state.render_nested().expect("the config nests");
-            ZenohNodeConfig::from_json5(&document)
+            let document = state.read_nested().expect("the config nests");
+            ZenohNodeConfig::from_json5(document.expose())
                 .ok()
                 .map(|ingest| ingest.config.policies)
         }

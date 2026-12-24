@@ -1,0 +1,12 @@
+title = "a stream's bytes handed in past none of a datagram's rules: the link's kind met once"
+design = "docs/size/steps/decl-receive.md"
+section = "9.4"
+status = "not-started"
+families = ["transport", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["rxs-L1"]
+# Judged on instructions, estimated (note 9.4): 257 a chunk handed in to about 160. Nothing over a
+# socket, whose bytes no program hands in.
+estimate = [-100, 0]
+deletes = ["the questions of the link's kind in HeldTable::received_meta and Link::push for a stream"]

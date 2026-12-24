@@ -8,7 +8,7 @@
 //! and the reassembly of fragments, into an application layer with a subscriber and a queryable
 //! on every key.
 //!
-//! Input: one byte of arguments, then the units (`wz_fuzz_ingress_common::units`).
+//! Input: one byte of arguments, then the units (`wz_host_test_support::fed_input::units`).
 //!
 //! | byte | argument |
 //! |------|----------|
@@ -28,9 +28,8 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use libfuzzer_sys::fuzz_target;
-use wz_fuzz_ingress_common::{
-    advance_ms, handshake_replies, now_us, reset_clock, units, CountingAlloc, Discard, Window,
-    BATCH, GROWTH_LIMIT,
+use wz_host_test_support::fed_input::{
+    advance_ms, now_us, reset_clock, units, CountingAlloc, Discard, Window, GROWTH_LIMIT,
 };
 use wz_runtime_coop::ip_link::owned_link;
 use wz_runtime_coop::link_cells::{CellRc, OneTask};
@@ -51,6 +50,7 @@ use wz_session_core::session_init_params::{
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::WhatAmI;
+use wz_session_wire_fixtures::opening::{handshake_replies, BATCH};
 
 #[global_allocator]
 static ALLOC: CountingAlloc = CountingAlloc;
@@ -64,7 +64,7 @@ const STEPS_PER_UNIT: usize = 8;
 /// The steps the session is given once the last unit is in, for what it parked.
 const TAIL_STEPS: usize = 256;
 
-/// The time the harness moves (`wz_fuzz_ingress_common::now_us`).
+/// The time the harness moves (`wz_host_test_support::fed_input::now_us`).
 #[derive(Clone, Copy)]
 struct Clock;
 

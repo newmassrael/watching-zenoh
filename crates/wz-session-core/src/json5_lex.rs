@@ -16,8 +16,7 @@
 //! `/* */` comments, unquoted identifier member names, single- and
 //! double-quoted strings with the JSON5 escapes (including `\uXXXX` surrogate
 //! pairs and line continuations), numbers kept as their source text, and the
-//! three keywords. Error offsets are unchanged, because the scans are the old
-//! parser's code moved rather than rewritten.
+//! three keywords.
 
 /// Why a document could not be read, with the byte offset it failed at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +45,43 @@ impl core::fmt::Display for Json5Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "at byte {}: expected {}", self.offset, self.expected)
     }
+}
+
+/// A bit for each value of a byte, by the word of its high three bits: set where a bare member name
+/// is written in it, an ASCII letter or digit, `_` or `$`. A name is read a byte at a time, and one
+/// look-up takes the place of a test for each of the ranges.
+static BARE_NAME: [u32; 8] = {
+    const fn word(high: u8) -> u32 {
+        let mut bits = 0u32;
+        let mut low = 0u8;
+        while low < 32 {
+            let byte = high.wrapping_mul(32).wrapping_add(low);
+            if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' {
+                bits |= 1u32.wrapping_shl(low as u32);
+            }
+            low = low.wrapping_add(1);
+        }
+        bits
+    }
+    [
+        word(0),
+        word(1),
+        word(2),
+        word(3),
+        word(4),
+        word(5),
+        word(6),
+        word(7),
+    ]
+};
+
+/// Whether a bare member name may hold `byte` ([`BARE_NAME`]).
+#[inline]
+fn is_in_bare_name(byte: u8) -> bool {
+    // The shift is by the byte's low five bits, which is what a shift of a word keeps of it.
+    BARE_NAME
+        .get(usize::from(byte >> 5))
+        .is_some_and(|word| word.wrapping_shr(u32::from(byte)) & 1 != 0)
 }
 
 /// One of the three JSON5 keywords a value may be.
@@ -152,52 +188,100 @@ impl<'a> Json5Str<'a> {
             });
         }
         let mut lex = Lexer {
-            text: self.raw,
-            pos: 0,
-            base: self.at,
+            rest: self.raw,
+            end: self.at.saturating_add(self.raw.len()),
         };
-        lex.walk_string_body(None, Some(out)).map(|_| ())
+        lex.walk_string_body(None, Some(out))
     }
 }
 
-/// A cursor over a JSON5 document.
+/// A cursor over a JSON5 document: the text it has still to read.
+// The text ahead, rather than the whole and a place in it: each step asks for the next byte, and
+// the place is asked for by a refusal alone.
 #[derive(Debug, Clone)]
 pub struct Lexer<'a> {
-    text: &'a str,
-    pos: usize,
-    /// Added to every offset this lexer reports, so a lexer over a slice of a
-    /// document (a string body being decoded) still names document offsets.
-    base: usize,
+    rest: &'a str,
+    /// The document's offset past the last byte of `rest`, which no reading moves: a lexer over a
+    /// slice of a document (a string body being decoded) names document offsets by it.
+    end: usize,
+}
+
+/// `text` from its first byte that `is_of` refuses.
+#[inline]
+fn past(mut text: &[u8], is_of: impl Fn(&u8) -> bool) -> &[u8] {
+    while let [byte, rest @ ..] = text {
+        if !is_of(byte) {
+            break;
+        }
+        text = rest;
+    }
+    text
+}
+
+/// How many bytes the number `text` begins with is written in, or what it lacks.
+fn number_len(text: &[u8]) -> Result<usize, &'static str> {
+    let unsigned = match text {
+        [b'-' | b'+', rest @ ..] => rest,
+        _ => text,
+    };
+    let after = if let [b'0', b'x' | b'X', hex @ ..] = unsigned {
+        let after = past(hex, u8::is_ascii_hexdigit);
+        if after.len() == hex.len() {
+            return Err("hex digits after 0x");
+        }
+        after
+    } else {
+        let mut after = past(unsigned, u8::is_ascii_digit);
+        if let [b'.', fraction @ ..] = after {
+            after = past(fraction, u8::is_ascii_digit);
+        }
+        if after.len() == unsigned.len() {
+            return Err("a number");
+        }
+        if let [b'e' | b'E', exponent @ ..] = after {
+            let digits = match exponent {
+                [b'-' | b'+', rest @ ..] => rest,
+                _ => exponent,
+            };
+            after = past(digits, u8::is_ascii_digit);
+            if after.len() == digits.len() {
+                return Err("exponent digits");
+            }
+        }
+        after
+    };
+    Ok(text.len().saturating_sub(after.len()))
 }
 
 impl<'a> Lexer<'a> {
     /// A lexer at the start of `input`.
     pub fn new(input: &'a str) -> Self {
         Self {
-            text: input,
-            pos: 0,
-            base: 0,
+            rest: input,
+            end: input.len(),
         }
     }
 
     /// The current byte offset.
     pub fn pos(&self) -> usize {
-        self.base.saturating_add(self.pos)
+        self.end.saturating_sub(self.rest.len())
     }
 
-    /// The text from `start`, an offset [`Self::pos`] reported, to the current one: what
-    /// was read since, for a reader that hands a value it stepped over whole to a reader of
-    /// its own. Empty for an offset before this lexer's input or past the current one.
-    pub fn since(&self, start: usize) -> &'a str {
+    /// The text read since `start`, a copy of this lexer taken where that text begins: for a reader
+    /// that hands a value it stepped over whole to a reader of its own. Empty for a copy that has
+    /// read further than this one.
+    pub fn since(&self, start: &Self) -> &'a str {
         start
-            .checked_sub(self.base)
-            .and_then(|from| self.text.get(from..self.pos))
+            .rest
+            .len()
+            .checked_sub(self.rest.len())
+            .and_then(|read| start.rest.get(..read))
             .unwrap_or_default()
     }
 
     /// Whether the whole input has been consumed.
     pub fn at_end(&self) -> bool {
-        self.pos >= self.text.len()
+        self.rest.is_empty()
     }
 
     /// An error at the current offset.
@@ -210,17 +294,29 @@ impl<'a> Lexer<'a> {
 
     /// The next byte, not consumed.
     pub fn peek(&self) -> Option<u8> {
-        self.text.as_bytes().get(self.pos).copied()
+        self.rest.as_bytes().first().copied()
     }
 
     /// The byte `ahead` past the next one, not consumed.
     fn peek_at(&self, ahead: usize) -> Option<u8> {
-        self.text.as_bytes().get(self.pos..)?.get(ahead).copied()
+        self.rest.as_bytes().get(ahead).copied()
     }
 
-    /// Move past `n` bytes the caller has just peeked; never past the end.
+    /// The next `n` bytes, consumed. The caller has just looked at them and knows them to be whole
+    /// characters; a count past the end, or one that ends within a character, consumes nothing.
+    #[inline]
+    fn take(&mut self, n: usize) -> &'a str {
+        let Some((taken, rest)) = self.rest.split_at_checked(n) else {
+            return "";
+        };
+        self.rest = rest;
+        taken
+    }
+
+    /// Move past `n` bytes the caller has just looked at ([`Self::take`]).
+    #[inline]
     fn advance(&mut self, n: usize) {
-        self.pos = self.pos.saturating_add(n).min(self.text.len());
+        self.take(n);
     }
 
     /// Consume one byte, which the caller has just peeked.
@@ -250,39 +346,24 @@ impl<'a> Lexer<'a> {
     #[inline(never)]
     pub fn skip_trivia(&mut self) -> Result<(), Json5Error> {
         loop {
-            match self.peek() {
-                Some(b' ' | b'\t' | b'\r' | b'\n') => self.advance(1),
-                Some(b'/') => match self.peek_at(1) {
-                    Some(b'/') => {
-                        self.advance(2);
-                        while let Some(c) = self.peek() {
-                            if c == b'\n' {
-                                break;
-                            }
-                            self.advance(1);
-                        }
+            let bytes = self.rest.as_bytes();
+            let ahead = past(bytes, |byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'));
+            self.advance(bytes.len().saturating_sub(ahead.len()));
+            let after = match ahead {
+                [b'/', b'/', line @ ..] => past(line, |byte| *byte != b'\n'),
+                [b'/', b'*', body @ ..] => {
+                    let mut body = body;
+                    loop {
+                        body = match body {
+                            [b'*', b'/', after @ ..] => break after,
+                            [_, after @ ..] => after,
+                            [] => return Err(self.err("*/ closing a block comment")),
+                        };
                     }
-                    Some(b'*') => {
-                        let start = self.pos;
-                        self.advance(2);
-                        loop {
-                            match self.peek() {
-                                None => {
-                                    self.pos = start;
-                                    return Err(self.err("*/ closing a block comment"));
-                                }
-                                Some(b'*') if self.peek_at(1) == Some(b'/') => {
-                                    self.advance(2);
-                                    break;
-                                }
-                                Some(_) => self.advance(1),
-                            }
-                        }
-                    }
-                    _ => return Ok(()),
-                },
+                }
                 _ => return Ok(()),
-            }
+            };
+            self.advance(ahead.len().saturating_sub(after.len()));
         }
     }
 
@@ -298,11 +379,7 @@ impl<'a> Lexer<'a> {
 
     /// [`Self::consume`] past any trivia before `byte`, which begins none itself.
     #[inline]
-    pub(crate) fn consume_next(
-        &mut self,
-        byte: u8,
-        expected: &'static str,
-    ) -> Result<(), Json5Error> {
+    fn consume_next(&mut self, byte: u8, expected: &'static str) -> Result<(), Json5Error> {
         if self.peek() != Some(byte) {
             self.skip_trivia()?;
         }
@@ -329,12 +406,7 @@ impl<'a> Lexer<'a> {
             ("false", Json5Keyword::False),
             ("null", Json5Keyword::Null),
         ] {
-            if self
-                .text
-                .as_bytes()
-                .get(self.pos..)
-                .is_some_and(|rest| rest.starts_with(word.as_bytes()))
-            {
+            if self.rest.starts_with(word) {
                 self.advance(word.len());
                 return Ok(kw);
             }
@@ -342,29 +414,47 @@ impl<'a> Lexer<'a> {
         Err(self.err("a value"))
     }
 
+    /// The name of the next member of an object whose `{` or last `,` was read, past the `:` after
+    /// it to where its value begins, or `None` past the object's `}`.
+    // One body for every walk that reads a member.
+    #[inline(never)]
+    pub fn next_member(&mut self) -> Result<Option<Json5Str<'a>>, Json5Error> {
+        self.next_token()?;
+        match self.peek() {
+            Some(b'}') => {
+                self.advance(1);
+                return Ok(None);
+            }
+            None => return Err(self.err("} closing an object")),
+            _ => {}
+        }
+        let name = self.member_name()?;
+        self.consume_next(b':', ": after a member name")?;
+        self.next_token()?;
+        Ok(Some(name))
+    }
+
     /// A quoted string or a bare ECMAScript-identifier key. The identifier set
     /// is the ASCII one the reference config actually uses; a key needing more
     /// than that must be quoted, which JSON5 always allows.
-    // One body for every walk that reads a member.
-    #[inline(never)]
+    // Within the one walk of a member, whose cursor it moves, rather than a call of its own.
+    #[inline]
     pub fn member_name(&mut self) -> Result<Json5Str<'a>, Json5Error> {
         if self.at_string() {
             return self.string();
         }
-        let start = self.pos;
-        let rest = self.text.as_bytes().get(start..).unwrap_or_default();
-        let len = rest
+        let bytes = self.rest.as_bytes();
+        let len = bytes
             .iter()
-            .position(|&c| !(c.is_ascii_alphanumeric() || c == b'_' || c == b'$'))
-            .unwrap_or(rest.len());
-        if len == 0 || rest.first().is_some_and(u8::is_ascii_digit) {
+            .position(|&byte| !is_in_bare_name(byte))
+            .unwrap_or(bytes.len());
+        if len == 0 || bytes.first().is_some_and(u8::is_ascii_digit) {
             return Err(self.err("a member name"));
         }
-        self.advance(len);
-        let raw = self.text.get(start..self.pos).unwrap_or_default();
+        let at = self.pos();
         Ok(Json5Str {
-            raw,
-            at: self.base.saturating_add(start),
+            raw: self.take(len),
+            at,
             quoted: false,
             escaped: false,
         })
@@ -377,28 +467,49 @@ impl<'a> Lexer<'a> {
             return Err(self.err("a quoted string"));
         };
         self.advance(1);
-        let body_start = self.pos;
-        let escaped = self.walk_string_body(Some(quote), None)?;
-        // walk_string_body stops just past the closing quote.
-        let body_end = self.pos.saturating_sub(1);
+        let at = self.pos();
+        let body = self.rest;
+        let run = self.run_to(quote);
+        let escaped = self.peek_at(run) != Some(quote);
+        let raw = if escaped {
+            self.walk_string_body(Some(quote), None)?;
+            // The walk stops just past the closing quote.
+            let read = body.len().saturating_sub(self.rest.len());
+            body.get(..read.saturating_sub(1)).unwrap_or_default()
+        } else {
+            let raw = self.take(run);
+            self.advance(1);
+            raw
+        };
         Ok(Json5Str {
-            raw: self.text.get(body_start..body_end).unwrap_or_default(),
-            at: self.base.saturating_add(body_start),
+            raw,
+            at,
             quoted: true,
             escaped,
         })
     }
 
-    /// The one implementation of a string body. With `quote` it scans to and
-    /// past the closing quote; without it (a decode over an already-scanned
-    /// body) it runs to the end of the text. Pieces go to `out` if given: each
-    /// run between two escapes whole, and each escape's value. Answers whether
-    /// it met an escape.
+    /// How many bytes ahead the next escape or `stop` is, or the end of the text: both are ASCII
+    /// and so no part of another character.
+    #[inline]
+    fn run_to(&self, stop: u8) -> usize {
+        let bytes = self.rest.as_bytes();
+        bytes
+            .iter()
+            .position(|&c| c == b'\\' || c == stop)
+            .unwrap_or(bytes.len())
+    }
+
+    /// The one implementation of a string body with an escape in it, or with no
+    /// closing quote. With `quote` it scans to and past the closing quote;
+    /// without it (a decode over an already-scanned body) it runs to the end
+    /// of the text. Pieces go to `out` if given: each run between two escapes
+    /// whole, and each escape's value.
     fn walk_string_body(
         &mut self,
         quote: Option<u8>,
         mut out: Option<&mut dyn core::fmt::Write>,
-    ) -> Result<bool, Json5Error> {
+    ) -> Result<(), Json5Error> {
         let mut emit = |lex: &Self, s: &str| -> Result<(), Json5Error> {
             match out.as_deref_mut() {
                 Some(w) => w.write_str(s).map_err(|_| lex.err(Json5Error::NO_ROOM)),
@@ -406,35 +517,24 @@ impl<'a> Lexer<'a> {
             }
         };
         let stop = quote.unwrap_or(b'\\');
-        let mut escaped = false;
         loop {
-            // The text up to the next escape or the closing quote, both ASCII and so no part of
-            // another character.
-            let start = self.pos;
-            let rest = self.text.as_bytes().get(start..).unwrap_or_default();
-            let run = rest
-                .iter()
-                .position(|&c| c == b'\\' || c == stop)
-                .unwrap_or(rest.len());
+            let run = self.run_to(stop);
             if run != 0 {
-                let end = start.saturating_add(run);
-                emit(self, self.text.get(start..end).unwrap_or_default())?;
-                self.pos = end;
+                emit(self, self.rest.get(..run).unwrap_or_default())?;
+                self.advance(run);
             }
             let Some(c) = self.peek() else {
                 return match quote {
                     Some(_) => Err(self.err("a closing quote")),
-                    None => Ok(escaped),
+                    None => Ok(()),
                 };
             };
             self.advance(1);
             match c {
                 b'\\' => {
-                    escaped = true;
                     let Some(esc) = self.peek() else {
                         return Err(self.err("an escape after backslash"));
                     };
-                    self.advance(1);
                     let piece = match esc {
                         b'"' => "\"",
                         b'\'' => "'",
@@ -450,26 +550,25 @@ impl<'a> Lexer<'a> {
                         // it contributes nothing to the value.
                         b'\n' => "",
                         b'\r' => {
-                            if self.peek() == Some(b'\n') {
+                            if self.peek_at(1) == Some(b'\n') {
                                 self.advance(1);
                             }
                             ""
                         }
                         b'u' => {
+                            self.advance(1);
                             let ch = self.unicode_escape()?;
                             let mut buf = [0u8; 4];
                             let s = ch.encode_utf8(&mut buf);
                             emit(self, s)?;
                             continue;
                         }
-                        _ => {
-                            self.pos = self.pos.saturating_sub(1);
-                            return Err(self.err("a known escape"));
-                        }
+                        _ => return Err(self.err("a known escape")),
                     };
+                    self.advance(1);
                     emit(self, piece)?;
                 }
-                _ => return Ok(escaped),
+                _ => return Ok(()),
             }
         }
     }
@@ -497,12 +596,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn hex4(&mut self) -> Result<u32, Json5Error> {
-        let Some(digits) = self
-            .text
-            .as_bytes()
-            .get(self.pos..)
-            .and_then(|rest| rest.get(..4))
-        else {
+        let Some(digits) = self.rest.as_bytes().get(..4) else {
             return Err(self.err("four hex digits"));
         };
         let mut v = 0u32;
@@ -522,53 +616,10 @@ impl<'a> Lexer<'a> {
     // One body for every walk that reads a value.
     #[inline(never)]
     pub fn number(&mut self) -> Result<&'a str, Json5Error> {
-        let start = self.pos;
-        if matches!(self.peek(), Some(b'-' | b'+')) {
-            self.advance(1);
+        match number_len(self.rest.as_bytes()) {
+            Ok(len) => Ok(self.take(len)),
+            Err(lacks) => Err(self.err(lacks)),
         }
-        let digits_start = self.pos;
-        let hex = self.peek() == Some(b'0') && matches!(self.peek_at(1), Some(b'x' | b'X'));
-        if hex {
-            self.advance(2);
-            let hd = self.pos;
-            while matches!(self.peek(), Some(c) if c.is_ascii_hexdigit()) {
-                self.advance(1);
-            }
-            if self.pos == hd {
-                self.pos = start;
-                return Err(self.err("hex digits after 0x"));
-            }
-        } else {
-            while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                self.advance(1);
-            }
-            if self.peek() == Some(b'.') {
-                self.advance(1);
-                while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                    self.advance(1);
-                }
-            }
-            if self.pos == digits_start {
-                self.pos = start;
-                return Err(self.err("a number"));
-            }
-            if matches!(self.peek(), Some(b'e' | b'E')) {
-                self.advance(1);
-                if matches!(self.peek(), Some(b'-' | b'+')) {
-                    self.advance(1);
-                }
-                let ed = self.pos;
-                while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                    self.advance(1);
-                }
-                if self.pos == ed {
-                    self.pos = start;
-                    return Err(self.err("exponent digits"));
-                }
-            }
-        }
-        // Every byte consumed above is ASCII.
-        Ok(self.text.get(start..self.pos).unwrap_or_default())
     }
 
     /// Skip one whole value of any shape, checking it as it goes. For a reader
@@ -583,28 +634,27 @@ impl<'a> Lexer<'a> {
                 let Some(inner) = max_depth.checked_sub(1) else {
                     return Err(self.err("a shallower value"));
                 };
-                let object = open == b'{';
-                let (close, unclosed, after) = if object {
-                    (b'}', "} closing an object", ", or } after a member")
+                let (close, after) = if open == b'{' {
+                    (b'}', ", or } after a member")
                 } else {
-                    (b']', "] closing an array", ", or ] after an element")
+                    (b']', ", or ] after an element")
                 };
                 self.advance(1);
                 loop {
-                    self.skip_trivia()?;
-                    match self.peek() {
-                        Some(c) if c == close => {
-                            self.advance(1);
+                    if open == b'{' {
+                        if self.next_member()?.is_none() {
                             return Ok(());
                         }
-                        None => return Err(self.err(unclosed)),
-                        _ => {}
-                    }
-                    if object {
-                        self.member_name()?;
+                    } else {
                         self.skip_trivia()?;
-                        self.consume(b':', ": after a member name")?;
-                        self.skip_trivia()?;
+                        match self.peek() {
+                            Some(b']') => {
+                                self.advance(1);
+                                return Ok(());
+                            }
+                            None => return Err(self.err("] closing an array")),
+                            _ => {}
+                        }
                     }
                     self.skip_value(inner)?;
                     self.skip_trivia()?;
@@ -679,19 +729,93 @@ mod tests {
         assert!(lex.at_end());
     }
 
-    /// The text from an offset to the cursor is what was read between them, as it lies in the
-    /// input, and an offset past the cursor names none. Turned red by a reading that starts at the
-    /// input's start whatever the offset, or ends past the cursor.
+    /// The text between two places of a cursor is what was read from one to the other, as it lies
+    /// in the input, and none where the first is the further. Turned red by a reading that starts at
+    /// the input's start whatever the first place, or ends past the second.
     #[test]
-    fn since_is_the_text_read_from_an_offset() {
-        let text = "[1, {b: 'c'}]";
-        let mut lex = Lexer::new(text);
-        let start = lex.pos();
+    fn since_is_the_text_read_from_an_earlier_place() {
+        let text = "[1, {b: 'c'}] ";
+        let start = Lexer::new(text);
+        let mut inner = start.clone();
+        inner.bump();
+        let mut lex = start.clone();
         lex.skip_value(4).unwrap();
-        assert_eq!(lex.since(start), text);
-        assert_eq!(lex.since(start + 1), &text[1..]);
-        assert_eq!(lex.since(lex.pos()), "");
-        assert_eq!(lex.since(lex.pos() + 1), "", "an offset past the cursor");
+        assert_eq!(lex.since(&start), "[1, {b: 'c'}]");
+        assert_eq!(lex.since(&inner), "1, {b: 'c'}]");
+        assert_eq!(lex.since(&lex.clone()), "");
+        assert_eq!(start.since(&lex), "", "a place further than this one");
+    }
+
+    /// What lies between two tokens is passed over whole, blanks and both forms of comment, a
+    /// comment's characters of several bytes among them; a comment nothing closes is refused where
+    /// it opens, and a slash that opens none is left. Turned red by a comment that ends at a star or
+    /// a slash alone, or by a cursor left within a character.
+    #[test]
+    fn trivia_is_passed_over_whole_and_an_open_comment_refused_where_it_opens() {
+        for (doc, rest) in [
+            (" \t\r\n1 ", "1 "),
+            ("// \u{e9}\u{20ac} */\n 1", "1"),
+            ("/* \u{e9} * / */1", "1"),
+            ("/**//*/ */ // x\n/***/1", "1"),
+            (" // to the end", ""),
+            ("/ 1", "/ 1"),
+            ("\u{e9}", "\u{e9}"),
+            ("", ""),
+        ] {
+            let mut lex = Lexer::new(doc);
+            lex.skip_trivia().unwrap();
+            assert_eq!(lex.pos(), doc.len() - rest.len(), "{doc}");
+            assert_eq!(lex.at_end(), rest.is_empty(), "{doc}");
+        }
+        for (doc, offset) in [("/*", 0), (" /* \u{e9}", 1), ("1/*/", 1), ("//\n/* *", 3)] {
+            let mut lex = Lexer::new(doc);
+            if lex.at_number() {
+                lex.bump();
+            }
+            let refused = lex.skip_trivia().unwrap_err();
+            assert_eq!(
+                (refused.offset, refused.expected),
+                (offset, "*/ closing a block comment"),
+                "{doc}"
+            );
+        }
+    }
+
+    /// A number is its sign, its digits, its fraction and its exponent, or its hexadecimal digits,
+    /// up to the first byte that is none of them, and one that lacks a part is refused where it
+    /// begins with nothing read. Turned red by a part taken twice or left behind, or by a cursor
+    /// moved by a refusal.
+    #[test]
+    fn a_number_is_read_to_its_last_part_or_refused_where_it_begins() {
+        for (doc, number) in [
+            ("0", "0"),
+            ("-12,", "-12"),
+            ("+7.25e-3}", "+7.25e-3"),
+            ("1.5.2", "1.5"),
+            (".5E+10 ", ".5E+10"),
+            ("-0x1fG", "-0x1f"),
+            ("0X9\u{e9}", "0X9"),
+            ("10x4", "10"),
+        ] {
+            let mut lex = Lexer::new(doc);
+            assert_eq!(lex.number().unwrap(), number, "{doc}");
+            assert_eq!(lex.pos(), number.len(), "{doc}");
+        }
+        for (doc, lacks) in [
+            ("", "a number"),
+            ("-", "a number"),
+            ("+x", "a number"),
+            ("\u{e9}", "a number"),
+            ("0x", "hex digits after 0x"),
+            ("-0xg", "hex digits after 0x"),
+            ("1e", "exponent digits"),
+            ("1.5e+z", "exponent digits"),
+        ] {
+            let mut lex = Lexer::new(doc);
+            let refused = lex.number().unwrap_err();
+            assert_eq!((refused.offset, refused.expected), (0, lacks), "{doc}");
+            assert_eq!(lex.pos(), 0, "{doc}");
+        }
     }
 
     #[test]
@@ -790,6 +914,17 @@ mod tests {
         assert_eq!(past.text_in(&mut TextRoom::<4>::new()), None);
     }
 
+    /// The set of the bytes a bare name holds is the ASCII letters and digits, `_` and `$`, asked for
+    /// every value of a byte. Turned red by a bit of a word set for a neighbour, or by a byte past
+    /// ASCII taken for the one its low bits spell.
+    #[test]
+    fn a_bare_name_holds_the_identifier_bytes_and_no_other() {
+        for byte in 0..=u8::MAX {
+            let own = matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$');
+            assert_eq!(is_in_bare_name(byte), own, "{byte:#04x}");
+        }
+    }
+
     /// A bare name is the letters, digits, `_` and `$` up to the first byte that is none, at the
     /// end of the text too; one of no such byte or that a digit begins is refused with nothing
     /// read. Turned red by a byte of another kind taken into a name, or a cursor moved by a
@@ -814,6 +949,43 @@ mod tests {
             let refused = lex.member_name().unwrap_err();
             assert_eq!((refused.offset, refused.expected), (0, "a member name"));
             assert_eq!(lex.pos(), 0, "{doc}");
+        }
+    }
+
+    /// A member's name is read with the `:` after it, the lexer left where its value begins, and an
+    /// object's `}` is read as no member; a name with no `:`, a value where a name is due and an
+    /// object left open are each refused by name where they are met. Turned red by a walk that
+    /// leaves the `:` or a blank for the value's reader, or takes the end of the text for an
+    /// object's.
+    #[test]
+    fn a_member_is_read_to_where_its_value_begins() {
+        for (doc, name, rest) in [
+            ("a:1", Some("a"), "1"),
+            (" /**/ 'b c' : // x\n [", Some("b c"), "["),
+            ("$_:}", Some("$_"), "}"),
+            ("} 2", None, " 2"),
+            (" \n}", None, ""),
+        ] {
+            let mut lex = Lexer::new(doc);
+            let read = lex.next_member().unwrap();
+            assert_eq!(read.as_ref().and_then(Json5Str::plain), name, "{doc}");
+            assert_eq!(lex.pos(), doc.len() - rest.len(), "{doc}");
+        }
+        for (doc, offset, expected) in [
+            ("", 0, "} closing an object"),
+            (" // }", 5, "} closing an object"),
+            ("a 1", 2, ": after a member name"),
+            ("a", 1, ": after a member name"),
+            (" 1: 2", 1, "a member name"),
+            ("'a: 1}", 6, "a closing quote"),
+            ("a: /* 1", 3, "*/ closing a block comment"),
+        ] {
+            let refused = Lexer::new(doc).next_member().unwrap_err();
+            assert_eq!(
+                (refused.offset, refused.expected),
+                (offset, expected),
+                "{doc}"
+            );
         }
     }
 

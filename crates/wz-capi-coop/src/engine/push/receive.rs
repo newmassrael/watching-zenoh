@@ -14,7 +14,7 @@ use wz_session_core::session_tables::PinnedFanOut;
 use wz_session_core::wireexpr_resolve::KeyexprRow;
 
 use super::super::pinned::Walk;
-use super::super::registry::{OnFace, PeerRoom};
+use super::super::registry::OnFace;
 
 /// What the in-place receive cost the peers of every face `faces` holds, summed: among it each key
 /// past the row a face composes keys in, refused where it lay.
@@ -45,8 +45,7 @@ pub(crate) struct PushApart {
 }
 
 /// What a Push's walk reads of the face its link serves: the class its key gate asks with, the link
-/// the rows' sets of links admit, the node at the link's far end, and the pool of the links'
-/// receive buffers its payload lies in.
+/// the rows' sets of links admit, and the node at the link's far end.
 #[cfg(wz_pushes_apart)]
 #[derive(Clone, Copy)]
 pub(in crate::engine) struct FaceKept {
@@ -54,9 +53,6 @@ pub(in crate::engine) struct FaceKept {
     pub(in crate::engine) link: wz_session_core::link_restriction::FaceLink,
     #[cfg(feature = "link-peer")]
     pub(in crate::engine) link_peer: Option<SessionZid>,
-    #[cfg(wz_links_lent)]
-    pub(in crate::engine) rx_shares:
-        wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>,
 }
 
 #[cfg(wz_pushes_apart)]
@@ -124,7 +120,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Before the sample, which may borrow the stamp it is given.
         #[cfg(feature = "stamp-received")]
         let mut stamp = None;
-        let mut room = PeerRoom::default();
+        let mut source_info = None;
         let mut key = KeyexprRow::new_static();
         let mut came = (
             None,
@@ -136,7 +132,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut push = held.0.hand().lend_push(
             face,
             record,
-            &mut room,
+            &mut source_info,
             &mut key,
             &mut came,
             #[cfg(wz_pushes_apart)]
@@ -166,7 +162,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // share of that buffer.
         #[cfg(wz_links_lent)]
         {
-            sample.payload_cell = held.0.payload_cell(sample.payload);
+            sample.payload_cell = self.rx_shares.cell_of(sample.payload);
         }
         #[cfg(feature = "stamp-received")]
         if !self.stamp_received(sample, &mut stamp) {
@@ -324,8 +320,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 link,
                 #[cfg(feature = "link-peer")]
                 link_peer: sample.link_peer,
-                #[cfg(wz_links_lent)]
-                rx_shares: held.0.engine.rx_shares,
             });
         }
         let mut fan = PinnedFanOut::of_peer(sample.keyexpr, class, plan).through(link);
@@ -381,7 +375,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(wz_links_lent)]
         {
-            sample.payload_cell = super::payload_cell_in(&face.rx_shares, sample.payload);
+            sample.payload_cell = self.rx_shares.cell_of(sample.payload);
         }
         // As the hand with the session held stamps it, before any subscriber is handed it.
         #[cfg(feature = "stamp-received")]
@@ -410,14 +404,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(wz_push_runs)]
         if let (Some(repeats), true, Some(call)) = (repeats, whole && open, calls.only()) {
-            repeats.note(
-                record,
-                sample,
-                call,
-                reached_at,
-                #[cfg(wz_links_lent)]
-                Some(face.rx_shares),
-            );
+            repeats.note(record, sample, call, reached_at);
         }
         let reached = self.call_pinned(&mut calls, whole, Walk::Sample(sample, &mut fan), false);
         #[cfg(test)]
