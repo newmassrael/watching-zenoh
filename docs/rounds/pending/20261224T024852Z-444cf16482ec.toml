@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session of the zenoh-pico API takes its clock's bound from its program and none from the environment, as zenoh-pico reads no environment. The preset decides by value: this API states the bound to the clock, and the APIs of zenoh and zenoh-c state none, so the variable their clock crate reads still moves theirs. No switch and no function was added; the runtime limits' document, which already took the bound and dropped it, now gives it to the clock.
+'''
+changes = '''
+- behaviour changed: a session of the zenoh-pico API no longer reads the environment variable UHLC_MAX_DELTA_MS at its open; a value there moves nothing and refuses no open, where a bad one refused z_open with _Z_ERR_CONFIG_INVALID_VALUE before
+- a program that wants another bound states CLOCK_MAX_FORWARD_STEP_MS in the zext/limits of the document it hands zext_runtime_limits_apply_document, before the first machine of the process; the door took that limit before and no clock read it
+- wz-capi-pico session.rs: coop_node_clock_ask states the bound the process's runtime holds, so the clock's one resolution asks the environment nothing; an open of zenoh or of zenoh-c states none and reads the variable as uhlc does
+- wz-session-core process_limits.rs: ProcessRows holds the bound in a build with a node clock, in no byte where the build allows one value; an open's own document does not move it
+- zext/config.h, the door's own text and the help of the limit in deploy/wz-config.toml name the limit
+- deleted: the open's read of the environment in a pico session, and the test that a bad variable refuses one
+- tests: the_clocks_bound_is_the_one_the_process_holds, a_clocks_bound_is_the_runtimes_value_as_stated, a_program_states_the_clocks_bound_and_the_environment_none
+- wz-capi-coop: a_declaration_is_read_for_a_group_only_where_one_is_joined holds step I of RL-10's open call, and the register of D, H, I and K says what they gave
+- wz-session-core session_actions.rs: the place of a link's kernel is zeroed beside its parameters alone, which init_core writes whole; the zeros beside them stay, as the kernel's making leaves out a store of zero (RL-10w)
+- docs/size/steps/open-engine-driven.md designs the open as one start and one wait over the engine's steps (replacement OE, not built); LNK-4, whose step dialled in a blocking connect, is withdrawn for it
+- test: the_place_of_the_parameters_is_taken_with_the_rest_of_the_kernel_zeroed
+'''
+verification = '''
+- size at 184acf00328 against its merge base 9abbb284680: nostd +0, pdef -16, api +32, RAM +0; the api growth is recorded in RL-10w as owed; the DLL was not measured by the author
+- the open call of session 2, main to the branch: single-threaded 91,606 to 77,647 instructions, reference 27,042; multi-threaded 50,405 to 41,167, reference 40,616; the call is still dearer than the reference in both
+- clippy with -D warnings, exit 0: wz-session-core --all-features --all-targets at aa137288d41; wz-capi-coop and wz-capi-pico, default form, --all-targets, at 184acf00328
+- tests passed: 64 of wz-session-core named bundle_tests:: at aa137288d41; 19 named process_limits and the clock's of wz-capi-pico at 92214df2d61, before the merge of main
+- the static gates, exit 0; fact_owner_gate --entities lists the names held twice that main holds
+- not run: the full suites, the feature legs, a mutation of the clock's bound or of the parameters' place
+'''
+carry = '''
+The open call still costs more instructions than the reference where it opens the second session; the plan's first rows, the statements' copy and the endpoint read twice follow as steps of RL-10.
+'''

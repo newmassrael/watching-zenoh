@@ -1384,8 +1384,8 @@ What each holds:
   scan 96 B, two pools 64 B, a judged read 24 B); the jump tables of the generated selects and of
   the runtime's `get_current_state` are 1,216 B, and the machines' names 366 B. The three asks of
   7.7 take these.
-- Features the reference has not: `ZENOH_RUNTIME` and `UHLC_MAX_DELTA_MS` read from the
-  environment, the words of a runtime's parameters, `CLOCK_MAX_FORWARD_STEP_MS` and
+- Features the reference has not: `ZENOH_RUNTIME` and `UHLC_MAX_DELTA_MS` (which no open of
+  the pico ABI reads), the words of a runtime's parameters, `CLOCK_MAX_FORWARD_STEP_MS` and
   `clock-quality`, the `unixsock-stream`, `serial` and `ws` schemes, `multicast-peer`, and the
   default scouting locator: none is in the reference's .rodata.
 - The kinds the reference carries too, read on its library (`readelf -p .rodata`): the

@@ -477,6 +477,15 @@ type KeyStore = KeySpace;
 type KeyStore = wz_session_core::on_use::BudgetKeys;
 
 mod replay;
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "group",
+    feature = "app-transport",
+    feature = "threads",
+    not(wz_told_at_once)
+))]
+pub(crate) use replay::rows_read_for_groups;
 use replay::{Delta, Legs, Replay, Replays, ReplaysUnderWay, SendTo, TurnEnd};
 mod standing;
 use standing::{FacesStanding, HeldFacts};

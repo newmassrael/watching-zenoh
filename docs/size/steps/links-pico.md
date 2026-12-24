@@ -203,7 +203,7 @@ after the socket of `lopen-2` (`links-open-e1-1218`), both built and not landed.
 | 2 nothing owed above the link | `LNK-2` | `stream_link.rs`, `link_body.rs`, `faces.rs`, `engine.rs`, `drive.rs` and `session_actions.rs` of the session core | step 2a |
 | 2b the bodies of the owed write that still stand | `LNK-2b` | `stream_link.rs`, `link_body.rs`, `tx_region.rs` | step 2 |
 | 3 close | `LNK-3` | `stream_link.rs`, `faces.rs` | step 2 |
-| 4 open | `LNK-4` | `dial.rs`, `ip_stack.rs`, `udp_link.rs`, `wz-runtime-posix` `net.rs` and `stream.rs` | the lent view's work in `dial::begin`, `dial_step` and `begin_initiator_for`; the bound of a connect on Windows, which `SO_SNDTIMEO` does not bound |
+| 4 open (withdrawn: `open-engine-driven.md` 4.4) | `LNK-4` | `dial.rs`, `ip_stack.rs`, `udp_link.rs`, `wz-runtime-posix` `net.rs` and `stream.rs` | the lent view's work in `dial::begin`, `dial_step` and `begin_initiator_for`; the bound of a connect on Windows, which `SO_SNDTIMEO` does not bound |
 | 5 receive | `LNK-5` | `stream_link.rs`, `stream_link/datagram.rs` | the step `stay-in-take` of the lent view |
 
 What step 1 leaves, all of it step 2's: the wait stands in the link (`StreamFlow::write_whole`) and not in

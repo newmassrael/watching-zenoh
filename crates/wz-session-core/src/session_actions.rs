@@ -3934,9 +3934,9 @@ impl KernelParams for crate::placed::ValueWritten<'_, SessionInitParams> {
 }
 
 impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
-    /// The place of the parameters of the kernel at `at`, which is zeroed first: the making of a
-    /// link writes them there ([`crate::placed::ValuePlace::write`]), and the kernel's other fields
-    /// after them
+    /// The place of the parameters of the kernel at `at`, whose every other byte is zeroed first:
+    /// the making of a link writes them there ([`crate::placed::ValuePlace::write`]), over nothing
+    /// written before, and the kernel's other fields after them
     /// ([`KernelParams`]).
     ///
     /// # Safety
@@ -3947,9 +3947,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
     pub unsafe fn params_place<'p>(
         at: *mut Self,
     ) -> crate::placed::ValuePlace<'p, SessionInitParams> {
-        // SAFETY: the caller's contract; a zero byte is a byte of `MaybeUninit`.
+        let from = const { core::mem::offset_of!(Self, params) };
+        let past = const {
+            core::mem::offset_of!(Self, params) + core::mem::size_of::<SessionInitParams>()
+        };
+        let after = const {
+            core::mem::size_of::<Self>()
+                - core::mem::offset_of!(Self, params)
+                - core::mem::size_of::<SessionInitParams>()
+        };
+        // SAFETY: the caller's contract, for the whole of the kernel, which the two spans beside
+        // its parameters lie in; the parameters' own bytes are handed on as `MaybeUninit`.
         unsafe {
-            core::ptr::write_bytes(at, 0, 1);
+            let bytes = at.cast::<u8>();
+            core::ptr::write_bytes(bytes, 0, from);
+            core::ptr::write_bytes(bytes.add(past), 0, after);
             crate::placed::ValuePlace::new(
                 &mut *core::ptr::addr_of_mut!((*at).params)
                     .cast::<core::mem::MaybeUninit<SessionInitParams>>(),

@@ -5751,16 +5751,22 @@ mod region_kind_tests {
 
 /// The node clock the cooperative engine's open builds in its place for a session under
 /// `policy`: where the session holds one (`crate::session_ext::holds_node_clock`), a clock that
-/// stamps whatever the role, as a pico session's timestamps come from its own zid, under the build's
-/// runtime limits, since a pico session holds its limits alone; where it holds none, no clock, and
-/// a sample takes the system clock's time ordered by the session's last time given.
+/// stamps whatever the role, as a pico session's timestamps come from its own zid, under the bound
+/// the process's runtime holds (`process`), since a pico session holds its limits alone; where it
+/// holds none, no clock, and a sample takes the system clock's time ordered by the session's last
+/// time given.
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
-fn coop_node_clock_ask(policy: &SessionPolicy) -> Option<wz_capi_coop::NodeClockAsk> {
+fn coop_node_clock_ask(
+    policy: &SessionPolicy,
+    process: &wz_session_core::process_limits::ProcessRows,
+) -> Option<wz_capi_coop::NodeClockAsk> {
     crate::session_ext::holds_node_clock(policy).then_some(wz_capi_coop::NodeClockAsk {
         enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
         limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
-        // pico's config states no bound: the build's, which `UHLC_MAX_DELTA_MS` may move.
-        max_delta_ms: None,
+        // zenoh-pico reads no environment, so the bound is stated here and `UHLC_MAX_DELTA_MS`,
+        // which moves an unstated one, moves nothing: `CLOCK_MAX_FORWARD_STEP_MS` as
+        // `zext_runtime_limits_apply_document` states it, else the build's.
+        max_delta_ms: Some(process.clock_max_forward_step_ms()),
         // pico's config has no such key: upstream's default, which stamps such a Put again.
         drop_future_timestamp: false,
     })
@@ -5983,8 +5989,11 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         Ok(admitted) => admitted,
         Err(refused) => return Err(purpose.refused(&wz_capi_coop::OpenError::Arena(refused))),
     };
+    // The process's snapshot, which `zext_runtime_limits_apply_document` states before the first
+    // machine and this open takes.
+    let process_rows = purpose.process_rows();
     #[cfg(any(feature = "advanced", feature = "clock-source"))]
-    let node_clock = coop_node_clock_ask(policy);
+    let node_clock = coop_node_clock_ask(policy, &process_rows);
     #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
     let node_clock: Option<wz_capi_coop::NodeClockAsk> = None;
     // A read waits on the link as long as pico's socket receive times out; a step of a session the
@@ -6060,9 +6069,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             clock_moves: None,
             // The clock pico's session stamps with, whatever its role, in the engine's place.
             node_clock,
-            // The process's snapshot, which `zext_runtime_limits_apply_document` states before
-            // the first machine and this open takes.
-            process_rows: purpose.process_rows(),
+            process_rows,
             // A peer this session meets as a peer is told the Final of the initial interest
             // after its replay, over its first transport only where its policy says so.
             initial_final: initial_final(policy),
@@ -7081,12 +7088,15 @@ mod coop_node_clock_ask_tests {
     use super::coop_node_clock_ask;
     use crate::session_ext::holds_node_clock;
     use wz_node_time::node_clock::TimestampingEnabled;
+    use wz_session_core::limits::RuntimeLimits;
     use wz_session_core::policy::{AdvancedNodeClock, SessionPolicy};
+    use wz_session_core::process_limits::ProcessRows;
 
     /// The open asks for a clock exactly where the session holds one, a clock every role stamps
-    /// with under the build's bound; off, a build without a registrable clock asks for none, and a
-    /// sample takes the system clock's time. Turned red by an ask made whatever the policy says
-    /// (`coop_node_clock_ask` without `holds_node_clock`).
+    /// with under the bound the process holds; off, a build without a registrable clock asks for
+    /// none, and a sample takes the system clock's time. Turned red by an ask made whatever the policy says
+    /// (`coop_node_clock_ask` without `holds_node_clock`), and by an ask that states no bound,
+    /// which leaves it to the environment.
     #[test]
     fn the_open_asks_for_a_node_clock_only_where_the_session_holds_one() {
         for value in [AdvancedNodeClock::Off, AdvancedNodeClock::On] {
@@ -7094,7 +7104,7 @@ mod coop_node_clock_ask_tests {
             if policy.select_advanced_node_clock(value).is_err() {
                 continue;
             }
-            let ask = coop_node_clock_ask(&policy);
+            let ask = coop_node_clock_ask(&policy, &ProcessRows::BUILD);
             assert_eq!(ask.is_some(), holds_node_clock(&policy), "{}", value.id());
             if value == AdvancedNodeClock::Off {
                 assert_eq!(
@@ -7109,8 +7119,32 @@ mod coop_node_clock_ask_tests {
                     TimestampingEnabled::all(true),
                     "every role stamps"
                 );
-                assert_eq!(ask.max_delta_ms, None, "the build's bound");
+                assert_eq!(
+                    ask.max_delta_ms,
+                    Some(wz_session_core::caps::CLOCK_MAX_FORWARD_STEP_MS),
+                    "the build's bound, stated"
+                );
             }
+        }
+    }
+
+    /// The bound a program states for its runtime is the clock's. Turned red by an ask that states
+    /// the build's bound whatever the process holds.
+    #[test]
+    fn the_clocks_bound_is_the_one_the_process_holds() {
+        let mut policy = SessionPolicy::defaults();
+        // A build that decides the policy refuses it; its clock, where it has one, is asked below.
+        let _ = policy.select_advanced_node_clock(AdvancedNodeClock::On);
+        let stated = wz_session_core::caps::CLOCK_MAX_FORWARD_STEP_MS / 2 + 1;
+        let mut limits = RuntimeLimits::defaults();
+        if limits.select_clock_max_forward_step_ms(stated).is_err() {
+            return;
+        }
+        let process = ProcessRows::of(&limits).expect("a bound lends no rows");
+        let ask = coop_node_clock_ask(&policy, &process);
+        assert_eq!(ask.is_some(), holds_node_clock(&policy));
+        if let Some(ask) = ask {
+            assert_eq!(ask.max_delta_ms, Some(stated));
         }
     }
 }

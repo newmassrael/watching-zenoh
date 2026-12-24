@@ -8629,8 +8629,10 @@ data carrying it is stamped afresh or dropped as the timestamping settings say.
 A host that sets the environment variable UHLC_MAX_DELTA_MS to a whole number of
 milliseconds overrides this at start, as it does zenoh's own bound. A value
 that is not a whole number of milliseconds, or one the build does not allow, is
-refused by name: the open fails with that reason, where zenoh panics. 0
-refuses any timestamp ahead of the clock.
+refused by name: the open fails with that reason, where zenoh panics. The
+zenoh-pico API reads no environment, as zenoh-pico reads none: its program
+states another bound with zext_runtime_limits_apply_document. 0 refuses any
+timestamp ahead of the clock.
 '''
 
 [limit.pico]
