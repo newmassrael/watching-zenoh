@@ -1,7 +1,0 @@
-value = "3d42cc1a496ba843d9dc7cdb4e4e36a594a10eb4"
-at = 1798082436
-
-[[prefixes]]
-items = [3612, 3614, 3615, 3622, 3624, 3625, 3627, 3628, 3629, 3630, 3631, 3632, 3633, 3635, 3636, 3637, 3639, 3640, 3641, 3642, 3643, 3644, 3645]
-verdict = "derive-failed"
-said = "deploy/test-sets/pending/C1aa.b98806e4d743.txt deploy/test-sets/pending/C1ab.9094f6b4f977.txt deploy/test-sets/pending/C1ac.985b048093cb.txt deploy/test-sets/pending/C1ad.be2b9cb3d692.txt deploy/test-sets/pending/C1ae.eca0f8a74583.txt deplo..."
