@@ -30,7 +30,8 @@ use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use wz_host_test_support::stall::until;
-use zenoh::{pubsub::Subscriber, Session, Wait};
+use zenoh::pubsub::{Publisher, Subscriber};
+use zenoh::{Session, Wait};
 
 use super::{listening, matched, opened, peer};
 
@@ -172,6 +173,8 @@ fn a_close_inside_a_read_teams_callback_returns_and_closes_the_session() {
 /// A subscriber of `of` whose callback blocks, entered by a put of `by`.
 struct Blocked {
     subscriber: Subscriber<()>,
+    /// The other session's, whose put the callback was called with.
+    publisher: Publisher<'static>,
     /// Lets the callback go on.
     release: Arc<AtomicBool>,
     /// Set as the callback returns.
@@ -204,6 +207,7 @@ impl Blocked {
         });
         Self {
             subscriber,
+            publisher,
             release,
             left,
         }
@@ -269,7 +273,8 @@ fn a_get_ends_at_its_deadline_while_the_read_waits_in_a_callback() {
 /// (`zenoh/src/api/subscriber.rs` @ `if self.wait_callbacks {`, which is `false` unless
 /// `wait_callbacks` is called). Never answers with an undeclaration that joins the row's call
 /// (`SessionApi::undeclare_entity` in place of `undeclare_entity_detached`), since the callback is let
-/// go once it returned; turned red by one that is asked to wait and returns before the callback did.
+/// go once it returned; turned red by one that is asked to wait and returns before the callback did, which
+/// has had the time a retraction takes to reach the other session.
 #[test]
 fn an_undeclaration_returns_beside_its_blocked_callback_unless_it_waits_for_callbacks() {
     let _alone = the_receive_runtime_alone();
@@ -293,9 +298,17 @@ fn an_undeclaration_returns_beside_its_blocked_callback_unless_it_waits_for_call
             left.load(Ordering::SeqCst)
         }
     });
+    until("the undeclaration reaching the other session", || {
+        let status = blocked.publisher.matching_status().wait();
+        !status.expect("a matching status").matching()
+    });
+    assert!(
+        !undeclaring.is_finished(),
+        "an undeclaration that waits for callbacks returned beside a blocked one"
+    );
     blocked.release.store(true, Ordering::SeqCst);
     assert!(
         undeclaring.join().expect("the undeclaring thread ends"),
-        "an undeclaration that waits for callbacks returned beside a blocked one"
+        "the callback had not returned"
     );
 }

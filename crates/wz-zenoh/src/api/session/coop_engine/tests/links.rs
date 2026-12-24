@@ -27,11 +27,8 @@
 
 use zenoh_core::Wait;
 
-use std::sync::mpsc::channel;
-use std::sync::Mutex;
-
 use super::heard;
-use super::two_peers::told;
+use super::two_peers::{told, transports_told};
 use crate::api::config::Config;
 use crate::api::sim_world::World;
 
@@ -93,21 +90,7 @@ fn a_face_that_comes_and_goes_is_told_to_a_transport_events_listener() {
     let world = World::new();
     let at = format!("{:?}", World::locator(0));
     let listener = world.opened(&peer(&at, ""), "the listener opens");
-    let (teller, events) = channel();
-    let teller = Mutex::new(teller);
-    let _watch = listener
-        .info()
-        .transport_events_listener()
-        .history(false)
-        .callback(move |event| {
-            let _ = teller.lock().unwrap().send(format!(
-                "{} {:?}",
-                event.transport().zid(),
-                event.kind()
-            ));
-        })
-        .wait()
-        .expect("a watch of the transports is declared");
+    let (_watch, events) = transports_told(&listener);
     let dialler = world.opened(&peer("", &at), "the dialler opens");
     world.turns_to_rest();
     let zid = dialler.zid();
