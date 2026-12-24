@@ -1085,6 +1085,15 @@ pub mod query_rows;
 #[cfg(feature = "replay-cache")]
 pub mod after_answer;
 
+// The replies a session made and could not send yet for want of room on their links. Gated as what
+// their writer says of them is (`session_actions::WrittenReply`).
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "session-unicast",
+    feature = "codec-response"
+))]
+pub mod unsent_replies;
+
 // R3011 (open-debt item 850) — the receive-side storage profile: a decoded
 // message whose byte fields are ranges of the frame it was decoded from, built
 // on SCE's origin seam (`try_into_owned_in_origin`). AP-only for the reason

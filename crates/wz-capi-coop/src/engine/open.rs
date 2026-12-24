@@ -96,6 +96,8 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     pub(in crate::engine) config: &'a CoopConfig,
     /// The session limits the tables are held to.
     pub(in crate::engine) limits: &'a SessionLimits,
+    /// What those limits count of the session's own declarations, as the plan was laid out by it.
+    pub(in crate::engine) counts: crate::arena::LentCounts<'a>,
     /// The texts of the endpoints, written into the rows the plan laid out for them, and the groups
     /// the session joins, each read into its row.
     pub(in crate::engine) texts: &'a OpenEndpoints<'a>,
@@ -147,6 +149,10 @@ pub(in crate::engine) struct Lent<
     /// The place of each face's claim: a read that leads a pass holds what it claims there.
     #[cfg(wz_leaders)]
     pub(in crate::engine) claim_room: direct::ClaimRoom<L, C, Abi>,
+    /// The rows of the engine's own tables, written by nothing yet: each table's maker takes its
+    /// own.
+    #[cfg(wz_engine_tables)]
+    pub(in crate::engine) engine_rows: table_rows::EngineRows<Abi>,
     /// The room of the waits the session's read makes at once, which its reader holds for the
     /// session's life (`direct::ReaderOwn`): over rows of the arena where it holds the tables,
     /// which the image gives back with them, and over `wait_rows` where they take their memory on

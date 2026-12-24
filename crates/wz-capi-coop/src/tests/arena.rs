@@ -29,8 +29,6 @@ use super::entity_tables::lowered;
 use super::entity_tables::open_under;
 use super::sim::{each_seed, SetClock, Sim, SimEngine, SimLinks, STAND_IN_AT};
 use super::{client_config, CatchAll, Command};
-#[cfg(feature = "queryable")]
-use crate::arena::held_queries;
 #[cfg(not(wz_on_use))]
 use crate::arena::SessionArena;
 use crate::arena::{entity_rows, key_bytes, table_rows, EntityRows};
@@ -223,14 +221,10 @@ pub(super) fn plan_into<
     #[cfg(not(wz_on_use))]
     let runtime = tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?;
     #[cfg(not(wz_on_use))]
-    let holds = crate::engine::OpenHolds {
-        links_in_place:
-            !<L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINKS_TAKE_CELLS,
-        ..crate::Session::<L, C>::open_holds(
-            <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
-            runtime,
-        )
-    };
+    let holds = crate::Session::<L, C>::open_holds(
+        wz_runtime_coop::session_drive::LinksShape::of_type::<L, crate::LinkCount>(),
+        runtime,
+    );
     #[cfg(wz_on_use)]
     let holds = crate::Session::<L, C>::open_holds();
     #[cfg(feature = "lookup-walk")]
@@ -240,7 +234,9 @@ pub(super) fn plan_into<
             .map(|ask| crate::look_up::lookup_place(ask.port)),
         ..holds
     };
-    crate::engine::lay_out_open(plan, &holds, config.shape(), &config.limits)
+    let limits = crate::arena::LaidLimits::of(&config.limits);
+    let counts = crate::arena::CountedRows::of(limits);
+    crate::engine::lay_out_open(plan, &holds, config.shape(), limits, &counts)
 }
 
 /// The open lays the links' wake out before the program's queues, which stay its last row: a
@@ -254,17 +250,23 @@ fn the_program_queues_stay_the_last_row_past_the_links_wake() {
         .placed_bytes::<SetClock>()
         .expect("the build's runtime");
     let holds = crate::engine::OpenHolds {
-        program_queues: true,
         links_wake: 64,
         ..crate::Session::<SimLinks, SetClock>::open_holds(
-            <SimLinks as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
+            wz_runtime_coop::session_drive::LinksShape {
+                program_queues: true,
+                ..wz_runtime_coop::session_drive::LinksShape::of_type::<SimLinks, crate::LinkCount>(
+                )
+            },
             runtime,
         )
     };
     let shape = crate::arena::PlanShape::dial_only(1, 2048, &SessionPolicy::defaults());
     let limits = SessionLimits::defaults();
+    let limits = crate::arena::LaidLimits::of(&limits);
+    let counts = crate::arena::CountedRows::of(limits);
     let mut plan = ArenaPlan::vacant();
-    crate::engine::lay_out_open(&mut plan, &holds, shape, &limits).expect("the holds lay out");
+    crate::engine::lay_out_open(&mut plan, &holds, shape, limits, &counts)
+        .expect("the holds lay out");
     assert!(
         plan.rows()
             .any(|row| row.name == crate::arena::ArenaPart::LinksWake),
@@ -1502,19 +1504,142 @@ fn the_plan_lays_out_the_faces_rooms_and_their_places() {
     assert!(open.rows().all(|laid| laid.part() != "link rooms"));
 }
 
-/// What an open reads of its limits (`of_limits`) is what the limits it is handed count, in a build
-/// whose limits may differ from the build's as in one that fixes them. Turned red by a read of the
-/// build's counts whatever limits it is handed.
+/// What a session's limits count of its declarations is counted once, for the plan that lays the
+/// ABI's places out and for the tables' lend, and is the limits' own: the build's rows, a constant,
+/// are those of the build's limits, and a lowered limit lowers its rows. The rows the walk refuses
+/// at their own place, under a limit no entity's, count none here. Turned red by a count of the
+/// build's rows whatever limits it is handed, or by one that refuses the open ahead of the walk.
 #[test]
-fn a_count_read_of_the_limits_is_theirs_and_not_the_builds() {
-    let built = SessionLimits::defaults();
-    assert_eq!(
-        crate::arena::of_limits!(table_rows, &built),
-        table_rows(&built)
+fn a_count_of_the_limits_rows_is_theirs_and_not_the_builds() {
+    use crate::arena::{CountedRows, LaidLimits};
+
+    let of = |limits: &SessionLimits| CountedRows::of(LaidLimits::of(limits));
+    assert_eq!(of(&SessionLimits::BUILD), CountedRows::BUILD);
+    let built = CountedRows::BUILD.expect("the build's own");
+    let two = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
+    let rows = of(&two).expect("under the build's");
+    assert_eq!(rows.tables.subscribers, 2);
+    assert_ne!(rows, built, "CONTROL: another count than the build's");
+    #[cfg(feature = "queryable")]
+    {
+        let mut over = SessionLimits::defaults();
+        if over
+            .select_max_pending_finals(Quota::at_most(caps::MAX_PENDING_FINALS + 1))
+            .is_ok()
+        {
+            assert_eq!(of(&over).map(|rows| rows.held_queries), Ok(0));
+        }
+    }
+}
+
+/// Each limit of a session moved off the build's value by itself: where the plan of a session of
+/// any of these shapes, or a row its limits count, is another for it, the limits are told from the
+/// build's, so no open under them takes a region laid out under the build's; the limits no plan
+/// reads leave them the build's. Turned red by a limit a count reads past the list the counts read
+/// their limits by (`LaidLimits`), or by a comparison that leaves one of the list out.
+#[test]
+fn limits_that_lay_another_plan_out_are_told_from_the_builds() {
+    use crate::arena::{CountedRows, LaidLimits};
+
+    let shapes = [
+        client_config().shape(),
+        dialer_client(1).shape(),
+        #[cfg(feature = "listen")]
+        client_config()
+            .listen(vec![String::from("tcp/127.0.0.1:7447")])
+            .shape(),
+        #[cfg(feature = "group")]
+        client_config().joining(vec![group_join(2_048)]).shape(),
+    ];
+    let laid = |limits: &SessionLimits| {
+        let plans: Vec<_> = shapes
+            .iter()
+            .map(|shape| ArenaPlan::planned(*shape, limits))
+            .collect();
+        (
+            plans,
+            CountedRows::of(LaidLimits::of(limits)),
+            limits.key_arena_bytes(),
+        )
+    };
+    assert!(LaidLimits::of(&SessionLimits::BUILD).are_the_builds());
+    let built = laid(&SessionLimits::BUILD);
+    let (mut told, mut same) = (Vec::new(), Vec::new());
+    for entry in SESSION_LIMITS
+        .iter()
+        .filter(|entry| entry.read_from_snapshot())
+    {
+        let before = entry.value_in(&SessionLimits::BUILD);
+        let ends = entry
+            .domain()
+            .integers()
+            .map_or([None, None], |(least, most)| [Some(least), Some(most)]);
+        for value in ends.into_iter().flatten().map(LimitValue::Integer) {
+            if value == before {
+                continue;
+            }
+            let mut moved = SessionLimits::BUILD;
+            entry
+                .select(&mut moved, value)
+                .expect("the session reads the limit from its snapshot")
+                .expect("inside the domain");
+            if LaidLimits::of(&moved).are_the_builds() {
+                assert!(
+                    laid(&moved) == built,
+                    "{}: {value} lays another plan out and is not told",
+                    entry.id()
+                );
+                same.push(entry.id());
+            } else {
+                told.push(entry.id());
+            }
+        }
+    }
+    assert!(told.contains(&"MAX_SUBSCRIPTIONS"), "CONTROL: {told:?}");
+    assert!(
+        same.contains(&"PICO_SOCKET_TIMEOUT_MS"),
+        "CONTROL: {same:?}"
     );
-    let lowered = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
-    let rows = crate::arena::of_limits!(table_rows, &lowered).expect("under the build's");
-    assert_eq!(rows.subscribers, 2);
+}
+
+/// A region laid out under the build's limits is a session's where the session is laid out from all
+/// it was: a config of its shape, over links that ask the same of it, under limits whose listed
+/// values are the build's; a session of another shape, of a link that takes no cell where the
+/// region's do, or under a lowered limit is laid out apart from it. Turned red by a comparison that
+/// leaves one of them out (`LaidFrom::is`).
+#[test]
+fn a_region_is_a_sessions_only_where_both_are_laid_out_from_the_same() {
+    use crate::arena::{ArenaRegion, HeldPlaces, LaidFrom};
+
+    let from = |config: &crate::tests::Stated| {
+        LaidFrom::of(
+            config.shape(),
+            #[cfg(not(wz_on_use))]
+            wz_runtime_coop::session_drive::LinksShape::of_type::<SimLinks, crate::LinkCount>(),
+            #[cfg(feature = "lookup-walk")]
+            None,
+            &config.limits,
+        )
+    };
+    let own = dialer_client(1);
+    let region = ArenaRegion::of(own.shape(), own.limits)
+        .and_then(|rows| SimEngine::open_region(rows, HeldPlaces::NONE))
+        .expect("the build lays a client out");
+    assert!(region.from.is(&from(&own)));
+    let unread = lowered(|l| l.select_pico_socket_timeout_ms(1));
+    assert_ne!(unread, SessionLimits::BUILD, "CONTROL: a limit is stated");
+    assert!(region.from.is(&from(&dialer_client(1).under(unread))));
+    let two = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
+    let lowered = from(&dialer_client(1).under(two));
+    assert!(!region.from.is(&lowered));
+    assert!(!lowered.is(&lowered), "no region is of limits of its own");
+    assert!(!region.from.is(&from(&dialer_client(2))));
+    #[cfg(not(wz_on_use))]
+    {
+        let mut other = from(&own);
+        other.links.take_cells = !other.links.take_cells;
+        assert!(!region.from.is(&other));
+    }
 }
 
 /// The key arena is the `KEY_ARENA_BYTES` the session's limits state, one area with its state: a
@@ -1560,11 +1685,12 @@ fn the_entity_rows_judged_before_the_walk_keep_their_refusal_s_place() {
     let shape = PlanShape::dial_only(1, 2048, &SessionPolicy::defaults());
     let laid = |limits: &SessionLimits| ArenaPlan::planned(shape, limits);
     let defaults = SessionLimits::defaults();
+    let of_defaults = crate::arena::LaidLimits::of(&defaults);
     let mut judged = ArenaPlan::vacant();
     // The records of the transport's tables lie first, as `planned` and an open lay them.
     #[cfg(not(wz_on_use))]
     judged.lay_table_records();
-    assert_eq!(judged.lay_out_judged(shape, &defaults, None), Ok(()));
+    assert_eq!(judged.lay_out_judged(shape, of_defaults, None), Ok(()));
     assert_eq!(Ok(judged), laid(&defaults));
 
     let subscriptions = caps::MAX_SUBSCRIPTIONS + 1;
@@ -1586,7 +1712,7 @@ fn the_entity_rows_judged_before_the_walk_keep_their_refusal_s_place() {
     assert_eq!(laid(&over).err(), entities.err());
     let mut handed = ArenaPlan::vacant();
     assert_eq!(
-        handed.lay_out_judged(shape, &defaults, entities.err()),
+        handed.lay_out_judged(shape, of_defaults, entities.err()),
         entities
     );
     let key = caps::KEY_ARENA_BYTES + 1;
@@ -2483,6 +2609,13 @@ fn the_tables_hold_a_row_for_each_get_and_each_held_reply() {
     }
 }
 
+/// How many queries a session of `limits` holds for its callbacks at once.
+#[cfg(feature = "queryable")]
+fn held_queries(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
+    crate::arena::CountedRows::of(crate::arena::LaidLimits::of(limits))
+        .map(|rows| rows.held_queries)
+}
+
 /// The queries held for their callbacks are the value of `MAX_PENDING_FINALS` the open resolved,
 /// the build's for a session that states none.
 #[cfg(feature = "queryable")]
@@ -3028,7 +3161,11 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
     // The region holds the rows the preset lowers at the build's bound, which a session's preset
     // does not lower: each row the arena still lends is no larger than the build's, and so is
     // the arena.
-    for laid in plan.rows() {
+    // One face's room beside its link's buffers has no row in a region of many.
+    for laid in plan
+        .rows()
+        .filter(|row| row.part() != "places beside link buffers")
+    {
         let of_build = built.rows().find(|row| row.name == laid.name);
         assert!(
             of_build.is_some_and(|row| laid.span() <= row.span()),
@@ -3251,7 +3388,14 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         KEPT_PARTS.len() * usize::from(keeps)
     );
     let mut of_peer: Vec<_> = peer.rows().filter(|row| !kept(row)).collect();
-    let mut of_client: Vec<_> = client.rows().collect();
+    // The client's one face lays a room beside its link's buffers where they are placed in a page.
+    let beside = |row: &crate::arena::ArenaRow| row.part() == "places beside link buffers";
+    assert_eq!(peer.rows().filter(beside).count(), 0);
+    assert_eq!(
+        client.rows().filter(beside).count(),
+        usize::from(crate::arena::ROWS_BESIDE && cfg!(wz_links_lent))
+    );
+    let mut of_client: Vec<_> = client.rows().filter(|row| !beside(row)).collect();
     assert_eq!(of_peer.len(), of_client.len());
     // The peer's links' buffers lie past its pools there, and the client's before.
     if crate::arena::ROWS_BESIDE {
@@ -3485,7 +3629,7 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     #[cfg(not(wz_on_use))]
     plan.lay_entropy(64);
     #[cfg(all(wz_leaders, not(wz_on_use)))]
-    plan.lay_claims(64);
+    plan.lay_claims(plan.face_sets(), 64);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(64);
     #[cfg(all(feature = "listen", not(wz_on_use)))]
@@ -3501,7 +3645,9 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     let laid = plan.rows().count();
-    assert_eq!(laid, crate::arena::ARENA_ROWS);
+    // The room beside the links' buffers is a session's of one face, which these are not.
+    let of_one_face = usize::from(crate::arena::ROWS_BESIDE && plan.peers().tables > 1);
+    assert_eq!(laid + of_one_face, crate::arena::ARENA_ROWS);
     // The ABI's tables are named by what counts them, which its rows may share.
     let own =
         |row: &crate::arena::ArenaRow| !matches!(row.name, crate::arena::ArenaPart::AbiPlaces(_));
@@ -3916,7 +4062,6 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
         } else {
             0
         },
-        accept_pending: caps::MAX_ACCEPT_PENDING,
         ..PlanShape::dial_only(0, 1024, &SessionPolicy::defaults())
     };
     const CLIENT_PLAN: Result<ArenaPlan, ArenaRefused> =
@@ -4608,6 +4753,59 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
     });
 }
 
+/// An open whose config may state what a region is laid out by takes the region it is handed where
+/// the session is laid out from what the region was, reserving the region's own plan and laying out
+/// none, and walks its config where it is not, for a limit or another number of endpoints, whose
+/// plan it then reserves. The region taken is told from the walk by its bytes: it is one of more
+/// endpoints than the config dials, told to be laid out from the config. Turned red by an open that
+/// walks its config whatever region it is handed, or that takes a region of another session.
+#[cfg(all(feature = "runtime-plan", not(wz_on_use)))]
+#[test]
+fn an_open_takes_the_region_laid_out_from_its_config_and_walks_any_other() {
+    use crate::arena::{ArenaRegion, HeldPlaces, OpenStorage, PlanFrom, ShapeRegion};
+
+    let of = |config: &crate::tests::Stated| {
+        ArenaRegion::of(config.shape(), config.limits)
+            .and_then(|rows| SimEngine::open_region(rows, HeldPlaces::NONE))
+            .expect("the build lays a client out")
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let config = || sim.config().under(SessionLimits::BUILD);
+        let own = of(&config());
+        let mut wider = of(&config().dial(vec![format!("udp/{STAND_IN_AT}"); 2]));
+        wider.from = own.from;
+        assert_ne!(
+            wider.reserved_bytes(),
+            own.reserved_bytes(),
+            "CONTROL: the two regions are told by their bytes"
+        );
+        let wider: &'static ShapeRegion = Box::leak(Box::new(wider));
+        let opened = |config: crate::tests::Stated| {
+            let _router = sim.stand_in(CatchAll::None);
+            sim.try_open_made_in(
+                sim.entropy(),
+                config,
+                SessionPolicy::defaults(),
+                OpenStorage {
+                    memory: &AllocatorMemory,
+                    plan: PlanFrom::Regions {
+                        regions: wider,
+                        at: 0,
+                    },
+                },
+            )
+            .map(|engine| engine.arena_bytes())
+            .expect("the session opens")
+        };
+        assert_eq!(Some(opened(config())), wider.reserved_bytes());
+        let other = || config().under(other_than_build());
+        let walked = sim_plan(&other()).expect("the other limits lay an arena out");
+        assert_ne!(walked.reserved_bytes(), wider.reserved_bytes(), "CONTROL");
+        assert_eq!(Some(opened(other())), walked.reserved_bytes());
+    });
+}
+
 /// A listener's shape is the shape of a config that listens on one stream endpoint with those
 /// numbers, whether it dials or not, and an udp listener's that of one on `udp/`; the handshakes
 /// are compared as the regions compare them, a session that listens holding its own. Turned red by
@@ -4651,9 +4849,10 @@ fn a_listeners_shape_is_the_shape_of_its_config() {
     }
 }
 
-/// A group member's shape is the shape of a config that joins one group of that batch, its
-/// handshakes left to the region as a session that listens on nothing leaves them. Turned red by a
-/// constructor that leaves the group or its batch out of the shape.
+/// A group member's shape is the shape of a config that joins one group of that batch, of no
+/// handshake whatever the config states, as it listens on nothing. Turned red by a constructor that
+/// leaves the group or its batch out of the shape, or by a shape that keeps the handshakes of a
+/// config that listens on nothing.
 #[cfg(feature = "group")]
 #[test]
 fn a_group_members_shape_is_the_shape_of_its_config() {
@@ -4674,10 +4873,7 @@ fn a_group_members_shape_is_the_shape_of_its_config() {
         assert_eq!(
             PlanShape::joining(config.batch_size, 2_048, told, &SessionPolicy::defaults())
                 .datagrams_only(),
-            PlanShape {
-                accept_pending: 0,
-                ..config.shape()
-            },
+            config.shape(),
             "{told:?}"
         );
     }
@@ -4887,8 +5083,8 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
 }
 
 /// What an open writes of the session's rows lies apart from what it does not: the directory of the
-/// peers' pools and their heads in the arena's head, and in the body the ABI's places, then the
-/// faces' rows, ahead of the pools' rows. In a build whose pools lie beside one another a session of many faces lays its links'
+/// peers' pools and their heads in the arena's head, and in the body the ABI's places of the session's
+/// own, the faces' claims and the links' admission rows, then the faces' rows, ahead of the pools' rows. In a build whose pools lie beside one another a session of many faces lays its links'
 /// receive buffers right past them, and one that dials alone right past its face's row. Turned red by a
 /// plan that lays the pools' rows out in the head, the first face's row past rows the limits size, or a buffer the pools' first slots do not meet.
 #[cfg(wz_face_spans)]
@@ -4912,10 +5108,11 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
             .position(|name| matches!(name, ArenaPart::FaceRows))
             .expect("CONTROL: the plan lays the faces' rows out");
         assert!(
-            body[..faces]
-                .iter()
-                .all(|name| matches!(name, ArenaPart::AbiPlaces(_))),
-            "only the ABI's places lie ahead of the faces' rows"
+            body[..faces].iter().all(|name| match name {
+                ArenaPart::AbiPlaces(per) => per.with_the_open(),
+                name => matches!(name, ArenaPart::FaceClaims | ArenaPart::LinkAdmissionRows),
+            }),
+            "only what the open and the first link write lies ahead of the faces' rows"
         );
         let session = plan.session();
         let (rows, _) = session.face_rows_at();
@@ -4957,6 +5154,27 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
     }
 }
 
+/// The open of a session that dials places its link's two buffers by how far into its block its
+/// arena starts, so a handshake each way writes one page of the block. Turned red by an open that
+/// places none, or that places them by another start than its arena's.
+#[cfg(all(feature = "host-pages", wz_links_lent))]
+#[test]
+fn a_dialling_sessions_buffers_start_on_one_page_of_its_block() {
+    use crate::arena::LINK_HANDSHAKE_BYTES;
+    const PAGE: usize = wz_host_sync::pages::ALIGN;
+    let arena_at = SimEngine::arena_at();
+    for dials in [1, 2] {
+        let plan = sim_plan(&dialer_client(dials)).expect("lays an arena out");
+        let (rx, tx) = plan.link_buffers_at();
+        let last = arena_at + tx + LINK_HANDSHAKE_BYTES - 1;
+        assert!(
+            tx - rx + LINK_HANDSHAKE_BYTES <= PAGE,
+            "CONTROL: a page holds the two fronts"
+        );
+        assert_eq!((arena_at + rx) / PAGE, last / PAGE, "{dials} endpoints");
+    }
+}
+
 /// An open's plan lays out what a listed plan of the same session lays out, every sum and every
 /// layer's rows, and lists no row where no session reports its memory, so the open's frame holds no
 /// table of them; a listed plan taken on by an open's plan, as a region's is, is the same plan, in
@@ -4972,7 +5190,7 @@ fn an_open_s_plan_lays_out_a_listed_plan_s_sums() {
     // Every plan an open lends tables by lays the table records first, a listed one among them.
     #[cfg(not(wz_on_use))]
     open.lay_table_records();
-    open.count(&config, &config.group_views(), &config.limits)
+    open.lay_out(config.shape(), &config.limits)
         .expect("lays an arena out");
     assert!(
         listed.reassembly().1 > 0,
@@ -5025,7 +5243,7 @@ fn a_reporting_open_s_plan_keeps_the_rows_its_bytes_are_the_sum_of() {
     let mut open = crate::arena::OpenPlan::blank();
     #[cfg(not(wz_on_use))]
     open.lay_table_records();
-    open.count(&config, &config.group_views(), &config.limits)
+    open.lay_out(config.shape(), &config.limits)
         .expect("lays an arena out");
     assert!(open.rows().count() > 0, "the open's plan keeps its rows");
     let kept = open
@@ -5073,8 +5291,9 @@ fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
     let bytes =
         table_bytes(caps::ADVANCED_CACHE_BYTES) + caps::MAX_ADVANCED_SUBSCRIBERS * HOLD_BACK_BYTES;
     assert!(bytes != 0, "the build's default holds a sample");
-    let counted = crate::arena::abi_rows(&limits).expect("the build's own");
-    assert_eq!(counted.cache_bytes(), bytes);
+    let counted = crate::arena::CountedRows::of(crate::arena::LaidLimits::of(&limits))
+        .expect("the build's own");
+    assert_eq!(counted.kinds.cache_bytes(), bytes);
     assert!(plan
         .rows()
         .all(|row| !row.basis().contains("ADVANCED_CACHE_BYTES")));
