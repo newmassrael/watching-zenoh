@@ -17,7 +17,9 @@
 //! is the one received, a send to a waiter that is gone says so, and a waiter whose senders have
 //! all gone without sending is told that.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
+
+use wz_host_sync::{Condvar, Mutex, MutexGuard};
 
 struct State<T> {
     value: Option<T>,
@@ -31,9 +33,8 @@ struct Shared<T> {
 }
 
 impl<T> Shared<T> {
-    fn lock(&self) -> std::sync::MutexGuard<'_, State<T>> {
-        // A poisoned lock still holds a coherent `State`: every update below is one assignment.
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> MutexGuard<'_, State<T>> {
+        self.state.lock()
     }
 }
 
@@ -119,11 +120,7 @@ impl<T> Waiter<T> {
             if state.senders == 0 {
                 return Err(Disconnected);
             }
-            state = self
-                .shared
-                .ready
-                .wait(state)
-                .unwrap_or_else(|e| e.into_inner());
+            state = self.shared.ready.wait(state);
         }
     }
 }
@@ -137,6 +134,7 @@ impl<T> Drop for Waiter<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_host_sync::model::{check, scope};
 
     #[test]
     fn the_first_value_sent_is_the_one_received() {
@@ -146,26 +144,48 @@ mod tests {
         assert_eq!(rx.recv(), Ok(1));
     }
 
+    /// The waiter gets the value in every order of its wait and the send. Turned red by a send that
+    /// wakes no one, which leaves a waiter that came first asleep for good.
     #[test]
     fn a_waiter_is_woken_by_a_send_from_another_thread() {
-        let (tx, rx) = handoff::<&'static str>();
-        let sender = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            tx.send("up").expect("the waiter is there");
+        check(|| {
+            let (tx, rx) = handoff::<&'static str>();
+            scope(|threads| {
+                threads.spawn(move || tx.send("up").expect("the waiter is there"));
+                assert_eq!(rx.recv(), Ok("up"));
+            });
         });
-        assert_eq!(rx.recv(), Ok("up"));
-        sender.join().expect("the sender ends");
     }
 
+    /// Two senders that go on two threads, neither having sent, disconnect the waiter in every
+    /// order of the three. Turned red by a last sender that wakes no one, or a waiter told by the
+    /// first.
     #[test]
     fn senders_that_all_go_without_sending_disconnect_the_waiter() {
-        let (tx, rx) = handoff::<u8>();
-        let second = tx.clone();
-        let waiter = std::thread::spawn(move || rx.recv());
-        drop(tx);
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        drop(second);
-        assert_eq!(waiter.join().expect("the waiter ends"), Err(Disconnected));
+        check(|| {
+            let (tx, rx) = handoff::<u8>();
+            let second = tx.clone();
+            scope(|threads| {
+                threads.spawn(move || drop(tx));
+                threads.spawn(move || drop(second));
+                assert_eq!(rx.recv(), Err(Disconnected));
+            });
+        });
+    }
+
+    /// A waiter whose first sender went silent still gets the second's value, in every order.
+    /// Turned red by a disconnection told while a sender stands.
+    #[test]
+    fn a_sender_that_goes_silent_leaves_the_other_s_value_to_come() {
+        check(|| {
+            let (tx, rx) = handoff::<u8>();
+            let second = tx.clone();
+            scope(|threads| {
+                threads.spawn(move || drop(tx));
+                threads.spawn(move || second.send(3).expect("the waiter is there"));
+                assert_eq!(rx.recv(), Ok(3));
+            });
+        });
     }
 
     #[test]
