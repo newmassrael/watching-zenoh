@@ -1082,7 +1082,7 @@ dropped), so the API's admin space lists it and answers `status/plugins/rest/{ve
 what it answers (`crates/wz-zenoh/src/api/plugins.rs` @ `pub(crate) fn records(`), as upstream's
 node answers the REST plugin's `adminspace_getter`. The host-held record that a tokio node folded
 (`RestAdmin`, `serve_with_admin`, `serve_on_with_admin`) is gone with that host, and
-`rest_admin_plugin_e2e` asks the bridge's own node, so `wz-rest` names `wz-runtime-tokio` and its
+the bridge's system test asks the bridge's own node, so `wz-rest` names `wz-runtime-tokio` and its
 test support nowhere.
 
 Where the hot reload of (c) stands: upstream reloads a plugin through its configuration alone. A

@@ -98,15 +98,18 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   command and the compiler's first error. The hook asks it last, and not at
   all where another gate refused. The forms past 30 are named in its
   output and compile after the landing, in the postsubmit tier
-  (`scripts/lib/postsubmit_forms.py`): a turn compiles ten forms of main's
-  tip, the red ones first, then those a landing asked for (each landing's
-  first 30 before the rest of any), one that has waited longest after each
-  four of them, and keeps each answer by the digest of the command and of
-  every file it reads (`leg_forms.key_of`). `scripts/land.sh` starts a turn
-  after each submission, one at a time in a clone and none while the queue
-  makes a candidate, and prints what is known, as `--status` does: each red
-  form with the landing it starts failing at, how old the oldest answer is,
-  and RED where main got no answer. The postsubmit sheriff's clone keeps a
+  (`scripts/lib/postsubmit_forms.py`): a turn compiles, at main's
+  tip, the red ones, those main's landings asked for and those of the
+  package that has waited longest, and keeps each answer by the digest of
+  the command and of every file it reads (`leg_forms.key_of`). Its units
+  ask for the fleet's lowest band, so what a landing waits for goes first
+  and bx decides how many run at once. Beside the forms a turn judges the
+  lanes of `postsubmit_forms.LANES` (E19, zenoh on the cooperative engine),
+  each by what it reads. `scripts/land.sh` starts a turn
+  after each submission, one at a time in a clone, and prints what is known,
+  as `--status` does: each red form with the landing it starts failing at,
+  each red lane with the landing that turned it red, how old the oldest
+  answer is, and RED where main got no answer. The postsubmit sheriff's clone keeps a
   red form as a row of `deploy/red-lanes.json` (`source: land`). Changes of
   2026-12-19 reached 1, 5, 92 and 233 forms, so most items are compiled
   whole before they land. `--first N` and `--after N` print a part of the
