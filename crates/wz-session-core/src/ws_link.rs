@@ -240,17 +240,36 @@ impl SliceText<'_> {
     }
 }
 
-/// Write the opening request a client sends to the server at `host`, with its key `key`, into
-/// `out`: the request zenoh's WebSocket library writes for `ws://<host>` (path `/`, HTTP/1.1,
-/// version 13). How many bytes it took, or `None` when `out` is too short.
-pub fn write_request(out: &mut [u8], host: SocketAddr, key: &[u8; KEY_LEN]) -> Option<usize> {
+/// Write the opening request a client sends to the server at `at`, with its key `key`, into
+/// `out`: the request zenoh's WebSocket library writes for `ws://<host>:<port>` (path `/`,
+/// HTTP/1.1, version 13). The host it names is `name`, the host name the endpoint writes, at
+/// whichever address it resolved to, as upstream keeps the name for its library
+/// (`io/zenoh-links/zenoh-link-ws/src/lib.rs` @ `pub fn get_ws_url(`); `at`'s address where the
+/// endpoint writes one. How many bytes it took, or `None` when `out` is too short or `name` holds
+/// a byte that would end the field it is written in.
+pub fn write_request(
+    out: &mut [u8],
+    name: Option<&str>,
+    at: SocketAddr,
+    key: &[u8; KEY_LEN],
+) -> Option<usize> {
     let mut text = SliceText {
         out,
         len: 0,
         overflowed: false,
     };
     text.push_str("GET / HTTP/1.1\r\nHost: ");
-    text.push_socket_addr(host);
+    match name {
+        Some(name) => {
+            if name.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
+                return None;
+            }
+            text.push_str(name);
+            text.push_str(":");
+            text.push_u64(u64::from(at.port()));
+        }
+        None => text.push_socket_addr(at),
+    }
     text.push_str("\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ");
     text.push_bytes(key);
     text.push_str("\r\n\r\n");

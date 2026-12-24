@@ -7,9 +7,9 @@
 //! once does, and every byte the fuzzer writes then reaches the session through
 //! `zext_transport_received`, the door a program hands the bytes of its link to.
 //!
-//! Input: a byte of arguments, then the units (`wz_fuzz_ingress_common::units`), which a stream
-//! link is handed as the stream they make (each unit behind its two-byte little-endian length, as
-//! a zenoh stream link frames it) and a datagram link one unit to a datagram.
+//! Input: a byte of arguments, then the units (`wz_host_test_support::fed_input::units`), which a
+//! stream link is handed as the stream they make (each unit behind its two-byte little-endian
+//! length, as a zenoh stream link frames it) and a datagram link one unit to a datagram.
 //!
 //! | bits of byte 0 | argument |
 //! |----------------|----------|
@@ -53,8 +53,9 @@ use wz_capi_pico::{
     z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_view_keyexpr_from_str,
     z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
 };
-use wz_fuzz_ingress_common::{handshake_replies, units, CountingAlloc, Window, GROWTH_LIMIT};
 use wz_fuzz_pico_ext::stated;
+use wz_host_test_support::fed_input::{units, CountingAlloc, Window, GROWTH_LIMIT};
+use wz_session_wire_fixtures::opening::handshake_replies;
 
 #[global_allocator]
 static ALLOC: CountingAlloc = CountingAlloc;
