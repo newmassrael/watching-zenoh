@@ -1544,8 +1544,10 @@ default_off_abis = ["pico"]
 # The nodes the gossip dials are dialled with no regard to a link under way to them, which upstream
 # can do because its transport manager holds one transport to a node; a session that gossips admits
 # its links for the same reason (the link-admission policy's `held_on_by`), so the build carries the
-# admission.
-implies = ["peer", "link-admission"]
+# admission. Its lists go before the data behind them because each face keeps what it is owed, which
+# only a session whose read waits for no link keeps: where every send ends in its call, another
+# thread's put may go between a face's coming up and its list.
+implies = ["peer", "link-admission", "reader-never-waits"]
 help = "A session told of a node by one it holds a link to dials it, its links admitted as link-admission says, so two nodes told of each other at once keep one link between them."
 
 # The router data plane behind a session of the C ABI (`router-node`): a `mode: "router"` that
