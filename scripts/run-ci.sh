@@ -19616,7 +19616,7 @@ layer_c2_cargo_clippy() {
         _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features session-extqos,codec-init-body,codec-push,codec-close --quiet -- -D warnings
     _runci_leg clippy-session-core-token-group -- \
         _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --quiet -- -D warnings
-    # The fixed-memory node over the secure channel, which no other build of a push compiles: the
+    # The fixed-memory node over the secure channel, which no other build of a push compiled: the
     # front end that reads its command line, and the node of a declaration that dials and listens on
     # `tls/` and binds the verbs. Its keys are as long as a verb's, which `wz_node.py` states for the
     # declaration (`budgets`).
@@ -19626,11 +19626,18 @@ layer_c2_cargo_clippy() {
     _c2_slot_commander() {
         local declared="$PWD/deploy/nodes/generated/slot-commander.rs"
         (cd deploy/host-slot-node && WZ_DECLARED_RS="$declared" WZ_LIMIT_MAX_KEYEXPR_BYTES=109 \
-            cargo clippy --locked --quiet -p host-slot-node \
-            --features declared,tls,listen,listen-tls,verbs,control -- -D warnings)
+            cargo clippy --locked --quiet -p host-slot-node --features declared,tls,listen,listen-tls,verbs,control -- -D warnings)
+    }
+    # The node of a declaration with liveliness tokens, with the limits and the policy it states.
+    _c2_slot_beacon() {
+        local declared="$PWD/deploy/nodes/generated/slot-beacon.rs"
+        (cd deploy/host-slot-node && WZ_DECLARED_RS="$declared" WZ_LIMIT_DECLARATION_SYNC_BURST_MESSAGES=2 \
+            WZ_LIMIT_DECLARATION_SYNC_INTERVAL_MS=500 WZ_POLICY_DECLARATION_SYNC_PACING=on \
+            cargo clippy --locked --quiet -p host-slot-node --features declared,token -- -D warnings)
     }
     _runci_leg host-slot-node-tls-clippy -- _c2_slot_node_tls
     _runci_leg slot-commander-clippy -- _c2_slot_commander
+    _runci_leg slot-beacon-clippy -- _c2_slot_beacon
     _runci_leg zephyr-images-clippy -- _c2_zephyr_images
     # The fixed-memory node as a member of a group, a form no other lane builds.
     _runci_leg host-slot-node-group-clippy -- cargo clippy --locked --quiet \
