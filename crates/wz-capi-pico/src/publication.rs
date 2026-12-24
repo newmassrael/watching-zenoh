@@ -4141,7 +4141,12 @@ mod sessions {
             });
             let sent: Vec<(c_int, bool)> = heard_on(&heard, "demo/pubopt/levels")[before..]
                 .iter()
-                .map(|sample| (sample.priority, sample.attachment.is_some()))
+                .map(|sample| {
+                    (
+                        sample.priority,
+                        sample.attachment.iter().any(|bytes| !bytes.is_empty()),
+                    )
+                })
                 .collect();
             assert_eq!(
                 sent,
