@@ -7,3 +7,9 @@ base = "673a74dc8497d5abfa6faf6ebbd7d58a7e5d887b"
 machine = "mf977c53d872e"
 at = 1798102032
 after = [3716]
+
+[return]
+reason = "conflict"
+detail = "crates/wz-zenoh-sync/src/event.rs scripts/lib/land_preflight.py"
+report = "m4ebcafa55b94:0000003740-b387ba75aaf7/attempt-2.log"
+at = 1798105102
