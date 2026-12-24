@@ -41,6 +41,11 @@ impl HostSide for TestHost {
     type GroupTx = std::sync::mpsc::Sender<wz_session_core::owned_send::OwnedSend>;
 
     fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), io::Error> {
+        #[cfg(feature = "transport-fragmentation")]
+        let send = match KeptOffloads::keep(send) {
+            Some(send) => send,
+            None => return Ok(()),
+        };
         std::thread::Builder::new()
             .name(String::from("wz-test-offload"))
             .spawn(send)
@@ -58,6 +63,57 @@ impl HostSide for TestHost {
     #[cfg(feature = "transport-shm")]
     fn shm_resolver() -> Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
         Arc::new(wz_shm_host::shm_reader::ShmReaderResolver::global())
+    }
+}
+
+/// A send the router offloaded and a test keeps.
+#[cfg(feature = "transport-fragmentation")]
+type Offload = Box<dyn FnOnce() + Send>;
+
+#[cfg(feature = "transport-fragmentation")]
+thread_local! {
+    static KEPT_OFFLOADS: core::cell::RefCell<Option<Vec<Offload>>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+/// While it lives, the sends this thread offloads are kept for the test to run, in place of a
+/// thread that runs each: what the router did before a send went, and after, is then decided by
+/// the test and not by the scheduler.
+#[cfg(feature = "transport-fragmentation")]
+pub(crate) struct KeptOffloads(());
+
+#[cfg(feature = "transport-fragmentation")]
+impl KeptOffloads {
+    pub(crate) fn begin() -> Self {
+        KEPT_OFFLOADS.set(Some(Vec::new()));
+        Self(())
+    }
+
+    /// `send` kept, or handed back where nothing keeps it.
+    fn keep<F: FnOnce() + Send + 'static>(send: F) -> Option<F> {
+        KEPT_OFFLOADS.with_borrow_mut(|kept| match kept {
+            Some(kept) => {
+                kept.push(Box::new(send));
+                None
+            }
+            None => Some(send),
+        })
+    }
+
+    /// Run what was kept, in the order it was offloaded: how many sends that was.
+    pub(crate) fn run(&self) -> usize {
+        let sends = KEPT_OFFLOADS
+            .with_borrow_mut(|kept| kept.as_mut().map(std::mem::take).unwrap_or_default());
+        let ran = sends.len();
+        sends.into_iter().for_each(|send| send());
+        ran
+    }
+}
+
+#[cfg(feature = "transport-fragmentation")]
+impl Drop for KeptOffloads {
+    fn drop(&mut self) {
+        drop(KEPT_OFFLOADS.take());
     }
 }
 
