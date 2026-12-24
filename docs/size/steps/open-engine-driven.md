@@ -129,6 +129,13 @@ transition returns to `Connecting`. A lost link moves the link's chart alone; th
   the link's do, so **nothing is asked of SCE**: no region, no invoke, no new kind. What must hold is
   what holds for `unicast_link`: one event at a time, a transition out of a state that asks nothing
   costs a table's row.
+- **The deadline of a dialled handshake has one owner, the link's chart**: `Handshaking` is given up
+  at the deadline its dial was given (`LinkTimes::open_timeout_ms`), which zenoh-pico's one deadline
+  over its four messages is. The session machine's own (`SessionTimeouts::opening_ms`) bounded the
+  same wait a second time, and a reading that woke late found the machine's first and answered
+  another failure; the engine leaves it unbounded. The opening's chart holds no such deadline either:
+  it hears `dial.ended`. An accepted link's bound and the bounds of one exchange are other waits and
+  stay where they are.
 
 ### 4.3 The start, and one wait over it
 
