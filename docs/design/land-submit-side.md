@@ -317,15 +317,25 @@ the push after the hook had ended. What a gate prints goes to a file and is said
   integrator (no fleet action and no hooked commit per item in the serial section) stands, and its
   bx request (`[land] stamp`) serves it equally when the stamp runs the filing, with its gates, in
   the integrator's own worktree.
-- The descriptor's own commit (step 5) pays `validate_once`'s miss because its key is the whole
-  checkout (13 s on this workstation for this design's own commits). Two ways remove that cost,
-  each with an owner other than this lane: key `validate_once` by what the validator reads, which
-  is wider than its scan paths (its exclusion check reads files of any language across the tree,
-  4007 of them on this tree) and so has to be learned from mnemosyne's walk or traced, not
-  listed by hand; or carry the descriptor with the submission instead of in a commit of the
-  branch, which is a change of `bx --land`. Until one lands, `land.sh` writes the descriptor
-  before the preflight and validates, beside it, the state the commit will make (an index of its
-  own), so the commit's hook replays that pass; the step's time is in the records of section 6.
+- The descriptor's own commit (step 5) paid `validate_once`'s miss while its key was the whole
+  checkout (13 s on this workstation for this design's own commits). Since 2026-12-24 the key is what
+  the validator reads: the files under the scan's paths and its exclusions, the name of every other
+  Rust source, and what it asks git, read in the source of the pinned build and held to a trace of a
+  run (24,700 files opened, none beside them). A descriptor is none of these, so its commit replays
+  the pass of the commit it stands on. `land.sh` still validates, beside the preflight, the state
+  the commit will make: a branch that has just merged a ledger round has no pass of its own yet.
+- What the hook asks of a commit that holds one new descriptor and nothing else (342 of the 370 such
+  commits of 2026-12-23 and 24; the others carry test records of main's runs too, and are judged for
+  them). Each check decides by the paths or the content it reads; none is passed over by an option:
+
+  | check | a descriptor is its input | what it does then |
+  |---|---|---|
+  | 1, 2, 7, 8, 10, 12, 13, 14, 16, 17 | no: a manifest, a lock, Rust, shell, a module, a test record, a generated file, a package header, a merge | nothing: the staged paths name none |
+  | 3 schema pin, 9 removed modules, 11 planner | no | reads the index and ends, 0.1 s each |
+  | 5 identity | the commit, whatever it holds | the author's and the committer's address |
+  | 6 home paths | yes | the staged text |
+  | 15 what Layer C0 refuses | yes, by `prose_feature_gate`: a cargo command in the prose | that gate alone; `upstream_citation_anchor_gate` counted the whole tree for the folder that is new with the file, and leaves the pending rounds to `--prose` now |
+  | 4 the store | no: the validator opens no such file | replays the pass |
 - docs/design/bx-request-flow-tracing.md gives land.sh's steps spans of a trace. The records of
   section 6 are the measure asked for now, in a file a session reads with one command; when the
   spans land, a step's line and its span name the same boundaries.
