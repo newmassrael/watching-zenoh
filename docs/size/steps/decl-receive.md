@@ -420,14 +420,29 @@ each function takes at its entry with its return address, and tell what a step m
 | main `4b5e47a8740` | 608 | 592 | 592 | 1,168 | 1,184 |
 | with DRX-2b and DRX-5 | 480 | 480 | 480 | 1,152 | 1,168 |
 | with DRX-6 too (M, `57ad526f25a`) | 480 | 480 | 480 | 896 | 912 |
-| with DRX-7 too (M, `13ab1cfc0e5`) | 480 | 480 | 480 | 576 | 592 |
+| with DRX-7's first form too (M, `13ab1cfc0e5`) | 480 | 480 | 480 | 576 | 592 |
+| with DRX-7 as it is (M, `9cadd7cd0dd`) | 480 | 480 | 480 | 160 | 160 |
 
 DRX-6 against main `399f0a003b8`, bytes of the images (M): nostd 0, pdef -128, api +96, RAM 0 in each. All of
-it is the one body `DirectSink::declare`; no other frame of the chain moved. With DRX-7 against the same main:
-nostd 0, pdef +32, api +112, RAM 0, so DRX-7 alone is +160 in pdef, past its estimate, and +16 in api.
+it is the one body `DirectSink::declare`; no other frame of the chain moved. With DRX-7's first form against the
+same main: nostd 0, pdef +32, api +112, RAM 0, so that form alone was +160 in pdef, past its estimate, and +16 in
+api.
 
-**A token's Declare is deeper for it (M).** `declare_token` takes 640 and `declare` 576 below it, 1,216 in pdef and
-1,232 in api, where main had 1,152 and 1,168 in one frame. What is taken off is every other Declare's.
+**DRX-7 as it is, against main `673a74dc849` (M):** nostd 0, pdef +112, api +80, all of it text, RAM 0 in each. The
+one body of 1,548 is gone; `lend_token` 627, `hand_token` 245, `hand_peer_token` 227 and `declare_token` 178 stand in
+its place beside a `declare` of about 230, and `lend_view` of a Declare holds the choice between them, +200 in api
+and +246 in pdef.
+
+**Every Declare is shallower for it, a token's too (M, the same frames in pdef and api).** Down to the end of
+`dispatch_declare_record`:
+
+| a Declare of | main | DRX-7 as it is |
+|---|---|---|
+| anything but a token | `declare` 912, the planes 640: 1,552 | `declare` 160, the planes 640: 800 |
+| a token | the same | `declare_token` 336, `declare` 160, the planes 640: 1,136 |
+
+The first form was deeper for a token, 1,216 and 1,232 to the end of `declare`. What a token's reading takes, 480 in
+`lend_token`, is left before the planes are entered, and its hands, 208 and 160, stand under `declare_token` alone.
 
 - **What stood twice in `lend_view` was the view**, returned by the codec's read and copied to be handed.
   DRX-5 leaves one, of 168 B.
@@ -456,8 +471,8 @@ nostd 0, pdef +32, api +112, RAM 0, so DRX-7 alone is +160 in pdef, past its est
   | `DirectSink::declare` | 1,208 | the token's room, 560, and the answer a token is handed to a get as, about 200 |
   | `lend_view` of a Declare | 616 | the second view, taken by DRX-5 |
 
-- **So DRX-7 gives a token's Declare a frame of its own.** `declare` is about 450 after it (E: 1,208 less 560
-  and 200).
+- **So DRX-7 gives a token's Declare a frame of its own.** `declare` was to be about 450 after it (E: 1,208 less 560
+  and 200); the size images read 160.
 - **The hand of a repeated Push is the receive lane's**, whose walk it is in. Out of line it leaves `walk_lent`
   about 400 (E), and costs a repeated Push a call.
 - What the chain comes to, over two pages (E: 6,512 above it, then `walk_lent`, `lend_view` 504, `declare` 450):
@@ -635,6 +650,10 @@ Read off that library's code, each slot by the source that writes it (D; the sum
 **Whether it wins (E).** 4,072 less the 272 of DRX-6 and with those 16 is 3,816. DRX-7 takes the token's 712 and
 gives back at most 32 of saved values: about 3,136, which is 88 under. DRX-8 takes up to 264 more. The phase
 then ends at its next deepest call, which no table names yet.
+
+**With the frames of DRX-7 as it is (E, the size images' laid on that chain):** `declare` is 752 less, so about
+3,064 for a subscriber's or a queryable's, 160 under. A token's stands on `declare_token` too, 416 less than main:
+about 3,400, 176 over until DRX-8 takes its 264.
 
 **The declaring thread of the many-thread library** stands on the same two bodies: its chain is 9,576 B deep, 8,336 to
 the end of `declare`, itself 992 there (M, `b8bb984f012`), where two pages are 8,192. With DRX-7 and DRX-8 it is
