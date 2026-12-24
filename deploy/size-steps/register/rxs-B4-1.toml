@@ -19,4 +19,6 @@ after = ["rxs-M", "rxs-B1"]
 # +83, write_cell +16, write_kept -21, the read's hand -139).
 # NOTED on V1 with multi-listen's front of a Push (129f22701c7): the ask for a payload of no bytes stands
 # where the payload is kept, no longer in each lent one. Not measured there.
+# Images of 814a1f73723 over main bd451fe66a8, rxs-V1 and rxs-S1 under it included: nostd +80, pdef +416, api
+# +1,344, ship +1,184, RAM 0. This step's share there is not told apart.
 deletes = ["payload_cell_in", "FaceWires::payload_cell and its body", "the payload's cell written for each sample of a stretch"]
