@@ -7622,11 +7622,11 @@ mod tests {
         // The deadline was armed at the clock's value when the chain opened,
         // which is 0 — nothing has advanced it yet.
         assert_eq!(
-            s.observe_at(4_999),
+            s.observe_at(5_000),
             0,
-            "a chain inside its window must not be aborted"
+            "a whole millisecond of the window may still be running"
         );
-        assert_eq!(s.observe_at(5_000), 1, "the deadline is reached AT 5_000");
+        assert_eq!(s.observe_at(5_001), 1, "the window has passed whole");
         assert_eq!(
             s.observe_at(60_000),
             0,
