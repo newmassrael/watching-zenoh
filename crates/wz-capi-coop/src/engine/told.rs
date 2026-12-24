@@ -643,7 +643,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for (_, group) in groups_of(&self.faces).placed() {
             counts.add_messages_lost(group.messages_lost_this_life());
             #[cfg(feature = "link-loss-detail")]
-            counts.add_framed_data_lost(group.framed_data_lost_this_life());
+            {
+                counts.framed_data_lost_this_life = counts
+                    .framed_data_lost_this_life
+                    .saturating_add(group.framed_data_lost_this_life());
+            }
         }
     }
 

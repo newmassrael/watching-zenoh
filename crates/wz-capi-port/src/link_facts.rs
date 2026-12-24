@@ -153,19 +153,17 @@ impl SessionLinkCounts {
             .saturating_add(facts.lost_frames.unwrap_or(0));
         self.add_messages_lost(facts.messages_lost_this_life.unwrap_or(0));
         #[cfg(feature = "link-loss-detail")]
-        self.add_framed_data_lost(facts.framed_data_lost_this_life.unwrap_or(0));
+        {
+            let framed = facts.framed_data_lost_this_life.unwrap_or(0);
+            self.framed_data_lost_this_life =
+                self.framed_data_lost_this_life.saturating_add(framed);
+        }
     }
 
     /// Add `messages` a counted link lost in its current life, or a joined group's link in its
     /// join's.
     pub fn add_messages_lost(&mut self, messages: u64) {
         self.messages_lost_this_life = self.messages_lost_this_life.saturating_add(messages);
-    }
-
-    /// Add `messages` data messages such a link lost after a frame had taken them.
-    #[cfg(feature = "link-loss-detail")]
-    pub fn add_framed_data_lost(&mut self, messages: u64) {
-        self.framed_data_lost_this_life = self.framed_data_lost_this_life.saturating_add(messages);
     }
 }
 
@@ -359,19 +357,16 @@ mod tests {
         assert_eq!(counts.messages_lost_this_life, 11);
         counts.add_messages_lost(u64::MAX - 1);
         assert_eq!(counts.messages_lost_this_life, u64::MAX);
-        #[cfg(feature = "link-loss-detail")]
-        {
-            counts.add_framed_data_lost(4);
-            assert_eq!(counts.framed_data_lost_this_life, 7);
-            counts.add_framed_data_lost(u64::MAX - 1);
-            assert_eq!(counts.framed_data_lost_this_life, u64::MAX);
-        }
         let most = LinkFacts {
             lost_frames: Some(u64::MAX),
+            #[cfg(feature = "link-loss-detail")]
+            framed_data_lost_this_life: Some(u64::MAX),
             ..lossy(LinkRole::Dialled, false)
         };
         counts.count(&most, 1);
         assert_eq!(counts.lost_frames, u64::MAX);
+        #[cfg(feature = "link-loss-detail")]
+        assert_eq!(counts.framed_data_lost_this_life, u64::MAX);
     }
 
     #[test]
