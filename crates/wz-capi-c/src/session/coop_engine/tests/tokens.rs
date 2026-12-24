@@ -512,3 +512,132 @@ fn a_sessions_liveliness_subscriber_hears_its_own_token_come_and_go() {
         world.end([peer]);
     }
 }
+
+/// A liveliness subscriber of a peer two peers dial, each holding a token on the same key, is told
+/// the key once when the first token arrives, nothing while either token is held, and the key's
+/// going when the last of them is retracted: the one upstream's router gives the session's own face
+/// (`zenoh/src/net/routing/hat/peer/token.rs` @ `fn maybe_propagate_token(`,
+/// `zenoh/src/net/routing/dispatcher/token.rs` @ `pub(crate) fn undeclare_token(`). Two sessions
+/// opened alike number their first token alike, so the two tokens reach the listener under one id,
+/// each over its own face; the CONTROL gives the second session's token another id by a token off
+/// the key declared first. Turned red by a subscriber told of each token, which hears the key come
+/// twice and go at the first retraction.
+#[test]
+fn a_key_two_peers_hold_goes_with_the_last_of_them() {
+    use crate::abi::{
+        z_moved_closure_sample_t, z_moved_liveliness_token_t, z_moved_subscriber_t,
+        z_owned_closure_sample_t, z_owned_liveliness_token_t, z_owned_subscriber_t,
+        z_view_keyexpr_t,
+    };
+    use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+    use crate::liveliness::{
+        z_liveliness_declare_subscriber, z_liveliness_declare_token, z_liveliness_undeclare_token,
+    };
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let token_of = |session: &z_owned_session_t, key: &str| {
+        let key = CString::new(key).unwrap();
+        // SAFETY: the token and the view are locals over a string that stands for the call.
+        unsafe {
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_token(
+                    z_session_loan(session),
+                    &mut token,
+                    z_view_keyexpr_loan(&view),
+                    std::ptr::null()
+                ),
+                Z_OK
+            );
+            token
+        }
+    };
+    let retract = |mut token: z_owned_liveliness_token_t| {
+        // SAFETY: a token declared above, moved in.
+        let undeclared = unsafe {
+            z_liveliness_undeclare_token(
+                (&mut token as *mut z_owned_liveliness_token_t)
+                    .cast::<z_moved_liveliness_token_t>(),
+            )
+        };
+        assert_eq!(undeclared, Z_OK);
+    };
+    const KEY: &str = "wz/coop/two/holders";
+    for two_ids in [false, true] {
+        let world = World::new();
+        let endpoint = format!("[\"{}\"]", World::locator(0));
+        // No node is told of another by the one they dial, so the key's two holders have a link to
+        // the listener alone.
+        let peer = |listen: String, connect: String| {
+            [
+                ("mode", "\"peer\"".to_owned()),
+                ("scouting/gossip/enabled", "false".to_owned()),
+                ("listen/endpoints", listen),
+                ("connect/endpoints", connect),
+            ]
+        };
+        let nowhere = || "[]".to_owned();
+        let listener = world.opened(&peer(endpoint.clone(), nowhere()), "the listener");
+        let first = world.opened(&peer(nowhere(), endpoint.clone()), "the first holder");
+        let second = world.opened(&peer(nowhere(), endpoint), "the second holder");
+        world.turns_to_rest();
+        let tokens: &'static Tokens = Box::leak(Box::default());
+        let key = CString::new(KEY).unwrap();
+        // SAFETY: the closure, the view and the subscriber are locals handed on; the context is
+        // 'static.
+        let mut subscriber = unsafe {
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(count_tokens),
+                None,
+                (tokens as *const Tokens).cast_mut().cast(),
+            );
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_subscriber(
+                    z_session_loan(&*listener),
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&view),
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            subscriber
+        };
+        // How often the key was told to have come and to have gone, once the world rests.
+        let told = || {
+            world.turns_to_rest();
+            (tokens.alive.load(SeqCst), tokens.gone.load(SeqCst))
+        };
+        assert_eq!(told(), (0, 0), "nobody holds the key yet");
+        let first_token = token_of(&first, KEY);
+        assert_eq!(told(), (1, 0), "two ids {two_ids}: the first holds the key");
+        let elsewhere = two_ids.then(|| token_of(&second, "wz/coop/elsewhere"));
+        let second_token = token_of(&second, KEY);
+        assert_eq!(told(), (1, 0), "two ids {two_ids}: both hold the key");
+        retract(first_token);
+        assert_eq!(
+            told(),
+            (1, 0),
+            "two ids {two_ids}: the second holds it still"
+        );
+        retract(second_token);
+        assert_eq!(told(), (1, 1), "two ids {two_ids}: nobody holds it");
+        elsewhere.into_iter().for_each(retract);
+        // SAFETY: the subscriber declared above, moved in.
+        let undeclared = unsafe {
+            crate::sub::z_undeclare_subscriber(
+                (&mut subscriber as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>(),
+            )
+        };
+        assert_eq!(undeclared, Z_OK);
+        world.end([second, first, listener]);
+    }
+}

@@ -129,9 +129,8 @@ fn multicast_message_len(msg: &[u8]) -> Option<usize> {
 /// the owned decode's `0` too.
 #[cfg(feature = "session-unicast")]
 fn control_message_len(msg: &[u8]) -> Option<usize> {
-    crate::inbound::read_control(crate::ext_admit::ChainRules::BUILD, msg)
-        .ok()
-        .map(|(_, used)| used)
+    let mut read = crate::inbound::ControlRead::UNREAD;
+    crate::inbound::read_control(crate::ext_admit::ChainRules::BUILD, msg, &mut read).ok()
 }
 
 /// `control_message_len` of a build without the session's reader of a control message: a Close,
