@@ -654,9 +654,8 @@ done
 # A unit test reaches no wall clock, host socket, thread of its own, host entropy, process or
 # shared state outside its crate's tests/system (docs/deterministic-tests.md section 5). Those that
 # still do are read here and at the commit this one left main at, and a module that reaches what it
-# did not there is refused, so those only fall. The gate reads the checkout's crates, their
-# untracked files too, so it is read only when those are the commit for main's, as the integrator's
-# clean checkout of the candidate is.
+# did not there is refused, so those only fall. The gate reads the checkout's crates, so it is read
+# only when those are the commit for main's, as the integrator's clean checkout of the candidate is.
 if [[ $pushes_main -eq 1 ]]; then
     if [[ "$(git rev-parse HEAD)" != "$main_sha" ]] \
         || [[ -n "$(git status --porcelain --untracked-files=normal --ignore-submodules=all \

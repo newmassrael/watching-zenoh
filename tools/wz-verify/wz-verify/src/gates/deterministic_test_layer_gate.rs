@@ -46,16 +46,9 @@
 //! it, and the interpreter that runs it (Miri) orders its threads by a seed and keeps a clock of
 //! its own, so what it finds it finds in every run. Clippy compiles it, so it stays well formed.
 //!
-//! # Differences from the script
-//!
-//! 1. The population is the corpus's: the tracked files and the untracked ones git does not
-//!    ignore. The script lists `git ls-files -- crates`, tracked files alone, so an untracked
-//!    test module that is not ignored is read here and not there.
-//! 2. Comments and literal bodies are blanked by the language's lexer (`wz_corpus::strip`), not
-//!    by `rust_comments.py`; the cases where the two differ are listed in `wz-corpus`.
-//! 3. A file that is not UTF-8 is read with its invalid bytes replaced, where the script stops
-//!    with a traceback; a corpus that cannot be read ends with
-//!    `deterministic-test-layer: FAIL -- <error>` and exit 1.
+//! A file is read from the disk where the index names it, so a new one is read once it is added; its
+//! comments and literal bodies are blanked by the language's lexer (`wz_corpus::strip`), and bytes
+//! that are not UTF-8 are replaced.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
