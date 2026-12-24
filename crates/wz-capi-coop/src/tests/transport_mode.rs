@@ -413,6 +413,70 @@ fn a_link_runs_the_qos_transport_only_when_both_ends_offer_it() {
     two_sessions_exchange_puts(|| offering(Some(TransportMode::Qos)), client_config, false);
 }
 
+/// The encoding, the attachment and the time a put states reach the subscriber of the link's other
+/// end as they were stated. Turned red by a put written without one of them
+/// (`lent_push::BodyParts::of`), or a receive that reads one no longer.
+#[cfg(all(feature = "push", feature = "listen", feature = "connectivity"))]
+#[test]
+fn a_puts_encoding_attachment_and_time_reach_the_other_ends_subscriber() {
+    use wz_session_core::sample::{EncodingHint, TimestampHint};
+    type Stated = (Option<EncodingHint>, Option<Vec<u8>>, Option<TimestampHint>);
+
+    let encoding = EncodingHint {
+        packed_id: 9,
+        schema: Some(b"utf8".to_vec()),
+    };
+    let time = TimestampHint::new(0x0102_0304_0506_0708, &[0xAB]).expect("a named clock");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(&sim, client_config());
+        let heard: Arc<Mutex<Vec<Stated>>> = Arc::default();
+        let into = heard.clone();
+        listener
+            .declare_entity_on_wire(
+                "lab/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push((
+                            sample.encoding_hint(),
+                            sample.attachment.map(<[u8]>::to_vec),
+                            sample.timestamp_hint(),
+                        ));
+                    }),
+                ),
+            )
+            .expect("the session declares");
+        let client = dialler(&sim, &listener, &endpoint, client_config());
+        let bare = PublishOptions::put().with_locality(Locality::Remote);
+        let stated = bare
+            .clone()
+            .with_encoding(encoding.clone())
+            .with_attachment(b"sealed")
+            .with_timestamp(time.clone());
+        for options in [&stated, &bare] {
+            client
+                .publish_on_wire_all("lab/rig", &WireKey::literal(), b"v", options)
+                .expect("a put the link carries");
+        }
+        sim.turns_to_rest();
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [
+                (
+                    Some(encoding.clone()),
+                    Some(b"sealed".to_vec()),
+                    Some(time.clone())
+                ),
+                (None, None, None),
+            ],
+            "CONTROL: the second put states none"
+        );
+    });
+}
+
 /// The priority the Frame that carries `payload` in `stream` names in its QoS extension, `None`
 /// where it carries no extension: `stream` read as batches behind lengths of two bytes, the Frame
 /// as its header, its number and its chain.

@@ -3066,6 +3066,8 @@
 # A session opened under a routing namespace (`routing-namespace`): its declarations, puts,
 # gets, replies and tokens go under it and its keys read bare.
 "wz-capi-coop:tests::namespace:::85532859" = "wz-capi-coop|hook|tests::namespace::|"
+"wz-capi-coop:tests::namespace:::85532859 connectivity" = ""
+"wz-capi-coop:tests::namespace:::85532859 listen" = ""
 "wz-capi-coop:tests::namespace:::85532859 liveliness" = ""
 "wz-capi-coop:tests::namespace:::85532859 query" = ""
 "wz-capi-coop:tests::namespace:::85532859 queryable" = ""

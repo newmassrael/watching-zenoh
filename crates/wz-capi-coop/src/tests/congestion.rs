@@ -1117,11 +1117,12 @@ fn the_sessions_counters_are_its_links_counters() {
     });
 }
 
-/// The session's message reading is its links': what the router sent in the handshake is counted,
-/// the engine answers it through the port as `Some`, and the reading does not fall from one read
+/// The session's message reading is its links': each message the router sent in the handshake is
+/// counted and each after the first is spaced from the one before it by the session's clock, the
+/// engine answers it through the port as `Some`, and the reading does not fall from one read
 /// to the next. Turned red by an engine that leaves `wz_capi_port::SessionApi::message_reading` to the
-/// port's provided `None`, or by a link that counts nothing it receives. Run in the simulated
-/// world under each seed of its list.
+/// port's provided `None`, by a link that counts nothing it receives, or by one that spaces its
+/// first message from the clock's start. Run in the simulated world under each seed of its list.
 #[cfg(feature = "resource-snapshot")]
 #[test]
 fn the_sessions_message_reading_counts_what_its_link_received() {
@@ -1134,8 +1135,19 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
         let engine = sim.open(sim.config());
         let own = engine.message_reading();
         assert!(
-            own.messages >= 1,
-            "the router's answer to the handshake was received and counted: {own:?}"
+            own.messages >= 2,
+            "the router's two answers to the handshake were received and counted: {own:?}"
+        );
+        assert_eq!(
+            own.intervals.iter().sum::<u64>(),
+            own.messages - 1,
+            "the first message has none before it: {own:?}"
+        );
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(
+            own.messages,
+            u64::from(engine.transport_stats().rx.t_msgs),
+            "one seam counts the messages of both"
         );
         let ported = wz_capi_port::SessionApi::message_reading(&*engine)
             .expect("an engine built with the snapshot answers a reading");

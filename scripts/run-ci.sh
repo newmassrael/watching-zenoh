@@ -9892,7 +9892,7 @@ layer_c1ax_cargo_test_routing_namespace() {
     _runci_leg sessions-run-group -- _runci_guarded_test "C1AX sessions_run group" \
         cargo test -p wz-ap-demo --features transport-multicast --bin wz-ap-demo sessions_run --quiet
     _runci_leg coop-namespace -- _runci_guarded_test "C1AX coop namespace" \
-        cargo test -p wz-capi-coop --features routing-namespace,liveliness,query,queryable --lib tests::namespace:: --quiet
+        cargo test -p wz-capi-coop --features routing-namespace,liveliness,query,queryable,listen,connectivity --lib tests::namespace:: --quiet
     _runci_leg coop-routed-namespace -- _runci_guarded_test "C1AX coop routed namespace" \
         cargo test -p wz-capi-coop --features router,routing-namespace,query,queryable --lib tests::router_role::routed_namespace:: --quiet
     _runci_leg clippy-session-core-alltargets.routing-namespace.session-unicast..codec-declare.reassembly -- \
