@@ -38,6 +38,7 @@ use std::sync::Once;
 use wz_capi_pico::{z_session_loan, zp_batch_start, zp_batch_stop, Z_OK};
 
 use crate::heard_publisher::{on_a_heard_publisher, put, without_arguments, Heard, PUTS};
+use crate::streams::delivering;
 
 /// The most locked instructions `PUTS` puts of one open window may run: two takes of a count of the
 /// session's holders a put and their two let-goes, and the hold of the link's send half as the
@@ -96,8 +97,9 @@ unsafe extern "C" fn trapped(
     let context = unsafe { &*context.cast::<libc::ucontext_t>() };
     let at = usize::try_from(context.uc_mcontext.gregs[libc::REG_RIP as usize]).unwrap_or(0);
     STEPS.with(|steps| steps.set(steps.get() + 1));
+    // What the sender's link hands the other session inside the sender's own send is that session's.
     // SAFETY: the thread stopped before the instruction at its instruction pointer.
-    if unsafe { is_locked(at) } {
+    if !delivering() && unsafe { is_locked(at) } {
         // The frames are read only from this executable's own code, which holds no lock of the
         // allocator's or of the loader's that reading them takes.
         let own = OWN.with(|own| own.borrow().contains(&at));
@@ -159,12 +161,9 @@ fn stepped(f: impl FnOnce()) -> (usize, Vec<(usize, Option<Backtrace>)>) {
     (STEPS.with(Cell::get), locked)
 }
 
-/// The functions the thread was in at `trace`'s trap, the innermost first, or the address alone of
-/// an instruction outside this executable.
-fn place((at, trace): &(usize, Option<Backtrace>)) -> String {
-    let Some(trace) = trace else {
-        return format!("{at:#x}, outside this executable");
-    };
+/// The functions the thread was in at `trace`'s trap, the innermost first, without the atomic
+/// operations themselves.
+fn frames(trace: &Backtrace) -> Vec<String> {
     let text = trace.to_string();
     let names: Vec<String> = text
         .lines()
@@ -176,13 +175,41 @@ fn place((at, trace): &(usize, Option<Backtrace>)) -> String {
         .iter()
         .position(|name| name.rsplit("::").next() == Some("trapped"))
         .map_or(0, |handler| handler + 2);
-    names[past.min(names.len())..]
-        .iter()
+    names
+        .into_iter()
+        .skip(past)
         .filter(|name| !name.contains("atomic_") && !name.contains("sync::atomic::"))
-        .take(5)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(" <- ")
+        .collect()
+}
+
+/// Where a locked instruction ran: the innermost functions the thread was in, or the address alone
+/// of one outside this executable.
+fn place((at, trace): &(usize, Option<Backtrace>)) -> String {
+    trace.as_ref().map_or_else(
+        || format!("{at:#x}, outside this executable"),
+        |trace| {
+            let mut names = frames(trace);
+            names.truncate(5);
+            names.join(" <- ")
+        },
+    )
+}
+
+/// Whether the library ran the instruction for its own work: not the program, its transport and
+/// its time base among it, and not a debug build's check, which takes a flag with an exchange to
+/// refuse a second thread where a build without its checks takes it with a store
+/// (`wz_host_sync::Flag`).
+fn is_the_librarys((_, trace): &(usize, Option<Backtrace>)) -> bool {
+    let Some(trace) = trace else {
+        return true;
+    };
+    let names = frames(trace);
+    let ours = names.iter().find(|name| name.contains("wz_"));
+    !(ours.is_some_and(|name| name.contains("wz_capi_pico_it::"))
+        || (cfg!(debug_assertions)
+            && names
+                .iter()
+                .any(|name| name.starts_with("<wz_host_sync::raw::Flag>::"))))
 }
 
 /// Each place locked instructions ran at, with how many a message, the most first.
@@ -227,14 +254,10 @@ fn a_window_counts_its_locked_instructions_alone() {
     assert_eq!(locked.len(), 0, "{}", places(&locked));
 }
 
-/// The locked instructions of `run`, a window of the pair's sender, without those a debug build
-/// adds: it takes a flag with an exchange, to refuse a second thread, where a build without its
-/// checks takes it with a store (`wz_host_sync::Flag`).
+/// The library's locked instructions in `run`, a window of the pair's sender.
 fn sender_locks(run: impl FnOnce()) -> (usize, Vec<(usize, Option<Backtrace>)>) {
     let (steps, mut locked) = stepped(run);
-    if cfg!(debug_assertions) {
-        locked.retain(|one| !place(one).contains("wz_host_sync::raw::Flag"));
-    }
+    locked.retain(is_the_librarys);
     (steps, locked)
 }
 
