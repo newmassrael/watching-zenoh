@@ -20,7 +20,7 @@ mod links;
 #[cfg(windows)]
 mod port;
 mod process;
-#[cfg(all(unix, feature = "host-multicast", feature = "scout-group-socket"))]
+#[cfg(all(feature = "host-multicast", feature = "scout-group-socket"))]
 mod scouting;
 mod stream;
 #[cfg(unix)]

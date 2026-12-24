@@ -13,8 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+use wz_host_test_support::stall::until;
 use wz_platform::tls_material::CapiTlsConfig;
 use wz_runtime_posix::host;
+use wz_session_core::credential_identity::zid_from_wire;
+use wz_session_core::link_life::LinkPhase;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
@@ -213,6 +216,53 @@ fn a_tls_link_names_the_common_name_its_peer_presented() {
         "the listener's certificate"
     );
     assert_eq!(name(&listener), Some(None), "the client presented none");
+}
+
+/// A node named apart from the config, as a scouting names the one that answered, is dialled over
+/// `tls/` with the material the session was opened with, and comes up as a face of its own.
+/// CONTROL: the session holds no peer before it. Turned red by a dial of a named endpoint that
+/// does not run over the secure channel of the session's links.
+#[test]
+fn a_node_named_by_a_tls_locator_is_reached_over_the_sessions_tls() {
+    let material = tls_material();
+    let peer = |zid: u8| {
+        client_config().with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(zid),
+            lease_ms: 60_000,
+            ..config
+        })
+    };
+    let found = Stepped::new(open_on(
+        peer(0xa4).listen(vec!["tls/127.0.0.1:0".to_owned()]),
+        &material,
+    ));
+    let locator = crate::tests::listened(&found)
+        .pop()
+        .expect("one port is bound");
+    let finder = Stepped::new(open_on(
+        peer(0xa5).listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+        &material,
+    ));
+    let reaches = || {
+        let mut held = false;
+        wz_capi_port::each_peer(&*finder, |peer| held |= peer.zid.as_slice() == [0xa4; 4]);
+        held
+    };
+    assert!(
+        !reaches(),
+        "CONTROL: the finder holds a peer it did not dial"
+    );
+    finder
+        .attach_face_for(&locator, zid_from_wire(&[0xa4; 4]).expect("a node's zid"))
+        .expect("the finder dials the node");
+    // The face the dial gave the node is the one this session has besides its dial role's row,
+    // which dials nothing here: once it is gone, its node was not reached and never will be.
+    until("the node reached over its tls/ locator", || {
+        let ended = matches!(finder.face_phase(1), None | Some(LinkPhase::Closed));
+        assert!(!ended, "the face of the node ended before it was reached");
+        reaches()
+    });
 }
 
 /// A handshake under way on a `tls/` port is waited on by its connection's socket: a peer that
