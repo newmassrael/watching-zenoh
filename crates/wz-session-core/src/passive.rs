@@ -6198,6 +6198,7 @@ mod tests {
     /// crosses a packet boundary between its messages reports two instants.
     /// The answer here is a function of the offset alone, so a stamp taken once
     /// per unit gives both messages the first's and fails.
+    #[cfg(feature = "codec-keep-alive")]
     #[test]
     fn each_message_of_a_batch_is_stamped_by_its_own_first_byte() {
         let mut s = PassiveSession::new();
@@ -6806,6 +6807,7 @@ mod tests {
     /// message of the batch, as upstream's loop reads it after the rewind: a
     /// `Frame` of one OAM and a `KeepAlive` in one datagram read whole, in the
     /// walk and in the probe alike.
+    #[cfg(feature = "codec-keep-alive")]
     #[test]
     fn a_keep_alive_behind_a_frames_records_is_read_and_the_unit_is_whole() {
         let mut wire = frame_wire(4, &oam_record(7));
@@ -8178,6 +8180,7 @@ mod tests {
         feature = "codec-close",
         feature = "codec-frame",
         feature = "codec-join",
+        feature = "codec-keep-alive",
         feature = "reassembly"
     ))]
     fn the_header_gate_and_the_decoder_disagree_on_reserved_bits_and_on_oam() {
@@ -9928,6 +9931,7 @@ mod tests {
     /// whole time: `0x00` is `id::OAM`. It passed because this reader could
     /// not name it, which is the fixture agreeing with the defect rather than
     /// with the wire.
+    #[cfg(feature = "codec-keep-alive")]
     #[test]
     fn a_batch_tail_that_cannot_be_measured_is_counted_rather_than_silent() {
         let mut unit = vec![crate::wire_const::T_MID_KEEP_ALIVE];
