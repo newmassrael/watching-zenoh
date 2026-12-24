@@ -59,9 +59,10 @@ tcp = []
 # for C-source build steps; no version-pin coupling with the workspace
 # beyond major-version stability.
 cc = "1"
-# bindgen 0.71 tracks the rustc edition cycle compatible with workspace
-# rust-version (1.83 when it was chosen; 1.95 now). Matches zenoh-pico-sys pin.
-bindgen = "0.71"
+# 0.72.1 is the first bindgen that reads a struct whose forward declaration comes first through
+# libclang 22 (rust-lang/rust-bindgen#3278); an older one writes it as a type of one byte. Matches
+# the zenoh-pico-sys pin.
+bindgen = "0.72.1"
 
 [lints]
 workspace = true

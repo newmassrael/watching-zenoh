@@ -48,6 +48,43 @@ impl core::fmt::Display for Json5Error {
     }
 }
 
+/// A bit for each value of a byte, by the word of its high three bits: set where a bare member name
+/// is written in it, an ASCII letter or digit, `_` or `$`. A name is read a byte at a time, and one
+/// look-up takes the place of a test for each of the ranges.
+static BARE_NAME: [u32; 8] = {
+    const fn word(high: u8) -> u32 {
+        let mut bits = 0u32;
+        let mut low = 0u8;
+        while low < 32 {
+            let byte = high.wrapping_mul(32).wrapping_add(low);
+            if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' {
+                bits |= 1u32.wrapping_shl(low as u32);
+            }
+            low = low.wrapping_add(1);
+        }
+        bits
+    }
+    [
+        word(0),
+        word(1),
+        word(2),
+        word(3),
+        word(4),
+        word(5),
+        word(6),
+        word(7),
+    ]
+};
+
+/// Whether a bare member name may hold `byte` ([`BARE_NAME`]).
+#[inline]
+fn is_in_bare_name(byte: u8) -> bool {
+    // The shift is by the byte's low five bits, which is what a shift of a word keeps of it.
+    BARE_NAME
+        .get(usize::from(byte >> 5))
+        .is_some_and(|word| word.wrapping_shr(u32::from(byte)) & 1 != 0)
+}
+
 /// One of the three JSON5 keywords a value may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Json5Keyword {
@@ -286,29 +323,6 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// [`Self::skip_trivia`] where the next byte may begin some, and nothing done where it begins a
-    /// token: what a walk asks for between two tokens, most of which touch.
-    #[inline]
-    pub(crate) fn next_token(&mut self) -> Result<(), Json5Error> {
-        match self.peek() {
-            Some(b' ' | b'\t' | b'\r' | b'\n' | b'/') => self.skip_trivia(),
-            _ => Ok(()),
-        }
-    }
-
-    /// [`Self::consume`] past any trivia before `byte`, which begins none itself.
-    #[inline]
-    pub(crate) fn consume_next(
-        &mut self,
-        byte: u8,
-        expected: &'static str,
-    ) -> Result<(), Json5Error> {
-        if self.peek() != Some(byte) {
-            self.skip_trivia()?;
-        }
-        self.consume(byte, expected)
-    }
-
     /// Whether the next byte starts a number.
     pub fn at_number(&self) -> bool {
         matches!(self.peek(), Some(c) if c == b'-' || c == b'+' || c.is_ascii_digit() || c == b'.')
@@ -355,7 +369,7 @@ impl<'a> Lexer<'a> {
         let rest = self.text.as_bytes().get(start..).unwrap_or_default();
         let len = rest
             .iter()
-            .position(|&c| !(c.is_ascii_alphanumeric() || c == b'_' || c == b'$'))
+            .position(|&byte| !is_in_bare_name(byte))
             .unwrap_or(rest.len());
         if len == 0 || rest.first().is_some_and(u8::is_ascii_digit) {
             return Err(self.err("a member name"));
@@ -788,6 +802,17 @@ mod tests {
         assert_eq!(fits.text_in(&mut room), Some("abcd"));
         let past = Lexer::new("'\\u0061bcde'").string().unwrap();
         assert_eq!(past.text_in(&mut TextRoom::<4>::new()), None);
+    }
+
+    /// The set of the bytes a bare name holds is the ASCII letters and digits, `_` and `$`, asked for
+    /// every value of a byte. Turned red by a bit of a word set for a neighbour, or by a byte past
+    /// ASCII taken for the one its low bits spell.
+    #[test]
+    fn a_bare_name_holds_the_identifier_bytes_and_no_other() {
+        for byte in 0..=u8::MAX {
+            let own = matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$');
+            assert_eq!(is_in_bare_name(byte), own, "{byte:#04x}");
+        }
     }
 
     /// A bare name is the letters, digits, `_` and `$` up to the first byte that is none, at the

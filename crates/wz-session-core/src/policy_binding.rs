@@ -707,32 +707,16 @@ impl ValueNames {
         None
     }
 
-    /// The place in the declaration's order of the value whose id is `id`.
-    #[inline(never)]
-    pub fn position(&self, id: &str) -> Option<usize> {
-        let mut rest = self.names.as_bytes().get(usize::from(self.from)..)?;
-        let mut place = 0usize;
-        while let [0, after @ ..] = rest {
-            let len = after
-                .iter()
-                .position(|byte| *byte == 0)
-                .unwrap_or(after.len());
-            let (name, tail) = after.split_at_checked(len)?;
-            if name == id.as_bytes() {
-                return Some(place);
-            }
-            place = place.saturating_add(1);
-            rest = tail;
-        }
-        None
-    }
-
     /// Whether the policy has a value whose id is `id`.
     pub fn contains(&self, id: &str) -> bool {
-        self.position(id).is_some()
+        self.place_of(id).is_some()
     }
 
-    /// [`Self::position`] where the language allows it in a constant.
+    /// The place in the declaration's order of the value whose id is `id`: the one search of a
+    /// policy's values by an id, in a constant too. It compares each id as it reads it, so no byte
+    /// is read to find where an id ends and again to compare it.
+    // One body for every reader at run time, rather than the walk copied into each.
+    #[inline(never)]
     pub const fn place_of(&self, id: &str) -> Option<usize> {
         let Some((_, mut rest)) = self.names.as_bytes().split_at_checked(self.from as usize) else {
             return None;
@@ -1138,6 +1122,17 @@ impl PolicyEntry {
             && strip_name(self.field.names().as_bytes(), id.as_bytes()).is_some()
     }
 
+    /// The place in `table` of the policy whose id is `id`: the one search of a table by an id at
+    /// run time. An id of another length is passed over by the byte of its row that holds it.
+    // One body for every reader, rather than the walk copied into each.
+    #[inline(never)]
+    pub fn place_in(table: &[Self], id: &str) -> Option<usize> {
+        let len = u8::try_from(id.len()).ok()?;
+        table
+            .iter()
+            .position(|entry| entry.id_len == len && entry.is_named(id))
+    }
+
     /// The ids of the policy's values, in the declaration's order ([`PolicyValue::IDS`]).
     pub const fn values(&self) -> ValueNames {
         ValueNames {
@@ -1181,7 +1176,7 @@ impl PolicyEntry {
     /// Selects the value whose id is `value` in `policy`, through the field's `select_*`. A
     /// refusal leaves `policy` as it was.
     pub fn select(&self, policy: &mut SessionPolicy, value: &str) -> Result<(), SelectError> {
-        let Some(index) = self.values().position(value) else {
+        let Some(index) = self.values().place_of(value) else {
             return Err(SelectError::NoSuchValue);
         };
         if self.select_place(policy, index) {
@@ -1668,10 +1663,18 @@ mod tests {
     /// in a constant too, and is named by its id alone: not by a part of it nor by more.
     #[test]
     fn every_row_reads_its_names_back_by_place_and_by_id() {
-        for entry in crate::policy::POLICIES.iter() {
+        let table = &crate::policy::POLICIES;
+        assert_eq!(PolicyEntry::place_in(table, ""), None);
+        for (row, entry) in table.iter().enumerate() {
             let (id, values) = (entry.id(), entry.values());
             assert!(!id.is_empty() && !values.is_empty(), "{id}");
             assert!(entry.is_named(id));
+            assert_eq!(PolicyEntry::place_in(table, id), Some(row), "{id}");
+            // One of the id's length and none of its first letter, and one past what a row counts.
+            let other = std::format!("#{}", &id[1..]);
+            assert_eq!(PolicyEntry::place_in(table, &other), None, "{id}");
+            let long = std::format!("{id}{}", "x".repeat(256));
+            assert_eq!(PolicyEntry::place_in(table, &long), None, "{id}");
             assert!(!entry.is_named(&id[..id.len() - 1]), "{id}");
             assert!(!entry.is_named(&std::format!("{id}x")), "{id}");
             assert!(!entry.is_named(&std::format!("{id}\0")), "{id}");
@@ -1679,12 +1682,22 @@ mod tests {
             for (place, value) in values.iter().enumerate() {
                 assert!(!value.is_empty() && !value.contains('\0'), "{id}");
                 assert_eq!(values.get(place), Some(value), "{id}");
-                assert_eq!(values.position(value), Some(place), "{id}");
                 assert_eq!(values.place_of(value), Some(place), "{id}");
                 assert!(values.contains(value), "{id}");
+                // A part of an id, more than it and one that runs into the next are no id of it,
+                // unless the policy has a value of that name too.
+                for other in [
+                    std::string::String::from(&value[..value.len() - 1]),
+                    std::format!("{value}x"),
+                    std::format!("{value}\0"),
+                ] {
+                    let listed = values.iter().position(|each| each == other);
+                    assert_eq!(values.place_of(&other), listed, "{id} {other:?}");
+                }
             }
             assert_eq!(values.get(values.len()), None, "{id}");
-            assert_eq!(values.position(id), None, "{id}");
+            assert_eq!(values.place_of(id), None, "{id}");
+            assert_eq!(values.place_of(""), None, "{id}");
             assert_eq!(values.place_of("no-such-value"), None, "{id}");
             assert_eq!(entry.value_in(&SessionPolicy::defaults()), {
                 let held = entry.field.held(&SessionPolicy::defaults());

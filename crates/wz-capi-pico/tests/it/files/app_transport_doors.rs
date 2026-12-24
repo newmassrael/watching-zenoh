@@ -1361,8 +1361,8 @@ unsafe extern "C" fn on_peer(_id: *const wz_capi_pico::zid::z_id_t, context: *mu
     (*(context as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
 }
 
-/// Wait until `session` knows a node, as `z_info_peers_zid` and `z_info_routers_zid` list them,
-/// a client's links being its routers. A group member knows another only from the other's JOIN,
+/// Wait until `session` knows a node, as `z_info_peers_zid` and `z_info_routers_zid` list them.
+/// A group member knows another only from the other's JOIN,
 /// which zenoh-pico sends every `Z_JOIN_INTERVAL` (2500 ms) and not in answer to a new member's
 /// own, and a get asked while no peer is known completes at once with no reply
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (remaining_finals == 0) {`). A client of a

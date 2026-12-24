@@ -26,7 +26,9 @@
 //! upstream's.
 //!
 //! The run is of the host's sockets, threads and clock and of a zenohd process: zenohd's
-//! batching and its pace are the subject. A deadline is a stall guard only.
+//! batching and its pace are the subject. A deadline is a stall guard only. Where the zenohd fixture
+//! is not made, a run names its router in `WZ_ZENOHD_BIN` and asks for the tests with `--ignored`, as
+//! the C ABI job of the Platform workflow does on Windows.
 #![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "os-host", feature = "multi-thread"))]
 
@@ -328,7 +330,7 @@ unsafe fn state_reliable_gap_reconnect(_: &mut z_owned_config_t, gap: &CStr) {
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
-    ignore = "binary-dep e2e: scripts/build-zenohd.sh makes the pinned zenohd on Linux alone"
+    ignore = "binary-dep e2e: the zenohd fixture is made on Linux alone; elsewhere WZ_ZENOHD_BIN names one"
 )]
 fn two_clients_through_zenohd_are_handed_every_put_of_every_size() {
     let _program = crate::programs::admit();
@@ -342,7 +344,7 @@ fn two_clients_through_zenohd_are_handed_every_put_of_every_size() {
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
-    ignore = "binary-dep e2e: scripts/build-zenohd.sh makes the pinned zenohd on Linux alone"
+    ignore = "binary-dep e2e: the zenohd fixture is made on Linux alone; elsewhere WZ_ZENOHD_BIN names one"
 )]
 fn two_clients_through_zenohd_that_end_a_link_at_a_reliable_gap_are_handed_every_put() {
     let _program = crate::programs::admit();

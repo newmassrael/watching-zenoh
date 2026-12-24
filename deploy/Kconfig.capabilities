@@ -1549,7 +1549,6 @@ config WZ_CAP_RX_KEY_PLANS
 config WZ_CAP_PUSH_RUNS
 	bool "push-runs"
 	default n
-	select WZ_CAP_MULTI_THREAD
 	help
 	  The Pushes of one publisher on one link handed as a run: a message that begins with the bytes of one of the last its link handed is handed to the same subscriber with its own payload, its key not read and no subscriber matched, until a subscriber comes or goes or the peer sends anything but a put (wz-own). Off, as zenoh-pico reads each message and matches each subscription against its key, the library keeps none and reads each, which hands the same subscribers the same samples in the same order.
 	  Exported by: pico.
