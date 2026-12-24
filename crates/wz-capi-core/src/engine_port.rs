@@ -654,7 +654,11 @@ impl wz_capi_port::SessionApi for SharedSession {
         let query = match &order.of {
             wz_capi_port::GetOf::Query(query) => query,
             #[cfg(feature = "liveliness-get")]
-            wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
+            wz_capi_port::GetOf::Tokens {
+                timeout_ms, told, ..
+            } => {
+                // The fan of a snapshot asks every face of the set, and addresses none.
+                wz_capi_port::StatementNotHonoured::of_tokens(order.of.tokens_node())?;
                 return self.liveliness_get_on_port(
                     order.keyexpr,
                     order.wire,

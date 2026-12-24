@@ -10477,6 +10477,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             s.close = true;
             s.close_ordered = true;
         });
+        self.owe_request();
+    }
+
+    /// Have this link's due read anew for the request just staged, which its timers hold it due at
+    /// once by while it stands (`TransportTimers::fire_due`): a driver that reads the due alone
+    /// services the request, and asks the session for none. Staged first, so a reading of the
+    /// deadlines under way either finds the request or loses its hold of the due.
+    fn owe_request(&self) {
+        self.link.rearm();
     }
 
     /// Whether a close has ever been asked of this session through
@@ -10570,6 +10579,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // request is refused too.
         self.core.out_of_band.congestion_close_ordered.raise();
         self.core.out_of_band.raise(|s| s.tx_congested = true);
+        self.owe_request();
     }
 
     /// Whether a close for congestion has been ordered of this session: from that moment a send
@@ -10944,8 +10954,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Whether this link's drive loop owes the session something asked of it from outside the
     /// loop, which `crate::drive::check_out_of_band` raises: a request staged on the session, or
-    /// the transport deleted on another link and not yet taken by this one. Read only, so a
-    /// driver that services the session only when something is due can ask it at every input.
+    /// the transport deleted on another link and not yet taken by this one. Read only. A request is
+    /// due at once by the link's own due too (`Self::owe_request`); the transport deleted on
+    /// another link is told no link's due but by the next reading of its deadlines, so a driver of
+    /// a build with other links asks it here at every input.
     pub fn out_of_band_owed(&self) -> bool {
         self.core.out_of_band.staged() || self.transport_deletion_owed()
     }

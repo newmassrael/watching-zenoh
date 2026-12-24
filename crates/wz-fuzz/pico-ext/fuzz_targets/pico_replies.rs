@@ -361,8 +361,10 @@ fn liveliness_get(far: &FarEnd, asked: &Asked, a: &mut Reader) {
             rc, Z_EINVAL,
             "zext_liveliness_get with options short of their struct"
         );
-    } else if ext.destination.is_some() {
-        assert_ne!(rc, Z_OK, "zext_liveliness_get took a destination");
+    } else if ext.fallback != 0 {
+        assert_ne!(rc, Z_OK, "zext_liveliness_get took a fallback");
+    } else if ext.destination.as_ref().is_some_and(|to| to.id == [0; 16]) {
+        assert_ne!(rc, Z_OK, "zext_liveliness_get took an id of no bytes");
     }
     ended("zext_liveliness_get", asked, rc, ext.told);
     drop(ext.destination);

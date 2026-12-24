@@ -10616,6 +10616,51 @@ mod link_stamps {
         );
     }
 
+    /// A request from outside the link's loop has the link's due at once from the raise until the
+    /// loop took it, whoever reads the deadlines meanwhile, so a driver that reads the due alone
+    /// services it; the step after holds the lease's wake again. The CONTROL is the due the step
+    /// held before the raise. Turned red by a raise that re-arms nothing
+    /// (`SessionLinkActions::owe_request`), or by a reading of the deadlines that holds the lease's
+    /// while the request stands (`TransportTimers::read_due`).
+    #[test]
+    fn a_request_from_outside_is_due_at_once_until_it_is_taken() {
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+
+        let (actions, _link) = bundle();
+        let mut engine = machine(&actions);
+        establish(&actions.link);
+        actions.link.fact_established_at(|slot| *slot = Some(100));
+        let wake = crate::drive::lease_wake_deadline(&*actions);
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
+        assert_eq!(
+            actions.link.held_due_ms(),
+            wake,
+            "CONTROL: the lease's wake"
+        );
+        let at_once = |actions: &Actions| {
+            crate::transport_timers::due_ms(actions, 100).is_some_and(|due| due <= 100)
+        };
+        assert!(!at_once(&actions), "CONTROL: nothing is due yet");
+        actions.request_congestion_close();
+        assert!(at_once(&actions), "the raise has it due");
+        let read = timers.due_ms(&mut engine, &actions, 100);
+        assert!(
+            read.is_some_and(|due| due <= 100) && at_once(&actions),
+            "a reading of the deadlines leaves it due"
+        );
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
+        assert!(at_once(&actions), "and so does a step that took none");
+        assert!(actions.take_congestion_close());
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
+        assert_eq!(
+            actions.link.held_due_ms(),
+            wake,
+            "taken, it is due no longer"
+        );
+    }
+
     /// A peer is lost when its last receipt has the build's rule lose it, and not before, whenever
     /// the receipt came: the held due comes, the deadlines are read again and the time left
     /// is held. Turned red by a check that judges the due it held without reading the receipt, or
