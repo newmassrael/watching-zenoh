@@ -1311,14 +1311,16 @@ system's page of zeros. That is no memory of the process, but a fault each. Its 
 2. *A table is one or the other, and one table may be both.* A run has one end, so a single table may
    start in it and go on past it. The tables of a row for each link (the claims, the admission's
    rows, the faces' rows, the program's links) are therefore one table of one step, as the entity
-   tables are in section 6.6 of that note, and a link's queue is part of its step: the fields its
-   opening writes, the queue, then the fields written later. The row of the session's first link ends
-   the run and the next starts what is written on use. Reaching a row costs what it costs now. Which
+   tables are in section 6.6 of that note, and a step of it is as long in every session:
+   a link's queue, whose length the limits set, lies outside the step. The row of the session's first
+   link ends the run and the next starts what is written on use. Reaching a row costs what it costs now. Which
    row that is differs by role: the dial role's is the table's first and the engine reaches it with
    no look (`PumpRows::dial`), so a port's first link takes the second. A session that dials nobody
    then makes no first row, and how its run ends in the second is the open's lane's to choose.
-   The queue's length is the limits', so a field past it has no constant place: whether the
-   late fields follow it or stand in a table of their own is the open's lane's to choose.
+   One queue lies in the block, past the table: that of the session's first link, the first row's in
+   a session that dials and the second's in one that only listens. Each other link's is mapped as
+   its link stands, for a listener's queues, all reserved, would take about 288 MB at the default
+   limits.
 3. *A fresh page's zero is the arena's promise.* A part is made by the bytes that are not zero. No
    maker writes a zero or an empty mark; the empty value of a row is the zero one, and a place taken
    again is cleared by the one who takes it. Memory not said zero is cleared once, by the arena.
@@ -1392,10 +1394,11 @@ declaration or two, takes that next page away in both sessions.
 | the keys' share of the meeting page has a floor | the crossing | the open's lane | 2 |
 | the report lays the plan again | `HeldMemory` and its copy | the open's lane | with the next |
 | `AO-image-hot` | the state's tables past its heads; both copies of the limits; `ended_by` and the owners out of the engine; the first, second and fourth writes above; the rooms a frame's bytes come into, written in place | this lane | 7, and by the faces a listener holds |
-| no dial role's row in a session that dials nobody | the third write above; first the marks of the whole session that row holds (`owes_parts`, the tell to sort), which every turn reads, move to the engine | this lane | 2, the listener's |
+| `AO-session-tells` (built) | the marks of the whole session out of the dial role's row: the parts owed, the send lock's tell, the tell to sort | this lane | 0 by itself |
+| no dial role's row in a session that dials nobody | the third write above | this lane | 2, the listener's |
 | the first rows of the process's table of engines in its static data | the page `GrownPlaces` maps for one row | this lane | 1 |
 | the parts say when they are written | `in_body`, the order by hand, `OPEN_ROWS_MOST` | the open's lane | 0 by itself |
-| the links' one table, the queue in its step | the rows of the claims, the admission, the faces and the program's links as tables of their own, and the queue's block | the open's lane | 11 |
+| the links' one table, and the first link's queue in the block | the rows of the claims, the faces and the program's links as tables of their own, and that queue's block | the open's lane | 11 |
 | the entities' list of free places beside their first rows | its page | the open's lane | 1 |
 | the pools' three records on one page | the log's and the clocks' records apart | this lane | 2 |
 

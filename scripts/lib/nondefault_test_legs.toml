@@ -2091,7 +2091,7 @@
 
 # The reads of a face in a build that joins groups and listens on no port, whose step bounded at 0
 # has no port to ask (`Session::seat_wait`): one of a session that names no group and owes nothing
-# ends at its look, with no row turned. NOT YET MEASURED.
+# ends at its look, with no row turned. The form is `tests::group`'s, so it is one build of the two.
 "wz-capi-coop:tests::direct_receive:::5925a59e" = "wz-capi-coop|hook|tests::direct_receive::|"
 "wz-capi-coop:tests::direct_receive:::5925a59e app-transport" = ""
 "wz-capi-coop:tests::direct_receive:::5925a59e group" = ""
