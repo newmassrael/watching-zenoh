@@ -1413,6 +1413,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/driver_loop.rs` | S1 | |
 | `crates/wz-session-core/src/dropped.rs` | S3 | |
 | `crates/wz-session-core/src/due_word.rs` | S1 | |
+| `crates/wz-session-core/src/dues.rs` | S1 | |
 | `crates/wz-session-core/src/duty_outbox.rs` | S2 | |
 | `crates/wz-session-core/src/encoded_push.rs` | S2 | |
 | `crates/wz-session-core/src/encoding.rs` | S2 | |

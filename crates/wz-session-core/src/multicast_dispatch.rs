@@ -2435,7 +2435,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.least_lease_ms = self.least_lease_ms.min(lease_ms);
         }
         let held_to_ms = lease_ms.min(self.member_lease_cap());
-        let lapse_ms = now_ms.saturating_add(held_to_ms).saturating_add(1);
+        let lapse_ms = crate::dues::deadline_after(now_ms, held_to_ms);
         self.first_lapse_ms = self.first_lapse_ms.min(lapse_ms);
     }
 
