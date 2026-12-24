@@ -650,7 +650,8 @@ pub unsafe extern "C" fn zext_session_set_history_clock(
         // SAFETY: the caller's contract for `read` and `context`.
         let clock =
             read.map(|read| unsafe { crate::last_timestamp::HistoryClock::new(read, context) });
-        handle.ext.time.set_history_clock(clock);
+        let node = crate::session::engine_ref(handle).node_clock().view();
+        handle.ext.time.set_history_clock(clock, node);
         Z_OK
     })
 }

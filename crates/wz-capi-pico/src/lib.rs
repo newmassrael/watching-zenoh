@@ -501,6 +501,10 @@ pub mod history_storage;
 // unstable surface, over the links of the program's stack of whichever engine the build has.
 #[cfg(feature = "app-transport")]
 pub mod app_transport;
+// The place the program's stack receives a stream's bytes into, lent by the session that reads
+// them there (`zext.h`).
+#[cfg(feature = "app-transport-lend")]
+pub mod receive_place;
 // The local binding of a group link read for the program's stack: a wz door (`zext.h`) of the
 // program's transport.
 pub mod bytes;

@@ -46,6 +46,12 @@
 # tools/wz-verify, which bx makes where the machine has not kept it. With no file it checks
 # every pending descriptor, and it is a no-op when there is none.
 #
+# A change of the store's inventory a commit carries is such a file too, `<slug>.inventory.toml`
+# (`scripts/lib/inventory_edits.py` states its form), judged with the rounds and applied after them; it
+# takes no number. `--check` of one also asks `reason_citation_gate.py`, which reads the inventory as
+# the filing will leave it, whether each citation of a reason still stands in this tree. The filing does
+# not: that gate reads the history, and the tree it would judge is the one the landing's gates judge.
+#
 # Exit codes: 0 done (or nothing pending); 1 a descriptor or the append refused;
 # 2 usage.
 
@@ -111,16 +117,28 @@ mapfile -t files < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort)
 # Every descriptor in one call (`round_descriptor.py append`): what judges a round reads all of them
 # once, nothing is filed when one is refused, and each refusal names its descriptor and line.
 if [[ $check_only -eq 1 ]]; then
-    exec python3 -I "$repo_root/scripts/lib/round_descriptor.py" append --check "${files[@]}"
+    python3 -I "$repo_root/scripts/lib/round_descriptor.py" append --check "${files[@]}" || exit 1
+    if [[ " ${files[*]}" == *.inventory.toml* ]]; then
+        python3 "$repo_root/scripts/lib/reason_citation_gate.py" --check || exit 1
+    fi
+    exit 0
 fi
+
+rounds=0
+for descriptor in "${files[@]}"; do
+    [[ "$descriptor" == *.inventory.toml ]] || rounds=$((rounds + 1))
+done
 
 last="$(wz_last_round)"
 [[ -n "$last" ]] || { echo "file-round: the store lists no ledger round" >&2; exit 1; }
 # The round the gate headers of this landing cite: the first one it files.
 first_round=$((last + 1))
-echo "file-round: filing ${#files[@]} descriptor(s) from ledger round $first_round"
+echo "file-round: filing $rounds round(s) from ledger round $first_round and $((${#files[@]} - rounds)) file(s) of inventory edits"
 python3 -I "$repo_root/scripts/lib/round_descriptor.py" append --first "$first_round" "${files[@]}" || exit 1
 for descriptor in "${files[@]}"; do
     rm -- "$descriptor"
 done
-python3 -I "$repo_root/scripts/lib/gate_provenance_lint.py" --fill "$first_round" || exit 1
+# Without a round there is none a gate's header could cite.
+if [[ $rounds -gt 0 ]]; then
+    python3 -I "$repo_root/scripts/lib/gate_provenance_lint.py" --fill "$first_round" || exit 1
+fi
