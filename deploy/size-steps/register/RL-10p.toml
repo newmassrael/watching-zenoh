@@ -1,0 +1,22 @@
+title = "the open's plan starts past the rows of the engine's types"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.1"
+status = "branch"
+branch = "open-plan-1224"
+change = "I9b8eda23421fcfb9be066fc11025220ca3893683"
+families = ["text", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Step P of RL-10's open call. The rows no config counts, the transport's records, the rooms, the
+# runtime's span and the ABI's places, are laid out when the build is compiled by the walk an open
+# runs where its session moved a limit they are counted by; the build asserts the two agree. The
+# rows of the session's own limits are read in one list, by their count and by the question whether
+# they are the build's. In a build without runtime-plan nothing is asked and nothing changes.
+# In instructions of the calls of two sessions at d2cae01c119: from_config 3,782, table_rows 378
+# and abi_rows 350, 4,510; estimated 2,300 less, of which 770 the counts, 900 the first rows and
+# 600 a row's laying. Measured: not yet.
+deletes = [
+    "the count of the session's own rows at each open, three times over",
+    "the walk of the ABI's places at an open that moved no limit they are counted by",
+    "ArenaPlan::put's questions of a row's name at the open",
+]
