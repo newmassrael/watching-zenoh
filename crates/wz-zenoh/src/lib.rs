@@ -945,6 +945,16 @@ pub mod config {
     pub use crate::api::time_base::{ProgramTime, TimeBase, TimeBaseStorage};
 }
 
+/// For tests alone (the feature `test-support`): the simulated world this crate's own tests open
+/// sessions in, to a crate above it. A session opened outside a [`World`](test_support::World) is
+/// the one a build without the feature opens, its random source the host's. The world is the
+/// cooperative engine's, so a build that runs the tokio engine has none.
+#[doc(hidden)]
+#[cfg(all(feature = "test-support", not(feature = "engine-tokio")))]
+pub mod test_support {
+    pub use crate::api::sim_world::{Node, World};
+}
+
 /// The helpers `internal` re-exports reach a caller by the paths the ecosystem crate names, and they
 /// are the family's own: the error of `bail!` is the family's, the runtime roles are its pool's.
 #[cfg(all(test, feature = "internal"))]

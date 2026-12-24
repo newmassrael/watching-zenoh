@@ -6012,6 +6012,7 @@ dependencies = [
  "wz-session-core",
  "wz-shm-host",
  "wz-storage",
+ "wz-workload",
  "zenoh-buffers",
  "zenoh-codec",
  "zenoh-collections",
