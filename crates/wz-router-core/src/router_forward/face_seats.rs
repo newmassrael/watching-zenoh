@@ -242,6 +242,7 @@ mod tests {
     const SUBSCRIBES: FaceId = FaceId(1);
     const PUBLISHES: FaceId = FaceId(2);
     const COMES: FaceId = FaceId(3);
+    const STAYS: FaceId = FaceId(4);
 
     /// A route read before its face left is good for as long as the tables it was read from are
     /// held: the Put sent by it goes to the face that left, whose seat no other face has yet. Once
@@ -286,7 +287,8 @@ mod tests {
 
     /// The route a publisher's face keeps for an alias stands after its subscriber left, naming a
     /// seat that is another face's by then, and is not served: the Put that names the alias reaches
-    /// neither. Turned red by a kept leg served without a look at the memo it was read from.
+    /// neither, and the subscriber that stays. Turned red by a kept leg served without a look at the
+    /// memo it was read from.
     #[test]
     fn a_route_kept_for_an_alias_is_not_followed_to_the_seats_next_face() {
         for sharing in [RoutingTableSharing::Rwlock, RoutingTableSharing::Snapshot] {
@@ -295,6 +297,9 @@ mod tests {
             fwd.register(SUBSCRIBES, &leaving);
             fwd.register(PUBLISHES, &client(zid(0xAB)).0);
             bring(&fwd, SUBSCRIBES, declare_sub(KEY));
+            let (staying, stayed) = client(zid(0xAD));
+            fwd.register(STAYS, &staying);
+            bring(&fwd, STAYS, declare_sub(KEY));
             let alias = wz_session_core::lent_control::LentDeclaration::Keyexpr {
                 mapping_id: core::num::NonZero::new(5).expect("a keyexpr id"),
                 suffix: KEY,
@@ -313,6 +318,7 @@ mod tests {
                 );
             };
             left.reset();
+            stayed.reset();
             put();
             put();
             assert_eq!(left.frame_count(), 2);
@@ -326,8 +332,9 @@ mod tests {
             assert_eq!(seat(COMES), before, "CONTROL: the seat is given on");
             came.reset();
             put();
+            let given = [&left, &came, &stayed].map(|sink| sink.frame_count());
+            assert_eq!(given, [2, 0, 3], "{}", sharing.id());
             assert_eq!(fwd.on_tables().alias_legs().0, served, "{}", sharing.id());
-            assert_eq!((left.frame_count(), came.frame_count()), (2, 0));
         }
     }
 
