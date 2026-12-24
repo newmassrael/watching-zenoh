@@ -1868,7 +1868,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // Handed to its subscribers one row at a time (`push::receive`); a build without the
             // Push hands a peer's to no one.
             #[cfg(not(feature = "push"))]
-            RecordKind::Push => false,
+            RecordKind::Push => {
+                drop(held);
+                false
+            }
             #[cfg(feature = "push")]
             RecordKind::Push => {
                 #[cfg(test)]
