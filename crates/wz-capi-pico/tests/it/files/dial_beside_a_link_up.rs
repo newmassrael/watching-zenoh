@@ -37,7 +37,7 @@ use wz_capi_pico::{
 use wz_host_test_support::free_port;
 use wz_session_core::policy::{CrossingLinks, Original, SessionPolicy};
 
-use crate::opener_end::OpenerEnd;
+use super::advertised_pico_numbers::OpenerEnd;
 
 /// zenoh's INIT and OPEN message ids, and CLOSE's, the low five bits of a transport header.
 const MID_INIT: u8 = 0x01;

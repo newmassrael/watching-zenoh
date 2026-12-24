@@ -32,7 +32,7 @@ use wz_capi_pico::{
 use wz_session_core::caps::PICO_LEASE_MS;
 use wz_session_core::limits::SessionLimits;
 
-use crate::opener_end::OpenerEnd;
+use super::advertised_pico_numbers::OpenerEnd;
 
 /// zenoh's INIT and OPEN message ids, the low five bits of a transport header.
 const MID_INIT: u8 = 0x01;

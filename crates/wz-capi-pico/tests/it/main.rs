@@ -31,11 +31,6 @@ mod programs;
 #[path = "../link_roundtrip/mod.rs"]
 mod link_roundtrip;
 
-// The end of an open told to the bare listener it was to dial, for each file that plays one.
-#[cfg(feature = "link-tcp")]
-#[path = "../support/opener_end.rs"]
-mod opener_end;
-
 // The program's references to its transports, which the files that play a program over the
 // transport doors call through; loaded here once, as `link_roundtrip` is.
 #[cfg(all(
