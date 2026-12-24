@@ -11,7 +11,7 @@ use wz_session_core::atomic_tx::{LegRoom, Rooms};
 use wz_session_core::byte_run::RunRef;
 use wz_session_core::publish_options::{WriteBody, WriteOwn};
 #[cfg(wz_prepared_puts)]
-use wz_session_core::session_actions::KeptPut;
+use wz_session_core::session_actions::{HeadPut, KeptPut};
 #[cfg(any(wz_prepared_group_puts, wz_promises))]
 use wz_session_core::session_tables::Presence;
 
@@ -2493,9 +2493,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_kept_asks)]
             asked,
         );
-        let sent = KeptPut::lend(named, head, payload, own.body, rides, report, |put| {
-            self.send_prepared(Leg::Kept(put), &reached, droppable)
-        });
+        let put = HeadPut::of(head, payload);
+        let whole = put.saying(own.body);
+        let put = KeptPut::of(named, &put, &whole, rides, report);
+        let sent = self.send_prepared(Leg::Kept(&put), &reached, droppable);
         #[cfg(test)]
         {
             #[cfg(feature = "std")]
@@ -2635,9 +2636,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_kept_asks)]
             asked,
         );
-        let sent = KeptPut::lend(named, head, payload, own.body, rides, report, |put| {
-            self.put_by_passes(Leg::Kept(put), &reached, &wait, send)
-        });
+        let put = HeadPut::of(head, payload);
+        let whole = put.saying(own.body);
+        let put = KeptPut::of(named, &put, &whole, rides, report);
+        let sent = self.put_by_passes(Leg::Kept(&put), &reached, &wait, send);
         #[cfg(test)]
         {
             #[cfg(feature = "std")]

@@ -14,6 +14,7 @@ owner = "rx-session-1223"
 # report 57,545 (57,547) and 758 (1,293); a put to one node of four 67,211 (139,841) and 515 (2,680); with a
 # report 72,411 (140,447) and 547 (2,686). Owed, instructions a put, L1 not told apart: a bare put 24, one of
 # levels or a report 49, one of an encoding and an attachment 93, to four neighbours 33, 58 and 81. No cell
-# turned to lost. Images over 622af4ae891: nostd 0, pdef, api and ship 32 each, RAM 0.
+# turned to lost. LOST SINCE, by LC-K2: the delete with a report with threads, 57,497 to 57,721 against 57,547,
+# 174 over for sixteen, which is LC-K3's first condition. Images over 622af4ae891: nostd 0, pdef, api and ship 32 each, RAM 0.
 deletes = ["the options made of a publisher's put that names a list of nodes or asks a link report", "WriteStatements::states_levels_alone"]
 after = ["LC-7"]
