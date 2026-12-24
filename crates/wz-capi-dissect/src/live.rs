@@ -426,7 +426,8 @@ pub enum ReassembledBytes<'a> {
     /// The buffer the chain was joined in — the referent of the row's
     /// `above_transport.fields` and `above_transport.carried` spans.
     Joined(std::borrow::Cow<'a, [u8]>),
-    /// The record names no message this handle still holds.
+    /// The record names no message this handle still holds, or one whose joined
+    /// buffer it let go of to stay inside the byte ceiling.
     Retired,
     /// The record's message did not complete a fragment chain, so there is no
     /// joined buffer to hand back — structurally, for this record.
@@ -1212,6 +1213,10 @@ impl LiveDissection {
             Err(_) => return ReassembledBytes::Retired,
         };
         match &frame.carried {
+            // What the frame has in its place is a stand-in.
+            wz_session_core::passive::Carried::Reassembled { .. } if frame.body.is_let_go() => {
+                ReassembledBytes::Retired
+            }
             // Owned: the joined buffer lives in the decoded frame, which is the
             // reader's only while it reads it (open-debt item 924).
             wz_session_core::passive::Carried::Reassembled { joined, .. } => {

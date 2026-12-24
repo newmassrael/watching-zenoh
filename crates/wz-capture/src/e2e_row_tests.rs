@@ -373,7 +373,7 @@ fn strings(values: &[&str]) -> Vec<Option<String>> {
     values.iter().map(|v| Some(v.to_string())).collect()
 }
 
-fn rules(extra: &str) -> String {
+pub(crate) fn rules(extra: &str) -> String {
     format!("#prof={}\n{extra}", profile_text("prof", 3))
 }
 

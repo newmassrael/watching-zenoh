@@ -187,6 +187,8 @@ pub(crate) struct Streams {
 struct Side {
     streams: Weak<Streams>,
     transport: usize,
+    /// Where the transport lies, the streams' again once its `drop` runs.
+    storage: *mut zext_transport_storage_t,
 }
 
 impl Streams {
@@ -224,9 +226,11 @@ impl Streams {
             }
             index
         };
+        let storage = Box::into_raw(Box::new(zext_transport_storage_t::new()));
         let side = Box::new(Side {
             streams: Arc::downgrade(self),
             transport: index,
+            storage,
         });
         let calls = zext_transport_t {
             struct_size: core::mem::size_of::<zext_transport_t>(),
@@ -243,14 +247,7 @@ impl Streams {
         // calls are copied; `config` is the caller's.
         unsafe {
             let owned: *mut zext_owned_transport_t = Box::into_raw(Box::new(core::mem::zeroed()));
-            assert_eq!(
-                zext_transport_new(
-                    owned,
-                    Box::leak(Box::new(zext_transport_storage_t::new())),
-                    &calls
-                ),
-                Z_OK
-            );
+            assert_eq!(zext_transport_new(owned, storage, &calls), Z_OK);
             self.carried().owned.push(owned as usize);
             assert_eq!(
                 zext_config_set_transport(z_config_loan_mut(config), zext_transport_loan(owned)),
@@ -773,7 +770,10 @@ unsafe extern "C" fn drained(context: *mut c_void, link: zext_link_t) {
 }
 
 unsafe extern "C" fn dropped(context: *mut c_void) {
-    // SAFETY: the context the streams made with `Box::into_raw`, let go of once, by the
-    // transport's last reference.
-    drop(unsafe { Box::from_raw(context.cast::<Side>()) });
+    // SAFETY: the context and the storage the streams made with `Box::into_raw`, each let go of
+    // once, by the transport's last reference, whose `drop` gives the storage back.
+    unsafe {
+        let side = Box::from_raw(context.cast::<Side>());
+        drop(Box::from_raw(side.storage));
+    }
 }

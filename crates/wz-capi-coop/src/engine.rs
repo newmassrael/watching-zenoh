@@ -12792,7 +12792,8 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     fn publish_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
 
     /// [`Self::publish_verdicts_at`] where the verdicts stand at other inputs: every filter's
-    /// verdict judged and written, and the inputs kept as what they stand at.
+    /// verdict judged and written, and the inputs kept as what they stand at. A session that keeps no
+    /// write filter and has no word of a gone one published has none to judge.
     fn write_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
 
     /// Install the session's gate ([`Self::key_gate`]) on its tables, where a peer's message, a
@@ -12995,6 +12996,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // the session is as the last hold left it, which the take's type holds (`deciding::Fresh`).
         #[cfg(all(feature = "push", not(wz_prepared_puts)))]
         let forget = self.engine.plans_at.replace(Some(inputs.plans)) != Some(inputs.plans);
+        if tables.keeps_no_write_filter() && published.verdicts.none_written() {
+            return;
+        }
         // What the faces' peers declare reaches the router and not the session once the router
         // speaks for it: the router routes each write by its own tables, and no filter holds
         // anything back. Under `write-filter-scope = off` the deployment's peers declare nothing.
@@ -17245,6 +17249,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut core = self.lock();
         let core = &mut core.0;
         core.engine.transport.links.places_mut(&mut core.faces);
+    }
+
+    /// Whether the write filter `id` holds back, as its word was last published, and what the
+    /// verdicts were last published at stands: what a test of a let-go reads. Under the lock,
+    /// uncounted as a take.
+    #[cfg(all(feature = "push", test))]
+    pub(crate) fn verdict_published(&self, id: FilterId) -> (Option<bool>, bool) {
+        let held = self.lock();
+        let core = &held.0;
+        (
+            row_of(id).and_then(|filter| self.verdicts.holds_back(filter)),
+            core.engine.verdicts_at.get() == Some(core.verdict_inputs()),
+        )
     }
 
     /// How often a put looked its write filter's row up since the open (`Self::filter_row`):
