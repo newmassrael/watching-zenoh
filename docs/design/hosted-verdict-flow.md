@@ -84,7 +84,7 @@ belong in the integrator's pre-push hook:
 - The integrator's clone does not share the submitter's receipt store (two-tier section 10), so a
   hook row would run again what the branch's presubmit run already judged, and a red found there
   returns an item after it waited its turn in the queue.
-- The queue lands one item at a time (`[land] window_max = 1`), so what a hook row costs every
+- Every item of a batch waits for the batch's one judgment, so what a hook row costs every
   later item waits for. Each `bx` call costs 40 s to 300 s before cargo starts (2026-12-04); at
   08:30Z on 2026-12-08 every fleet host had no free core, the integrator's host 1 GB of its 5 GB
   free with a run of this repository waiting there for 2 GB. The landing's five minutes
@@ -569,6 +569,8 @@ is the plan (its outputs) or an artifact a job reads:
 | ci.yml | zephyr-admin | interop | the zenohd oracle artifact (Layer Qza) | `!cancelled()` | the same, by the guard |
 | nightly.yml | nondefault-census-join | nondefault | every census shard's units | `always()` | the same, and the guard |
 | nightly.yml | reduced-docs-settle | reduced-docs | every shard's findings | `always()` | the same, and the guard |
+| platform.yml | pico-size-recorded | pico-size-libraries | every part's texts at its width | (a job of 2026-12-24) | `!cancelled()`, by the guard |
+| platform.yml | pico-size-join | pico-size-libraries, pico-size-recorded | every part's texts at its width | (a job of 2026-12-24) | `!cancelled()`, by the guard |
 | platform.yml | pico-upstream-windows | package-windows | the package | `!cancelled()` | the same, by the guard |
 | platform.yml | pico-upstream-windows-single-thread | package-windows-single-thread | the single-threaded package | implicit `success()`: skipped | runs, and its download names the missing package |
 

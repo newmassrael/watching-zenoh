@@ -67,7 +67,7 @@ const EXEMPT: &[Exemption] = &[
         "reaps the checkout's own target with cargo-sweep, whose stamp lives in the project directory; a developer's maintenance tool, never a lane",
     ),
     (
-        "crates/wz-codegen-build/tests/provenance.rs",
+        "crates/wz-codegen-build/tests/system/files/provenance.rs",
         None,
         "builds a fake SCE workspace in a temporary directory, whose target/ is the fixture",
     ),

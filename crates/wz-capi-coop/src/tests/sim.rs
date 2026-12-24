@@ -202,6 +202,19 @@ const LOSS_IN: u64 = 16;
 /// says the run deadlocked.
 #[cfg(all(feature = "threads", feature = "model"))]
 pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
+    search_schedules(true, test);
+}
+
+/// The drawn sample of [`every_schedule`] alone: of a scenario whose sessions pass so many points
+/// that every schedule of one preemption takes minutes, which a test run by name searches whole.
+#[cfg(all(feature = "router", feature = "threads", feature = "model"))]
+pub(super) fn drawn_schedules(test: impl Fn(&Sim) + Sync + Send + 'static) {
+    search_schedules(false, test);
+}
+
+/// The search of [`every_schedule`], or its drawn sample alone where not `bounded`.
+#[cfg(all(feature = "threads", feature = "model"))]
+fn search_schedules(bounded: bool, test: impl Fn(&Sim) + Sync + Send + 'static) {
     use wz_host_sync::model::{check_with, Sampled, Search};
     use wz_host_test_support::seeds::SEEDS;
 
@@ -212,6 +225,7 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
             runs: 256,
             depth: 3,
         }),
+        bounded,
         ..Search::default()
     };
     check_with(search, move || {
@@ -1779,11 +1793,77 @@ pub(crate) fn beside_a_retry_pause() {
     }
 }
 
+/// Let the other threads of a search run while the calling one waits, as a host does with a thread
+/// blocked in its wait. Without it a wait spends its bound step after step with every other thread
+/// ready, and each of those steps is one more place for the search to change threads.
+fn give_way_in_a_wait() {
+    #[cfg(all(feature = "threads", feature = "model"))]
+    wz_host_sync::yield_now();
+}
+
 /// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
 fn run_beside_withheld_room() {
     let beside = WORLD.with(|world| world.beside.borrow_mut().take());
     if let Some(beside) = beside {
         beside();
+    }
+}
+
+/// This world's network, handed to a thread a test starts beside a wait
+/// (`WorldOnThread::enter`).
+#[cfg(all(
+    wz_send_lock,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    not(wz_runtime_link_owes)
+))]
+pub(super) struct WorldNet(Net);
+
+/// The world of a thread a test starts beside a wait, made of the network it was handed: the
+/// world's helpers reach that network there. As it drops, on return and on unwind, it lets go of
+/// what was set beside a wait of that thread and never ran, while its world stands, as
+/// `Sim::drop` does on the test's own.
+#[cfg(all(
+    wz_send_lock,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    not(wz_runtime_link_owes)
+))]
+pub(super) struct WorldOnThread;
+
+#[cfg(all(
+    wz_send_lock,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    not(wz_runtime_link_owes)
+))]
+impl WorldOnThread {
+    pub(super) fn enter(net: WorldNet) -> Self {
+        WORLD.with(|world| *world.net.borrow_mut() = Some(net.0));
+        Self
+    }
+}
+
+#[cfg(all(
+    wz_send_lock,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    not(wz_runtime_link_owes)
+))]
+impl Drop for WorldOnThread {
+    fn drop(&mut self) {
+        let left = WORLD.with(|world| {
+            (
+                world.beside.borrow_mut().take(),
+                world.beside_receive.borrow_mut().take(),
+                world.net.borrow_mut().take(),
+            )
+        });
+        drop(left);
     }
 }
 
@@ -1836,6 +1916,7 @@ impl LinkWaits for SimWaits {
         if !room {
             if timeout_us > 0 {
                 run_beside_withheld_room();
+                give_way_in_a_wait();
                 let state = self.net.state();
                 if state.has_room(on) || state.shut_end(on) {
                     return true;
@@ -2018,6 +2099,7 @@ impl SimWaits {
             // spends its bound as one finding none does (`LinkWaits::wait_room`).
             if timeout_us > 0 {
                 run_beside_withheld_room();
+                give_way_in_a_wait();
                 ready = self.found_ready(on);
             }
             if ready == 0 && timeout_us != u64::MAX {
@@ -2776,6 +2858,9 @@ struct World {
     seat_turns: Cell<bool>,
     /// The engines handed to the world (`Sim::beside`).
     engines: RefCell<Vec<Handed>>,
+    /// The steps made inside a wait of another session's call (`Sim::note_steps_inside`).
+    #[cfg(all(feature = "router", debug_assertions))]
+    steps_inside: RefCell<Option<Vec<(OwnsLock, usize)>>>,
     /// The host each engine the simulation opened is on, by where the engine lies
     /// ([`engine_key`]): where what waits for it is read.
     hosts: RefCell<BTreeMap<usize, IpAddr>>,
@@ -2952,8 +3037,15 @@ struct Handed {
     ))]
     id: usize,
     step: Rc<dyn Fn()>,
+    /// Which locks are the engine's own, by address (`Session::owns_lock`).
+    #[cfg(debug_assertions)]
+    owns: OwnsLock,
     rests: Rc<dyn Fn() -> bool>,
 }
+
+/// Whether the lock at an address is one of an engine's own.
+#[cfg(debug_assertions)]
+pub(super) type OwnsLock = Rc<dyn Fn(usize) -> bool>;
 
 /// Record that `engine` was opened on `host` ([`host_of`]); the record is the world's.
 pub(super) fn opened_on<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, host: IpAddr) {
@@ -3049,7 +3141,36 @@ enum Turned {
     StandIn(Rc<StandInInner>),
     #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
     Responder(Rc<ResponderInner>),
-    Engine(Rc<dyn Fn()>),
+    Engine {
+        step: Rc<dyn Fn()>,
+        #[cfg(debug_assertions)]
+        owns: OwnsLock,
+    },
+}
+
+/// Step a session the world turns. Inside a wait of another session's call the step stands for one
+/// another thread of the program makes, so it runs with the marks of the locks that call holds set
+/// aside (`RankHeld::on_another_thread`): the marks are the thread's, and a step made on the
+/// thread of the wait would be failed for the order of two sessions' locks, which have none. Where
+/// one of the locks is the stepped session's, or a mark names none, the marks stay and the step is
+/// checked under them.
+fn step_turned(step: &dyn Fn(), #[cfg(debug_assertions)] owns: &OwnsLock) {
+    #[cfg(debug_assertions)]
+    {
+        use wz_runtime_coop::sync::RankHeld;
+        let mut held = Vec::new();
+        let named = RankHeld::each_lock_held(|at| held.push(at));
+        if named && !held.is_empty() && !held.iter().any(|&at| owns(at)) {
+            #[cfg(feature = "router")]
+            WORLD.with(|world| {
+                if let Some(noted) = world.steps_inside.borrow_mut().as_mut() {
+                    noted.extend(held.iter().map(|&at| (Rc::clone(owns), at)));
+                }
+            });
+            return RankHeld::on_another_thread(step);
+        }
+    }
+    step();
 }
 
 /// Turn every stand-in of this thread's world and step every engine handed to it once, bounded at
@@ -3072,13 +3193,11 @@ fn turn_world() -> bool {
                 .filter_map(Weak::upgrade)
                 .map(Turned::Responder),
         );
-        turned.extend(
-            world
-                .engines
-                .borrow()
-                .iter()
-                .map(|handed| Turned::Engine(Rc::clone(&handed.step))),
-        );
+        turned.extend(world.engines.borrow().iter().map(|handed| Turned::Engine {
+            step: Rc::clone(&handed.step),
+            #[cfg(debug_assertions)]
+            owns: Rc::clone(&handed.owns),
+        }));
         (turned, world.net.borrow().clone())
     });
     // The schedule draws which of them turns first.
@@ -3091,9 +3210,17 @@ fn turn_world() -> bool {
             Turned::StandIn(stand_in) => stand_in.turn(),
             #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
             Turned::Responder(responder) => responder.turn(),
-            Turned::Engine(step) => {
+            Turned::Engine {
+                step,
+                #[cfg(debug_assertions)]
+                owns,
+            } => {
                 let before = net.as_ref().map(Net::moves);
-                step();
+                step_turned(
+                    &**step,
+                    #[cfg(debug_assertions)]
+                    owns,
+                );
                 net.as_ref().map(Net::moves) != before
             }
         };
@@ -3190,6 +3317,8 @@ impl Sim {
             world.blocks.set(false);
             world.keeps_nothing.set(false);
             world.read_ons.set(0);
+            #[cfg(all(feature = "router", debug_assertions))]
+            drop(world.steps_inside.take());
             (world.engines.take(), world.beside_idle.borrow_mut().take())
         });
         // Let go of outside the world: an engine a test before left handed to it closes its links.
@@ -3679,13 +3808,18 @@ impl Sim {
         wz_initial_final,
         all(feature = "driven-reader", wz_owners)
     ))]
-    fn beside_stepping<L: CoopLinks + 'static>(
+    pub(super) fn beside_stepping<L: CoopLinks + 'static>(
         &self,
         engine: &EngineHold<Session<L, SetClock>>,
         step: Rc<dyn Fn()>,
     ) -> Beside {
         let (read, net, host) = (engine.clone(), self.net.clone(), host_of(engine));
         let rests: Rc<dyn Fn() -> bool> = Rc::new(move || engine_rests(&read, &net, host));
+        #[cfg(debug_assertions)]
+        let owns: OwnsLock = {
+            let engine = engine.clone();
+            Rc::new(move |at| engine.owns_lock(at))
+        };
         WORLD.with(|world| {
             let id = world.next_engine.get();
             world.next_engine.set(id.wrapping_add(1));
@@ -3699,6 +3833,8 @@ impl Sim {
                 ))]
                 id,
                 step,
+                #[cfg(debug_assertions)]
+                owns,
                 rests,
             });
             Beside { id }
@@ -4252,12 +4388,22 @@ impl Sim {
 
     /// From now on hold in flight what the peer sends to the stream end bound at `at`, as a
     /// network whose path to that end is slower than the others: its reader finds neither bytes
-    /// nor the end of the stream for the rest of the test, so what the peer sends over its other
-    /// links reaches the session first. Writes from the end are carried as before.
-    #[cfg(all(
-        wz_face_joins,
-        feature = "connectivity",
-        not(feature = "close-scope-link")
+    /// nor the end of the stream until the network carries them ([`Self::carry_input_at`]), so
+    /// what the peer sends over its other links reaches the session first. Writes from the end
+    /// are carried as before.
+    #[cfg(any(
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            not(feature = "close-scope-link")
+        ),
+        all(
+            feature = "link-admission",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "push"
+        )
     ))]
     pub(super) fn hold_input_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
@@ -4268,6 +4414,27 @@ impl Sim {
             .map(|(&id, _)| id);
         if let Some(id) = held {
             net.in_flight.insert(id);
+        }
+    }
+
+    /// Carry again what the peer sends to the stream end bound at `at`
+    /// ([`Self::hold_input_at`]), first what was held in flight, in the order it was sent.
+    #[cfg(all(
+        feature = "link-admission",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "push"
+    ))]
+    pub(super) fn carry_input_at(&self, at: SocketAddr) {
+        let mut net = self.net.state();
+        let held = net
+            .streams
+            .iter()
+            .find(|(_, end)| end.local == at)
+            .map(|(&id, _)| id);
+        if held.is_some_and(|id| net.in_flight.remove(&id)) {
+            net.moves += 1;
         }
     }
 
@@ -4479,6 +4646,30 @@ impl Sim {
         beside_the_next_withheld_room(beside);
     }
 
+    /// Run `f` with this thread's world held still: a wait `f` makes turns no session and no
+    /// stand-in, and one for withheld room still spends its bound. For a search whose other
+    /// sessions step on threads of their own.
+    #[cfg(all(feature = "router", feature = "threads", feature = "model"))]
+    pub(super) fn held_still<R>(&self, f: impl FnOnce() -> R) -> R {
+        let was_turning = WORLD.with(|world| world.turning.replace(true));
+        let made = f();
+        WORLD.with(|world| world.turning.set(was_turning));
+        made
+    }
+
+    /// This world's network, for a thread a test starts beside a wait to reach it
+    /// (`WorldOnThread`).
+    #[cfg(all(
+        wz_send_lock,
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        not(wz_runtime_link_owes)
+    ))]
+    pub(super) fn world_net(&self) -> WorldNet {
+        WorldNet(self.net.clone())
+    }
+
     /// Run `beside` once, on this thread, inside the next pause a put that states an admission
     /// retry makes between two of its passes (`Session::retry_pause`): what a test runs while the
     /// retry waits to offer the put again, as a peer that starts reading meanwhile.
@@ -4674,10 +4865,27 @@ impl Sim {
             world.engines.borrow_mut().push(Handed {
                 id,
                 step: Rc::new(turn),
+                // What the test runs may reach any session, so no mark is set aside for it.
+                #[cfg(debug_assertions)]
+                owns: Rc::new(|_| true),
                 rests: Rc::new(|| true),
             });
             Beside { id }
         })
+    }
+
+    /// Note from here on each step of a session the world makes inside a wait of another session's
+    /// call (`step_turned`), until [`Self::steps_inside`] takes the notes.
+    #[cfg(all(feature = "router", debug_assertions))]
+    pub(super) fn note_steps_inside(&self) {
+        WORLD.with(|world| *world.steps_inside.borrow_mut() = Some(Vec::new()));
+    }
+
+    /// The steps noted since [`Self::note_steps_inside`]: for each lock the call around a step
+    /// held, which locks are the stepped session's and where that lock lies.
+    #[cfg(all(feature = "router", debug_assertions))]
+    pub(super) fn steps_inside(&self) -> Vec<(OwnsLock, usize)> {
+        WORLD.with(|world| world.steps_inside.take().unwrap_or_default())
     }
 
     /// The simulation's clock: the one every session and stand-in of the world runs on, handed out
@@ -4954,6 +5162,24 @@ impl Sim {
         self.net.state().stream_reads
     }
 
+    /// Whether a driver told to wait on `waits` would turn again now: one of them is ready
+    /// (`NetState::drive_ready`).
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "open-plan",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "scout-autoconnect",
+        feature = "std"
+    ))]
+    pub(super) fn ends_a_drivers_wait(&self, waits: &[DriveHandle]) -> bool {
+        let state = self.net.state();
+        waits.iter().any(|&wait| state.drive_ready(wait))
+    }
+
     /// What waits at the session's host, read by none of its steps yet (`Net::waiting_on`).
     #[cfg(any(wz_owes_answers, feature = "push"))]
     pub(super) fn waiting_for_the_session(&self) -> usize {
@@ -4962,7 +5188,6 @@ impl Sim {
 
     /// The bounds of the waits the session asked of its links since the last take, in order, in
     /// microseconds.
-    #[cfg(any(feature = "threads", feature = "push", feature = "query"))]
     pub(super) fn take_waits(&self) -> Vec<u64> {
         self.take_asked_waits()
             .into_iter()
@@ -5219,10 +5444,17 @@ impl Drop for Sim {
         // An owner let go of gives its faces back to its session, which reaches the network.
         #[cfg(all(wz_owners, feature = "driven-reader"))]
         drop(WORLD.with(|world| world.owners_made.take()));
+        // What was set beside a wait and never ran goes too, while the world stands: it may hold
+        // a session, whose close writes to it, which the thread's end could no longer reach.
         let handed = WORLD.with(|world| {
             world.live.set(false);
             world.net.borrow_mut().take();
-            (world.engines.take(), world.beside_idle.borrow_mut().take())
+            (
+                world.engines.take(),
+                world.beside_idle.borrow_mut().take(),
+                world.beside.borrow_mut().take(),
+                world.beside_receive.borrow_mut().take(),
+            )
         });
         drop(handed);
     }
@@ -6420,19 +6652,23 @@ fn a_session_that_dials_behind_its_open_opens_with_no_link() {
 
 /// A dialled link whose peer answers nothing is given up at the bound its endpoint states for the
 /// exchange under way: the Init's where the InitSyn is not answered, the Open's, counted from the
-/// InitAck, where the OpenSyn is not; a read asked with no bound of its own wakes for it. The
-/// CONTROL is the same peer with no bound stated, given up at the whole open's timeout. Turned red
-/// by a bound that does not reach the link's timers (`TransportState::place_wire`).
+/// InitAck, where the OpenSyn is not; or at the one it states for the whole handshake; a read asked
+/// with no bound of its own wakes for it. The CONTROL is the same peer with no bound stated, given
+/// up at the whole open's timeout. Turned red by an exchange's bound that does not reach the link's
+/// timers (`TransportState::place_wire`), or by a whole one that does not reach the life of its
+/// face (`UnicastLink::bound_dial`).
 #[cfg(feature = "link-times")]
 #[test]
 fn an_exchange_unanswered_ends_the_dialled_link_at_its_own_bound() {
     use wz_session_core::link_settings::LinkSettings;
 
-    for (init_phase_ms, open_phase_ms, answers_init, ends_ms) in [
-        (Some(40), Some(90), false, 40),
-        (Some(40), Some(90), true, 90),
-        (None, None, false, 300),
-        (None, None, true, 300),
+    for (whole_ms, init_phase_ms, open_phase_ms, answers_init, ends_ms) in [
+        (None, Some(40), Some(90), false, 40),
+        (None, Some(40), Some(90), true, 90),
+        (Some(120), None, None, false, 120),
+        (Some(120), None, None, true, 120),
+        (None, None, None, false, 300),
+        (None, None, None, true, 300),
     ] {
         let sim = Sim::new(0x5eed_d1a6);
         let router = sim.stand_in(CatchAll::None);
@@ -6442,6 +6678,7 @@ fn an_exchange_unanswered_ends_the_dialled_link_at_its_own_bound() {
             router.freeze();
         }
         let stated = LinkSettings::default()
+            .with_handshake_ms(whole_ms)
             .with_init_phase_ms(init_phase_ms)
             .with_open_phase_ms(open_phase_ms)
             // The open returns with its dial begun, so the steps after it meet the bound.
@@ -6455,18 +6692,21 @@ fn an_exchange_unanswered_ends_the_dialled_link_at_its_own_bound() {
             assert_eq!(
                 stepped,
                 Ok(()),
-                "{init_phase_ms:?} {answers_init}: step {steps} at {} ms",
+                "{whole_ms:?} {init_phase_ms:?} {answers_init}: step {steps} at {} ms",
                 (sim.clock.now_us() - began) / 1_000
             );
             steps += 1;
-            assert!(steps < 1_000, "{init_phase_ms:?} {answers_init}: no end");
+            assert!(
+                steps < 1_000,
+                "{whole_ms:?} {init_phase_ms:?} {answers_init}: no end"
+            );
         }
         let took_ms = (sim.clock.now_us() - began) / 1_000;
         let retry_ms = u64::from(wz_session_core::link_life::RetryPace::FIRST_MS);
         let ended_ms = took_ms.saturating_sub(retry_ms);
         assert!(
             (ends_ms..=ends_ms + 3).contains(&ended_ms),
-            "{init_phase_ms:?} {answers_init}: {ended_ms}"
+            "{whole_ms:?} {init_phase_ms:?} {answers_init}: {ended_ms}"
         );
     }
 }
@@ -6541,7 +6781,7 @@ fn a_lost_link_is_dialled_again_at_its_endpoints_own_waits() {
 /// is the one dial. Turned red by a wait that leaves the dial's answer out
 /// (`LinkSupervisor::put_session_waits`), whose reads find the answer only at the dial's paced look, a
 /// look of the clock later; on a clock the program moves, which need not move meanwhile, never. So
-/// does a wait that keeps the last one's entries (`ReaderOwn::kept_ms`) while the dial is under way:
+/// does a wait that keeps the last one's entries (`SessionWaits::KEPT`) while the dial is under way:
 /// the dial's answer is put anew at each.
 #[test]
 fn a_session_dials_again_over_a_dial_answered_while_it_reads() {
@@ -6665,7 +6905,9 @@ fn a_face_dialled_beside_after_the_open_comes_up_on_its_dials_answer() {
 }
 
 /// A subscriber on `demo/**` of `engine` that counts what it is handed.
-fn counting_subscriber<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> Arc<AtomicUsize> {
+pub(super) fn counting_subscriber<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
+) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine

@@ -78,6 +78,8 @@ use crate::session_tables::{RowCallbacks, SessionTables};
 use crate::sink::{SampleDelivery, SampleSink};
 #[cfg(all(feature = "alloc", feature = "switchboard"))]
 use crate::switchboard::{EventInjector, SwitchboardRegistry};
+#[cfg(wz_lent_records)]
+use crate::wireexpr_resolve::ComposeRoom;
 
 /// The requester-side registries of ONE session: the pending `z_get`s and, with
 /// `liveliness-get`, the pending liveliness snapshots. Written by the
@@ -482,6 +484,11 @@ pub struct SlotObserverOf<
     /// The faces' peers holding a token on each key, for a half several faces share.
     #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
     pub(crate) token_holders: TokenHolders,
+    /// Where a key of any of the session's peers that has to be composed is, while the peer's
+    /// record is read: the session's one, however many faces it holds. Whoever holds the session
+    /// exclusively lends it to one record at a time, beside [`Self::tables`] and the peer's side.
+    // Last: a key's whole text before the others would put them out of a short displacement.
+    pub room: P::Compose,
 }
 
 /// The faces' peers holding a token on each key, counted by a half several faces share, by the link
@@ -1574,6 +1581,7 @@ impl<K: ObserverSinks> SlotObserverOf<K> {
         let _every_field_is_written = |observer: &Self| {
             let Self {
                 tables: _,
+                room: _,
                 #[cfg(all(feature = "alloc", feature = "switchboard"))]
                     switchboard: _,
                 #[cfg(feature = "declare-subscriber")]
@@ -1596,6 +1604,7 @@ impl<K: ObserverSinks> SlotObserverOf<K> {
         // pointer to it.
         unsafe {
             ObserverTables::init_empty_at(addr_of_mut!((*at).tables));
+            ptr::write(addr_of_mut!((*at).room), Default::default());
             #[cfg(all(feature = "alloc", feature = "switchboard"))]
             ptr::write(addr_of_mut!((*at).switchboard), SwitchboardRegistry::new());
             #[cfg(feature = "declare-subscriber")]
@@ -1626,9 +1635,10 @@ impl<K: ObserverSinks> SlotObserverOf<K> {
 pub const SLOT_OBSERVER_LINES: usize = 3 * crate::decl_sink::DECL_OBSERVER_LINES;
 
 // SAFETY: of the region policy, at all zero bytes: the application tables are `ZeroEmpty` (the
-// bound), each watcher table is one of the region policy (`ZeroEmpty`), and the matching sink's
-// place holds no byte. A build with the heap's switchboard keeps a registry that is not empty at
-// zero bytes, and has no observer of the region policy.
+// bound), the room a key is composed in is its policy's (`ComposeInline`, `ZeroEmpty`), each watcher
+// table is one of the region policy (`ZeroEmpty`), and the matching sink's place holds no byte. A
+// build with the heap's switchboard keeps a registry that is not empty at zero bytes, and has no
+// observer of the region policy.
 #[cfg(not(all(feature = "alloc", feature = "switchboard")))]
 unsafe impl<K: ObserverSinks, M: MatchingReport> crate::bounded::ZeroEmpty
     for SlotObserverOf<K, crate::bounded::Region, M>
@@ -1762,8 +1772,8 @@ impl<K: ObserverSinks, M: MatchingReport> SlotObserverOf<K, crate::bounded::OnUs
         let at = at.as_ptr();
         // SAFETY: the caller's: the place is this call's, of all zero bytes. The two fields whose
         // zero bytes are not a value are written first; every other is `ZeroEmpty` (the tables by
-        // `CountedTables`, each watcher table of this policy, the matching sink's marker no
-        // bytes), so the observer is whole before a reference to it is made.
+        // `CountedTables`, the room and each watcher table of this policy, the matching sink's marker
+        // no bytes), so the observer is whole before a reference to it is made.
         unsafe {
             #[cfg(feature = "switchboard")]
             core::ptr::addr_of_mut!((*at).switchboard).write(SwitchboardRegistry::new());
@@ -1915,10 +1925,15 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             self.dispatch_interest_record(peers, record, answers);
             return 0;
         }
-        let untaken =
-            peers
-                .subscribers
-                .dispatch_record(&peers.keys, &mut self.tables, cx, record, answers);
+        let mut frame = Default::default();
+        let untaken = peers.subscribers.dispatch_record(
+            &peers.keys,
+            &mut self.tables,
+            cx,
+            record,
+            answers,
+            self.room.buffer(&mut frame),
+        );
         let taken = Taken {
             replies: false,
             ahead: taken,
@@ -1931,7 +1946,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
 
     /// A Declare lent where its frame lies, for a caller that matched the record's kind once and
     /// hands each kind to its own entry (a Push's sample handed out one subscriber at a time,
-    /// `SubscriberPeer::lend_in_place`): the subscribers' side binds the aliases it declares
+    /// `SubscriberPeer::lend_in_place_apart`): the subscribers' side binds the aliases it declares
     /// (`SubscriberPeer::take_declare`), which the declaration planes after it resolve
     /// through (`Self::planes_of_record`'s Declare arm), and no sample reaches `cx`, so a
     /// delivery that holds no sample is enough for it. What else the caller took itself it says
@@ -1953,10 +1968,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         // A key's own record is the aliases' alone: a row keeps the text its key resolved to as it
         // was declared, so an alias bound or unbound after it moves no row. What it says beside
         // its body, that the peer answers Interests, is read of it as of any Declare.
-        if peers
-            .subscribers
-            .take_declare(&peers.keys, &mut self.tables, declare)
-        {
+        let mut frame = Default::default();
+        if peers.subscribers.take_declare(
+            &peers.keys,
+            &mut self.tables,
+            declare,
+            self.room.buffer(&mut frame),
+        ) {
             let interest_id = declare.view().interest_id.as_option().copied();
             return peers.remote.interest_named(interest_id);
         }
@@ -1988,9 +2006,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         answers: &dyn DeclareReplySink,
     ) {
         let opened = answers.begin_answer();
-        peers
-            .subscribers
-            .take_interest_of_record(&peers.keys, &mut self.tables, record, answers);
+        let mut frame = Default::default();
+        peers.subscribers.take_interest_of_record(
+            &peers.keys,
+            &mut self.tables,
+            record,
+            answers,
+            self.room.buffer(&mut frame),
+        );
         self.interests_of_record(peers, record, answers);
         answers.end_answer(opened);
     }
@@ -2297,7 +2320,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let mut finals = crate::reply_pass::FinalsAtOnce::new(replies);
         let mut pass = crate::reply_pass::ReplyPass::new(
             bounds,
-            |parts: crate::reply_stage::ReplyParts<'_>| replies.send_reply_parts(parts),
+            |parts: &crate::reply_stage::ReplyParts<'_>| replies.send_reply_parts(parts),
         );
         peers
             .queries
@@ -2450,6 +2473,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             #[cfg(all(feature = "declare-queryable", not(feature = "declare-subscriber")))]
             let (kind, table) = (DeclKind::Queryable, &mut self.remote_queryables.0);
             let meets = |key: &str| own_tables.watches_declared(kind, key);
+            let mut frame = Default::default();
             table.dispatch_record_of_kind(
                 kind,
                 &mut peers.remote,
@@ -2463,6 +2487,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                         own_tables.filter_moves(),
                     ),
                 },
+                self.room.buffer(&mut frame),
             )
         };
         #[cfg(not(any(feature = "declare-subscriber", feature = "declare-queryable")))]
@@ -5081,7 +5106,7 @@ mod tests {
     #[cfg(feature = "interest-answer")]
     impl ResponseSink for Bursts {
         #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-        fn send_reply_parts(&self, _parts: crate::reply_stage::ReplyParts<'_>) {}
+        fn send_reply_parts(&self, _parts: &crate::reply_stage::ReplyParts<'_>) {}
 
         #[cfg(feature = "codec-response-final")]
         fn send_response_final(
@@ -5276,6 +5301,7 @@ mod placed_tests {
     ) -> (SlotObserverOf<TableSinks, Region>, KeySpace) {
         let (tables, keys) = placed::<BoxedRows>(rows, key_bytes);
         let mut observer = SlotObserverOf {
+            room: Default::default(),
             tables,
             #[cfg(feature = "switchboard")]
             switchboard: SwitchboardRegistry::new(),
@@ -5470,6 +5496,117 @@ mod placed_tests {
             &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(observer.flush_declarations_on_link_loss(&mut peers), 0);
+    }
+
+    /// The peers of a session's faces compose every key their Declares name in the session's one
+    /// room, an alias's and a subscriber's alike, each over what the last one left there, and each
+    /// row keeps its own. A key past the room is refused and counted, the rows as they were. Turned
+    /// red by a table that composes in a room of its own, which leaves the session's as it was, or
+    /// by a key composed after the last one.
+    #[cfg(all(
+        wz_lent_records,
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "rx-control"
+    ))]
+    #[test]
+    fn a_sessions_peers_compose_the_keys_they_declare_in_its_one_room() {
+        use crate::wireexpr_resolve::ComposeRoom;
+        use alloc::string::{String, ToString};
+        use alloc::vec::Vec;
+        use wz_codecs::lent::{
+            DeclKexpr, DeclSubscriber, Declare, DeclareVariant, Wireexpr, WireexprLocal,
+            WireexprVariant,
+        };
+        type Peers = PeerTables<crate::bounded::Static>;
+
+        /// The key the sender's id `base` names with `suffix` after it, or `suffix` whole.
+        fn key(base: u16, suffix: &str) -> Wireexpr<'_> {
+            Wireexpr {
+                body: WireexprVariant::WireexprLocal(WireexprLocal {
+                    id: base,
+                    suffix_len: Some(suffix.len() as u64).into(),
+                    suffix: Some(
+                        sce_forge_runtime::codec::Text::try_from(suffix).expect("a key's text"),
+                    )
+                    .into(),
+                }),
+            }
+        }
+        let alias = |id, keyexpr| {
+            DeclareVariant::CodecZenohDeclKexpr(DeclKexpr {
+                id,
+                keyexpr,
+                ..Default::default()
+            })
+        };
+        let subscriber = |id, keyexpr| {
+            DeclareVariant::CodecZenohDeclSubscriber(DeclSubscriber {
+                id,
+                keyexpr,
+                ..Default::default()
+            })
+        };
+        let mut observer = observer_with(0);
+        let mut requesters = Requesters::<BoxedReplySink, BoxedReplySink>::new();
+        // The record read, and what the room holds after it.
+        let mut take = |peers: &mut Peers, body: DeclareVariant<'_>| -> String {
+            let wire = Declare {
+                body,
+                ..Default::default()
+            }
+            .encode_to_vec();
+            let declare = wz_codecs::declare::DeclareView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+            )
+            .expect("it decodes");
+            let record = crate::driver_loop::InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Declare(&declare),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            );
+            observer.dispatch_declare_record(
+                &mut (),
+                peers,
+                &mut requesters,
+                record.lent_declare().expect("a Declare"),
+                &NoOtherPeers,
+                TakenAhead::default(),
+            );
+            observer
+                .room
+                .buffer(&mut Default::default())
+                .as_str()
+                .to_string()
+        };
+        let (mut one, mut other) = (Peers::new_static(), Peers::new_static());
+        assert_eq!(
+            take(&mut one, alias(3, key(0, "one/longer/base"))),
+            "",
+            "CONTROL: a whole key is read where its frame lies"
+        );
+        take(&mut other, alias(3, key(0, "other")));
+        assert_eq!(take(&mut one, alias(4, key(3, "/x"))), "one/longer/base/x");
+        assert_eq!(take(&mut other, alias(4, key(3, "/y"))), "other/y");
+        assert_eq!(
+            take(&mut one, subscriber(1, key(4, "/s"))),
+            "one/longer/base/x/s"
+        );
+        assert_eq!(take(&mut other, subscriber(1, key(4, "/s"))), "other/y/s");
+
+        let long = "a".repeat(crate::caps::MAX_KEYEXPR_BYTES);
+        take(&mut other, alias(5, key(0, &long)));
+        take(&mut other, subscriber(2, key(5, "/s")));
+        assert_eq!(
+            other.remote_subscribers().refusals(),
+            1,
+            "a key past the room is refused and counted"
+        );
+        for (peers, held) in [(&one, "one/longer/base/x/s"), (&other, "other/y/s")] {
+            let rows: Vec<(u64, &str)> = peers.remote_subscribers().iter_declared().collect();
+            assert_eq!(rows, [(1, held)]);
+        }
     }
 
     /// Two subscriptions admitted by the session's limits: the third is refused as a full table,

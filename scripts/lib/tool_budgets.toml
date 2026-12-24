@@ -839,6 +839,14 @@ where = "local"
 mem_mb = 512
 where = "local"
 
+[tool."inventory_edits.py"]
+mem_mb = 128
+where = "local"
+
+[tool."inventory_edits.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."inventory_kinds.py"]
 mem_mb = 512
 where = "local"
@@ -1301,6 +1309,14 @@ where = "local"
 
 [tool."pico_windows_package.py --selftest"]
 mem_mb = 192
+where = "local"
+
+[tool."pico_windows_recorded.py"]
+mem_mb = 512
+where = "local"
+
+[tool."pico_windows_recorded.py --selftest"]
+mem_mb = 128
 where = "local"
 
 [tool."pin_constant_binding_gate.py"]
@@ -2032,6 +2048,14 @@ mem_mb = 512
 where = "local"
 
 [tool."zenoh_c_archive_arm.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."zenoh_c_arm_headers.py"]
+mem_mb = 512
+where = "local"
+
+[tool."zenoh_c_arm_headers.py --selftest"]
 mem_mb = 128
 where = "local"
 

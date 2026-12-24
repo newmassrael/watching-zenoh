@@ -379,16 +379,14 @@ pub trait Storage: 'static {
     /// ends where it starts ([`HeapOnly::granted`]) and is not compiled into the policy's reads.
     type HeapForm: HeapOnly;
 
-    /// Where the peer's side of a table of this policy composes a key it cannot lend while it
-    /// delivers one of the peer's messages (a mapping's literal with the message's suffix after
-    /// it, or a literal of the session's own space): the delivering call's own buffer on the
-    /// growable and the static policy; a row inline in the table where the tables keep what the
-    /// peer writes inline ([`ComposeInline`](crate::wireexpr_resolve::ComposeInline)); and where
-    /// the session keeps it in its pools, the session's one row, kept with their directory
-    /// (`wireexpr_resolve::SessionRoom`), so a face holds no room of its own. Composing a key
-    /// takes no memory after the open on every bounded policy.
+    /// Where a session whose own tables are of this policy composes a key of a peer's it cannot
+    /// lend while it reads one of the peer's records (a mapping's literal with the record's suffix
+    /// after it, or a literal of the session's own space): the reading call's own buffer on the
+    /// growable and the static policy, and one row the session holds with its tables on every other
+    /// ([`ComposeInline`](crate::wireexpr_resolve::ComposeInline)). Composing a key takes no memory
+    /// after the open on every bounded policy.
     #[cfg(feature = "storage-profile")]
-    type Compose: crate::wireexpr_resolve::ComposeRoom<Self::Keys>;
+    type Compose: crate::wireexpr_resolve::ComposeRoom;
 }
 
 /// When a table of a [`Storage`] policy takes the memory its rows lie in ([`Storage::TAKEN`]): a
@@ -561,6 +559,10 @@ macro_rules! zero_empty {
 /// guarantees (a reference, `NonNull`, a `NonZero` integer), so a field of a region that may hold
 /// a counted handle, a transport or a generated value is one of these instead, and the region's
 /// zeroed block holds none of them.
+///
+/// The flag lies first (`repr(C)`): none is written without a byte of the value's place
+/// ([`Self::write_none`]), so a value that ends what is written as a session opens may lie past it.
+#[repr(C)]
 pub struct ZeroOption<T> {
     held: bool,
     value: core::mem::MaybeUninit<T>,
@@ -579,6 +581,20 @@ impl<T> ZeroOption<T> {
             held: true,
             value: core::mem::MaybeUninit::new(value),
         }
+    }
+
+    /// The bytes ahead of the value's place: the flag's, which alone none is written in.
+    pub const FLAG_BYTES: usize = core::mem::offset_of!(Self, value);
+
+    /// Write none at `at`: the flag alone, the value's place left as it lies.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it; what it held is overwritten
+    /// without being dropped.
+    #[inline(always)]
+    pub unsafe fn write_none(at: *mut Self) {
+        // SAFETY: the caller's contract; one field's place is written.
+        unsafe { core::ptr::addr_of_mut!((*at).held).write(false) }
     }
 
     /// Whether a value is held.
@@ -632,6 +648,22 @@ impl<T> ZeroOption<T> {
         }
     }
 
+    /// Let go of the value held where it lies, leaving none.
+    pub fn clear(&mut self) {
+        if core::mem::take(&mut self.held) {
+            // SAFETY: the value is initialised (`held` was set), and `held` is cleared first, so
+            // the value is dropped once.
+            unsafe { self.value.assume_init_drop() }
+        }
+    }
+
+    /// Hold `value`, the value held before let go of where it lay.
+    pub fn put(&mut self, value: T) {
+        self.clear();
+        self.value.write(value);
+        self.held = true;
+    }
+
     /// Hold `value`, answering the value held before.
     pub fn replace(&mut self, value: T) -> Option<T> {
         let before = self.take();
@@ -652,7 +684,7 @@ impl<T> ZeroOption<T> {
 
 impl<T> Drop for ZeroOption<T> {
     fn drop(&mut self) {
-        drop(self.take());
+        self.clear();
     }
 }
 
@@ -691,14 +723,13 @@ unsafe impl<T> ZeroEmpty for ZeroOption<T> {}
 pub unsafe trait ZeroSeqs: Storage {}
 
 /// A policy each of whose tables a peer writes is [`ZeroEmpty`] too: its tables of ids and its
-/// pooled sequences, whatever they hold, its handle to the key arena, its epoch and its room to
-/// compose keys in. A peer's tables of it are empty at all zero bytes, so they are made by their
-/// place written zero, as a region's are, and not field by field.
+/// pooled sequences, whatever they hold, its handle to the key arena and its epoch. A peer's tables
+/// of it are empty at all zero bytes, so they are made by their place written zero, as a region's
+/// are, and not field by field.
 ///
 /// # Safety
 /// `Self: ZeroSeqs`; for every `V`, `T` and `N`, `Self::Ids<V, N>` and `Self::Pooled<T, N>`
-/// are `ZeroEmpty`; `Self::Keys` is `ZeroEmpty`, `Self::Epoch` is zero-sized or `ZeroEmpty`,
-/// and, with `storage-profile`, `Self::Compose` is `ZeroEmpty`.
+/// are `ZeroEmpty`; `Self::Keys` is `ZeroEmpty`, and `Self::Epoch` is zero-sized or `ZeroEmpty`.
 pub unsafe trait ZeroTables: ZeroSeqs {}
 
 // SAFETY: heapless 0.8's `Vec` is its length and an array of `MaybeUninit` rows; a length of zero is
@@ -1142,7 +1173,7 @@ impl Storage for Heap {
     type Epoch = ();
     type HeapForm = ();
     #[cfg(feature = "storage-profile")]
-    type Compose = ();
+    type Compose = crate::wireexpr_resolve::ComposeInFrame;
 
     #[inline(always)]
     fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B> {
@@ -1195,7 +1226,7 @@ impl Storage for Static {
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
-    type Compose = ();
+    type Compose = crate::wireexpr_resolve::ComposeInFrame;
 
     #[inline(always)]
     fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B> {
@@ -1274,9 +1305,7 @@ impl Storage for Lent {
         crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
-    #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
-    type Compose = crate::wireexpr_resolve::ComposeInSession;
-    #[cfg(all(feature = "storage-profile", not(feature = "peer-row-pools")))]
+    #[cfg(feature = "storage-profile")]
     type Compose = crate::wireexpr_resolve::ComposeInline;
 
     #[inline(always)]
@@ -1298,8 +1327,8 @@ impl Storage for Lent {
 /// the region's [`KeyArena`](crate::key_arena::KeyArena), as [`Lent`]'s does in the arena's. A table
 /// a peer writes keeps its rows inline at its build capacity, as the static policy's do: the
 /// region holds one face, so there is no pool to share. A key composed while a peer's message is
-/// delivered is composed in a row inline in the table, the session's one as the region holds one
-/// face (`ComposeInline`).
+/// delivered is composed in the one row the session holds for it beside its own tables
+/// (`ComposeInline`).
 pub struct Region;
 
 impl Storage for Region {
@@ -1395,7 +1424,7 @@ unsafe impl ZeroEmpty for SetHandle {}
 /// ([`CountedSeq`](crate::row_pool::CountedSeq)), each NEW row a row of its kind of the session's
 /// budget too, so the session's peers hold what they write to the session's bounds together as a
 /// lent session's pools hold them. A key composed while a peer's message is delivered is composed
-/// in a row inline in the table, as on [`Region`].
+/// in the session's one row, as on [`Region`].
 #[cfg(feature = "alloc")]
 pub struct OnUse;
 
@@ -1533,13 +1562,11 @@ unsafe impl ZeroSeqs for Region {}
 #[cfg(feature = "alloc")]
 unsafe impl ZeroSeqs for OnUse {}
 // SAFETY: its ids are a `FixedIdMap` and its pooled sequences a `BoundedVec` of the static policy,
-// both `ZeroEmpty`; its key handle a `LentKeys` of none (`ZeroEmpty`); its epoch `()`; its room
-// to compose in a `ComposeInline` (`ZeroEmpty`).
+// both `ZeroEmpty`; its key handle a `LentKeys` of none (`ZeroEmpty`); its epoch `()`.
 unsafe impl ZeroTables for Region {}
 // SAFETY: with `peer-row-pools` its ids and its aliases are each a `PooledIdMap` and its pooled
 // sequences `PooledRows`, whose zero head is a table of a shared pool holding none (`ZeroEmpty`);
-// without it, as `Region`'s. Its key handle and its epoch as `Region`'s; its room to compose in
-// a `ComposeInSession`, of no bytes, with the pools, and without them a `ComposeInline`.
+// without it, as `Region`'s. Its key handle and its epoch as `Region`'s.
 unsafe impl ZeroTables for Lent {}
 
 /// The policy this build's features choose, and the default of every container's
@@ -5030,6 +5057,13 @@ impl At {
         Some(Self(offset as u32))
     }
 
+    /// Where the row after `sum` bytes of its section lies, in the arena's body where `body` says
+    /// so: `sum` is a sum of spans ([`Arena::span`]), so on [`ARENA_ALIGN`] with nothing to judge.
+    pub const fn after(sum: u32, body: bool) -> Self {
+        debug_assert!((sum as usize).is_multiple_of(ARENA_ALIGN), "a sum of spans");
+        Self((sum & !(ARENA_ROUND_UP as u32)) | if body { IN_BODY } else { 0 })
+    }
+
     /// The same offset into the arena's body.
     pub const fn in_body(self) -> Self {
         Self(self.0 | IN_BODY)
@@ -6317,6 +6351,10 @@ mod tests {
         assert_eq!(At::laid(0), Some(At::START));
         assert_eq!(At::laid(ARENA_ALIGN).map(At::offset), Some(ARENA_ALIGN));
         assert_eq!(At::laid(ARENA_ALIGN + 1), None, "off the alignment");
+        for (sum, body) in [(0, false), (0, true), (48, false), (!15, true)] {
+            let at = At::after(sum, body);
+            assert_eq!((at.offset(), at.is_body()), (sum as usize, body));
+        }
         assert_eq!(At::laid(u32::MAX as usize + 1), None, "past 32 bits");
         assert_eq!(At::START.past(1).offset(), ARENA_ALIGN);
         assert_eq!(At::START.past(0).offset(), 0);
@@ -7777,6 +7815,51 @@ mod tests {
         assert_eq!(ZeroOption::from(Some(3u8)).as_ref(), Some(&3));
     }
 
+    /// A `ZeroOption` lets go of its value where it lies: `put` of the one held before, `clear` of
+    /// the one held, once. Turned red by a `put` that writes over a value held, or by a `clear`
+    /// that leaves the flag set.
+    #[test]
+    fn a_zero_option_lets_go_of_its_value_where_it_lies() {
+        let (first, second) = (std::rc::Rc::new(1u32), std::rc::Rc::new(2u32));
+        let mut place = ZeroOption::NONE;
+        place.clear();
+        place.put(std::rc::Rc::clone(&first));
+        assert_eq!(std::rc::Rc::strong_count(&first), 2);
+        place.put(std::rc::Rc::clone(&second));
+        assert_eq!(std::rc::Rc::strong_count(&first), 1);
+        assert_eq!(place.as_deref(), Some(&2));
+        place.clear();
+        assert!(place.is_none());
+        assert_eq!(std::rc::Rc::strong_count(&second), 1);
+        drop(place);
+        assert_eq!(std::rc::Rc::strong_count(&second), 1, "dropped once");
+    }
+
+    /// None is written in the flag's bytes alone, which lie ahead of the value's place. Turned red
+    /// by a `write_none` that writes the value's place, or by a flag laid out past it.
+    #[test]
+    fn a_zero_options_none_is_written_ahead_of_its_value() {
+        const LEFT: u8 = 0x5a;
+        type Place = ZeroOption<[u64; 4]>;
+        let mut place = core::mem::MaybeUninit::<Place>::uninit();
+        let at = place.as_mut_ptr();
+        // SAFETY: the place is this test's own, aligned for one; its bytes were all written before
+        // they are read, and it is read as a value only once none is written in it.
+        let (past, none) = unsafe {
+            at.cast::<u8>()
+                .write_bytes(LEFT, core::mem::size_of::<Place>());
+            Place::write_none(at);
+            let past = core::slice::from_raw_parts(
+                at.cast::<u8>().add(Place::FLAG_BYTES),
+                core::mem::size_of::<Place>() - Place::FLAG_BYTES,
+            );
+            (past.iter().all(|byte| *byte == LEFT), (*at).is_none())
+        };
+        assert!(past, "the value's place is left as it lay");
+        assert!(none);
+        assert_eq!(Place::FLAG_BYTES, core::mem::align_of::<u64>());
+    }
+
     /// A block of two tables of the lent policy and one of the static policy.
     #[repr(C)]
     struct TwoTables {
@@ -8295,25 +8378,19 @@ mod tests {
         assert_eq!(Span::default().room(), 0);
     }
 
-    /// A room inline in a table composes a key in the row it holds, and of all zero bytes holds
-    /// none.
+    /// A room of one row composes a key in the row it holds, and of all zero bytes holds none.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn an_inline_room_composes_in_its_own_row() {
         use crate::wireexpr_resolve::{ComposeInline, ComposeRoom};
         let mut room = zeroed::<ComposeInline>();
-        // The trait ties the buffer to the frame's borrow, so each use takes it again.
-        assert_eq!(
-            ComposeRoom::<()>::buffer(&mut room, &(), &mut ()).as_str(),
-            ""
-        );
-        assert!(ComposeRoom::<()>::buffer(&mut room, &(), &mut ())
+        // The buffer borrows the room and the frame, so each use takes it again.
+        assert_eq!(room.buffer(&mut Default::default()).as_str(), "");
+        assert!(room
+            .buffer(&mut Default::default())
             .push_str("demo/key")
             .is_ok());
-        assert_eq!(
-            ComposeRoom::<()>::buffer(&mut room, &(), &mut ()).as_str(),
-            "demo/key"
-        );
+        assert_eq!(room.buffer(&mut Default::default()).as_str(), "demo/key");
     }
 
     /// A set's column holds the span its description lent it, not a pointer nor its bound: a list's

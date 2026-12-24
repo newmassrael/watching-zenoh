@@ -2013,6 +2013,52 @@ fn a_refused_querys_final_waits_in_its_faces_mark_while_another_send_holds_the_p
     });
 }
 
+/// A Final left owed goes on the link its query came in on alone, by the generation that link's
+/// placing wrote in the face's row: one of another generation goes on no link of the row, and once
+/// the link is lost the row holds no generation, so the lost link's own Final goes on none either,
+/// nor does one of the session's own get, whose generation is no link's. CONTROL: the link's own
+/// Final goes on it while it is up. Turned red by a loss that leaves the generation in the row
+/// (`DirectIo::lose`), or a row of no link read as one whose generation is zero
+/// (`DirectFace::answers_unsent`).
+#[cfg(wz_owes_answers)]
+#[test]
+fn an_owed_final_goes_on_the_link_its_query_came_on_until_that_link_is_lost() {
+    use wz_session_core::query_plane::LOCAL_QUERY;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf4),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        sim.rest(&engine);
+        assert_eq!(engine.faces_up(), 1, "CONTROL: the link is up");
+        let (link, _) = engine.answers_on_link(0, [LOCAL_QUERY; 2]);
+        assert_ne!(link, LOCAL_QUERY, "a link has a generation of its own");
+        assert_eq!(
+            engine.answers_on_link(0, [link, link + 1]),
+            (link, [true, false]),
+            "the link's own Final goes on it, another link's does not"
+        );
+        router.send(Command::Close);
+        sim.steps_until_closed(&engine, "the link's end to end the session");
+        assert_eq!(
+            engine.faces_up(),
+            0,
+            "CONTROL: the session ended with its link"
+        );
+        assert_eq!(
+            engine.answers_on_link(0, [link, LOCAL_QUERY]),
+            (LOCAL_QUERY, [false, false]),
+            "nothing goes on the link the row lost"
+        );
+    });
+}
+
 /// The Finals the session owes its links are bounded by its rows for queries, whichever link stops
 /// taking bytes: a Final left unsent keeps its query's place in the quota, so a second link's
 /// queries take no row the first link's unsent Finals hold and are refused instead, each answered
@@ -2302,15 +2348,18 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
     use wz_session_core::query_mode::ConsolidationMode;
     use wz_session_core::session_init_params::TxQueueConf;
     use wz_session_core::WhatAmI;
+    /// The bytes of Requests a session keeps before its read stops, which the build's limits
+    /// state: what this test sends is sized by it.
+    const BATCH: usize = wz_session_core::caps::PICO_UNICAST_BATCH_BYTES;
     /// The most a stream end holds unread.
-    const WINDOW: usize = 4096;
-    /// The gets each session asks of the other at once, their keys long enough that the Requests
-    /// past the first take more than a batch kept, and all of them fit the window.
+    const WINDOW: usize = 2 * BATCH;
+    /// The gets each session asks of the other at once, their payloads long enough that the
+    /// Requests past the first take more than a batch kept, and all of them fit the window.
     const GETS: usize = 12;
-    const KEY_TAIL: usize = 200;
+    const ASKED: usize = BATCH / 8;
     /// The replies each query is answered with: together past the window.
     const REPLIES: usize = 8;
-    const PAYLOAD: usize = 768;
+    const PAYLOAD: usize = WINDOW / 16 * 3;
     /// The sessions' wait for room, well inside their lease.
     const WAIT_MS: u64 = 20;
     each_seed(|seed| {
@@ -2348,12 +2397,13 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
             a.faces_up() == 1 && b.faces_up() == 1
         });
         sim.turns_to_rest();
-        let opts = remote_get().with_consolidation(ConsolidationMode::None);
-        let tail = "x".repeat(KEY_TAIL);
+        let opts = remote_get()
+            .with_consolidation(ConsolidationMode::None)
+            .with_payload(vec![0x71; ASKED]);
         for _ in 0..GETS {
-            let (asked, _) = ask(&*a, &format!("demo/stopped/b/{tail}"), &opts, None);
+            let (asked, _) = ask(&*a, "demo/stopped/b/x", &opts, None);
             asked.expect("A's get is sent");
-            let (asked, _) = ask(&*b, &format!("demo/stopped/a/{tail}"), &opts, None);
+            let (asked, _) = ask(&*b, "demo/stopped/a/x", &opts, None);
             asked.expect("B's get is sent");
         }
         sim.turns_until("both reads to stop", || {

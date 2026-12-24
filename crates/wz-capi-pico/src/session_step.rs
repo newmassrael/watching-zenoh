@@ -149,31 +149,40 @@ fn step_reported(
     handle: &crate::session::PicoSessionHandle,
     timeout_ms: u32,
 ) -> Result<zext_session_step_report_t, ZResult> {
-    let reported = {
-        let engine = crate::session::engine_held(handle);
-        let step = || engine.step_reported(timeout_ms);
-        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-        let (stepped, sends_not_made) = match handle.drive_thread.as_ref() {
-            Some(drive_thread) => {
-                if let Some(code) = drive_thread.refuses_step() {
-                    return Err(code);
-                }
-                (drive_thread.step(step), drive_thread.take_sends_not_made())
+    // One call of the engine's step, with a drive thread or without: a second would keep the step a
+    // body of its own, which this one door calls.
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    let stepping = match handle.drive_thread.as_ref() {
+        Some(drive_thread) => {
+            if let Some(code) = drive_thread.refuses_step() {
+                return Err(code);
             }
-            None => (step(), 0),
-        };
-        // A build of one thread with no drive door has no drive thread to answer for.
-        #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
-        let (stepped, sends_not_made) = (step(), 0);
-        stepped.map(|done| zext_session_step_report_t {
+            Some((drive_thread, drive_thread.begin_step()))
+        }
+        None => None,
+    };
+    let stepped = crate::session::engine_held(handle).step_reported(timeout_ms);
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    let sends_not_made = match stepping {
+        Some((drive_thread, step)) => {
+            step.end();
+            drive_thread.take_sends_not_made()
+        }
+        None => 0,
+    };
+    // A build of one thread with no drive door has no drive thread to answer for.
+    #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
+    let sends_not_made = 0;
+    match stepped {
+        Ok(done) => Ok(zext_session_step_report_t {
             next_due_ms: done.next_due_ms,
             sends_not_made,
             writes_not_sent: done.writes_not_sent,
-            faces_up: u16::try_from(done.faces_up).unwrap_or(u16::MAX),
+            faces_up: done.faces_up,
             ..Default::default()
-        })
-    };
-    reported.map_err(|refused| result_of(Err(refused)))
+        }),
+        Err(refused) => Err(result_of(Err(refused))),
+    }
 }
 
 #[cfg(test)]

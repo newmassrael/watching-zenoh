@@ -13,7 +13,7 @@
 //! or settled as such (`LinkOutcome::Aborted`), and a write's group that held no member is told so
 //! (`LinkReason::NoPeer`).
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 use wz_session_core::link_report::LinkReport;
 use wz_session_core::link_report::ReportRef;
 pub(super) use wz_session_core::link_report::{LinkOutcome, LinkRefusal};
@@ -225,7 +225,7 @@ pub(super) trait MemberIds {
 
 /// What one send of a write's leg on a face or a group came to: `took` where the link or the
 /// group took it; otherwise what the send answered the write, a link that was down passed over as
-/// no failure (`leg_outcome`), a refusal of its size the link's refusal of a message too large, a
+/// no failure (`leg_failure`), a refusal of its size the link's refusal of a message too large, a
 /// chain no retry begins (`FanoutError::RetriedChain`, of a list alone, whose retry is reported)
 /// one it cannot carry out as stated, and every other failure a send that did not leave for want
 /// of room or time.

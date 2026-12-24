@@ -1154,11 +1154,10 @@ face-send-places = ["reader-never-waits"]
 # (`wz-session-core/tx-kept-chain`).
 # The rest of a frame a link's stream did not take is the link's to keep and write on
 # (`wz-runtime-coop/keeps-rest`), as no send waits for the stream to take it.
-# The read writes on its link beside a send that holds it, so the link's conduits keep a lock of
-# their own (`wz-session-core/tx-conduit-lock`).
+# The read writes on its link under the face's place, as every send on the face does, so the
+# link's conduits keep no lock of their own.
 reader-never-waits = [
     "wz-session-core/tx-kept-chain",
-    "wz-session-core/tx-conduit-lock",
     "wz-runtime-coop/keeps-rest",
 ]
 # A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
@@ -1170,12 +1169,13 @@ reader-never-waits = [
 prepared-group-puts = []
 # The Pushes of one publisher on one link handed as a run (`build.rs`, `wz_push_runs`;
 # `docs/design/one-message-paths.md`, R1 and R2): a link's read knows a Push that repeats one of
-# the last it handed by the bytes before its payload, and hands it to that one's subscriber with no
+# the last it handed by the bytes up to its Put's header, and hands it, with its own time, encoding
+# and payload, to that one's subscriber with no
 # key read, no row matched and no lock of the session's taken. Without it each Push is read and
 # matched, as zenoh-pico reads each, and the links' reads keep none. Named by the pico ABI's
-# capability of the same name, which the zenoh-pico preset leaves off. Only a build with a read
-# task beside the program's calls hands runs, so it asks for `threads`.
-push-runs = ["threads"]
+# capability of the same name, which the zenoh-pico preset leaves off. A build of one thread hands
+# them too, each link's read keeping one Push where a build with a read task keeps four.
+push-runs = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
 # and the port a C program's calls are made into (`program_port`), over the session core's
@@ -1186,6 +1186,14 @@ app-transport = [
     "reader-never-waits",
     "wz-runtime-coop/app-link",
     "wz-session-core/app-link",
+]
+# `app-transport-lend`: the program's stack receives a stream's bytes into the places its session
+# reads them in (the runtime's `app-link-lend`), lent and given back at the session core's transport
+# object, which the pico ABI's capability of the same name is a door to.
+app-transport-lend = [
+    "app-transport",
+    "wz-runtime-coop/app-link-lend",
+    "wz-session-core/app-link-lend",
 ]
 # The multicast groups a session joins (`CoopConfig::groups`), each a face of the session: the
 # session shell's group session (`wz-session-mcu`'s `group_drive`, the one an MCU
@@ -2049,6 +2057,7 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+app-transport-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
 listen-set = "use: A program bounds the handshakes of one address its session listens on apart from those of its other addresses."
 replay-cache = "use: A subscriber that arrives late is given what a publisher last sent, and what the publisher sends while it answers comes behind that answer."
 

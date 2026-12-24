@@ -131,6 +131,12 @@ impl OneThreadDeliveries {
         Owing(core::marker::PhantomData)
     }
 
+    /// Whether a let-go waits for the delivery in flight: one deferred and not yet run.
+    #[cfg(all(not(feature = "threads"), wz_push_runs))]
+    pub(super) fn owes(&self) -> bool {
+        !self.deferred.load(Ordering::Relaxed).is_null()
+    }
+
     /// Run `f` as a delivery, told whether it is one: `false` inside the delivery already made,
     /// which a callback that steps its session again is.
     pub(super) fn within<R>(&self, f: impl FnOnce(bool) -> R) -> R {
@@ -562,14 +568,17 @@ impl Deliveries {
         self.delivers(me)
     }
 
-    /// Whether the thread of `word` delivers for the engine now.
+    /// Whether the calling thread, `word` its own, delivers for the engine now.
     fn delivers(&self, word: usize) -> bool {
+        // Every delivery but the standing thread's, which holds the owner's place, is counted in
+        // from before it holds a place until after, so its own thread reads the count above zero.
         self.owner.load(Ordering::Acquire) == word
-            || self
-                .places
-                .iter()
-                .any(|place| place.load(Ordering::Acquire) == word)
-            || (self.beside.load(Ordering::Acquire) > 0 && self.is_beside(word))
+            || (self.active.load(Ordering::Acquire) != 0
+                && (self
+                    .places
+                    .iter()
+                    .any(|place| place.load(Ordering::Acquire) == word)
+                    || (self.beside.load(Ordering::Acquire) > 0 && self.is_beside(word))))
     }
 
     /// Whether the thread of `word` is linked in the list of those delivering beside the owner.

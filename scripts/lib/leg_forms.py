@@ -151,8 +151,10 @@ FORM_UNIT = "form"
 #: A word of a source, and what follows the name of a function where it is called or named with its types.
 #: The characters a path pattern of bx reads as its own, or refuses.
 NOT_SPELLED = frozenset("[]{}\\*?\n")
-#: bx's pattern for the names of the tree's root directory (bx RFC 0020, 4.2).
+#: bx's pattern for the names of the tree's root directory, and what stands before a pattern of names whose
+#: files a unit may also ask the status of and not open (bx RFC 0020, 4.2).
 ROOT_LISTING = "./"
+LOOK = "look:"
 
 WORD = re.compile(r"\w+")
 CALLED = re.compile(r"\s*(?:\(|::\s*<)")
@@ -953,11 +955,14 @@ def held_by(form: Form) -> str:
     return f"leg {form.legs[0]}" + (f" and {len(form.legs) - 1} more" if len(form.legs) > 1 else "")
 
 
-def patterns(entries: Iterable[str], taken: set[str], links: set[str], listed: set[str]) -> list[str]:
-    """`taken` files, `links` submodules and the names in the directories `listed`, of a tree whose
+def patterns(entries: Iterable[str], taken: set[str], links: set[str], listed: set[str],
+             looked: set[str] = frozenset()) -> list[str]:
+    """`taken` files, `links` submodules, the names in the directories `listed` and those in the
+    directories `looked`, whose files are asked their status too, of a tree whose
     paths are `entries`, as bx's input patterns (bx RFC 0020, 4.2): `<dir>/**` for the highest
     directory all of whose paths are given, which lists it too, a path for a file beside one that is
-    not, and `<dir>/` for the names alone. Every pattern is made of paths of the tree. Unread for a
+    not, `<dir>/` for the names alone, and `look:<dir>/`, or `look:<dir>/**/` for the highest
+    directory of which every one below is looked at. Every pattern is made of paths of the tree. Unread for a
     path no pattern spells."""
     given = taken | links
     partial = {""}
@@ -974,21 +979,35 @@ def patterns(entries: Iterable[str], taken: set[str], links: set[str], listed: s
             out.add(path)
         else:
             whole.add(top)
-    for d in listed:
+
+    def within(d: str, tops: set[str]) -> bool:
         parts = d.split("/")
-        if not any("/".join(parts[:i]) in whole for i in range(1, len(parts) + 1)):
-            out.add(f"{d}/" if d else ROOT_LISTING)
-    odd = next((p for p in sorted(out | whole) if not NOT_SPELLED.isdisjoint(p)), None)
+        return any("/".join(parts[:i]) in tops for i in range(1, len(parts) + 1))
+
+    named = {d for d in listed - looked if not within(d, whole)}
+    asked = {d for d in looked if not within(d, whole)}
+    dirs = {"/".join(parts[:i]) for parts in (p.split("/") for p in entries) for i in range(1, len(parts))}
+    unasked = {"/".join(parts[:i]) for parts in (d.split("/") for d in dirs - asked if not within(d, whole))
+               for i in range(1, len(parts) + 1)}
+    deep = {d for d in asked & {posixpath.dirname(x) for x in dirs} if d and d not in unasked}
+    deep = {d for d in deep if not within(posixpath.dirname(d), deep)}
+    out |= {_listing(d) for d in named} | {LOOK + _listing(d) for d in asked if not within(d, deep)}
+    odd = next((p for p in sorted(out | whole | deep) if not NOT_SPELLED.isdisjoint(p)), None)
     if odd is not None:
         raise Unread(f"the name of {odd!r} has a character no pattern of bx spells")
-    return sorted(out | {f"{d}/**" for d in whole})
+    return sorted(out | {f"{d}/**" for d in whole} | {f"{LOOK}{d}/**/" for d in deep})
+
+
+def _listing(d: str) -> str:
+    return f"{d}/" if d else ROOT_LISTING
 
 
 def inputs(form: Form, tree: GitTree) -> list[str]:
     """What the form's unit reads of `tree`, as bx's input patterns: the listing `lane_digest` keys
-    the same build by (`build_record`), what cargo touches of the packages it loads and does not
-    build (`lane_graph.loaded`), and the runner's own files. Unread where that listing is the whole
-    tree or cannot be made."""
+    the same build by (`build_record`), what cargo touches of the packages it loads
+    (`lane_graph.loaded`), and the runner's own files. A file cargo only looks at is given by its
+    name: a copy shows it empty and of one time, so what it holds cannot reach the verdict, and an open
+    of it leaves the run unmeasured. Unread where that listing is the whole tree or cannot be made."""
     import lane_digest  # noqa: PLC0415 -- the reader of a build's inputs, for units alone
     import preflight_shapes  # noqa: PLC0415
     import shape_runner  # noqa: PLC0415
@@ -1008,13 +1027,13 @@ def inputs(form: Form, tree: GitTree) -> list[str]:
     # The record's lock entries of this workspace name the packages the form builds.
     mine = f"{form.root}: "
     built = [e[len(mine):] for e in record["inputs"]["lock"] if e.startswith(mine)]
-    files, listed = lane_graph.loaded(tree, space, built)
+    files, looked, listed = lane_graph.loaded(tree, space, built)
     files |= {row[0] for row in record["inputs"]["files"]}
     # Python lists the runner's directory to find what it imports.
     place = posixpath.dirname(preflight_shapes.RUNNER)
     files |= {p for p in (preflight_shapes.RUNNER, shape_runner.BUILD_EVIDENCE, f"{place}/tool_memory.py",
                           f"{place}/{tool_memory.TABLE}") if p in tree.entries}
-    return patterns(tree.entries, files, {row[0] for row in record["inputs"]["gitlinks"]}, listed | {place})
+    return patterns(tree.entries, files, {row[0] for row in record["inputs"]["gitlinks"]}, listed | {place}, looked)
 
 
 def form_mem_gb(env: Mapping[str, str]) -> float | None:
@@ -1784,6 +1803,13 @@ def selftest() -> None:
     assert patterns([*held, "v/x"], set(), {"v/sub"}, set()) == ["v/sub/**"]
     # Red if the root's names are spelled as anything but bx's root listing.
     assert patterns(held, set(), set(), {""}) == [ROOT_LISTING]
+    # What is only looked at: each directory by its name, the highest whose every directory is looked at with all
+    # below it, none under one given whole, and one listed as well once. Red if a directory nobody looks at is
+    # given with the one above it, or a file looked at is given by what it holds.
+    assert patterns(held, {"f/g.rs"}, {"v/sub"}, {"a", ""}, {"a/b", "f"}) == [ROOT_LISTING, "a/", "f/g.rs", "look:a/b/", "look:f/", "v/**"]
+    assert patterns(held, set(), set(), {"a"}, {"a", "a/b", ""}) == ["look:./", "look:a/**/"]
+    assert patterns([*held, "a/b/d/e.rs"], set(), set(), set(), {"a", "a/b"}) == ["look:a/", "look:a/b/"]
+    assert patterns(held, {"a/b/c.rs", "a/b/d.rs"}, set(), set(), {"a", "a/b"}) == ["a/b/**", "look:a/**/"]
     for name in ("a/[b].rs", "a/*"):
         try:
             patterns([name, "a/z"], {name}, set(), set())
@@ -1802,9 +1828,16 @@ def selftest() -> None:
             given = unit(form, tree)["inputs"]
             got: dict[str, str] = {}
             for p in given:
-                base = "" if p == ROOT_LISTING else p[:-len("**")] if p.endswith("/**") else p
-                rows = {e: "" if p.endswith("/") else tree.entries[e].oid for e in tree.entries
-                        if e == p or ((not base or base.endswith("/")) and e.startswith(base))}
+                listing = p.removeprefix(LOOK)
+                if listing.endswith("/"):
+                    # The names in each directory the pattern gives, and nothing of what they hold.
+                    base = "" if listing == ROOT_LISTING else listing.removesuffix("**/")
+                    deep = listing.endswith("/**/")
+                    rest = [e[len(base):].split("/") for e in tree.entries if e.startswith(base)]
+                    rows = {base + "/".join(r[:i]): "" for r in rest for i in range(1, len(r) + 1 if deep else 2)}
+                else:
+                    base = p[:-len("**")] if p.endswith("/**") else ""
+                    rows = {e: tree.entries[e].oid for e in tree.entries if e == p or (base and e.startswith(base))}
                 assert rows, f"{p} names no path of the tree"
                 got.update({f"{p} {e}": oid for e, oid in rows.items()})
             return got
@@ -1812,11 +1845,13 @@ def selftest() -> None:
         first = keyed({**FIXTURE, "scripts/run-ci.sh": "", ".github/workflows/ci.yml": "jobs: {}\n",
                        "scripts/lib/shape_runner.py": "", "rust-toolchain.toml": "",
                        "w/core/src/more.rs": "", "w/tool/src/more.rs": "", "w/tool/tests/t.rs": "", "docs/x.md": ""})
-        assert keyed({"w/tool/src/more.rs": "pub fn n() {}\n", "w/tool/tests/t.rs": "\n", "docs/x.md": "y"}) == first
+        # Red if a file cargo only looks up of a package the form does not build moves it by what it holds.
+        assert keyed({"w/tool/src/more.rs": "pub fn n() {}\n", "w/tool/tests/t.rs": "\n", "w/tool/src/lib.rs": "pub fn m() {}\n",
+                      "docs/x.md": "y"}) == first
         for moved in ({"w/core/src/more.rs": "pub fn n() {}\n"}, {"w/engine/src/new.rs": ""}, {"w/app/src/lib.rs": ""},
                       {"w/tool/Cargo.toml": FIXTURE["w/tool/Cargo.toml"] + "y = []\n"}, {"w/tool/tests/u.rs": ""},
                       {"w/Cargo.lock": FIXTURE["w/Cargo.lock"] + "\n"}, {"scripts/lib/shape_runner.py": "pass\n"},
-                      {"rust-toolchain.toml": "\n"}, {"w/tool/src/lib.rs": ""}):
+                      {"rust-toolchain.toml": "\n"}, {"w/tool/src/lib.rs": None, "w/tool/src/main.rs": "fn main() {}\n"}):
             after = keyed(moved)
             assert after != first, moved
             first = after
@@ -1829,6 +1864,8 @@ def selftest() -> None:
         scripted = unit(Form("w", "", "app", ()), GitTree(repo.root, "HEAD"))["inputs"]
         assert {ROOT_LISTING, "w/", "w/core/**", "w/engine/**", ".gitmodules"} <= set(scripted), scripted
         assert "w/tool/**" not in scripted, scripted
+        # Red if what cargo only looks at is given as names alone: the copy would refuse the look.
+        assert f"{LOOK}w/tool/**/" in scripted, scripted
 
     # A command read back is the form it was written from: a row of a form red after its landing
     # keeps the command, and the sheriff compiles it again from there. Red if a word is lost.

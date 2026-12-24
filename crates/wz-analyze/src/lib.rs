@@ -4861,6 +4861,8 @@ fn payload_block(
             type_hash,
             chosen_by,
             encoding_schema,
+            // The command line asks for whole values.
+            sized: _,
         } => {
             // R311y874 — the override is said on its OWN line, above the
             // fields. A reader whose rule was right and whose publisher is
@@ -9146,6 +9148,7 @@ mod message_name_tests {
             context: Default::default(),
             exceeds_negotiated_batch: false,
             body: Default::default(),
+            payload_unread: 0,
             carried: wz_session_core::passive::Carried::Nothing,
             inadmissible_on_link: false,
             sn_verdict: None,
@@ -9195,6 +9198,7 @@ mod message_name_tests {
             context: Default::default(),
             exceeds_negotiated_batch: false,
             body: Default::default(),
+            payload_unread: 0,
             carried: wz_session_core::passive::Carried::Nothing,
             inadmissible_on_link: false,
             sn_verdict: None,

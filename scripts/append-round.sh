@@ -33,6 +33,19 @@
 #       --changes-file <f> --verification-file <f> --carry-file <f> \
 #       --impact <id>[,<id>...]
 #
+# SEVERAL ROUNDS IN ONE CALL: each `--entry-id` begins the next round's arguments, so
+# the arguments above, once a round. Every precondition reads all of them at once, before
+# the first append: `scripts/file-round.sh` files a landing's rounds this way, and asked
+# once a round, the reads that do not depend on the round were most of its time.
+#
+# THE REASONS OF THE INVENTORY filed beside the rounds (`scripts/lib/inventory_edits.py`): each
+# `--reason-file <f>` is a text an entry of the inventory will hold, judged by the preconditions of a
+# round's prose and written by the caller. With reasons and no round's arguments they are all it judges.
+#
+# NOTHING IS APPENDED WHEN ANYTHING IS REFUSED, and everything refused is said: a check
+# that finds something does not keep the next one from being asked, each names the prose
+# file and the line (`<file>:<line>: <why>`), and the script ends 1 after the last.
+#
 # Arguments are passed through to `mnemosyne-cli append-changelog-entry`
 # UNCHANGED; this script adds a precondition and takes nothing away. A leading
 # `§` on an id is accepted and stripped for the lookup, because that is how the
@@ -40,7 +53,7 @@
 #
 # ## --check-only
 #
-# Resolves the ids and exits WITHOUT appending. That is what Layer C0i runs, in
+# Asks the preconditions and exits WITHOUT appending. That is what Layer C0i runs, in
 # both directions, and the flag exists for that reason: a refusal is the whole
 # value here, so it has to be something a lane can fail. R311y783 added it
 # because C0's store-reader gate refused this script for the right reason --
@@ -76,6 +89,9 @@ saw_impact=0
 check_only=0
 prev=""
 passthrough=()
+# Where each round's arguments begin in `passthrough`, one `--entry-id` a round.
+starts=()
+entries=()
 # R2729 — the round's own prose files, collected the same way the impact list
 # is: off THIS invocation's argv, never a list written down here. They are the
 # population of the home-path precondition below.
@@ -83,26 +99,63 @@ prose_files=()
 # The three files the CLI reads as one bullet per line; the decision file is
 # prose and is not among them.
 bullet_files=()
+reasons=0
 for arg in "$@"; do
+    if [[ "$prev" == --reason-file ]]; then
+        prose_files+=("$arg")
+        prev=""
+        continue
+    fi
     case "$prev" in
-        --impact) impact="$arg"; saw_impact=1 ;;
+        --impact) impact+="${impact:+,}$arg"; saw_impact=$((saw_impact + 1)) ;;
+        --entry-id) entries+=("$arg") ;;
         --decision-file) prose_files+=("$arg") ;;
         --changes-file|--verification-file|--carry-file)
             prose_files+=("$arg"); bullet_files+=("$arg") ;;
     esac
     case "$arg" in
-        --impact=*) impact="${arg#--impact=}"; saw_impact=1 ;;
+        --impact=*) impact+="${impact:+,}${arg#--impact=}"; saw_impact=$((saw_impact + 1)) ;;
+        --entry-id) starts+=("${#passthrough[@]}") ;;
+        --entry-id=*) starts+=("${#passthrough[@]}"); entries+=("${arg#*=}") ;;
         --decision-file=*) prose_files+=("${arg#*=}") ;;
         --changes-file=*|--verification-file=*|--carry-file=*)
             prose_files+=("${arg#*=}"); bullet_files+=("${arg#*=}") ;;
         --check-only) check_only=1; prev="$arg"; continue ;;
+        --reason-file) reasons=$((reasons + 1)); prev="$arg"; continue ;;
     esac
     passthrough+=("$arg")
     prev="$arg"
 done
 
-if [[ $saw_impact -eq 0 ]]; then
+# One round's arguments may come in any order; of several, each begins with its `--entry-id`.
+if [[ $reasons -gt 0 && ${#passthrough[@]} -eq 0 ]]; then
+    starts=()
+elif [[ ${#starts[@]} -le 1 ]]; then
+    starts=(0)
+elif [[ ${starts[0]} -ne 0 ]]; then
+    echo "append-round: FAIL of several rounds, each one's arguments begin with its --entry-id" >&2
+    exit 1
+fi
+
+# What each part took, said at the end: the number that says which one to make faster.
+took=()
+part() { # <name> <command...>
+    local name="$1" began="${EPOCHREALTIME//[!0-9]/}" rc=0
+    shift
+    "$@" || rc=$?
+    took+=("$name $(((${EPOCHREALTIME//[!0-9]/} - began) / 1000)) ms")
+    return "$rc"
+}
+say_took() {
+    local IFS=';'
+    echo "append-round: took: ${took[*]}"
+}
+
+if [[ $saw_impact -lt ${#starts[@]} ]]; then
     echo "append-round: FAIL no --impact given" >&2
+    if [[ ${#starts[@]} -gt 1 ]]; then
+        echo "  $saw_impact of ${#starts[@]} round(s) name one." >&2
+    fi
     echo "  An entry with empty impact_refs is nearly always incomplete" >&2
     echo "  planning (mnemosyne://concepts/workflow). Name the sections the" >&2
     echo "  round actually moved." >&2
@@ -112,27 +165,33 @@ fi
 # The section space, once. Read rather than queried per id: 200+ ids is one
 # process instead of one process each, and the near-miss suggestion below needs
 # the whole set anyway.
-sections="$(mnemosyne-cli query --list-sections)"
-if [[ -z "$sections" ]]; then
+sections=""
+# shellcheck disable=SC2329  # run by `part`
+read_sections() { sections="$(mnemosyne-cli query --list-sections)"; }
+[[ ${#starts[@]} -eq 0 ]] || part "sections" read_sections
+if [[ ${#starts[@]} -gt 0 && -z "$sections" ]]; then
     echo "append-round: FAIL the section space came back EMPTY" >&2
     echo "  Every id would 'miss' and the refusal would be meaningless." >&2
     exit 1
 fi
 
-missing=0
+refused=0
 # The list is comma-separated (one --impact flag carrying every id), which is
 # the shape CLAUDE.md documents.
 IFS=',' read -r -a impact_ids <<< "$impact"
+declare -A asked=()
 for raw in "${impact_ids[@]}"; do
     # Trim surrounding whitespace and the spoken-form section mark.
     id="${raw#"${raw%%[![:space:]]*}"}"
     id="${id%"${id##*[![:space:]]}"}"
     id="${id#§}"
-    [[ -z "$id" ]] && continue
+    # Rounds name the same sections; one that names none is said once.
+    [[ -z "$id" || -n "${asked["$id"]:-}" ]] && continue
+    asked["$id"]=1
     if grep -Fxq -- "$id" <<< "$sections"; then
         continue
     fi
-    missing=1
+    refused=1
     echo "append-round: FAIL impact ref names no section: '$id'" >&2
     # The observed failure is always a SUFFIX of a real id, so offer those.
     # Searched twice: literally, and with `.` normalised to `-`, because the
@@ -154,12 +213,10 @@ for raw in "${impact_ids[@]}"; do
     fi
 done
 
-if [[ $missing -ne 0 ]]; then
-    echo "append-round: REFUSED -- nothing was appended." >&2
+if [[ $refused -ne 0 ]]; then
     echo "  This is the cheap moment. After append-changelog-entry the entry" >&2
     echo "  is frozen (Round 161 §41) and the fix costs an orphan-ledger row" >&2
     echo "  plus a re-citing round. Copy the id out of \`list_sections\`." >&2
-    exit 1
 fi
 
 # ─── the two PROSE preconditions ────────────────────────────────────
@@ -212,7 +269,7 @@ if (( check_only == 0 )) || (( ${#prose_files[@]} > 0 )); then
     # reach the function as zero arguments so it can FAIL on an empty
     # population rather than die here with an unbound-variable error that
     # reads like a bug.
-    wz_home_path_files 'append-round' ${prose_files[@]+"${prose_files[@]}"} || exit 1
+    part "home paths" wz_home_path_files 'append-round' ${prose_files[@]+"${prose_files[@]}"} || refused=1
 
     # R2742 — the SECOND precondition on the same population. An upstream
     # citation in ledger prose is graded by NOTHING once the entry freezes --
@@ -225,40 +282,51 @@ if (( check_only == 0 )) || (( ${#prose_files[@]} > 0 )); then
     # MEASURED before wiring, over all 2740 entries: 97 anchored citations, ONE
     # of which does not resolve at the pin (Round 2723's, which gives
     # `get_port_mut` a `pub(crate)` the pin does not). One percent, permanent.
-    if ! bash "$repo_root/scripts/wz-verify.sh" upstream_citation_anchor_gate --prose \
-        ${prose_files[@]+"${prose_files[@]}"}; then
-        echo "" >&2
-        echo "append-round: the entry was NOT appended." >&2
-        echo "  Fix the citation in the prose file and re-run: this is the last" >&2
-        echo "  moment it is editable, which is the whole reason the check is" >&2
-        echo "  here rather than at push time." >&2
-        exit 1
-    fi
+    part "upstream citations" bash "$repo_root/scripts/wz-verify.sh" upstream_citation_anchor_gate --prose \
+        ${prose_files[@]+"${prose_files[@]}"} || refused=1
 
     # Item 221 -- a citation of THIS tree (`crates/x/src/y.rs:N`) in the
     # round's prose must name a line the tree has; a carry that points the
     # next round at a range that is not the code it means sends it to do work
     # that is not there.
-    if ! bash "$repo_root/scripts/wz-verify.sh" tree_citation_gate --prose \
-        ${prose_files[@]+"${prose_files[@]}"}; then
-        echo "" >&2
-        echo "append-round: the entry was NOT appended; fix the citation in the prose file." >&2
-        exit 1
-    fi
+    part "tree citations" bash "$repo_root/scripts/wz-verify.sh" tree_citation_gate --prose \
+        ${prose_files[@]+"${prose_files[@]}"} || refused=1
 
     # Item 182 -- the CLI reads each line of a bullet file as one bullet, so a
     # hard-wrapped paragraph freezes as dozens of fragments.
-    if (( ${#bullet_files[@]} > 0 )) \
-        && ! bash scripts/wz-verify.sh round_prose_shape --bullets "${bullet_files[@]}"; then
-        echo "" >&2
-        echo "append-round: the entry was NOT appended; unwrap the bullet file." >&2
-        exit 1
+    if (( ${#bullet_files[@]} > 0 )); then
+        part "bullet shape" bash "$repo_root/scripts/wz-verify.sh" round_prose_shape --bullets \
+            "${bullet_files[@]}" || refused=1
     fi
 fi
 
+if [[ $refused -ne 0 ]]; then
+    say_took
+    echo "append-round: REFUSED -- nothing was appended." >&2
+    echo "  Fix each line named above in the prose file and re-run: this is the" >&2
+    echo "  last moment it is editable." >&2
+    exit 1
+fi
+
 if [[ $check_only -eq 1 ]]; then
-    echo "append-round: OK ${#impact_ids[@]} impact ref(s) resolve; --check-only, nothing appended"
+    say_took
+    echo "append-round: OK ${#asked[@]} impact ref(s) resolve; --check-only, nothing appended"
     exit 0
 fi
 
-exec mnemosyne-cli append-changelog-entry "${passthrough[@]}"
+# shellcheck disable=SC2329  # run by `part`
+append_all() {
+    local i from to
+    for ((i = 0; i < ${#starts[@]}; i++)); do
+        from=${starts[i]}
+        to=${starts[i + 1]:-${#passthrough[@]}}
+        mnemosyne-cli append-changelog-entry "${passthrough[@]:from:to - from}" || {
+            echo "append-round: FAIL the store did not take ${entries[i]:-the round}" >&2
+            return 1
+        }
+    done
+}
+rc=0
+part "${#starts[@]} append(s)" append_all || rc=$?
+say_took
+exit "$rc"

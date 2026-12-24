@@ -48,6 +48,43 @@ impl core::fmt::Display for Json5Error {
     }
 }
 
+/// A bit for each value of a byte, by the word of its high three bits: set where a bare member name
+/// is written in it, an ASCII letter or digit, `_` or `$`. A name is read a byte at a time, and one
+/// look-up takes the place of a test for each of the ranges.
+static BARE_NAME: [u32; 8] = {
+    const fn word(high: u8) -> u32 {
+        let mut bits = 0u32;
+        let mut low = 0u8;
+        while low < 32 {
+            let byte = high.wrapping_mul(32).wrapping_add(low);
+            if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' {
+                bits |= 1u32.wrapping_shl(low as u32);
+            }
+            low = low.wrapping_add(1);
+        }
+        bits
+    }
+    [
+        word(0),
+        word(1),
+        word(2),
+        word(3),
+        word(4),
+        word(5),
+        word(6),
+        word(7),
+    ]
+};
+
+/// Whether a bare member name may hold `byte` ([`BARE_NAME`]).
+#[inline]
+fn is_in_bare_name(byte: u8) -> bool {
+    // The shift is by the byte's low five bits, which is what a shift of a word keeps of it.
+    BARE_NAME
+        .get(usize::from(byte >> 5))
+        .is_some_and(|word| word.wrapping_shr(u32::from(byte)) & 1 != 0)
+}
+
 /// One of the three JSON5 keywords a value may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Json5Keyword {
@@ -329,18 +366,16 @@ impl<'a> Lexer<'a> {
             return self.string();
         }
         let start = self.pos;
-        while let Some(c) = self.peek() {
-            if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' {
-                self.advance(1);
-            } else {
-                break;
-            }
-        }
-        let raw = self.text.get(start..self.pos).unwrap_or_default();
-        if raw.is_empty() || raw.starts_with(|first: char| first.is_ascii_digit()) {
-            self.pos = start;
+        let rest = self.text.as_bytes().get(start..).unwrap_or_default();
+        let len = rest
+            .iter()
+            .position(|&byte| !is_in_bare_name(byte))
+            .unwrap_or(rest.len());
+        if len == 0 || rest.first().is_some_and(u8::is_ascii_digit) {
             return Err(self.err("a member name"));
         }
+        self.advance(len);
+        let raw = self.text.get(start..self.pos).unwrap_or_default();
         Ok(Json5Str {
             raw,
             at: self.base.saturating_add(start),
@@ -767,6 +802,44 @@ mod tests {
         assert_eq!(fits.text_in(&mut room), Some("abcd"));
         let past = Lexer::new("'\\u0061bcde'").string().unwrap();
         assert_eq!(past.text_in(&mut TextRoom::<4>::new()), None);
+    }
+
+    /// The set of the bytes a bare name holds is the ASCII letters and digits, `_` and `$`, asked for
+    /// every value of a byte. Turned red by a bit of a word set for a neighbour, or by a byte past
+    /// ASCII taken for the one its low bits spell.
+    #[test]
+    fn a_bare_name_holds_the_identifier_bytes_and_no_other() {
+        for byte in 0..=u8::MAX {
+            let own = matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$');
+            assert_eq!(is_in_bare_name(byte), own, "{byte:#04x}");
+        }
+    }
+
+    /// A bare name is the letters, digits, `_` and `$` up to the first byte that is none, at the
+    /// end of the text too; one of no such byte or that a digit begins is refused with nothing
+    /// read. Turned red by a byte of another kind taken into a name, or a cursor moved by a
+    /// refusal.
+    #[test]
+    fn a_bare_name_ends_at_the_first_byte_that_is_none_of_its_own() {
+        for (doc, name) in [
+            ("MAX_9$z:1", "MAX_9$z"),
+            ("a-b", "a"),
+            ("a\u{e9}", "a"),
+            ("_", "_"),
+            ("zZaA09 ", "zZaA09"),
+        ] {
+            let mut lex = Lexer::new(doc);
+            let read = lex.member_name().unwrap();
+            assert_eq!(read.plain(), Some(name), "{doc}");
+            assert!(read.is_identifier(), "{doc}");
+            assert_eq!(lex.pos(), name.len(), "{doc}");
+        }
+        for doc in ["", "9a", ":a", "\u{e9}a", "-"] {
+            let mut lex = Lexer::new(doc);
+            let refused = lex.member_name().unwrap_err();
+            assert_eq!((refused.offset, refused.expected), (0, "a member name"));
+            assert_eq!(lex.pos(), 0, "{doc}");
+        }
     }
 
     /// A string is refused at the escape it does not know, wherever the text before it ends, at

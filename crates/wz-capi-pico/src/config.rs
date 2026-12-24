@@ -387,7 +387,8 @@ mod entries {
         #[cfg(any(
             feature = "transport-link-tls",
             feature = "transport-link-quic",
-            feature = "tls-mbedtls"
+            feature = "tls-mbedtls",
+            feature = "unstable-api"
         ))]
         pub(crate) fn holds_any(&self, keys: core::ops::RangeInclusive<u8>) -> bool {
             self.held_rows().iter().any(|row| keys.contains(&row.key))
@@ -1048,6 +1049,21 @@ mod entries {
             );
         }
 
+        /// A run of keys is held where a value of any of its keys is, the first and the last among
+        /// them, and by no key beside it. Turned red by a range that leaves out one of its ends or
+        /// takes the key before or past it.
+        #[cfg(feature = "unstable-api")]
+        #[test]
+        fn a_run_of_keys_is_held_where_any_of_it_is() {
+            for (key, held) in [(4, false), (5, true), (6, true), (7, true), (8, false)] {
+                let mut entries = ConfigEntries::default();
+                assert!(!entries.holds_any(5..=7));
+                assert_eq!(entries.insert(0, "far"), Z_OK);
+                assert_eq!(entries.insert(key, "value"), Z_OK);
+                assert_eq!(entries.holds_any(5..=7), held, "{key}");
+            }
+        }
+
         /// A replaced key's row is taken out of where it stood and held last, the rows after it
         /// moved down in their order, whichever row it was: the only one, the first, one between
         /// two, or the last, which has no row after it. Turned red by a replace that leaves the
@@ -1185,6 +1201,10 @@ pub(crate) struct ConfigState {
     /// handshakes of its listener entry, or the session's (`zext/listen-entries`).
     #[cfg(feature = "listen-set")]
     pub(crate) listen_shares: wz_session_core::listen_shares::ListenShares,
+    /// Whether the config was made by an insert into a null one, which zenoh-pico's config of no
+    /// property is: a key it does not hold is read as none, where a default config's is read as
+    /// its default ([`default_value`]).
+    pub(crate) made_of_null: bool,
     pub(crate) entries: ConfigEntries,
 }
 
@@ -1214,6 +1234,9 @@ impl ConfigState {
     /// earlier value: the one place a value enters a config, so no door records one unjudged. A
     /// build without it records the key as any other, as zenoh-pico's config holds a key its open
     /// does not read.
+    // Out of line: the door inserts into the config it is handed or into the one it makes of a null
+    // one, and each inlined carried the walk of the rows.
+    #[inline(never)]
     pub(crate) fn insert(&mut self, key: u8, value: &str) -> ZResult {
         #[cfg(feature = "config-limits")]
         if key == crate::config_limits::ZEXT_CONFIG_LIMITS_KEY {
@@ -1274,6 +1297,19 @@ impl ConfigState {
         self.entries.insert_each(values)
     }
 
+    /// A config that holds no key, in a slot of its own ([`Self::place`]), made of a null one or not
+    /// ([`Self::made_of_null`]); null when the pool of configs has no free slot.
+    // One body for the two doors that make a config of no key.
+    #[inline(never)]
+    fn made(made_of_null: bool) -> *mut ConfigState {
+        let Some(state) = Self::place(None) else {
+            return core::ptr::null_mut();
+        };
+        // SAFETY: `place` wrote a config there, which nothing else reaches yet.
+        unsafe { (*state).made_of_null = made_of_null };
+        state
+    }
+
     /// A config in a slot of its own, empty or a copy of `from`, written in place; `None` when the
     /// pool of configs has no free slot. Released by [`free_config`].
     fn place(from: Option<&ConfigState>) -> Option<*mut ConfigState> {
@@ -1314,6 +1350,7 @@ impl ConfigState {
             addr_of_mut!((*at).region).write(None);
             #[cfg(feature = "listen-set")]
             addr_of_mut!((*at).listen_shares).write(Default::default());
+            addr_of_mut!((*at).made_of_null).write(false);
             return;
         };
         // Destructured whole, so a field added to the struct is refused here until it is written
@@ -1345,7 +1382,9 @@ impl ConfigState {
             region,
             #[cfg(feature = "listen-set")]
             listen_shares,
+            made_of_null,
         } = from;
+        addr_of_mut!((*at).made_of_null).write(*made_of_null);
         entries.write_copy(addr_of_mut!((*at).entries));
         addr_of_mut!((*at).policies).write(policies.clone());
         #[cfg(feature = "app-transport")]
@@ -1406,14 +1445,14 @@ pub unsafe extern "C" fn z_config_default(config: *mut z_owned_config_t) -> ZRes
         if config.is_null() {
             return Z_ERR_NULL;
         }
-        *config = z_owned_config_t::null_value();
-        let Some(state) = ConfigState::place(None) else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
+        let state = ConfigState::made(false);
         *config = z_owned_config_t {
             handle: state as *mut c_void,
             _pad: [core::ptr::null_mut(); 3],
         };
+        if state.is_null() {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        }
         Z_OK
     })
 }
@@ -1423,7 +1462,10 @@ pub unsafe extern "C" fn z_config_default(config: *mut z_owned_config_t) -> ZRes
 /// A new row past the config's `CONFIG_ENTRIES`, or a value its `CONFIG_TEXT_BYTES`
 /// of text have no room for, is refused with `_Z_ERR_CONFIG_FAILED_INSERT`, pico's code for an
 /// insert it could not make (`vendor/zenoh-pico/src/protocol/config.c` @
-/// `ret = _Z_ERR_CONFIG_FAILED_INSERT;`), and the config keeps what it held.
+/// `ret = _Z_ERR_CONFIG_FAILED_INSERT;`), and the config keeps what it held. A null config is
+/// zenoh-pico's config of no property (`vendor/zenoh-pico/src/api/api.c` @
+/// `_z_config_t _z_config_null(void) { return _z_str_intmap_make(); }`), so an insert makes one of
+/// it that holds the value alone; a refused insert leaves it null.
 #[no_mangle]
 pub unsafe extern "C" fn zp_config_insert(
     config: *mut z_loaned_config_t,
@@ -1434,15 +1476,26 @@ pub unsafe extern "C" fn zp_config_insert(
         if config.is_null() || value.is_null() {
             return Z_ERR_NULL;
         }
-        let handle = (*config).handle;
-        if handle.is_null() {
-            return Z_ERR_NULL;
-        }
-        let state = &mut *(handle as *mut ConfigState);
         let Some(val) = crate::abi::text_of(CStr::from_ptr(value).to_bytes()) else {
             return Z_EINVAL;
         };
-        state.insert(key, val)
+        let mut state = (*config).handle as *mut ConfigState;
+        let null = state.is_null();
+        if null {
+            state = ConfigState::made(true);
+            if state.is_null() {
+                return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+            }
+        }
+        let code = (*state).insert(key, val);
+        if null {
+            if code == Z_OK {
+                (*config).handle = state as *mut c_void;
+            } else {
+                free_config(state as *mut c_void);
+            }
+        }
+        code
     })
 }
 
@@ -1477,7 +1530,12 @@ pub unsafe extern "C" fn zp_config_get(config: *const z_loaned_config_t, key: u8
         state
             .entries
             .c_str(key)
-            .or_else(|| default_value(key).map(CStr::as_ptr))
+            .or_else(|| {
+                if state.made_of_null {
+                    return None;
+                }
+                default_value(key).map(CStr::as_ptr)
+            })
             .unwrap_or(core::ptr::null())
     })
 }
@@ -1499,7 +1557,8 @@ fn default_value(key: u8) -> Option<&'static CStr> {
     }
 }
 
-/// Deep-copy a config (pico `z_config_clone`).
+/// Deep-copy a config (pico `z_config_clone`). The copy of a null config is a null one: a config of
+/// no property, as `zp_config_insert` reads it.
 #[no_mangle]
 pub unsafe extern "C" fn z_config_clone(
     dst: *mut z_owned_config_t,
@@ -1509,8 +1568,12 @@ pub unsafe extern "C" fn z_config_clone(
         if dst.is_null() {
             return Z_ERR_NULL;
         }
-        let Some(state) = handle_ref::<z_loaned_config_t, ConfigState>(src) else {
+        if src.is_null() {
             return Z_ERR_NULL;
+        }
+        let Some(state) = handle_ref::<z_loaned_config_t, ConfigState>(src) else {
+            *dst = z_owned_config_t::null_value();
+            return Z_OK;
         };
         let Some(cloned) = ConfigState::place(Some(state)) else {
             *dst = z_owned_config_t::null_value();
@@ -2129,6 +2192,47 @@ mod tests {
         assert_eq!(config.insert(Z_CONFIG_LISTEN_KEY, "tcp/0.0.0.0:7447"), Z_OK);
         assert!(clone.get(Z_CONFIG_LISTEN_KEY).is_null());
         assert_ne!(clone.get(Z_CONFIG_MODE_KEY), config.get(Z_CONFIG_MODE_KEY));
+    }
+
+    /// A null config is zenoh-pico's config of no property: it is copied as one, an insert makes one
+    /// of it that holds the value and none of the defaults, and so is a copy of that; an insert
+    /// refused leaves it null. Turned red by an insert or a clone that refuses it, by one that reads
+    /// the defaults in the keys it does not hold, or by a copy that forgets which it is of.
+    #[test]
+    fn an_insert_into_a_null_config_makes_one_of_that_value_alone() {
+        let null = || Config(z_owned_config_t::null_value());
+        let held = |config: &Config| !config.0.handle.is_null();
+
+        let (mut config, mut copy) = (null(), Config::new());
+        // SAFETY: live configs; the copy's place held one, which the test gives up first.
+        unsafe {
+            z_config_drop(z_config_move(&mut copy.0));
+            assert_eq!(z_config_clone(&mut copy.0, z_config_loan(&config.0)), Z_OK);
+        }
+        assert!(!held(&copy));
+
+        let long = value_of(caps::CONFIG_TEXT_BYTES, b'a');
+        assert_eq!(
+            config.insert(Z_CONFIG_LISTEN_KEY, &long),
+            Z_ERR_CONFIG_FAILED_INSERT
+        );
+        assert!(!held(&config));
+
+        assert_eq!(config.insert(Z_CONFIG_LISTEN_KEY, "tcp/[::]:7447"), Z_OK);
+        // SAFETY: as above, the copy null since.
+        unsafe {
+            assert_eq!(z_config_clone(&mut copy.0, z_config_loan(&config.0)), Z_OK);
+        }
+        for config in [&config, &copy] {
+            assert!(held(config));
+            assert_eq!(
+                config.text(Z_CONFIG_LISTEN_KEY).as_deref(),
+                Some("tcp/[::]:7447")
+            );
+            for (key, _) in PICO_DEFAULTS {
+                assert_eq!(config.text(key), None, "{key:#x}");
+            }
+        }
     }
 
     /// The doors refuse a null config and a null value, and a value that is not UTF-8.

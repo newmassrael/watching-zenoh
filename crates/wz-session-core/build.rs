@@ -182,6 +182,23 @@ fn main() {
         println!("cargo:rustc-cfg=wz_request_publication");
     }
 
+    // Whether a walk may hand a Query as what it asks (`query::RequestAsk`), its view let go of
+    // (`driver_loop::EventSink::takes_asks`): a build that walks a frame's records where they lie
+    // and reads a Query among them.
+    println!("cargo:rustc-check-cfg=cfg(wz_asked_requests)");
+    let asked_requests = on("CARGO_FEATURE_CODEC_FRAME")
+        && on("CARGO_FEATURE_CODEC_REQUEST")
+        && on("CARGO_FEATURE_RX_REQUEST")
+        && on("CARGO_FEATURE_REQUEST_QUERY")
+        && on("CARGO_FEATURE_STORAGE_PROFILE")
+        && (on("CARGO_FEATURE_SESSION_UNICAST")
+            || (on("CARGO_FEATURE_SESSION_MULTICAST")
+                && on("CARGO_FEATURE_CODEC_JOIN")
+                && on("CARGO_FEATURE_CODEC_CLOSE")));
+    if asked_requests {
+        println!("cargo:rustc-cfg=wz_asked_requests");
+    }
+
     // Whether this build reads a group's Frame (`multicast_rx`, `group_step`): the condition of
     // that arm, which the crate-private record walk it lends a group's records through reads as
     // this cfg, so that a group build missing one of these codecs compiles neither instead of a
@@ -225,20 +242,6 @@ fn main() {
     .any(|feature| on(feature));
     if data_send {
         println!("cargo:rustc-cfg=wz_data_send");
-    }
-
-    // Whether the build compiles more than one send place: a group's, and a link's, which exists
-    // where a data send does. Only then is the places' one body compiled once over `dyn`
-    // adapters (`send_place::as_body`); a build with one place compiles it for that place, its
-    // adapter's calls inlined, as a copy shared with no other would gain nothing from the
-    // indirect calls.
-    println!("cargo:rustc-check-cfg=cfg(wz_place_one_body)");
-    if on("CARGO_FEATURE_SESSION_MULTICAST")
-        && session_unicast
-        && on("CARGO_FEATURE_STORAGE_PROFILE")
-        && data_send
-    {
-        println!("cargo:rustc-cfg=wz_place_one_body");
     }
 
     // Whether a send made under promised room goes on to its end

@@ -223,8 +223,9 @@ z_result_t wz_capi_c_config_disposition(const char *path, int32_t *out);
  * as the JSON5 `zenohd -c` reads.
  *
  * NOT zc_config_to_string, which echoes back EXACTLY the keys YOU
- * stated and nothing else. This one RESOLVES them, so the document it
- * writes also carries every honoured key you never mentioned -- which
+ * stated and nothing else, less the key material (the *_base64 members)
+ * and what else upstream writes in no document. This one RESOLVES them,
+ * so the document it writes also carries every honoured key you never mentioned -- which
  * is what a real zenoh node would have run with. A caller writing a
  * file for zenohd wants this one; a caller echoing its own
  * configuration wants that one.
@@ -2721,12 +2722,11 @@ wz_capi_c_internal_transfer_endpoint_null(wz_capi_c_owned_transfer_endpoint_t *t
 bool wz_capi_c_internal_transfer_endpoint_check(
     const wz_capi_c_owned_transfer_endpoint_t *this_);
 
-#if defined(Z_FEATURE_UNSTABLE_API)
 /* An endpoint bound to a session, which carries its samples and keeps its
  * time: the pico ABI's zext_transfer_endpoint_bind and _drive, one body
- * behind both (revision @abi-revision(transfer-endpoint-binding-capi-c)).
- * In builds with the transport events listener, which is unstable in
- * zenoh-c. */
+ * behind both (revision @abi-revision(transfer-endpoint-binding-capi-c)),
+ * in every build with the endpoint, with zenoh-c's unstable API or without
+ * (revision @abi-revision(capi-c-transfer-binding-stable)). */
 
 /* How an endpoint is bound to its session
  * (wz_capi_c_transfer_endpoint_bind): 16 bytes on every target, with no
@@ -2789,7 +2789,6 @@ z_result_t wz_capi_c_transfer_endpoint_bind(
  * endpoint bound to no session. */
 z_result_t wz_capi_c_transfer_endpoint_drive(
     const wz_capi_c_loaned_transfer_endpoint_t *this_, uint64_t *next_ms);
-#endif /* Z_FEATURE_UNSTABLE_API */
 
 #ifdef __cplusplus
 }

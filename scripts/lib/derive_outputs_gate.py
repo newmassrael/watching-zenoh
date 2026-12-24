@@ -18,7 +18,8 @@ the claim to the code.
 WHAT EACH ACTION WRITES, read here from the code that writes it and never typed a second time:
 
   bash scripts/file-round.sh
-      the store `append-round.sh` appends to through mnemosyne-cli (atomic_ledger.STORE) and the
+      the store `round_descriptor.py append --first` has `append-round.sh` append to through
+      mnemosyne-cli (atomic_ledger.STORE) and the
       ledger segments mnemosyne seals beside it (SEGMENT); the descriptors it files and deletes
       (its `pending_dir`, `*.toml`); and, through `gate_provenance_lint.py --fill`, the table of
       the round each gate's landing filed (gate_provenance_lint.LANDINGS).
@@ -38,6 +39,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/opcount_lowered.py --file-pending
       the instruction counts a lane read below their rows (opcount_ratchet.LOWERED), whole, and the
       pending receipts it files and deletes (opcount_lowered.PENDING, `*.json`).
+  python3 -I scripts/lib/hosted_artifacts.py --file-pending
+      up to when main's hosted runs were read (hosted_artifacts.READ), whole, and the marks it
+      files and deletes (hosted_artifacts.PENDING, `*.txt`).
   python3 -I scripts/lib/size_register_gate.py --write-view
       the size register's view (size_register_gate.VIEW), whole: the register rendered, which
       no item commits.
@@ -100,6 +104,7 @@ import capi_abi_baseline_gate  # noqa: E402
 import crossimpl_links  # noqa: E402
 import derived_merge  # noqa: E402
 import gate_provenance_lint  # noqa: E402
+import hosted_artifacts  # noqa: E402
 import opcount_lowered  # noqa: E402
 import sce_feature_model  # noqa: E402
 import size_register_gate  # noqa: E402
@@ -122,6 +127,7 @@ SIZE_VIEW_RUN = size_register_gate.WRITE_VIEW_RUN
 SIZE_FILE_RUN = size_register_gate.FILE_LANDED_RUN
 CROSSIMPL_RUN = crossimpl_links.FILE_RUN
 OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
+HOSTED_READ_RUN = hosted_artifacts.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
 GENERATE_RUN = derived_merge.GENERATE_RUN
 TRANSPORT_MODELS = "scripts/formal/regen-transport-models.sh"
@@ -229,7 +235,7 @@ def file_round_writes(script: str) -> Writes:
         raise Unreadable("scripts/file-round.sh: its `pending_dir`, the descriptors it takes there "
                          '(`"$pending_dir"/*.toml`) or their deletion cannot be read')
     out.append((f"{m.group(1)}/*.toml", CONSUMED))
-    if "scripts/append-round.sh" in script:
+    if re.search(r'round_descriptor\.py"?\s+append\s+--first\b', script):
         # The store's sections are the items' and its ledger the filing's: one file of both.
         out += [(atomic_ledger.STORE.as_posix(), IN_PLACE),
                 ((atomic_ledger.STORE.parent / SEGMENT).as_posix(), WHOLE)]
@@ -335,6 +341,8 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
         return writes([(crossimpl_links.RECORD.as_posix(), IN_PLACE)])
     if run.strip() == OPCOUNT_FILE_RUN:
         return writes([(opcount_lowered.LOWERED, WHOLE), (f"{opcount_lowered.PENDING}/*.json", CONSUMED)])
+    if run.strip() == HOSTED_READ_RUN:
+        return writes([(hosted_artifacts.READ, WHOLE), (f"{hosted_artifacts.PENDING}/*.txt", CONSUMED)])
     if run.strip() == TRANSPORT_MODELS_RUN:
         return transport_models_writes(read(Path(TRANSPORT_MODELS)))
     if run.strip() == REGEN_RUN:
@@ -485,7 +493,8 @@ def selftest() -> int:
             failures.append(name)
 
     script = ('pending_dir="docs/rounds/pending"\nfiles=("$pending_dir"/*.toml)\n'
-              'bash scripts/append-round.sh --entry-id x\nrm -- "$descriptor"\n'
+              'python3 -I "$repo_root/scripts/lib/round_descriptor.py" append --first "$first_round" x\n'
+              'rm -- "$descriptor"\n'
               'python3 -I "$repo_root/scripts/lib/gate_provenance_lint.py" --fill "$first_round"\n')
     written = file_round_writes(script)
     store = atomic_ledger.STORE.as_posix()
@@ -494,6 +503,8 @@ def selftest() -> int:
                               "deploy/gate-landings.toml"]), written)
     # Red if a script that no longer writes the landings table still claims it, or the filing is
     # read as writing a gate.
+    checked = file_round_writes(script.replace("append --first", "append --check"))
+    expect("a script that only checks its descriptors writes no store", store not in checked, checked)
     unfilled = file_round_writes(script.replace("--fill", "--check"))
     expect("a filing that runs no --fill writes no landings table",
            "deploy/gate-landings.toml" not in unfilled, unfilled)
@@ -682,6 +693,10 @@ def selftest() -> int:
     expect("the instruction counts' filing writes the lowered rows whole, not the table, and consumes the receipts",
            lowering == {"deploy/opcount-ratchet/lowered.json": WHOLE, "deploy/opcount-ratchet/pending/*.json": CONSUMED},
            lowering)
+    read_up = writes_of(HOSTED_READ_RUN, read)
+    # Red if a mark is read as a file that stays: every later landing would move the row by it again.
+    expect("the hosted runs' filing writes up to when they were read whole and consumes the marks",
+           read_up == {"deploy/hosted-read/read.toml": WHOLE, "deploy/hosted-read/pending/*.txt": CONSUMED}, read_up)
     regen = "cargo run --release --manifest-path xtask/Cargo.toml -- regen\n"
     expect("the regeneration writes what is under the xtask's directory, whole",
            regen_writes(regen, 'const OUT: &str = "gen";\n') == {"gen/**": WHOLE},

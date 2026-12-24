@@ -150,7 +150,9 @@ impl DriveThread {
     /// program's transport, which a step re-entered there would take the session under.
     #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
     pub(crate) fn refuses_step(&self) -> Option<ZResult> {
-        if !self.here() {
+        // Read once for the step: the drive thread's word and the transport's are of one reader.
+        let word = wz_platform::os::current_word();
+        if word != self.word {
             return Some(ZEXT_ERR_NOT_DRIVE_THREAD);
         }
         if self.stepping.load(Ordering::Acquire) {
@@ -160,7 +162,7 @@ impl DriveThread {
         if self
             .transport
             .as_ref()
-            .is_some_and(|transport| transport.in_program_call())
+            .is_some_and(|transport| transport.in_program_call(word))
         {
             return Some(ZEXT_ERR_STEP_REENTERED);
         }
@@ -178,38 +180,62 @@ impl DriveThread {
         0
     }
 
-    /// Run `step` as the session's step: marked as under way for its length, however it ends, and
-    /// begun and ended with what other threads left due on the program's transport made.
+    /// Run `step` as the session's step ([`Self::begin_step`]).
     #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
     pub(crate) fn step<R>(&self, step: impl FnOnce() -> R) -> R {
-        struct Stepping<'a>(&'a DriveThread);
-        impl Drop for Stepping<'_> {
-            fn drop(&mut self) {
-                // What another thread left due on the program's transport (a close, a drained) is
-                // made here, on the drive thread with nothing of the session held, however the
-                // step ended, an unwound one too, and still inside its mark, so a program that
-                // steps from that call is refused as a step inside a step.
-                #[cfg(feature = "app-transport")]
-                if let Some(transport) = self.0.transport.as_ref() {
-                    transport.settle();
-                }
-                self.0.stepping.store(false, Ordering::Release);
-            }
-        }
+        let stepping = self.begin_step();
+        let stepped = step();
+        stepping.end();
+        stepped
+    }
+
+    /// Begin the session's step: marked as under way until what this answers goes, however the
+    /// step ends, and begun and ended with what other threads left due on the program's transport
+    /// made. For a caller whose step has one body with a drive thread or without one; the step
+    /// done, it ends it ([`Stepping::end`]).
+    #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+    #[inline(always)]
+    pub(crate) fn begin_step(&self) -> Stepping<'_> {
         self.stepping.store(true, Ordering::Release);
-        let _stepping = Stepping(self);
+        let stepping = Stepping(self);
         // The step's waits and writes start from a transport that owes the program nothing, so
         // none of them settles on its own.
         #[cfg(feature = "app-transport")]
         if let Some(transport) = self.transport.as_ref() {
             transport.settle();
         }
-        let stepped = step();
-        // The step is over and the drive thread holds nothing of the session: what it told the
-        // library's log is handed on here, inside the step's mark, so a sink that steps the
-        // session from its `write` is refused as a step inside a step.
+        stepping
+    }
+}
+
+/// The mark of a step under way on its session's drive thread ([`DriveThread::begin_step`]).
+#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+pub(crate) struct Stepping<'a>(&'a DriveThread);
+
+#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+impl Stepping<'_> {
+    /// The step is over and the drive thread holds nothing of the session: what it told the
+    /// library's log is handed on, still inside the step's mark, so a sink that steps the session
+    /// from its `write` is refused as a step inside a step.
+    #[inline(always)]
+    pub(crate) fn end(self) {
         wz_session_core::diag::flush();
-        stepped
+    }
+}
+
+#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+impl Drop for Stepping<'_> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        // What another thread left due on the program's transport (a close, a drained) is made
+        // here, on the drive thread with nothing of the session held, however the step ended, an
+        // unwound one too, and still inside its mark, so a program that steps from that call is
+        // refused as a step inside a step.
+        #[cfg(feature = "app-transport")]
+        if let Some(transport) = self.0.transport.as_ref() {
+            transport.settle();
+        }
+        self.0.stepping.store(false, Ordering::Release);
     }
 }
 

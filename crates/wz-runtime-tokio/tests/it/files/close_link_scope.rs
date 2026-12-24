@@ -68,7 +68,7 @@
 //! `session: false` stands alone and the pre-Established byte was decidable
 //! after all. It is derived from the phase now — `close_scope_is_session` asks
 //! `is_established()` before it asks the link set — and the witnesses are in
-//! `session_fsm_driver_loop.rs`.
+//! `wz-session-core`'s `session_fsm_driver_loop.rs`.
 //!
 //! Note which citation made that reachable: `unicast/link.rs:103-113` is
 //! already named a few lines above, as the RECEIVE half's evidence that a stock
@@ -105,7 +105,7 @@ use wz_runtime_tokio::session_open::{
 };
 use wz_runtime_tokio::{LinkDriver, LinkEvent};
 use wz_runtime_tokio_test_support::fixture_params_with_zid;
-use wz_session_core::close_reason::CloseReason;
+use wz_session_core::close_reason::{CloseReason, CLOSES_NAME_THE_LINK};
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
 use wz_session_core::qos::Priority;
 use wz_session_core::wire_const;
@@ -226,18 +226,21 @@ async fn a_link_leaving_an_aggregate_announces_a_link_only_close() {
 }
 
 /// SEND half, control. The SAME primitive on a session that holds ONE link is a
-/// whole-session close, and stays the byte wz already sends.
+/// whole-session close, the byte zenoh-pico sends, in a build that does not name
+/// the link in every Close as zenoh does ([`CLOSES_NAME_THE_LINK`]).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_only_link_of_a_session_still_announces_a_session_close() {
+async fn the_only_link_of_a_session_announces_the_close_its_build_states() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let (mut b1, a1) = open_link(&listener, 0x02, 0x01).await;
 
     a1.actions.send_close_with_reason(CloseReason::Generic);
 
     let close = read_close_from(&mut b1).await;
-    assert!(
+    assert_eq!(
         wire_scope(&close),
-        "one link means closing it IS closing the session; got {close:02X?}",
+        !CLOSES_NAME_THE_LINK,
+        "one link means closing it IS closing the session, but where every Close names its \
+         link; got {close:02X?}",
     );
 }
 

@@ -1787,6 +1787,15 @@ impl<'a, 'f> Publication<'a, 'f> {
         }
     }
 
+    /// The Push it was read off, `None` for one a Request carries.
+    pub(crate) fn push(self) -> Option<&'a PushRead<'f>> {
+        match self {
+            Self::Push(push) => Some(push),
+            #[cfg(wz_request_publication)]
+            Self::Request(_) => None,
+        }
+    }
+
     /// Its Put or its Del.
     pub(crate) fn body(self) -> PublicationBody<'a, 'f> {
         match self {
@@ -1939,6 +1948,49 @@ pub struct RequestRead<'f> {
     /// The bytes the record occupies where its frame lies, as its reader read them: what a reader
     /// that dispatches the Request later keeps (`crate::driver_loop::LentWalk::kept`).
     pub(crate) wire: &'f [u8],
+}
+
+#[cfg(all(
+    feature = "codec-request",
+    any(
+        wz_asked_requests,
+        all(
+            feature = "codec-frame",
+            feature = "rx-request",
+            feature = "session-unicast"
+        )
+    )
+))]
+impl<'f> RequestRead<'f> {
+    /// Name the Request by `id` and `suffix`, of the space it was sent naming. Whether it was: a
+    /// suffix the codec holds no text of is not.
+    #[inline(always)]
+    pub(crate) fn set_key(&mut self, id: crate::wire_id::ExprId, suffix: Option<&'f str>) -> bool {
+        use sce_forge_runtime::codec::{Maybe, Text};
+        use wz_codecs::wireexpr::WireexprViewVariant;
+        let (text, len) = match suffix {
+            Some(suffix) => {
+                let Ok(text) = Text::try_from(suffix) else {
+                    return false;
+                };
+                (Maybe::some(text), Maybe::some(suffix.len() as u64))
+            }
+            None => (Maybe::none(), Maybe::none()),
+        };
+        match &mut self.view.keyexpr.body {
+            WireexprViewVariant::WireexprLocal(arm) => {
+                arm.id = id;
+                arm.suffix = text;
+                arm.suffix_len = len;
+            }
+            WireexprViewVariant::WireexprNonlocal(arm) => {
+                arm.id = id;
+                arm.suffix = text;
+                arm.suffix_len = len;
+            }
+        }
+        true
+    }
 }
 
 /// The last attachment entry (of the body's own identity) and the last source-info entry of the
@@ -2268,7 +2320,7 @@ pub(crate) fn walk_each_record<'f>(
 /// [`walk_each_record`] of the one Request at the front of `payload`, which a walk of its frame
 /// stopped before (`crate::driver_loop::lend_request`): counted as `counted`
 /// counts a record the walk lends, offered to `ingress`, and handed to `each` by the one read of
-/// a Request (`pull::lend_request`). How many bytes it was.
+/// a Request (`pull::lend_request`). What of `payload` follows it.
 #[cfg(all(
     any(
         all(
@@ -2302,7 +2354,7 @@ pub(crate) fn lend_one_request<'f>(
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))] ingress: Option<
         &mut dyn crate::lent_ingress::LentIngress,
     >,
-) -> Result<usize, crate::parse_error::InboundParseError> {
+) -> Result<&'f [u8], crate::parse_error::InboundParseError> {
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     {
         let mut admitting = Admitting {
@@ -3057,6 +3109,15 @@ impl BatchParse {
     /// parallel vector can have — so it answers `None` rather than indexing.
     pub fn span_of(&self, i: usize) -> Option<(usize, usize)> {
         self.spans.get(i).copied()
+    }
+
+    /// Say that the last record goes on for `unread` bytes past the payload
+    /// this batch was parsed from.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn ends_later(&mut self, unread: usize) {
+        if let Some((_, len)) = self.spans.last_mut() {
+            *len = len.saturating_add(unread);
+        }
     }
 
     /// Every record with the bytes it came from, in wire order.
@@ -4061,18 +4122,19 @@ where
     )
 }
 
-/// [`response_stats_class`] for a reply a sender writes from its parts, with no owned `Response` to
-/// read: a reply by its payload and the attachment the build writes, a Del by its attachment
+/// [`response_stats_class`] for a reply a sender writes from its parts, what it is and the key it
+/// is made under, with no owned `Response` to read: a reply by its payload and the attachment the build writes, a Del by its attachment
 /// alone, an Err by its payload, each in the space of the literal key the reply is stamped with. A
 /// buffer of shared memory is written as its bytes, and is counted so.
 #[cfg(all(feature = "transport-stats", feature = "codec-response"))]
 pub fn reply_parts_stats_class(
-    parts: &crate::reply_stage::ReplyParts<'_>,
+    keyexpr: &str,
+    kind: &crate::reply_stage::PartsKind<'_>,
 ) -> crate::stats::NetworkStatsClass {
     use crate::reply_stage::{PartsBody, PartsKind};
     use crate::stats::{MessageLabel, NetworkStatsClass, StatMessage, StatSpace};
-    let space = StatSpace::of_keyexpr(parts.keyexpr);
-    match &parts.kind {
+    let space = StatSpace::of_keyexpr(keyexpr);
+    match kind {
         PartsKind::Reply {
             body, attachment, ..
         } => {
@@ -4480,7 +4542,8 @@ impl<'k> RecordClass<'k> {
         }
     }
 
-    /// The class of a record the walk lent, `None` for one it hands owned.
+    /// The class of a record the walk lent, `None` for one it hands owned and for a Query handed as
+    /// what it asks.
     pub(crate) fn of_lent(one: &WalkedRecord<'_, 'k>) -> Option<Self> {
         match one {
             WalkedRecord::Never(never, _) => match *never {},
@@ -4500,6 +4563,9 @@ impl<'k> RecordClass<'k> {
             WalkedRecord::Lent(crate::driver_loop::RecordView::Request(request)) => {
                 Some(lent_request_class(&request.view))
             }
+            // No walk lends one: the Request it is of was counted as the walk read it.
+            #[cfg(wz_asked_requests)]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Asked(_)) => None,
             // No walk lends one; the Request it is the publication of is counted as its kind.
             #[cfg(wz_request_publication)]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Publication(request)) => {

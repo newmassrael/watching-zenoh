@@ -1394,6 +1394,10 @@ pub mod zid_hex;
 // library's admin space). It needs no allocator, so no cfg gates it: every emitter reaches it.
 pub mod json;
 
+// The start of a long text, cut at a character: what a reader shows of a value longer than it was
+// asked for. Unconditional, because it needs nothing.
+pub mod utf8_prefix;
+
 // One document, two encodings: the structured writer (`doc_out::DocOut`) a
 // dissection document is written through, with a JSON and a CBOR encoding
 // behind it that are the same document (RFC 8949 §6.2). Gated on `alloc` and
@@ -2096,6 +2100,11 @@ mod unit_skeleton;
 // reads every message it sees and encodes none.
 #[cfg(feature = "dissect")]
 pub mod dissect;
+
+// The same messages read from their first bytes, for a reader that shows the
+// start of a large payload and must not pay for its end.
+#[cfg(feature = "dissect")]
+pub mod unit_front;
 
 // The field tree as a selector's path sees it, and the declared shape of every
 // tree [`dissect`] can produce.

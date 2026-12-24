@@ -564,7 +564,7 @@ fn resolve(
         .map(SecretBytes::from),
         require_client_auth: mutual,
         // The session's policy, not the keys' material: the open states it over this
-        // (`SessionTls::refusing_empty_roots`).
+        // (`SessionTls::refuse_empty_roots`).
         refuse_empty_roots: false,
         // zenoh-pico states no key for it: its links close at no date.
         close_link_on_expiration: false,
@@ -573,20 +573,15 @@ fn resolve(
     })
 }
 
-/// Hand `each` every `tls/` endpoint of `open` whose locator states keys of its own, and every
-/// `dtls/` one, with its role, its row among the endpoints of that role the engine is handed, and
-/// what its locator states: the endpoints whose links are made of material of their own. The dials
-/// are those the open's one reading took (`read`), as their rows are written; the listen locator is
-/// one whatever that reading made of it, and of a listen list each address it took is one. The first refusal `each` answers ends the walk. One place
-/// holds the locator each endpoint is read into, once, and `each` reads it there: no frame holds a
-/// copy of its words.
+/// The endpoints of `open` whose links read TLS material ([`reads_tls_keys`]), each with its role and
+/// its row among the endpoints of that role the engine is handed. The dials are those the open's one
+/// reading took (`read`), as their rows are written; the listen locator is one whatever that reading
+/// made of it, and of a listen list each address it took is one.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-fn each_own_endpoint<'a, E>(
-    open: &crate::session::OpenConfig<'a>,
-    read: &crate::session::ReadEndpoints<'a>,
-    mut each: impl FnMut(TlsRole, usize, &LocatorTls<'a>) -> Result<(), E>,
-) -> Result<(), E> {
-    const { assert!(!core::mem::needs_drop::<LocatorTls<'static>>()) };
+fn tls_endpoints<'r, 'a>(
+    open: &'r crate::session::OpenConfig<'a>,
+    read: &'r crate::session::ReadEndpoints<'a>,
+) -> impl Iterator<Item = (TlsRole, usize, &'a str)> + 'r {
     let dials = read.dials.iter().enumerate();
     let dials = dials.map(|(row, dial)| (TlsRole::Dial, row, dial.written()));
     #[cfg(not(feature = "listen-set"))]
@@ -598,12 +593,26 @@ fn each_own_endpoint<'a, E>(
     let listens = read.listens.iter().enumerate();
     #[cfg(feature = "listen-set")]
     let listens = listens.map(|(row, listen)| (TlsRole::Listen, row, listen.written()));
+    dials
+        .chain(listens)
+        .filter(|(_, _, endpoint)| reads_tls_keys(endpoint))
+}
+
+/// Hand `each` every `tls/` endpoint of `open` whose locator states keys of its own, and every
+/// `dtls/` one, with its role, its row ([`tls_endpoints`]) and what its locator states: the
+/// endpoints whose links are made of material of their own. The first refusal `each` answers ends
+/// the walk. One place holds the locator each endpoint is read into, once, and `each` reads it
+/// there: no frame holds a copy of its words.
+#[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+fn each_own_endpoint<'a, E>(
+    open: &crate::session::OpenConfig<'a>,
+    read: &crate::session::ReadEndpoints<'a>,
+    mut each: impl FnMut(TlsRole, usize, &LocatorTls<'a>) -> Result<(), E>,
+) -> Result<(), E> {
+    const { assert!(!core::mem::needs_drop::<LocatorTls<'static>>()) };
     // Read over again for each endpoint: a locator lets go of nothing (the assertion above).
     let mut place = MaybeUninit::uninit();
-    for (role, row, endpoint) in dials.chain(listens) {
-        if !reads_tls_keys(endpoint) {
-            continue;
-        }
+    for (role, row, endpoint) in tls_endpoints(open, read) {
         let own = LocatorTls::read_in(endpoint, &read_endpoint(endpoint), &mut place);
         if own.states_any() || own.is_dtls() {
             each(role, row, own)?;
@@ -612,16 +621,58 @@ fn each_own_endpoint<'a, E>(
     Ok(())
 }
 
+/// The material of a link no key states: what [`resolve`] reads of a session and a locator that
+/// state none of the twelve. The dial checks the server's name, as pico's does unless told not to.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+fn unstated() -> wz_platform::tls_material::CapiTlsConfig {
+    wz_platform::tls_material::CapiTlsConfig {
+        verify_name_on_connect: true,
+        ..Default::default()
+    }
+}
+
 /// The material of the session `cfg` opens and of each `tls/` endpoint `open` states whose
 /// locator states keys of its own, that endpoint's merged over the session's as pico merges them.
 /// A value any of them cannot read refuses the open, as the session's does: a caller that asked
 /// for TLS and silently got something else is worse off than one whose open failed.
+///
+/// A session that states no key and no endpoint of a link that reads one is made of nothing read
+/// ([`unstated`]), and its open's stack never holds the reading's frame.
 #[cfg(any(
     feature = "transport-link-tls",
     feature = "transport-link-quic",
     feature = "tls-mbedtls"
 ))]
 pub(crate) fn resolve_session_tls<'a>(
+    cfg: &crate::config::ConfigState,
+    open: &crate::session::OpenConfig<'a>,
+    read: &crate::session::ReadEndpoints<'a>,
+) -> Result<wz_platform::tls_material::SessionTls, crate::result::ZResult> {
+    #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+    let endpoint_reads = tls_endpoints(open, read).next().is_some();
+    // A build with no `tls/` link has no endpoint whose link is made of material of its own.
+    #[cfg(not(any(feature = "transport-link-tls", feature = "tls-mbedtls")))]
+    let endpoint_reads = false;
+    if !endpoint_reads && Keys::stating(cfg).is_none() {
+        return Ok(unstated().into());
+    }
+    read_session_tls(cfg, open, read)
+}
+
+/// [`resolve_session_tls`] of a session that states a key or an endpoint whose link reads one.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+// Out of line: what an endpoint's material is made in is let go before the open reads on, and the
+// open's frame, which stands under every later step of the reading, holds none of it.
+#[inline(never)]
+fn read_session_tls<'a>(
     cfg: &crate::config::ConfigState,
     open: &crate::session::OpenConfig<'a>,
     read: &crate::session::ReadEndpoints<'a>,
@@ -801,7 +852,9 @@ mod tests {
 
     fn session_tls(cfg: &ConfigState) -> Result<SessionTls, crate::result::ZResult> {
         let open = crate::session::open_config(cfg).expect("a mode pico reads");
-        resolve_session_tls(cfg, &open, &crate::session::ReadEndpoints::of(&open, false))
+        let mut read = crate::session::ReadEndpoints::unread();
+        read.fill(&open, false);
+        resolve_session_tls(cfg, &open, &read)
     }
 
     /// The material of the link of the endpoint written `endpoint` in `role`, the first of its role
@@ -843,6 +896,36 @@ mod tests {
         for key in KEY_IDS {
             let cfg = config(&[(key, "1")]);
             assert_eq!(Keys::of_session(&cfg).get(key), Some("1"), "{key:#x}");
+        }
+    }
+
+    /// A session that states no key and no endpoint of a `tls/` link is made of what the reading of
+    /// no key gives, without that reading. Turned red by [`unstated`] leaving the server's name
+    /// unchecked, or by a field [`resolve`] comes to answer otherwise where no key states it.
+    #[test]
+    fn a_session_that_states_nothing_is_made_of_what_no_key_gives() {
+        let none = config(&[(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447")]);
+        let read = resolve(&Keys::of_session(&none)).expect("no key is refused");
+        let tls = session_tls(&none).expect("nothing of TLS is refused");
+        assert_eq!(format!("{:?}", tls.session), format!("{read:?}"));
+        assert!(tls.session.verify_name_on_connect);
+        assert!(tls.endpoints.is_empty());
+    }
+
+    /// The keys of an endpoint alone are read where the session states none, a dial's and a
+    /// listen's. Turned red by [`resolve_session_tls`] asking the session's keys only, or the
+    /// endpoints of one role.
+    #[test]
+    fn an_endpoints_keys_are_read_where_the_session_states_none() {
+        for (key, role) in [
+            (Z_CONFIG_CONNECT_KEY, TlsRole::Dial),
+            (Z_CONFIG_LISTEN_KEY, TlsRole::Listen),
+        ] {
+            let endpoint = "tls/127.0.0.1:7447#root_ca_certificate_base64=T1dO";
+            let tls = session_tls(&config(&[(key, endpoint)])).expect("a readable root");
+            let own = material_of(&tls, role, endpoint).expect("the endpoint's own material");
+            assert_eq!(own.tls.root_ca_pem.as_deref(), Some(b"OWN".as_slice()));
+            assert_eq!(tls.session.root_ca_pem, None);
         }
     }
 

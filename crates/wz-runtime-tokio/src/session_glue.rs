@@ -380,8 +380,8 @@ pub type SessionActionsBinding<R = TokioRuntime, T = TokioTime> =
 // wz-session-core::peer_init_caps (pure no_std/no_alloc; the decoder is
 // feature-independent since R311kl). Re-exported so the
 // `crate::session_glue::PeerInitCaps` callsites (the
-// inbound_peer_init_caps slot, the InitSyn dispatch arm, and the
-// session_fsm_accepting_path tests) resolve unchanged. The live
+// inbound_peer_init_caps slot and the InitSyn dispatch arm) resolve
+// unchanged. The live
 // `R::Mutex<Option<PeerInitCaps>>` slot stays below (runtime-bound). DP3 leaf.
 pub use wz_session_core::peer_init_caps::PeerInitCaps;
 
@@ -4990,7 +4990,7 @@ mod negotiated_mtu_tests {
 /// R311ke — unicast RX SN gate: handshake seeding + the reassembly
 /// chain-clear a channel-gate rejection triggers. The half-window admit
 /// logic itself is unit-tested in `wz_session_core::sn` (RxSn) and the
-/// dispatcher wiring in `tests/session_fsm_driver_loop.rs`; these pin
+/// dispatcher wiring in the core's `session_fsm_driver_loop.rs` tests; these pin
 /// the two stateful seams — OpenAck `initial_sn` seeds the gate through
 /// the production `handle_inbound` path (peer.c:212-214 parity), and a
 /// `RxSnRejected` outcome clears the channel's in-progress chain through
@@ -7501,6 +7501,37 @@ mod link_congestion_tests {
             "the congestion close is staged for the loop"
         );
         assert!(!actions.take_congestion_close(), "and taken once");
+    }
+
+    /// A blocking message's wait inside its call is `wait_before_close` where the lease leaves that
+    /// much, and what the lease leaves the KeepAlive held up behind it where it leaves less. Turned
+    /// red by a wait that reads one of the two alone.
+    #[test]
+    fn a_blocking_message_waits_the_shorter_of_the_close_wait_and_what_the_lease_leaves() {
+        for (lease_ms, wait_us) in [
+            (10_000, BLOCKING_WAIT_US),
+            (
+                60_000,
+                wz_session_core::session_actions::WAIT_BEFORE_CLOSE_US,
+            ),
+        ] {
+            let link = CongestibleLink::new();
+            let mut params = wz_runtime_tokio_test_support::fixture_session_init_params();
+            params.lease_ms = lease_ms;
+            let actions = super::new_session_actions(
+                link.clone(),
+                params,
+                crate::runtime_impl::TokioTime::new(),
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            actions.send_declare_keyexpr(1, "home/k").expect("declare");
+            assert_eq!(
+                link.last_asked(),
+                Some(RoomWait::Block { wait_us }),
+                "a lease of {lease_ms} ms"
+            );
+        }
     }
 
     /// A deferral the test turns on and off, counting the sends it was told were deferred.

@@ -783,7 +783,9 @@ pub const LOOK_US: u64 = 1_000;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 #[inline]
 pub fn wait_ms(timeout_us: u64) -> u32 {
-    u32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(u32::MAX)
+    // Rounded up by the sum: a quotient and its remainder are two divisions for one answer, and a
+    // bound the sum stops short of is past a `u32` either way.
+    u32::try_from(timeout_us.saturating_add(999) / 1_000).unwrap_or(u32::MAX)
 }
 
 /// What an entry holds to read, as its stack tells it without a wait ([`LinkWaits::holds`]). An
@@ -922,6 +924,20 @@ pub trait LinkWaits: Send + Sync {
     fn holds(&self, on: WaitOn) -> LinkHolds {
         let _ = on;
         LinkHolds::Untold
+    }
+
+    /// The bits of [`Self::marks`] that say `on` holds something ([`Self::holds`]), for as long as
+    /// `on` stands; `None` for an entry this stack marks in no word, the provided form's answer.
+    fn mark_of(&self, on: WaitOn) -> Option<u32> {
+        let _ = on;
+        None
+    }
+
+    /// What every link of this stack's holds, one word read once: a link whose bits
+    /// ([`Self::mark_of`]) are clear holds nothing, as [`Self::holds`] tells it. A bit may be shared,
+    /// so one that is set has its link asked. The provided form marks none.
+    fn marks(&self) -> u32 {
+        0
     }
 
     /// A readiness set of this stack's, made for one thread that owns some of a session's links
@@ -8233,6 +8249,9 @@ mod wait_ms_tests {
         assert_eq!(wait_ms(1_000), 1);
         assert_eq!(wait_ms(1_500), 2);
         assert_eq!(wait_ms(LOOK_US), 1, "a look is a millisecond");
+        let most_us = u64::from(u32::MAX) * 1_000;
+        assert_eq!(wait_ms(most_us - 1), u32::MAX, "the last a u32 holds");
+        assert_eq!(wait_ms(most_us + 1), u32::MAX, "one past it");
         assert_eq!(wait_ms(u64::MAX), u32::MAX, "past a u32, its most");
     }
 }

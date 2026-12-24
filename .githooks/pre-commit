@@ -47,7 +47,7 @@
 #        - resolved ledger entries (entry stale, drift catch)
 #      (R408: round-trip dimension retired; scan is store-direct)
 #
-# Checks 5 to 16 follow: the identity and the home paths a commit would
+# Checks 5 to 17 follow: the identity and the home paths a commit would
 # publish, the locks a staged manifest moves, that every staged shell script
 # parses, that no caller is left of a python module the commit removes, that
 # a module of scripts/lib puts its own directory on sys.path before it imports
@@ -56,7 +56,8 @@
 # still states the digest of the documents it is generated from, that the
 # pico ABI crate's `pinning-lock` names every feature of the crate, and that the
 # commit puts no finding into the tree that four gates of Layer C0 would refuse,
-# and that a package's header holds what its reference export and a package take.
+# that a package's header holds what its reference export and a package take,
+# and, before every other, that a merge carries its conflict resolution alone.
 # Owner decision 2026-12-05: local verification takes minutes,
 # and every other check is judged by hosted CI on each push to main. The lock
 # freshness check over every lock (hosted Layer L) and the pico C ABI register
@@ -124,6 +125,50 @@ _staged_matching() {
     fi
     printf '%s' "$out"
 }
+
+# ─── Where this commit stands to a merge ──────────────────────────
+#
+# It concludes one (MERGE_HEAD), or its parent is one.
+merge_concludes=0
+if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    merge_concludes=1
+fi
+merge_follows=0
+if (( ! merge_concludes )) && git rev-parse -q --verify 'HEAD^2' >/dev/null 2>&1; then
+    merge_follows=1
+fi
+
+# 0 when a check that found <1> out of step lets this commit through, having named the
+# debt: the commit concludes a merge, which carries its conflict resolution and nothing
+# else. The commit after it asks the check whatever it stages, and is refused until the
+# repair, a commit of its own, is made. 1 otherwise: the check refuses as it would.
+_merge_owes() {
+    (( merge_concludes )) || return 1
+    echo "  A merge carries its conflict resolution and nothing else, so it goes through" >&2
+    echo "  WITHOUT $1. The next commit owes it, as a commit of its own, and is" >&2
+    echo "  refused here until it holds:" >&2
+    return 0
+}
+
+# ─── Check 17: a merge is its conflict resolution and nothing else (2026-12-24) ─
+# grades: index-content
+#
+# Pre-push gate 0m refused such a merge where it was submitted, after everything
+# that was built on it, and then the merge is made again and all of it with it:
+# on 2026-12-24 four submissions were refused so. The gate's own judgment is asked
+# here, of the tree of the index against git's re-merge of the two parents, about
+# half a second a merge, before a check below says what the merged tree owes; its
+# refusal says how to commit the resolution alone and the rest after it. An
+# amended merge names no MERGE_HEAD, and one git concludes by itself runs no
+# pre-commit, so the commit after a merge asks it of HEAD
+# (`merge_keeps_parents_gate.py --pending`, COMMIT_FORMAT.md 3b).
+if (( merge_concludes || merge_follows )); then
+    if ! merged_tree="$(git write-tree)"; then
+        echo "pre-commit: git could not write the tree of the index." >&2
+        exit 1
+    fi
+    python3 -I -B scripts/lib/merge_keeps_parents_gate.py --pending "$merged_tree" || exit 1
+fi
 
 # ─── Check 1: Cargo.toml ↔ Cargo.lock sync ─────────────────────────
 # grades: index-paths
@@ -401,28 +446,6 @@ _lock_resolves_any() {
         /^name = "/ && name == "" { name = $0; sub(/^name = "/, "", name); sub(/".*$/, "", name); next }
         /^source = / { src = 1 }
         END { judge(); exit (found ? 0 : 1) }' "$1"
-}
-
-# Where this commit stands to a merge: it concludes one (MERGE_HEAD), or its parent is one.
-merge_concludes=0
-if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
-    merge_concludes=1
-fi
-merge_follows=0
-if (( ! merge_concludes )) && git rev-parse -q --verify 'HEAD^2' >/dev/null 2>&1; then
-    merge_follows=1
-fi
-
-# 0 when a check that found <1> out of step lets this commit through, having named the
-# debt: the commit concludes a merge, which carries its conflict resolution and nothing
-# else. The commit after it asks the check whatever it stages, and is refused until the
-# repair, a commit of its own, is made. 1 otherwise: the check refuses as it would.
-_merge_owes() {
-    (( merge_concludes )) || return 1
-    echo "  A merge carries its conflict resolution and nothing else, so it goes through" >&2
-    echo "  WITHOUT $1. The next commit owes it, as a commit of its own, and is" >&2
-    echo "  refused here until it holds:" >&2
-    return 0
 }
 
 staged_lock_subject=$(_staged_matching '(^vendor/sce$|(^|/)Cargo\.(toml|lock)$)') || exit 1
@@ -767,8 +790,9 @@ fi
 # declaration the gate holds rather than a note in a neighbour.
 #
 # Through scripts/lib/validate_once.py, which replays a pass recorded for the
-# same checkout, index, committed store and program, and runs the validator
-# otherwise; its docstring lists what the key holds.
+# same content of what the validator reads, and runs it otherwise; its
+# docstring lists what that is. A commit that moves none of it (a round
+# descriptor, a document, a script) replays the pass of the commit it stands on.
 if ! command -v mnemosyne-cli >/dev/null 2>&1; then
     echo "pre-commit: mnemosyne-cli not on PATH — install with" >&2
     echo "  cargo install --path /path/to/mnemosyne/crates/mnemosyne-cli" >&2
