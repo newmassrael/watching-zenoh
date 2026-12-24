@@ -474,8 +474,10 @@ LANE_COMMANDS: dict[str, list[str]] = {
     "Vmiri": ["rustup"],
     # C1bnl: the legs whose build holds librocksdb-sys link the workspace's shared RocksDB engine,
     # which `scripts/lib/rocksdb_engine.py` builds once per machine with cmake and a C++ compiler,
-    # from cargo's download of the crate or, without one, from crates.io with curl.
-    "C1bnl": ["c++", "cmake", "curl"],
+    # from cargo's download of the crate or, without one, from crates.io with curl. The channel's
+    # test of the two forms an RSA key is written in reads the files `openssl` writes
+    # (crates/wz-tls-mbedtls/tests/rsa_key_forms.rs), and fails where the program is missing.
+    "C1bnl": ["c++", "cmake", "curl", "openssl"],
 }
 
 # Packages a lane refuses to run without that are no program and that its function does not say.

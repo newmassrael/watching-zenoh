@@ -191,6 +191,7 @@ PROGRAM_PACKAGE = {
     "curl": "curl",
     "ld": "binutils",
     "llvm-symbolizer": "llvm",
+    "openssl": "openssl",
     "python3": "python3",
     "qemu-system-arm": "qemu-system-arm",
     "strace": "strace",
@@ -208,6 +209,8 @@ NOT_IN_IMAGE = {
     "Vtsan; those lanes run on the machines.",
     "netbase": "/etc/protocols, the registry Layer C1bn holds the IP protocol furniture against; "
     "an adjudicator's input, which stays on the machine.",
+    "openssl": "the program whose RSA key files a test of Layer C1bnl reads; it stays on the "
+    "machine.",
     "protobuf-compiler": "protoc, the adjudicator of Layer C1bn and the build of mnemosyne-cli, "
     "which is a machine tool (bx.toml [tools.mnemosyne-cli]).",
     "qemu-system-arm": "the emulator the MCU boot lanes run their firmware in, an oracle of what a "

@@ -501,7 +501,7 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 | S2Q-1g | every walk of every sink stops before each Request, and one loop for each sink lends them (`walk_lending_requests`), for a link's `Frame`, a member's, a rejoined message, a lean batch, a frame stepped over and a kept Request; a `Frame` is walked first and enters the loop only at a Request (`walk_frame`); a full room's last id out of line | `lend_left_request`, `lend_member_request`, `UnitReader` with its two readers, `EventSink::hands_requests_apart` and the walk that lent in place | nostd -608, pdef -1,216, api -1,152, ship -1,760 **M** over main `4b5e47a8740`; session 2 9,176 to 8,968 **M** |
 | S2Q-2a | ST-8g: the pin's room a chunk of 8, no more than the most rows of a kind; a walk that fills it fenced at the last entity id handed out then, so its later pins reach the rows its first pin saw, as zenoh-pico's list taken under its lock; an aggregate's holders pinned a room at a time | the room of every row of a kind in each delivery's frame (808 to 80 B); `hand_routed_sample`'s one room for every holder | stack about -726 **E**, images +16 to +64 **E** |
 | S2Q-2b | the key read where the lent record holds it | the key's room in `DirectSink::request` | stack about -210 **E** |
-| S2Q-3 | ST-8h: each kind's call by its own body; the queryable's record lent | the kinds' arms inlined in `call_pinned`; `run_peer_queryable`'s copy of the record with its link's peer | -600 |
+| S2Q-3 | ST-8h, as section 9.1 has it: a get's call, the reply to the session's own get, the query's one record | a get's call in `call_pinned`; the own get's reply in `send_reply`; `run_peer_queryable`'s copy of the record with its link's peer | session 2 8,968 to 7,864 **M** with the walk's hand of `89977fa7f96` (section 9.1), the images by the difference of two readings nostd +16, pdef -328, api -24, ship +24 |
 | S2Q-4 | the look holds its loop: each effect of the engine's I/O a body of its own (section 4.1) | the effects of `DirectIo` inlined in `SessionState::look`'s carry: the join, the dial's bound, the bring-up | open -2,432, recovery -2,392 **M** |
 | S2Q-5 | a dial hands the program its endpoint's own text, as zenoh-pico's open takes its locator's | the address written again under the dial (`begin_at`'s text for a dial, with the host library's `inet_ntop` under it) | about -2,328 |
 
@@ -532,7 +532,8 @@ leaves as it is made, as zenoh-pico's does. The send's layers are LC-7's; S2 wri
 - the room of every row of a kind in each delivery's frame, with `hand_routed_sample`'s one
   room for every holder (S2Q-2a), and the key's `KeyexprBuf` room in `DirectSink::request`
   (S2Q-2b);
-- the kinds' arms inlined in `call_pinned`, and `run_peer_queryable`'s `QueryRef` copy (S2Q-3);
+- a get's call inlined in `call_pinned`, the own get's reply inlined in `send_reply`,
+  `run_peer_queryable`'s `QueryRef` copy (S2Q-3);
 - the effects of the engine's I/O inlined in `SessionState::look`'s carry (S2Q-4);
 - the address written as text under a dial (S2Q-5).
 
@@ -618,3 +619,134 @@ unnamed bytes are spills and arguments, which only a read of the three frames' c
 measuring session can attribute. The share is about 1,000 B at most, which the turn could take only
 by lending a kept unit after the link's lend returned, a second path for links that keep their
 unit beside the one for links that keep none; the replacement does not make it.
+
+### 9.1 S2Q-3: the query's answer, after S2Q-4
+
+At `b33b5335f45` the query answered in its callback is the peak alone, 8,968 B **M**. Its largest
+frames, and what S2Q-3 takes of each, by the values read from the source:
+
+| frame | B **M** | what it holds for another path | taken by |
+|---|---:|---|---:|
+| `reply_query` | 816 | the reply as the session's own get is handed it (`LocalReplyView`, `ReplyRef`), which a reply that goes onto a link never makes | -368 **E** |
+| `run_peer_queryable` | 704 | the query's record twice, the second to name the asker's link | -184 **E** |
+| `walk_read` | 608 | the walk's hand twice: where it is made, and beside what the walk came to | -360 **E**, landed by `89977fa7f96` |
+| `call_pinned` | 592 | a get's call (its reply, its row's sink), which no pinned row makes | read at the tip |
+
+A get's call has one body (`call_get`), which each of its sources reaches with the reply or the
+ended get; `Walk` names pinned rows alone. The subscribers' path loses the same bytes under its
+callback.
+
+The key's room in `DirectSink::request` (`KeyexprBuf`, 264, S2Q-2b) is not taken here. A key that
+lies whole in the frame or in the peer's table needs none, so a body with the room, entered for a key
+that is joined or is the session's own alias, would lower the frame for the others. It would leave
+the joined key's chain as deep as now, and a call deeper: it lowers what the scene reads, not the
+bound. S2Q-2b is decided on that ground, with the reading of S2Q-3 in hand.
+
+The walk's hand is kept where it is made by commit `89977fa7f96` (row AO-rx-stack), which landed first
+and whose form stands. S2Q-3 did the same in its fourth commit, so every reading below holds that
+work, and S2Q-3's own deletions are the other three.
+
+Read at `c3009ee8b0d` against main `4b5e47a8740` **M**, S2Q-1g, S2Q-4 and the receive note's rxs-W3 in it:
+session 2's peak is 7,864 B, 1,104 under the 8,968 of S2Q-4 and 1,036 under the target; session 1's is
+6,440 as it was. The target of the stack is met without S2Q-2b, whose one ground left is the
+bytes of `lend_view` of a Request in nostd (section 4.0.1): it is decided with what
+pays the images (below).
+
+A receive reads +29 instructions at each of its three sizes. rxs-W3 with one-read's step 4a costs
+it 116 at 8 bytes (`rx-session.md` section 2.4), S2Q-1g gives 11 back and S2Q-4 moves none. The 116 are
+owed by IDLE-1, whose step gathers no wait where its link holds input. The four commits alone,
+`a2dd3d9c671` against `8c2ca0422e8` **M**: session 2's stack 9,000 to 7,864, a receive -77 at each size, a
+query -209, a declaration -154, session 2's opening again -482, no case worse.
+
+The images of S2Q-1g, S2Q-4 and S2Q-3 together over main `399f0a003b8`, read at `e868451012b` **M**: nostd
+-576, pdef -1,832, api -1,208, ship -1,348, static RAM 0 in each. What S2 costs in all is read on one
+main in section 9.2. The bodies S2 left larger, from the symbols of the same receipts **M**, `cd00a9bd7de` to `4b5e47a8740` (S2Q-1 to S2Q-1f, with what other
+lanes landed there) and then `399f0a003b8` to the tip:
+
+| body | nostd | api | ship | what holds the bytes |
+| --- | ---: | ---: | ---: | --- |
+| `pin_walk` | +86 | +116, +35 | +85, +81 | the fence of a walk that fills its room (S2Q-2a) |
+| `lend_view`, every kind | +131 | +92 | +90 | the Request's read (S2Q-2b); other lanes took 95 to 193 of these bodies since |
+| `look` against `DirectIo`'s bodies of its effects | +16 | -46 | +265 | S2Q-4: each body's own entry and unwinding |
+| `call_pinned` against `call_get` | -13 | -95 | -117 | paid by S2Q-3 |
+
+What pays them is a step of its own, S2Q-6 (section 9.2).
+
+### 9.2 S2Q-6: the bytes S2 left in the images
+
+S2 on one main, `23e56125455`: the tip with every step of S2 to S2Q-3, less the tree with its 26
+commits of code reversed, each against that main. nostd and pdef were read on both sides **M**. The api's
+and the ship's reversed side was read there and their full side over `399f0a003b8`, where nostd and
+pdef read the same to the byte, so those two are near and not a reading of one main. Static RAM 0 in
+each reading.
+
+| image | S2 reversed | S2 in | S2 |
+| --- | ---: | ---: | ---: |
+| nostd | -752 | -576 | +176 **M** |
+| pdef | -1,536 | -1,832 | -296 **M** |
+| api | -1,520 | -1,208 | about +312 |
+| ship | -1,716 | -1,348 | about +368 |
+
+What holds them, by the symbols, and what a step can take. The takes are read from the code of the
+bodies and are estimates **E**.
+
+| what | nostd | api | ship | taken by S2Q-6 |
+| --- | ---: | ---: | ---: | --- |
+| the read of a Request in a build that keeps none: it asked each whether it was a kept one, wrote a kept one's key into the view and held the hand twice (`lend_view`) | +129 | +92 | +90 | first: -118, -92, -90. The host says it keeps none (`EventSink::keeps_requests`) |
+| `pin_walk`: which walk it is, asked four times of its place and its fence | +86 | +151 | +166 | second: -80, -100, -110. The place and the fence as one value, read once and written once |
+| `walk_lending_requests`: the bytes left taken again at two places, and three ways out | | | | third: about -90 in each, decided on what the first two leave |
+| `issue_order` and a group's `ask`, which S2 does not write: the compiler lays them out another way | 0 | +177 | +92 | no |
+| `look` against the bodies of its effects (S2Q-4) | +16 | -46 | +265 | no: AO's division of the look writes it again |
+
+Read with the first two in **M**: `0dc9544924d`, which holds S2Q-3 also, against main `9abbb284680`:
+nostd -144, pdef -504, api -104, ship -168, static RAM 0 in each. S2Q-3 alone read +16, -328, -24 and
++24 over an earlier main, so the two give about -160, -176, -80 and -192 **E**; `lend_view` reads -128,
+-92, -92, -90 of it **M**. By that S2 has left about +16 in nostd, +232 in the api and +176 in the ship
+**E**, of which `issue_order` holds 177 of the api's and `look` 265 of the ship's. The third step is
+therefore taken, as S2Q-6b: with those two apart, nostd and the api are still over.
+
+`issue_order` read in the assembly of the api: the closure that asks a leg, a body of its own that
+held `ask` inlined (204 B), is inlined in `issue_order` (+183) and `ask` stands out of line (+198). The
+frame is the same 0x1e8. No line of either is written by S2.
+
+Withdrawn: a group's join and the open of its session as one body, which gives at most 265 B back in
+the ship alone and puts under the look the frame S2Q-4 took off it (opening -2,432, recovering -2,392);
+and the key's room (S2Q-2b), which is stack and not code. S2Q-2b goes on as a step of the stack, after
+the two steps that end a delivery's stay under the receive (section 10).
+
+The stack is judged in the form of one thread too. There session 2 reads 8,152 B at `23e56125455` **M**
+against the 5,272 of the library compared, at a query answered. By its frames **E**: S2Q-3 leaves
+about 7,500, V2 (the call made once `lend_view` has returned) about 6,850, the call made once the
+receive has returned about 5,600, S2Q-2b about 5,340. S2 is complete there only at 5,272 or less, and
+what takes the rest is named from the chain read after those steps.
+
+## 10. After S2: a Request's view under its delivery
+
+A client of the slot profile answers a query below `lend_view` of the Request, a frame of 568 B in the
+hosted reading of 2026-12-23 of `zephyr-client-fixed`, whose bound of 4,112 B is over its stack of
+3,904; the kit's highest reading is 2,608, and calls no rule names are left in the chain, so the bound is
+not proved. `walk_lent`, 104 B there, is off the chain with S2Q-1g: to be read again at its landing.
+
+Read from the source **R**; no value's size was read on that target.
+
+| value | made by | what the delivery reads of it | where its bytes lie |
+| --- | --- | --- | --- |
+| `RequestRead::view`, the envelope | `read_request`, into `lend_view`'s frame | the id, the target and the QoS, read before the first queryable is called (`read_envelope_extensions`) | by value |
+| the key's view | the same | the key, resolved before the first call | the frame, the peer's table, or `KeyexprBuf` |
+| the Query's view with its kept entries | the same | parameters, attachment, source info, value (`lent_projection`) | slices of the frame |
+| `RequestRead::wire` | the same | nothing: a reader that keeps the Request reads it | the frame |
+| `KeyexprBuf` | `dispatch_lent` | a key joined of an alias and a suffix | the room |
+
+So the delivery needs of the view its id, its target, its QoS and slices of the frame, and
+`pin_request_in_place` already makes that value (`PinnedQuery`) for the engine of the C libraries.
+
+| candidate | what it changes | what it takes off the chain | what stands in the way |
+| --- | --- | --- | --- |
+| V1: a Request read to a pinned query, delivered after its read returned | the slot profile's dispatch takes `pin_request_in_place`, and `lend_view` returns before a queryable is called | `lend_view`'s 568 B, less the pinned query | the projection's slices are lent for the view's life and must be for the frame's; the key's room moves to the frame that calls |
+| V2: V1 for the engine of the C libraries | `DirectSink::request` returns its pinned query to the loop | `lend_view` and `request` under the callback of session 2 | the room of the pinned calls and the group's hold live in `request` |
+| V3: the view narrowed where it lies | the Query's entries kept as their slices alone | the difference of the two forms | the codec's document keeps the entries, so SCE's change |
+
+V1 is first: where every caller of `dispatch_record` can take the pinned form, it deletes the second
+dispatch of a lent Request (`dispatch_lent`, `fire_lent_query`), which reads the pinned one's rules. The size of `PinnedQuery` on
+the target is to be read before its saving is stated. The answer's send below the queryable is
+another lane's.

@@ -942,6 +942,10 @@ path = "docs/size/steps/open-in-place.md"
 about = "ST-8: the open built in place, every value written where the session keeps it (replacement ST-8)"
 
 [[document]]
+path = "docs/size/steps/open-engine-driven.md"
+about = "OE: the open driven by the engine's step: one start, one wait, one dial (replacement OE)"
+
+[[document]]
 path = "docs/size/steps/payload-arena.md"
 about = "PA: the payload pools as one arena, values as large as the memory with no heap (replacement PA)"
 
