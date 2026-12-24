@@ -5312,8 +5312,7 @@ impl HandedSession {
             feature = "listen",
             feature = "query",
             feature = "queryable",
-            feature = "threads",
-            any(feature = "push", feature = "liveliness", feature = "shared-key-ids")
+            feature = "threads"
         )
     ))]
     pub(super) fn holder(&self) -> &EngineHold<IpEngine> {

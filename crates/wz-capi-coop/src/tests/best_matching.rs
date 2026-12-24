@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! Which of its peers a session asks a query of: the one known to cover the key, where the query
+//! states no target, and every one of them where none is known to. A peer listens, handed to the
+//! simulated world, its clients dial it and each declares one queryable that counts the queries it
+//! is asked. Every test runs under each seed of its list.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use wz_capi_port::WireKey;
+use wz_session_core::limit_binding::Quota;
+use wz_session_core::locality::Locality;
+use wz_session_core::query_mode::QueryTarget;
+use wz_session_core::query_sink::AnswerParts;
+
+use super::get::{ask, remote_get};
+use super::listen::{world_client, world_listening};
+use super::sim::{each_seed, HandedSession, SetClock, Sim};
+use crate::{CoopLinks, EngineHold, Session};
+
+/// The key each query asks.
+const ASKED: &str = "demo/t/*";
+
+/// A key that covers [`ASKED`].
+const COVERS: &str = "demo/t/**";
+
+/// A key that meets [`ASKED`] and does not cover it.
+const MEETS: &str = "demo/t/a";
+
+/// Declare on `session` a queryable on `key`, `complete` or not, which answers each query on
+/// [`MEETS`]: how many queries it was asked.
+fn responder<L: CoopLinks + 'static>(
+    session: &EngineHold<Session<L, SetClock>>,
+    key: &str,
+    complete: bool,
+) -> Arc<AtomicUsize> {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    session
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::queryable(
+                Locality::Any,
+                complete,
+                false,
+                crate::tests::answering(session, move |_query, out| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    out.send(AnswerParts::keyed(MEETS, b"answer"))
+                        .expect("a reply on a key under the query's");
+                }),
+            ),
+        )
+        .expect("the engine has queryables in this build");
+    asked
+}
+
+/// A peer that listens with `N` clients, each on a face of its own in the order of `clients`.
+fn listener_of<const N: usize>(
+    sim: &Sim,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+) -> (HandedSession, [HandedSession; N]) {
+    let (listener, at) = world_listening(sim, |config| {
+        config.max_faces = N;
+        tune(config);
+    });
+    let clients = core::array::from_fn(|n| {
+        let n = u8::try_from(n).expect("a few clients");
+        let client = world_client(sim, &at, 3 + n, 0xc1 + n);
+        sim.turns_until("the peer to hold the client's face", || {
+            listener.faces_up() == usize::from(n) + 1
+        });
+        client
+    });
+    (listener, clients)
+}
+
+/// How many queries each of `asked` was asked.
+fn counts<const N: usize>(asked: &[Arc<AtomicUsize>; N]) -> [usize; N] {
+    core::array::from_fn(|n| asked[n].load(Ordering::SeqCst))
+}
+
+/// Of four peers, a query that states no target asks the first whose complete queryable covers its
+/// key, and that one alone: a complete one that only meets the key is passed over, two that cover
+/// it are one asked. Where none covers it every peer is asked, and so is every peer by a query
+/// that states `All`, whichever covers it. Turned red by a choice made by the completeness alone
+/// (`KeyRule::Meets` read as an intersection), by one made where the query names a target, or by a
+/// query sent on to the other faces beside the peer chosen (`best_matching` read and not kept).
+#[test]
+fn a_query_with_no_target_asks_the_one_peer_that_covers_its_key() {
+    type Case = (
+        &'static str,
+        Option<QueryTarget>,
+        [(&'static str, bool); 4],
+        [usize; 4],
+    );
+    let cases: [Case; 6] = [
+        ("none complete", None, [(COVERS, false); 4], [1; 4]),
+        (
+            "one complete",
+            None,
+            [
+                (COVERS, false),
+                (COVERS, false),
+                (COVERS, true),
+                (COVERS, false),
+            ],
+            [0, 0, 1, 0],
+        ),
+        (
+            "two complete",
+            None,
+            [
+                (COVERS, false),
+                (COVERS, true),
+                (COVERS, false),
+                (COVERS, true),
+            ],
+            [0, 1, 0, 0],
+        ),
+        (
+            "a complete one that does not cover the key",
+            None,
+            [
+                (MEETS, true),
+                (COVERS, false),
+                (COVERS, false),
+                (COVERS, false),
+            ],
+            [1; 4],
+        ),
+        (
+            "one that does not cover the key before one that does",
+            None,
+            [
+                (MEETS, true),
+                (COVERS, false),
+                (COVERS, false),
+                (COVERS, true),
+            ],
+            [0, 0, 0, 1],
+        ),
+        (
+            "every one asked for",
+            Some(QueryTarget::All),
+            [(COVERS, true); 4],
+            [1; 4],
+        ),
+    ];
+    each_seed(|seed| {
+        for (case, target, declared, expected) in &cases {
+            let sim = Sim::new(seed);
+            let (listener, clients) = listener_of::<4>(&sim, |_| {});
+            let asked = core::array::from_fn(|n| {
+                let (key, complete) = declared[n];
+                responder(clients[n].holder(), key, complete)
+            });
+            sim.turns_to_rest();
+            let mut opts = remote_get();
+            opts.target = *target;
+            let (issued, leg) = ask(&listener, ASKED, &opts, None);
+            assert_eq!(issued, Ok(expected.iter().sum()), "{case}");
+            sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+            assert_eq!(counts(&asked), *expected, "{case}");
+            assert_eq!(
+                leg.lock().unwrap().replies.len(),
+                1,
+                "{case}: the replies are of one key"
+            );
+        }
+    });
+}
+
+/// The peer chosen for a query is the only one asked, though its link goes before it answers: the
+/// get ends with that link, the clock standing still, with no reply, and the peers that hold an answer are not asked in its
+/// place, as upstream ends the query of a face that closes
+/// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `fn finalize_pending_queries(`). The CONTROL
+/// is the same query asked again, which the peer left answers. Turned red by a lost leg asked of
+/// another face.
+#[cfg(feature = "get-legs-by-face")]
+#[test]
+fn a_query_whose_chosen_peer_goes_ends_with_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, [chosen, other]) = listener_of::<2>(&sim, |_| {});
+        let asked = [
+            responder(chosen.holder(), COVERS, true),
+            responder(other.holder(), COVERS, false),
+        ];
+        sim.turns_to_rest();
+        let (issued, leg) = ask(&listener, ASKED, &remote_get(), None);
+        assert_eq!(issued, Ok(1), "the chosen peer alone");
+        wz_capi_port::SessionDrive::close(&**chosen.holder());
+        sim.turns_until("the get to end with the link", || leg.lock().unwrap().ended);
+        assert!(leg.lock().unwrap().replies.is_empty(), "nobody answered");
+        assert_eq!(counts(&asked), [0, 0], "nobody was asked in its place");
+
+        sim.turns_until("the face to go", || listener.faces_up() == 1);
+        let (issued, leg) = ask(&listener, ASKED, &remote_get(), None);
+        assert_eq!(issued, Ok(1), "CONTROL: the peer left");
+        sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+        assert_eq!(counts(&asked), [0, 1], "CONTROL");
+    });
+}
+
+/// A peer whose rows miss a declaration of its own is not chosen by the ones they hold: what they
+/// miss is unknown, so every peer is asked, and the reply of the others is not lost. The CONTROL
+/// is the same peers under a quota that holds both declarations, where the one that covers the key
+/// is asked alone. Turned red by a choice that reads a missed declaration as a match, as a write's
+/// filter does (`RemoteQueryables::answers_query` in place of `covers`).
+#[test]
+fn a_peer_whose_declarations_were_missed_is_not_chosen() {
+    // A build whose domain is one value states no lower quota.
+    if wz_session_core::limits::SessionLimits::defaults()
+        .select_max_remote_decls(Quota::at_most(1))
+        .is_err()
+    {
+        return;
+    }
+    each_seed(|seed| {
+        for (quota, covering, expected) in [
+            (1, MEETS, [1, 1]),
+            (1, COVERS, [1, 1]),
+            (2, MEETS, [1, 1]),
+            (2, COVERS, [1, 0]),
+        ] {
+            let sim = Sim::new(seed);
+            let (listener, [first, second]) = listener_of::<2>(&sim, |config| {
+                config
+                    .limits
+                    .select_max_remote_decls(Quota::at_most(quota))
+                    .expect("the quota the test began by asking for");
+            });
+            let asked = [
+                responder(first.holder(), covering, true),
+                responder(second.holder(), COVERS, false),
+            ];
+            sim.turns_to_rest();
+            let _missed = responder(first.holder(), "demo/other", false);
+            sim.turns_to_rest();
+            let (issued, leg) = ask(&listener, ASKED, &remote_get(), None);
+            let case = format!("quota {quota}, {covering}");
+            assert_eq!(issued, Ok(expected.iter().sum()), "{case}");
+            sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+            assert_eq!(counts(&asked), expected, "{case}");
+        }
+    });
+}
+
+/// A group beside a link is asked nothing where the link's peer covers the key: the query is one
+/// peer's. Where that peer only meets the key, the link and the group are both asked. Turned red by
+/// a choice made among the links alone while the group is asked beside it (`asks_groups` set
+/// whatever `best_matching` answers), or by one a single link never makes (`names_one` read with
+/// a group beside it).
+#[cfg(all(
+    feature = "group",
+    feature = "multicast-beside-unicast",
+    feature = "push"
+))]
+#[test]
+fn a_group_is_not_asked_beside_the_peer_that_covers_the_key() {
+    use super::listen::{arrived, host};
+    use super::sim::SESSION_HOST;
+    use super::world_group::open_member;
+
+    each_seed(|seed| {
+        for (complete, expected) in [(true, [1, 0]), (false, [1, 1])] {
+            let sim = Sim::new(seed);
+            let listener = open_member(&sim, SESSION_HOST, 0xa1, |config| {
+                config.set_listen(vec![format!("tcp/{SESSION_HOST}:0")]);
+                config.max_faces = 1;
+            });
+            let at = crate::tests::listened(&listener)
+                .pop()
+                .expect("one port is bound");
+            let client = arrived(&sim, &listener, 1, || world_client(&sim, &at, 3, 0xc1));
+            let member = open_member(&sim, host(4), 0xb2, |_| {});
+            let _handed = (sim.beside(&member), sim.beside(&listener));
+            let asked = [
+                responder(client.holder(), COVERS, complete),
+                responder(&member, COVERS, false),
+            ];
+            sim.turns_with_time(10, "the members to list each other", || {
+                listener.group_member_zids() == [vec![0xb2; 4]]
+                    && member.group_member_zids() == [vec![0xa1; 4]]
+            });
+            sim.turns_to_rest();
+            let (issued, leg) = ask(&listener, ASKED, &remote_get(), None);
+            assert_eq!(issued, Ok(expected.iter().sum()), "complete {complete}");
+            sim.turns_with_time(10, "the get to end", || leg.lock().unwrap().ended);
+            assert_eq!(counts(&asked), expected, "complete {complete}");
+        }
+    });
+}
