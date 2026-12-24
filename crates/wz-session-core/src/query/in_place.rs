@@ -138,56 +138,6 @@ fn view_parameters<'f>(query: &QueryView<'f>) -> Option<&'f [u8]> {
     }
 }
 
-/// What a queryable is shown of `query` read in place, each field under the
-/// gate the owned projection reads it under. The shareable forms are `None`:
-/// the bytes are the link's, lent for the call, and a queryable that keeps them
-/// copies them.
-///
-/// The attachment, the source info and the value are read off the entries the Query's view keeps of
-/// its chain, each the last of its identity, and the bytes they hand out stay in the frame: what is
-/// answered borrows the frame and nothing of `query`, so it outlives the view.
-///
-/// The timestamp stack is the Request's, read off its chain by [`RequestAsk::of`] as the owned path
-/// reads it, and shown beside these where the query is handed on.
-#[cfg(feature = "request-query")]
-fn lent_projection<'f>(query: &QueryView<'f>) -> QueryProjection<'f> {
-    #[cfg(any(
-        feature = "query-attachment",
-        all(feature = "alloc", feature = "query-value")
-    ))]
-    use crate::ext_view::ExtEntryBytes;
-    QueryProjection {
-        parameters: view_parameters(query),
-        // The view keeps this entry by its whole identity, so it is asked for its bytes alone.
-        #[cfg(feature = "query-attachment")]
-        attachment: query
-            .attachment
-            .as_option()
-            .and_then(ExtEntryBytes::plain_zbuf_in),
-        #[cfg(not(feature = "query-attachment"))]
-        attachment: None,
-        #[cfg(feature = "query-source-info")]
-        source_info: crate::sample::extract_source_info_in(query.source_info.as_option()),
-        #[cfg(not(feature = "query-source-info"))]
-        source_info: None,
-        // A build with no heap does not project a query's value (its encoding is an
-        // owned hint), nor a value or attachment held as shareable bytes.
-        #[cfg(all(feature = "alloc", feature = "query-value"))]
-        plain_value: query
-            .value
-            .as_option()
-            .and_then(ExtEntryBytes::value_parts_in),
-        #[cfg(all(feature = "alloc", not(feature = "query-value")))]
-        plain_value: None,
-        #[cfg(feature = "alloc")]
-        shared_value: None,
-        #[cfg(feature = "alloc")]
-        attachment_shared: None,
-        #[cfg(feature = "pubsub-ts-stack")]
-        ts_stack: None,
-    }
-}
-
 /// What a Request read in place asks, each part a value of its own or a range of the frame: the
 /// view it was read by may go once this is read, so what a queryable is handed under holds this and
 /// not the view. The key is held as the parts its wireexpr carries, an id and a suffix, and read
@@ -211,10 +161,20 @@ pub(crate) struct RequestAsk<'f> {
     query: Option<AskedQuery<'f>>,
 }
 
-/// The Query of a [`RequestAsk`].
+/// The Query of a [`RequestAsk`]: what a queryable is shown of it, each field under the gate the
+/// owned projection reads it under, and none of the shareable forms, whose bytes are the link's,
+/// lent for the call. Read off the entries the Query's view keeps of its chain, each the last of its
+/// identity, the bytes stay in the frame: it borrows the frame and nothing of the view, so it
+/// outlives it.
 #[cfg(feature = "request-query")]
 struct AskedQuery<'f> {
-    shown: QueryProjection<'f>,
+    parameters: Option<&'f [u8]>,
+    attachment: Option<&'f [u8]>,
+    source_info: Option<crate::sample::SourceInfo>,
+    /// None in a build with no heap, which projects no query's value (its encoding is an owned
+    /// hint).
+    #[cfg(all(feature = "alloc", feature = "query-value"))]
+    plain_value: Option<crate::encoding::ValueParts<'f>>,
     /// Whether the value is a list of slices, which the lent form does not represent.
     sliced: bool,
     /// The stack the nodes recorded on the Request, decoded off the entry its reader kept into a
@@ -233,15 +193,51 @@ impl core::fmt::Debug for RequestAsk<'_> {
 }
 
 #[cfg(feature = "request-query")]
-impl AskedQuery<'_> {
+impl<'f> AskedQuery<'f> {
+    /// The Query `query` of `request`.
+    fn of(query: &QueryView<'f>, request: &RequestView<'f>) -> Self {
+        #[cfg(any(
+            feature = "query-attachment",
+            all(feature = "alloc", feature = "query-value")
+        ))]
+        use crate::ext_view::ExtEntryBytes;
+        #[cfg(not(feature = "pubsub-ts-stack"))]
+        let _ = request;
+        Self {
+            parameters: view_parameters(query),
+            // The view keeps this entry by its whole identity, so it is asked for its bytes alone.
+            #[cfg(feature = "query-attachment")]
+            attachment: query
+                .attachment
+                .as_option()
+                .and_then(ExtEntryBytes::plain_zbuf_in),
+            #[cfg(not(feature = "query-attachment"))]
+            attachment: None,
+            #[cfg(feature = "query-source-info")]
+            source_info: crate::sample::extract_source_info_in(query.source_info.as_option()),
+            #[cfg(not(feature = "query-source-info"))]
+            source_info: None,
+            #[cfg(all(feature = "alloc", feature = "query-value"))]
+            plain_value: query
+                .value
+                .as_option()
+                .and_then(ExtEntryBytes::value_parts_in),
+            sliced: has_sliced_value(query),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: crate::ts_stack::read_ts_stack(request.ts_stack.as_option()),
+        }
+    }
+
     /// What a queryable is shown of the Query, for one dispatch.
     fn shown(&self) -> QueryProjection<'_> {
         QueryProjection {
-            parameters: self.shown.parameters,
-            attachment: self.shown.attachment,
-            source_info: self.shown.source_info.clone(),
-            #[cfg(feature = "alloc")]
-            plain_value: self.shown.plain_value,
+            parameters: self.parameters,
+            attachment: self.attachment,
+            source_info: self.source_info.clone(),
+            #[cfg(all(feature = "alloc", feature = "query-value"))]
+            plain_value: self.plain_value,
+            #[cfg(all(feature = "alloc", not(feature = "query-value")))]
+            plain_value: None,
             #[cfg(feature = "alloc")]
             shared_value: None,
             #[cfg(feature = "alloc")]
@@ -262,10 +258,9 @@ impl<'f> RequestAsk<'f> {
         read: &RequestRead<'f>,
         effective_qos: Option<crate::sample::QosLevel>,
     ) -> Option<Self> {
-        match &read.view.body {
-            RequestViewVariant::CodecZenohQuery(query) if !has_sliced_value(query) => {
-                Some(Self::of(read, effective_qos))
-            }
+        let ask = Self::of(read, effective_qos);
+        match &ask.query {
+            Some(query) if !query.sliced => Some(ask),
             _ => None,
         }
     }
@@ -326,12 +321,7 @@ impl<'f> RequestAsk<'f> {
             target,
             #[cfg(feature = "request-query")]
             query: match &request.body {
-                RequestViewVariant::CodecZenohQuery(query) => Some(AskedQuery {
-                    shown: lent_projection(query),
-                    sliced: has_sliced_value(query),
-                    #[cfg(feature = "pubsub-ts-stack")]
-                    ts_stack: crate::ts_stack::read_ts_stack(request.ts_stack.as_option()),
-                }),
+                RequestViewVariant::CodecZenohQuery(query) => Some(AskedQuery::of(query, request)),
                 _ => None,
             },
         }
@@ -620,7 +610,7 @@ impl QueryPeer {
         let accept = ask.query.as_ref().map(|query| {
             crate::reply_acceptance::ReplyKeyExpr::from_parameter_bytes_in(
                 self.reply_keys,
-                query.shown.parameters,
+                query.parameters,
             )
         });
         let Some(arrival) = Arrival::asked(&mut *pending_final_rids, ask.rid, accept, qos) else {
@@ -653,11 +643,10 @@ impl QueryPeer {
             }
         };
         // A pinned query is handed its value and attachment borrowed, never as ranges.
-        let projection = &query.shown;
         let (max_parameters, max_attachment) = self.query_size_bounds();
         if super::request_past_bounds(
-            projection.parameters,
-            projection.attachment,
+            query.parameters,
+            query.attachment,
             max_parameters,
             max_attachment,
         ) {
@@ -666,7 +655,7 @@ impl QueryPeer {
             return Ok(None);
         }
         #[cfg(all(feature = "alloc", feature = "query-value"))]
-        let plain = projection.plain_value;
+        let plain = query.plain_value;
         #[cfg(all(feature = "alloc", feature = "query-value"))]
         let (payload, encoding) = match plain {
             Some(parts) => (Some(parts.payload), Some((parts.packed_id, parts.schema))),
@@ -685,9 +674,9 @@ impl QueryPeer {
             requester: self.requester(),
             keyexpr,
             facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
-            parameters: projection.parameters,
-            attachment: projection.attachment,
-            source_info: projection.source_info.clone(),
+            parameters: query.parameters,
+            attachment: query.attachment,
+            source_info: query.source_info.clone(),
             #[cfg(feature = "alloc")]
             payload,
             encoding,

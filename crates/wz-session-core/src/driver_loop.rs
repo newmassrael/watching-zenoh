@@ -2302,8 +2302,10 @@ pub(crate) fn left_ask<S: EventSink + ?Sized>(sink: &mut S) -> bool {
 
 /// Hand `ask`, a Query [`leave_asked`] left, to `sink` as the record of `place` it is, judged as it
 /// was read.
+// Out of line: the walk that read a Query and the read that hands one left are its two callers, and
+// a sink's hand of a record inlined in each would be written twice.
 #[cfg(wz_asked_requests)]
-#[inline(always)]
+#[inline(never)]
 fn report_asked<S: EventSink + ?Sized>(
     ask: &crate::query::RequestAsk<'_>,
     place: RecordPlace<'_, '_>,
