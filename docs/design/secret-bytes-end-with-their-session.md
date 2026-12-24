@@ -15,7 +15,7 @@ it is gone.
   already linked there, and builds with no host have no `wz-host-sync`.
 - `wz_platform::secret_bytes::WipedBytes`: a buffer a secret is written in, wiped with its room.
 - `wz_platform::secret_bytes::SecretBytes`: counted bytes. A clone is a count, not a copy.
-- `wz_open_plan::secret_text::SecretText` and `EndpointTexts`: the same for text a document states.
+- `wz_open_plan::secret_text::SecretText` and `SecretEndpoints`: the same for text a document states.
   `SecretText::of` measures a text before it writes it, so nothing is left in a block it grew out of.
 - `wz_capi_coop::tls`'s table of open material (`tls/shared.rs`): it holds `Weak` alone. An open finds
   a value and takes its count in one step under the table's lock, or makes one. A policy and each of
@@ -24,7 +24,7 @@ it is gone.
   material share it, as before; a session opened after the last close makes it again.
 
 A secret is held in one of these types and in no other: `SecretBytes` or `WipedBytes` for bytes,
-`SecretText` or `EndpointTexts` for text, `WipedDocument` for a document. A field that keeps a key, a
+`SecretText` or `SecretEndpoints` for text, `WipedDocument` for a document. A field that keeps a key, a
 password or an endpoint's text as a `Vec<u8>` or a `String` of its own is a fault, unless a row of
 the table below names it with what wipes it. No check holds this: a search by a field's name finds
 public keys, file paths and the keys of captured traffic, and none a session holds.
@@ -36,7 +36,7 @@ public keys, file paths and the keys of captured traffic, and none a session hol
 | `wz-capi-pico` config values (`ConfigEntries`) | the config's own buffer | wiped on replace and drop; a copy moves live values only |
 | `wz-capi-c` config leaves and `zext` members (`ConfigState`) | `Json5Value` | wiped on replace, removal and drop |
 | the document a config is read by, and a config's file | `SecretText`, `WipedDocument` | once read |
-| endpoint texts of a plan and of a zenoh host's links | `EndpointTexts` | with the plan or the session |
+| endpoint texts of a plan and of a zenoh host's links | `SecretEndpoints` | with the plan or the session |
 | a locator's inline PEM (`PemSource`) | text | on drop |
 | a key file read by `wz_host_sync::file` | the reader's buffer | each block it grew out of, and the last with its holder |
 | `CapiTlsConfig` keys, `TlsPsk.key` | `SecretBytes` | with the last holder |

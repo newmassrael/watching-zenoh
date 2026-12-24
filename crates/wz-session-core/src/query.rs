@@ -2846,13 +2846,21 @@ impl<C: QuerySink, P: Storage, I> QueryableRegistry<C, P, I> {
 /// singly.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 #[derive(Debug, Clone, Copy)]
-pub struct QueryEnvelope {
+pub struct RequestEnvelope {
     /// The request id (correlation key).
     pub rid: crate::wire_id::RequestId,
     /// The requester's completeness target.
     pub target: Option<QueryTarget>,
     /// The requester's QoS, which every reply inherits.
     pub qos: QosLevel,
+}
+
+/// A query's envelope as the session that answers it reads it.
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+#[derive(Debug, Clone, Copy)]
+pub struct QueryEnvelope {
+    /// What the Request's own envelope says.
+    pub request: RequestEnvelope,
     /// How the session that answers reads which reply keys the query accepts: the dialect of
     /// the API the session was opened through.
     pub reply_keys: crate::reply_acceptance::ReplyKeyDialect,
@@ -2866,6 +2874,24 @@ pub struct QueryEnvelope {
 /// (`QueryPeer::fire_projection`).
 #[cfg(all(feature = "request-query", feature = "storage-profile"))]
 struct QueryProjection<'q> {
+    /// What is lent where the query lies.
+    lent: LentQueryParts<'q>,
+    /// The value held as shareable bytes: un-swapped out of shared memory, or a
+    /// range of a frame the link lent. Preferred over the lent `plain_value` when present.
+    #[cfg(feature = "alloc")]
+    shared_value: Option<(crate::sample::EncodingHint, crate::link::RxBytes)>,
+    /// The attachment held as shareable bytes, beside the lent `attachment`.
+    #[cfg(feature = "alloc")]
+    attachment_shared: Option<crate::link::RxBytes>,
+    /// The timestamp stack the query carried, when it is instrumented.
+    #[cfg(feature = "pubsub-ts-stack")]
+    ts_stack: Option<&'q crate::ts_stack::TsStack>,
+}
+
+/// The parts of a query a queryable is lent where they lie, in the owned query or in the frame.
+#[cfg(all(feature = "request-query", feature = "storage-profile"))]
+#[derive(Clone)]
+struct LentQueryParts<'q> {
     /// The selector parameters.
     parameters: Option<&'q [u8]>,
     /// The attachment's bytes.
@@ -2877,16 +2903,6 @@ struct QueryProjection<'q> {
     /// encoding is an owned hint, and the queryables of such a build (the admin space) read none.
     #[cfg(feature = "alloc")]
     plain_value: Option<crate::encoding::ValueParts<'q>>,
-    /// The value held as shareable bytes: un-swapped out of shared memory, or a
-    /// range of a frame the link lent. Preferred over `plain_value` when present.
-    #[cfg(feature = "alloc")]
-    shared_value: Option<(crate::sample::EncodingHint, crate::link::RxBytes)>,
-    /// The attachment held as shareable bytes, beside `attachment`.
-    #[cfg(feature = "alloc")]
-    attachment_shared: Option<crate::link::RxBytes>,
-    /// The timestamp stack the query carried, when it is instrumented.
-    #[cfg(feature = "pubsub-ts-stack")]
-    ts_stack: Option<&'q crate::ts_stack::TsStack>,
 }
 
 /// Whether a query's parameters or its attachment are longer than the bound for each admits.
@@ -3137,9 +3153,7 @@ impl<C: ResponderSink, P: Storage, I> QueryableRegistry<C, P, I> {
         // of slices after a marker: there is nothing to un-swap.
         self.local_query_with_value(
             QueryEnvelope {
-                rid,
-                target,
-                qos,
+                request: RequestEnvelope { rid, target, qos },
                 reply_keys: crate::reply_acceptance::ReplyKeyDialect::Zenoh,
             },
             keyexpr,
@@ -3445,9 +3459,11 @@ impl QueryPeer {
         // into `QueryInner::qos`, then into each reply builder).
         let qos = crate::declare_ext_qos::read_request_qos(request);
         let envelope = QueryEnvelope {
-            rid: request.rid,
-            target,
-            qos,
+            request: RequestEnvelope {
+                rid: request.rid,
+                target,
+                qos,
+            },
             reply_keys: self.reply_keys,
         };
         // The timestamp stack the Request carries: the nodes it crossed recorded on it.
@@ -3529,8 +3545,8 @@ impl QueryPeer {
     {
         let (max_parameters, max_attachment) = self.query_size_bounds();
         if request_past_bounds(
-            projection.parameters,
-            projection.attachment,
+            projection.lent.parameters,
+            projection.lent.attachment,
             max_parameters,
             max_attachment,
         ) {
@@ -3811,10 +3827,12 @@ fn project_owned_query<'q>(
     // The attachment likewise: the range of the frame, lent beside the value.
     let attachment_shared = extract_query_attachment_shared(query);
     QueryProjection {
-        parameters: parameters_view,
-        attachment: attachment_view,
-        source_info: source_info_view,
-        plain_value,
+        lent: LentQueryParts {
+            parameters: parameters_view,
+            attachment: attachment_view,
+            source_info: source_info_view,
+            plain_value,
+        },
         shared_value: unswapped_value,
         attachment_shared,
         #[cfg(feature = "pubsub-ts-stack")]
@@ -3854,17 +3872,18 @@ where
 {
     let Asker { heard, requester } = asker;
     let QueryEnvelope {
-        rid,
-        target,
-        qos,
+        request: RequestEnvelope { rid, target, qos },
         reply_keys,
     } = envelope;
     let QueryProjection {
-        parameters: parameters_view,
-        attachment: attachment_view,
-        source_info: source_info_view,
-        #[cfg(feature = "alloc")]
-        plain_value,
+        lent:
+            LentQueryParts {
+                parameters: parameters_view,
+                attachment: attachment_view,
+                source_info: source_info_view,
+                #[cfg(feature = "alloc")]
+                plain_value,
+            },
         #[cfg(feature = "alloc")]
             shared_value: unswapped_value,
         #[cfg(feature = "alloc")]
@@ -5839,9 +5858,11 @@ mod tests {
             .expect("a query with nothing set has a body");
         reg.local_query_with_stack(
             QueryEnvelope {
-                rid: 44,
-                target: None,
-                qos: QosLevel::DEFAULT,
+                request: RequestEnvelope {
+                    rid: 44,
+                    target: None,
+                    qos: QosLevel::DEFAULT,
+                },
                 reply_keys: crate::reply_acceptance::ReplyKeyDialect::Zenoh,
             },
             "home/temp",
@@ -7062,9 +7083,11 @@ mod tests {
             &mut reg,
             &mut cx,
             QueryEnvelope {
-                rid: 7,
-                target: None,
-                qos: QosLevel::DEFAULT,
+                request: RequestEnvelope {
+                    rid: 7,
+                    target: None,
+                    qos: QosLevel::DEFAULT,
+                },
                 reply_keys: crate::reply_acceptance::ReplyKeyDialect::Zenoh,
             },
             "demo/a",
@@ -7195,9 +7218,11 @@ mod tests {
             let mut replies = KeptReplies::new();
             reg.local_query_with_value(
                 QueryEnvelope {
-                    rid: 7,
-                    target: opts.effective_target(),
-                    qos: opts.effective_qos(),
+                    request: RequestEnvelope {
+                        rid: 7,
+                        target: opts.effective_target(),
+                        qos: opts.effective_qos(),
+                    },
                     reply_keys: ReplyKeyDialect::Zenoh,
                 },
                 "demo/a",
@@ -7459,9 +7484,11 @@ mod tests {
             let mut replies = KeptReplies::new();
             reg.local_query_with_value(
                 QueryEnvelope {
-                    rid: 7,
-                    target: None,
-                    qos: QosLevel::DEFAULT,
+                    request: RequestEnvelope {
+                        rid: 7,
+                        target: None,
+                        qos: QosLevel::DEFAULT,
+                    },
                     reply_keys,
                 },
                 "demo/**",

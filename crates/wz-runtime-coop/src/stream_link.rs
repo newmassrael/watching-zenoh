@@ -137,6 +137,11 @@ pub(crate) use paced::PACED_FRAMES;
 /// the batch behind it.
 pub const STREAM_RX_CAPACITY: usize = u16::MAX as usize + STREAM_BATCH_LENGTH_BYTES;
 
+/// The longest an open that waits for its connection or its handshake waits, in microseconds: the
+/// connect timeout of a zenoh-pico session. A dial a session begins waits for nothing and is timed
+/// by the session.
+pub const OPEN_WAIT_US: u64 = 10_000_000;
+
 /// Whether a link over a stream names its peer by the certificate it presented
 /// ([`StreamSocket::peer_common_name`], the subject's `cert_common_name`): a build of the heap
 /// profile that names them (`peer-cert-names`) over a secure channel. The name is owned text and

@@ -23,7 +23,7 @@ use wz_session_core::queryable_info::QueryableInfo;
 
 use crate::face::FaceId;
 use crate::hash::{LocalKeySet, RemoteKeyHasher};
-use crate::key_tree::{HeldKey, KeyTree};
+use crate::key_tree::{KeyTree, TreeKey};
 use crate::persistent_map::AssignedKeyMap;
 use crate::rows::{Chained, Chains, Place, Rows};
 
@@ -186,7 +186,7 @@ impl<V> DeclaredRows<V> {
     }
 
     /// The key and the value of each declaration of `face`, a key it declares under two ids twice.
-    pub fn of_face(&self, face: FaceId) -> impl Iterator<Item = (&HeldKey, &V)> + '_ {
+    pub fn of_face(&self, face: FaceId) -> impl Iterator<Item = (&TreeKey, &V)> + '_ {
         self.rows_of(face).map(|at| {
             let held = &self.declarations[at];
             (self.keys.key(held.node), &held.value)
@@ -194,7 +194,7 @@ impl<V> DeclaredRows<V> {
     }
 
     /// The key of each declaration of `face`, a key it declares under two ids twice.
-    pub fn keys_of(&self, face: FaceId) -> impl Iterator<Item = &HeldKey> + '_ {
+    pub fn keys_of(&self, face: FaceId) -> impl Iterator<Item = &TreeKey> + '_ {
         self.of_face(face).map(|(key, _)| key)
     }
 
@@ -216,7 +216,7 @@ impl<V> DeclaredRows<V> {
     }
 
     /// The key `id` of `face` names.
-    pub fn key_of(&self, face: FaceId, id: u64) -> Option<&HeldKey> {
+    pub fn key_of(&self, face: FaceId, id: u64) -> Option<&TreeKey> {
         let at = self.place_of(face, id)?;
         Some(self.keys.key(self.declarations[at].node))
     }
@@ -319,7 +319,7 @@ impl<V: Clone> DeclaredRows<V> {
         id: u64,
         keyexpr: &str,
         value: V,
-    ) -> (HeldKey, Option<HeldKey>) {
+    ) -> (TreeKey, Option<TreeKey>) {
         let node = self.keys.make(keyexpr);
         let key = self.keys.key(node).clone();
         let Some(at) = self.place_of(face, id) else {
@@ -437,7 +437,7 @@ impl<V: Clone> DeclaredRows<V> {
     }
 
     /// Withdraw `id` of `face`, returning the key it named.
-    pub fn remove_id(&mut self, face: FaceId, id: u64) -> Option<HeldKey> {
+    pub fn remove_id(&mut self, face: FaceId, id: u64) -> Option<TreeKey> {
         // Looked up before anything is written, so that an id the face does not hold copies
         // nothing.
         let at = self.place_of(face, id)?;
@@ -464,7 +464,7 @@ impl<V: Clone> DeclaredRows<V> {
 
     /// Withdraw every declaration of `face`, telling `gone` each distinct key it held, and say
     /// whether it held any.
-    pub fn remove_face(&mut self, face: FaceId, mut gone: impl FnMut(&HeldKey)) -> bool {
+    pub fn remove_face(&mut self, face: FaceId, mut gone: impl FnMut(&TreeKey)) -> bool {
         let Some(first) = self.by_face.remove(&face) else {
             return false;
         };

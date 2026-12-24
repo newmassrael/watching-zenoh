@@ -106,7 +106,7 @@ use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
 
-use super::face_marks::FaceMarks;
+use super::face_marks::HolderMarks;
 use super::face_runtime::{FaceRuntime, SendFace};
 use super::held_route::SharedCarrier;
 use super::{peer_label, FaceRouter, OnTables, RouterFaceState, Tables};
@@ -115,7 +115,7 @@ use crate::face::FaceId;
 use crate::face_io::FaceIo;
 use crate::persistent_map::{AssignedKeyHasher, NewHasherFor};
 use crate::router_engine::RouterEngine;
-use crate::router_inbound::FaceGate;
+use crate::router_inbound::SourceGate;
 use crate::router_locks::RouterLocks;
 use crate::tables_hold::TablesHold;
 
@@ -431,7 +431,7 @@ impl Lane {
         }
     }
 
-    /// The lane's place in a destination's per-lane state (`FaceMarks::chain_goes`).
+    /// The lane's place in a destination's per-lane state (`HolderMarks::chain_goes`).
     fn index(self) -> usize {
         match self {
             Self::Data => 0,
@@ -514,7 +514,7 @@ pub(super) struct Queues<L: RouterLocks> {
     data: LaneQueue<L>,
     control: LaneQueue<L>,
     /// What the destination's link is handed to tell of room: the room marked on the face
-    /// (`FaceMarks::tell_room`), which the next message routed to it takes
+    /// (`HolderMarks::tell_room`), which the next message routed to it takes
     /// ([`OnTables::offered_room`]), and the loop woken. Made at the destination's first hold, the
     /// first time the loop's wake is at hand.
     room_waker: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
@@ -1080,7 +1080,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         /// Takes the mark away and wakes the loop however the send ends, including a send that
         /// never starts because its thread could not.
         struct Gone<W> {
-            marks: Arc<FaceMarks<W>>,
+            marks: Arc<HolderMarks<W>>,
             lane: usize,
             wake: Arc<dyn Fn() + Send + Sync>,
         }
@@ -1485,7 +1485,7 @@ impl<
     /// when the pool is down to half, the faces gated on it; and wake each face released, once.
     ///
     /// The wake is the face's own
-    /// ([`FaceMarks::gate`](super::face_marks::FaceMarks::gate)) and carries a
+    /// ([`HolderMarks::gate`](super::face_marks::HolderMarks::gate)) and carries a
     /// permit, so a face whose drive has not started to wait yet finds it when it does. A face
     /// still gated is not woken: a notice that a destination it does not wait on drained, or that
     /// a link made room the loop has not offered yet, would only have it ask again and wait again.
@@ -1554,13 +1554,13 @@ impl<
     /// the pass that releases a face wakes it. A face that drained them itself here, as every
     /// gated face did when one task drove them all, would repeat that pass once for each gated face
     /// on every notice, each under the queues' locks.
-    pub(super) fn gate_of(&self, id: FaceId) -> Option<FaceGate<L::Wake>> {
+    pub(super) fn gate_of(&self, id: FaceId) -> Option<SourceGate<L::Wake>> {
         if self.credit.gated.none() || !self.credit.gated.guard().contains_key(&id) {
             return None;
         }
         self.tables.faces.get(&id).map(|state| {
-            let marks: Arc<FaceMarks<L::Wake>> = Arc::clone(&state.runtime.marks);
-            FaceGate::new(marks)
+            let marks: Arc<HolderMarks<L::Wake>> = Arc::clone(&state.runtime.marks);
+            SourceGate::new(marks)
         })
     }
 

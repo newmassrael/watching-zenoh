@@ -282,8 +282,8 @@ impl QueryPeer {
         );
         let (max_parameters, max_attachment) = self.query_size_bounds();
         if request_past_bounds(
-            projection.parameters,
-            projection.attachment,
+            projection.lent.parameters,
+            projection.lent.attachment,
             max_parameters,
             max_attachment,
         ) {
@@ -298,7 +298,7 @@ impl QueryPeer {
         // The value's bytes and encoding as the fan-out reads them (`fire_query`): the shareable
         // value's where there is one, the plain one's where the Request holds it.
         #[cfg(feature = "query-value")]
-        let (payload, encoding) = match (value, projection.plain_value) {
+        let (payload, encoding) = match (value, projection.lent.plain_value) {
             (Some((hint, bytes)), _) => (
                 Some(bytes.as_slice()),
                 Some((hint.packed_id, hint.schema.as_deref())),
@@ -308,7 +308,7 @@ impl QueryPeer {
         };
         #[cfg(not(feature = "query-value"))]
         let (payload, encoding) = {
-            let _ = projection.plain_value;
+            let _ = projection.lent.plain_value;
             (None, None)
         };
         // The walk of the query owes its Final once it is over.
@@ -320,9 +320,9 @@ impl QueryPeer {
             requester: self.requester(),
             keyexpr,
             facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
-            parameters: projection.parameters,
-            attachment: projection.attachment,
-            source_info: projection.source_info,
+            parameters: projection.lent.parameters,
+            attachment: projection.lent.attachment,
+            source_info: projection.lent.source_info,
             payload,
             encoding,
             value: value.as_ref().map(|(_, bytes)| bytes),

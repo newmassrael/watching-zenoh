@@ -72,6 +72,15 @@ impl WhatAmI {
         }
     }
 
+    /// Every role's name ([`Self::to_str`]), in the order upstream states a value by the node's
+    /// role (`commons/zenoh-config/src/mode_dependent.rs` @ `pub struct ModeValues<T> {`): the
+    /// members of a document's mode table.
+    pub const NAMES: [&'static str; 3] = [
+        Self::Router.to_str(),
+        Self::Peer.to_str(),
+        Self::Client.to_str(),
+    ];
+
     /// The lowercase role name, matching zenoh `WhatAmI::to_str`.
     pub const fn to_str(self) -> &'static str {
         match self {
@@ -262,5 +271,6 @@ mod tests {
             assert_eq!(role.to_str(), name);
             assert_eq!(std::format!("{role}"), name);
         }
+        assert_eq!(WhatAmI::NAMES, ["router", "peer", "client"]);
     }
 }

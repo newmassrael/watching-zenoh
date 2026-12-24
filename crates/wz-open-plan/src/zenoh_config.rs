@@ -5502,9 +5502,6 @@ pub const MODE_DEPENDENT_CONFIG_KEYS: &[&str] = &[
     "timestamping/enabled",
 ];
 
-/// The three fields `ModeValues` has, and the only keys a mode table may carry.
-const MODE_TABLE_FIELDS: &[&str] = &["router", "peer", "client"];
-
 /// What a stock zenoh node BINDS when its document names no `listen/endpoints`
 /// at all.
 ///
@@ -5802,7 +5799,7 @@ fn for_this_mode<'a>(
     if fields.is_empty()
         || !fields
             .iter()
-            .all(|(name, _)| MODE_TABLE_FIELDS.contains(&name.as_str()))
+            .all(|(name, _)| WhatAmI::NAMES.contains(&name.as_str()))
     {
         return Err(ConfigIngestError::WrongType {
             path,

@@ -44,13 +44,8 @@ use crate::session_drive::{
     BodyPlace, DialBegun, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
     SerialLocator, SessionLinks, WaitOn,
 };
-use crate::stream_link::{StreamFlow, StreamFraming, Taken};
+use crate::stream_link::{StreamFlow, StreamFraming, Taken, OPEN_WAIT_US};
 use wz_session_core::transport_refusal::LinkOpenError;
-
-/// The longest a dial that waits for its handshake waits, in microseconds: the connect timeout of
-/// a zenoh-pico session, which a waiting open of a program's transport is held to as well
-/// (`OPEN_WAIT_MS` in `crate::app_link`).
-const OPEN_WAIT_US: u64 = 10_000_000;
 
 /// The room of a frame of the handshake: a header and no batch, stuffed, and its EOP.
 const HANDSHAKE_FRAME_BYTES: usize = 16;

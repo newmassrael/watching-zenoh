@@ -21,7 +21,7 @@ use core::fmt;
 use core::hash::{BuildHasher, Hash};
 
 use crate::hash::RemoteKeyHasher;
-use crate::key_tree::{HeldKey, KeyTree};
+use crate::key_tree::{KeyTree, TreeKey};
 use crate::rows::{Chained, Chains, Place, Rows};
 
 /// An index of members of type `M` by keyexpr. See the module documentation.
@@ -112,7 +112,7 @@ impl<M: Hash + Eq> KeyexprIndex<M> {
     }
 
     /// The keyexprs `member` is stored under, found by asking every keyexpr.
-    pub fn keyexprs_of<'s>(&'s self, member: &'s M) -> impl Iterator<Item = &'s HeldKey> + 's {
+    pub fn keyexprs_of<'s>(&'s self, member: &'s M) -> impl Iterator<Item = &'s TreeKey> + 's {
         self.keys
             .heads()
             .into_iter()

@@ -346,7 +346,7 @@ first client, as memory is taken at the open alone.
    declaration's, on the same key. The one index of section 4, whose row a key has once for every
    plane, gives them back. What part c leaves in the maps of before: the aliases.
 3. Routes, pending queries and the destinations' queues in rows, their sum settled first. Routes
-   name faces by place, so this step deletes `FaceRuntime`, `FaceMarks` and `AliasRoutes` as blocks
+   name faces by place, so this step deletes `FaceRuntime`, `HolderMarks` and `AliasRoutes` as blocks
    of their own. Finished is no block of the heap a face.
 4. Together: the reservation in the plan with the resident-page test, and the rule with its one
    critical section, its two proofs, and the heap test of section 7 at 0. Then the cells of

@@ -33,9 +33,9 @@ pub type WakeOf<R> = <<R as RouterInbound>::Engine as RouterEngine>::Wake;
 /// The gate of one face, held by the engine that waits at it: the engine's wake, in whatever the
 /// router keeps it in, which stands as long as the gate does whether or not the router still
 /// holds the face.
-pub struct FaceGate<W: ?Sized>(Arc<dyn AsRef<W> + Send + Sync>);
+pub struct SourceGate<W: ?Sized>(Arc<dyn AsRef<W> + Send + Sync>);
 
-impl<W: ?Sized> FaceGate<W> {
+impl<W: ?Sized> SourceGate<W> {
     /// The gate whose wake `kept` holds.
     pub fn new(kept: Arc<dyn AsRef<W> + Send + Sync>) -> Self {
         Self(kept)
@@ -47,7 +47,7 @@ impl<W: ?Sized> FaceGate<W> {
     }
 }
 
-impl<W: ?Sized> Deref for FaceGate<W> {
+impl<W: ?Sized> Deref for SourceGate<W> {
     type Target = W;
 
     fn deref(&self) -> &W {
@@ -108,7 +108,7 @@ pub trait RouterInbound {
 
     /// The gate face `id` waits at while it must not read, or `None` when it may read on.
     /// Asked after each event the face's read dispatched.
-    fn read_gate(&self, id: FaceId) -> Option<FaceGate<WakeOf<Self>>>;
+    fn read_gate(&self, id: FaceId) -> Option<SourceGate<WakeOf<Self>>>;
 
     /// The wake the router raises when a link it holds messages for has room; the engine calls
     /// [`woken`](Self::woken) when it is raised.
@@ -159,7 +159,7 @@ mod tests {
     #[test]
     fn a_gate_is_the_routers_wake_and_outlives_the_face() {
         let face = Arc::new(Kept(AtomicBool::new(false)));
-        let gate = FaceGate::new(Arc::clone(&face) as Arc<dyn AsRef<AtomicBool> + Send + Sync>);
+        let gate = SourceGate::new(Arc::clone(&face) as Arc<dyn AsRef<AtomicBool> + Send + Sync>);
         face.0.store(true, Ordering::SeqCst);
         drop(face);
         assert!(gate.load(Ordering::SeqCst), "through the gate");

@@ -5,7 +5,7 @@
 //!
 //! A chain of fragments sent off the router's threads, the waker a link was handed and an engine
 //! that waits at a face's gate each outlive the guard of the tables they were made under, and
-//! may outlive the face. None of them needs the face itself: [`FaceMarks`] is all they reach, so
+//! may outlive the face. None of them needs the face itself: [`HolderMarks`] is all they reach, so
 //! one block holds it for the three, and the session behind the face is kept by none of them.
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +14,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 pub(super) const LANES: usize = 2;
 
 /// The marks of one face, for the engine's wake `W`.
-pub(super) struct FaceMarks<W> {
+pub(super) struct HolderMarks<W> {
     /// What the face, as a SOURCE, waits on while it is gated
     /// ([`RouterInbound::read_gate`](crate::router_inbound::RouterInbound::read_gate)): the pass
     /// that takes its last gate away wakes it, once, with a stored permit, and no other face's
@@ -29,7 +29,7 @@ pub(super) struct FaceMarks<W> {
     room: AtomicBool,
 }
 
-impl<W> FaceMarks<W> {
+impl<W> HolderMarks<W> {
     /// The marks of a face that has just registered, whose gate wakes `gate`: no chain being
     /// sent, no room told.
     pub(super) fn new(gate: W) -> Self {
@@ -66,7 +66,7 @@ impl<W> FaceMarks<W> {
     }
 }
 
-impl<W> AsRef<W> for FaceMarks<W> {
+impl<W> AsRef<W> for HolderMarks<W> {
     fn as_ref(&self) -> &W {
         &self.gate
     }
@@ -80,7 +80,7 @@ mod tests {
     /// Turned red by `set_chain` or `chain_goes` reading another lane's place.
     #[test]
     fn a_chain_is_marked_in_its_own_lane() {
-        let marks = FaceMarks::new(());
+        let marks = HolderMarks::new(());
         for lane in 0..LANES {
             marks.set_chain(lane, true);
             assert!(marks.chain_goes(lane), "lane {lane}");
@@ -93,7 +93,7 @@ mod tests {
     /// Room told is taken once. Turned red by `take_room` leaving the mark raised.
     #[test]
     fn room_told_is_taken_once() {
-        let marks = FaceMarks::new(());
+        let marks = HolderMarks::new(());
         assert!(!marks.take_room(), "none was told");
         marks.tell_room();
         assert!(marks.take_room());

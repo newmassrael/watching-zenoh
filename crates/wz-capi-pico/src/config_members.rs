@@ -41,6 +41,7 @@ use wz_session_core::json5_rows::{after_member, open_object, Refused};
 #[cfg(feature = "listen-set")]
 use wz_session_core::listen_shares::{ListenShare, ListenShares};
 use wz_session_core::policy_document::EXT_MEMBER;
+use wz_session_core::WhatAmI;
 
 use crate::config::{
     ValueText, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_DEFAULT, Z_CONFIG_MODE_KEY,
@@ -58,9 +59,6 @@ const CONNECT_EXIT_ON_FAILURE_KEY: u8 = 0x58;
 const LISTEN_TIMEOUT_KEY: u8 = 0x59;
 /// pico `Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`.
 const LISTEN_EXIT_ON_FAILURE_KEY: u8 = 0x5A;
-
-/// The members of zenoh's mode-dependent form, in the order a resolved row keeps them.
-const MODES: [&str; 3] = ["router", "peer", "client"];
 
 /// One name of an object the reader walks, and what it does with the member's value, as the
 /// table is written: read while the build is compiled, which places it as [`TABLE`].
@@ -287,7 +285,7 @@ const fn lists_below(members: &[Member]) -> usize {
             ..
         } => {
             if per_mode {
-                MODES.len()
+                WhatAmI::NAMES.len()
             } else {
                 1
             }
@@ -658,7 +656,7 @@ impl ValueText for Value<'_> {
     }
 }
 
-/// A key's value as the document states it: one, or one for each mode (`MODES`' order).
+/// A key's value as the document states it: one, or one for each mode (`WhatAmI::NAMES`' order).
 #[derive(Clone, Copy)]
 enum Stated<'t> {
     One(Value<'t>),
@@ -1023,7 +1021,7 @@ impl<'t> DocumentKeys<'t> {
             _ => None,
         });
         let mode = stated_mode.or(held_mode).unwrap_or(Z_CONFIG_MODE_DEFAULT);
-        let at = MODES.iter().position(|known| *known == mode);
+        let at = WhatAmI::NAMES.iter().position(|known| *known == mode);
         let mut written = Written {
             rows: BoundedVec::new_static(),
             lists: &self.lists,
@@ -1317,7 +1315,7 @@ fn read_stated<'t>(
     let mut values = [Value::Nothing; 3];
     let mut seen = 0u64;
     while let Some(name) = lex.next_member()? {
-        let at = MODES
+        let at = WhatAmI::NAMES
             .iter()
             .position(|mode| name.eq_str(mode))
             .ok_or(Refused)?;

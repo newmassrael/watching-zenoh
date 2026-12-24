@@ -17,7 +17,7 @@ use super::declaration_ids::DeclarationIds;
 use super::egress::Queues;
 #[cfg(feature = "shared-key-ids")]
 use super::face_key_form::FaceKeyForm;
-use super::face_marks::FaceMarks;
+use super::face_marks::HolderMarks;
 use super::Zid;
 use crate::face_io::FaceIo;
 use crate::router_engine::RouterEngine;
@@ -33,7 +33,7 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
     pub(super) held: Queues<L>,
     /// What outlives a guard of the tables, and may outlive the face: its gate's wake, the chains
     /// being sent to it and the room its link told of.
-    pub(super) marks: Arc<FaceMarks<L::Wake>>,
+    pub(super) marks: Arc<HolderMarks<L::Wake>>,
     /// The ids this node gave the declarations it sent to the face, when the face keeps them by
     /// id ([`declaration_ids`](super::declaration_ids)).
     pub(super) declaration_ids: L::Lock<DeclarationIds>,
@@ -64,7 +64,7 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
         Self {
             actions,
             held: Queues::default(),
-            marks: Arc::new(FaceMarks::new(L::wake_new())),
+            marks: Arc::new(HolderMarks::new(L::wake_new())),
             declaration_ids: L::mutex(DeclarationIds::default()),
             #[cfg(feature = "shared-key-ids")]
             key_form,

@@ -25,9 +25,7 @@ use core::marker::PhantomData;
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::ws_link::{MaskKeys, KEY_LEN, MAX_HEAD_LEN};
 
-use super::handshake::{
-    answer_request, client_keys, read_answer, send_request, KeptName, OPEN_WAIT_US,
-};
+use super::handshake::{answer_request, client_keys, read_answer, send_request, KeptName};
 use super::{WsFraming, WsSource, WS_MTU};
 use crate::erased_socket::{ErasedSocket, HoldsSocket};
 use crate::ip_link::PlacesStream;
@@ -39,7 +37,7 @@ use crate::session_drive::{
 };
 use crate::stream_link::{
     stream_ends_fit, DialPeer, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
-    Taken,
+    Taken, OPEN_WAIT_US,
 };
 use wz_session_core::transport_refusal::LinkOpenError;
 

@@ -27,11 +27,7 @@ use crate::session_drive::{
     BodyPlace, DialBegun, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
     SessionLinks, WaitOn,
 };
-use crate::stream_link::{SockFamily, StreamEnds, StreamFlow, StreamSocket, Taken};
-
-/// The longest an open that waits for its connection waits, in microseconds: the connect timeout
-/// of a zenoh-pico session. A dial a session begins waits for nothing and is timed by it.
-const OPEN_WAIT_US: u64 = 10_000_000;
+use crate::stream_link::{SockFamily, StreamEnds, StreamFlow, StreamSocket, Taken, OPEN_WAIT_US};
 
 /// One connected socket of a family, as a platform reads and writes it: what a [`SockStream`]
 /// holds. Only the one thread that drives the link touches it.

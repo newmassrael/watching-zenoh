@@ -7058,9 +7058,11 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                     // off this GET's Request: the request default where the
                     // GET states none.
                     let envelope = wz_session_core::query::QueryEnvelope {
-                        rid,
-                        target: opts.effective_target(),
-                        qos: opts.effective_qos(),
+                        request: wz_session_core::query::RequestEnvelope {
+                            rid,
+                            target: opts.effective_target(),
+                            qos: opts.effective_qos(),
+                        },
                         reply_keys: self.reply_keys,
                     };
                     // Each reply the session's own queryable makes is handed to the get where

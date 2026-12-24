@@ -48,12 +48,12 @@ const ANY_CHUNKS: &str = "**";
 
 /// A key as the tree holds it: the text it shares with every key that passes through it.
 #[derive(Clone)]
-pub struct HeldKey {
+pub struct TreeKey {
     text: Arc<str>,
     end: u32,
 }
 
-impl Deref for HeldKey {
+impl Deref for TreeKey {
     type Target = str;
 
     fn deref(&self) -> &str {
@@ -61,7 +61,7 @@ impl Deref for HeldKey {
     }
 }
 
-impl core::fmt::Debug for HeldKey {
+impl core::fmt::Debug for TreeKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         core::fmt::Debug::fmt(&**self, f)
     }
@@ -70,7 +70,7 @@ impl core::fmt::Debug for HeldKey {
 /// A node: the key its path spells.
 #[derive(Clone)]
 struct KeyNode {
-    key: HeldKey,
+    key: TreeKey,
     /// Where the node's own chunk starts in `key`.
     chunk: u32,
     /// The hash of `key`, which a remote chooses.
@@ -280,7 +280,7 @@ impl KeyTree {
         at.expect("a key expression has a chunk")
     }
 
-    fn add(&mut self, parent: Option<Place>, hash: u32, (key, chunk): (HeldKey, u32)) -> Place {
+    fn add(&mut self, parent: Option<Place>, hash: u32, (key, chunk): (TreeKey, u32)) -> Place {
         let wild = is_wild(&key[chunk as usize..]);
         let place = self.nodes.insert(KeyNode {
             key,
@@ -339,7 +339,7 @@ impl KeyTree {
     }
 
     /// The key of the node at `place`.
-    pub(crate) fn key(&self, place: Place) -> &HeldKey {
+    pub(crate) fn key(&self, place: Place) -> &TreeKey {
         &self.nodes[place].key
     }
 
@@ -403,9 +403,9 @@ impl KeyTree {
 }
 
 /// The key `text` spells up to `end`, and where its last chunk starts.
-fn chunk_of(text: &Arc<str>, start: usize, end: usize) -> (HeldKey, u32) {
+fn chunk_of(text: &Arc<str>, start: usize, end: usize) -> (TreeKey, u32) {
     let narrow = |at: usize| u32::try_from(at).expect("a key's length is a u16 on the wire");
-    let key = HeldKey {
+    let key = TreeKey {
         text: Arc::clone(text),
         end: narrow(end),
     };

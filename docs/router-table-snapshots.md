@@ -87,7 +87,7 @@ lock only so that a writer could reach them through `&self` (`advertised_tokens:
 `MeshHat::trees_dirty: PlainCell`); in a snapshot they are plain values written through `&mut`.
 
 **(b) Per-face runtime.** Written on the data path, under a lock of each face's own: the egress queues
-(`RouterFaceState::held`, `egress::Queues`), the gate's waker (`FaceMarks::gate`), the declaration numbering
+(`RouterFaceState::held`, `egress::Queues`), the gate's waker (`HolderMarks::gate`), the declaration numbering
 (`declaration_ids`) and the session behind `actions`. These are not versions of anything: a face has one
 queue, whichever version of the tables routed the message into it. They move out of the routing state into
 one `Arc<FaceRuntime>` per face, created when the face registers, shared by every version that holds the

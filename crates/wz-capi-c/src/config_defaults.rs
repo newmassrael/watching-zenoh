@@ -13,6 +13,7 @@ use core::fmt::Write as _;
 use wz_session_core::bounded::CapacityFull;
 use wz_session_core::json5::{self, Json5Value};
 use wz_session_core::text_out::HeapText;
+use wz_session_core::WhatAmI;
 
 use crate::config::{first_segment, is_below, path_below, set_below};
 
@@ -47,10 +48,6 @@ const UNWRITTEN: [&str; 7] = [
     "transport/link/tls/listen_private_key_base64",
     "transport/link/tls/root_ca_certificate_base64",
 ];
-
-/// The node's roles, in the order upstream writes a value by them
-/// (`commons/zenoh-config/src/mode_dependent.rs` @ `pub struct ModeValues<T> {`).
-const ROLES: [&str; 3] = ["router", "peer", "client"];
 
 /// What upstream's default config has at a key.
 pub(crate) enum DefaultAt {
@@ -117,17 +114,17 @@ pub(crate) fn document_writes(stored: &str) -> bool {
 }
 
 /// The turn in which a statement at `stored` is placed among others in key order, so that the
-/// roles of a value by role come in the order of [`ROLES`]. A key below another has its turn or a
+/// roles of a value by role come in the order of [`WhatAmI::NAMES`]. A key below another has its turn or a
 /// later one, never an earlier.
 pub(crate) fn turn_of(stored: &str) -> usize {
     stored
         .split('/')
-        .find_map(|step| ROLES.iter().position(|role| *role == step))
+        .find_map(|step| WhatAmI::NAMES.iter().position(|role| *role == step))
         .unwrap_or(0)
 }
 
 /// The turns [`turn_of`] gives.
-pub(crate) const TURNS: core::ops::Range<usize> = 0..ROLES.len();
+pub(crate) const TURNS: core::ops::Range<usize> = 0..WhatAmI::NAMES.len();
 
 /// Take out of `at`, the default at `key`, the value that a statement at `stored` replaces whole:
 /// the first on the way to it that is no object, or [`LISTEN_ENDPOINTS`], of whose roles only the

@@ -17869,7 +17869,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
         self.tell_face_events();
     }
 
-    fn read_gate(&self, id: FaceId) -> Option<crate::router_inbound::FaceGate<L::Wake>> {
+    fn read_gate(&self, id: FaceId) -> Option<crate::router_inbound::SourceGate<L::Wake>> {
         if self.no_face_gated() {
             return None;
         }

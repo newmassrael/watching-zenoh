@@ -67,7 +67,7 @@ use crate::node_defaults::{DEFAULT_BATCH_SIZE, DEFAULT_LEASE_MS, INTERESTS_TIMEO
 use crate::node_role::NodeRole;
 use crate::policy_statement::PolicyStatement;
 use crate::scouting_plan::ScoutingPlan;
-use crate::secret_text::{shown_document, EndpointTexts};
+use crate::secret_text::{shown_document, SecretEndpoints};
 use crate::session_defaults::{
     PromotedMessages, PublicationDefaults, PublicationQos, SessionDefaults, ShmInit, ShmPromotion,
 };
@@ -576,7 +576,7 @@ pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
             role,
             StatedEndpoints {
                 connect,
-                listen: EndpointTexts::default(),
+                listen: SecretEndpoints::default(),
             },
             Some(document),
             Original::Zenoh,
@@ -815,9 +815,9 @@ pub fn is_section_of_keys_with_a_state(path: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatedEndpoints {
     /// `connect/endpoints`, in the order stated: each is dialled on its own schedule.
-    pub connect: EndpointTexts,
+    pub connect: SecretEndpoints,
     /// `listen/endpoints`, in the order stated, or empty when the caller read none.
-    pub listen: EndpointTexts,
+    pub listen: SecretEndpoints,
 }
 
 /// Why a document cannot be opened. Each refusal names the key that caused it, and none is a
@@ -1157,10 +1157,10 @@ fn session_offer(node: &ZenohNodeConfig) -> Result<SessionOffer, OpenRefusal> {
 /// and wz bound only the first). A key stated as a mode table is the row for this node's role,
 /// which the reader resolved; a table with no row for it states nothing for it.
 fn listen_endpoints(
-    stated: EndpointTexts,
+    stated: SecretEndpoints,
     ingest: Option<&ZenohConfigIngest>,
     whatami: WhatAmI,
-) -> EndpointTexts {
+) -> SecretEndpoints {
     if !stated.is_empty() {
         return stated;
     }
@@ -1169,7 +1169,7 @@ fn listen_endpoints(
             return ingest.config.listen.clone();
         }
         if ingest.stated_for_other_modes.contains(&"listen/endpoints") {
-            return EndpointTexts::default();
+            return SecretEndpoints::default();
         }
     }
     default_listen_endpoint(whatami)
@@ -1747,9 +1747,9 @@ pub struct OpenPlan {
     /// as, what it describes) answer for the same engine.
     pub carries: EngineCarries,
     /// The unicast endpoints dialled, each on its own schedule.
-    pub connect: EndpointTexts,
+    pub connect: SecretEndpoints,
     /// The unicast endpoints bound.
-    pub listen: EndpointTexts,
+    pub listen: SecretEndpoints,
     /// The multicast groups joined, each one face to every member beside the unicast ones.
     pub groups: Vec<GroupJoin>,
     /// How the dial keeps trying.
@@ -2428,9 +2428,9 @@ impl OpenPlan {
                             _ => Some(Err(OpenRefusal::GroupInConnect)),
                         }
                     })
-                    .collect::<Result<EndpointTexts, OpenRefusal>>()?
+                    .collect::<Result<SecretEndpoints, OpenRefusal>>()?
             } else {
-                let dialable: EndpointTexts = connect
+                let dialable: SecretEndpoints = connect
                     .into_iter()
                     .filter(|endpoint| !names_a_group(endpoint))
                     .collect();
@@ -4535,7 +4535,7 @@ mod tests {
                 WhatAmI::Client,
                 StatedEndpoints {
                     connect: vec![DIAL.to_owned()].into(),
-                    listen: EndpointTexts::default(),
+                    listen: SecretEndpoints::default(),
                 },
                 Some(document.as_str()),
                 original,
@@ -4580,7 +4580,7 @@ mod tests {
                 WhatAmI::Client,
                 StatedEndpoints {
                     connect: vec![DIAL.to_owned()].into(),
-                    listen: EndpointTexts::default(),
+                    listen: SecretEndpoints::default(),
                 },
                 Some("{}"),
                 original,

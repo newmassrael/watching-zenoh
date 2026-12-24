@@ -259,7 +259,7 @@ was inside the host's spread between runs of one tree.
    `read_gate`, which drained every destination and swept them itself. One face's task did that once; a
    task per face did it once per gated face on every notice, each pass under the queues' locks. Now:
    - a link's room wakes the loop only (`room_waker`), and the loop's `woken` makes the one pass;
-   - each face has its own `Notify` (`FaceMarks::gate`), and `release_gates` wakes, with a
+   - each face has its own `Notify` (`HolderMarks::gate`), and `release_gates` wakes, with a
      permit, exactly the faces whose last gate it took away; a face still gated on another destination
      or on the pool is not woken;
    - `read_gate` only reads the gate. The drain is the loop's (on a notice and at the tick, 100 ms) and

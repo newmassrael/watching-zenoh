@@ -135,15 +135,15 @@ impl core::fmt::Debug for SecretText {
 /// `Debug`, which shows each as [`ShownEndpoint`] does, and its drop, which overwrites each before
 /// its memory is given back. A text taken out of the list is its taker's to overwrite.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct EndpointTexts(Vec<String>);
+pub struct SecretEndpoints(Vec<String>);
 
-impl Drop for EndpointTexts {
+impl Drop for SecretEndpoints {
     fn drop(&mut self) {
         self.0.iter_mut().for_each(wipe_text);
     }
 }
 
-impl core::fmt::Debug for EndpointTexts {
+impl core::fmt::Debug for SecretEndpoints {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_list()
             .entries(self.0.iter().map(|text| ShownEndpoint(text)))
@@ -151,7 +151,7 @@ impl core::fmt::Debug for EndpointTexts {
     }
 }
 
-impl core::ops::Deref for EndpointTexts {
+impl core::ops::Deref for SecretEndpoints {
     type Target = Vec<String>;
 
     fn deref(&self) -> &Vec<String> {
@@ -159,31 +159,31 @@ impl core::ops::Deref for EndpointTexts {
     }
 }
 
-impl core::ops::DerefMut for EndpointTexts {
+impl core::ops::DerefMut for SecretEndpoints {
     fn deref_mut(&mut self) -> &mut Vec<String> {
         &mut self.0
     }
 }
 
-impl From<Vec<String>> for EndpointTexts {
+impl From<Vec<String>> for SecretEndpoints {
     fn from(texts: Vec<String>) -> Self {
         Self(texts)
     }
 }
 
-impl From<EndpointTexts> for Vec<String> {
-    fn from(mut texts: EndpointTexts) -> Self {
+impl From<SecretEndpoints> for Vec<String> {
+    fn from(mut texts: SecretEndpoints) -> Self {
         core::mem::take(&mut texts.0)
     }
 }
 
-impl FromIterator<String> for EndpointTexts {
+impl FromIterator<String> for SecretEndpoints {
     fn from_iter<I: IntoIterator<Item = String>>(texts: I) -> Self {
         Self(texts.into_iter().collect())
     }
 }
 
-impl IntoIterator for EndpointTexts {
+impl IntoIterator for SecretEndpoints {
     type Item = String;
     type IntoIter = std::vec::IntoIter<String>;
 
@@ -192,7 +192,7 @@ impl IntoIterator for EndpointTexts {
     }
 }
 
-impl<'a> IntoIterator for &'a EndpointTexts {
+impl<'a> IntoIterator for &'a SecretEndpoints {
     type Item = &'a String;
     type IntoIter = core::slice::Iter<'a, String>;
 
@@ -201,7 +201,7 @@ impl<'a> IntoIterator for &'a EndpointTexts {
     }
 }
 
-impl<T> PartialEq<Vec<T>> for EndpointTexts
+impl<T> PartialEq<Vec<T>> for SecretEndpoints
 where
     String: PartialEq<T>,
 {
@@ -210,7 +210,7 @@ where
     }
 }
 
-impl<T, const N: usize> PartialEq<[T; N]> for EndpointTexts
+impl<T, const N: usize> PartialEq<[T; N]> for SecretEndpoints
 where
     String: PartialEq<T>,
 {
@@ -221,7 +221,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{shown_document, EndpointTexts, SECRET_MEMBERS};
+    use super::{shown_document, SecretEndpoints, SECRET_MEMBERS};
     use wz_session_core::json5::parse;
 
     /// A document is reported without its credentials, nested or spelled flat, without what it
@@ -272,10 +272,10 @@ mod tests {
     fn a_list_of_endpoints_prints_no_secret() {
         let plain = vec![String::from("tcp/h:1"), String::from("udp/h:2#iface=lo")];
         assert_eq!(
-            format!("{:?}", EndpointTexts::from(plain.clone())),
+            format!("{:?}", SecretEndpoints::from(plain.clone())),
             format!("{plain:?}")
         );
-        let keyed: EndpointTexts = ["tls/h:1#psk=0badc0de;psk_identity=n", "tcp/h:2"]
+        let keyed: SecretEndpoints = ["tls/h:1#psk=0badc0de;psk_identity=n", "tcp/h:2"]
             .into_iter()
             .map(String::from)
             .collect();
@@ -284,6 +284,6 @@ mod tests {
             r#"["tls/h:1#psk=<8 bytes>;psk_identity=n", "tcp/h:2"]"#
         );
         assert_eq!(keyed[0], "tls/h:1#psk=0badc0de;psk_identity=n");
-        assert_eq!(EndpointTexts::default(), Vec::<String>::new());
+        assert_eq!(SecretEndpoints::default(), Vec::<String>::new());
     }
 }

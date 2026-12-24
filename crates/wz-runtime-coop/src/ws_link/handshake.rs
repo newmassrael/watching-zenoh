@@ -19,10 +19,6 @@ use super::WsSource;
 use crate::stream_link::StreamSocket;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-/// The longest an opening handshake takes, in microseconds: the connect timeout of a zenoh-pico
-/// session, which a waiting open of a serial line is held to as well.
-pub(crate) const OPEN_WAIT_US: u64 = 10_000_000;
-
 /// The room an opening answer is written in, longer than any this end writes.
 const HEAD_ROOM: usize = 256;
 
