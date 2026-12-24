@@ -363,8 +363,24 @@ such turn takes lie between those it takes. Were the four as full as `turn_marke
 **E**. The arms in `receive` are a handshake read through the buffer, a unit too long, the framing's end and its refusal, and
 the move of a part of a batch; in `row_turn` they are the debts, the group's row and the facts of a link that moved.
 
-How full the lines are is read from the measuring lane's table of a receive at `11be026917c`, which lists each line's
-instructions with how often each ran; it is not in yet.
+The measuring lane listed, for one receive at `11be026917c`, the instructions of each line it passes and how often each ran.
+One Put of 8 B passes 277 lines with threads and 234 in one, and 57 and 60 % of their bytes run **M**. Of what does not run, 73 to
+77 % are arms inside the bodies; the rest is the bodies' ends. With every such arm gone the lines would be 202 and 180, a
+floor that counts no byte of the jumps to where the arms went. By body, the lines now and that floor:
+
+| body | with threads | one thread | what lies between its lines |
+|---|---:|---:|---|
+| `StreamFlow::receive` | 25, 16.2 | 23, 17.0 | the buffer kept, no buffer, an empty batch, the part moved, the failed read |
+| `row_step` (`row_turn`) | 20, 11.2 | 18, 10.5 | a group's row, a row no mark names, the debts, the due read anew, the facts of a link that moved |
+| the call of a unit | 24, 16.0 | 22, 14.8 | a control unit, a unit out of its order, the Requests of a walk that stopped |
+| `turn_marked` | 24, 18.0 | 22, 16.5 | no mark to turn, a row looked at, the word read anew, the pass's end |
+| `zext_transport_received` | 8, 4.0 | 7, 4.0 | what the call leaves due, its refusals |
+| `walk_read` | 11, 8.2 | 10.4, 7.8 | a group's hand, a router's |
+| `AppStreamSocket::try_read` | 10, 7.2 | 10, 7.2 | the room given back, the link's end |
+| together | 122, 80.8 | 112.4, 77.8 | |
+
+The call of a unit, `walk_read` and `try_read` are not marked yet: the first is the walk's body, and the other two wait for
+the step that moves them. The lines after are the measuring lane's to count.
 
 **The arms are said cold where they stand (ST-RX3-9, made).** `core::hint::cold_path()` as an arm's first statement has the
 compiler lay the arm behind the body it is in. No body and no call is added, which is what taking an arm out of line costs
