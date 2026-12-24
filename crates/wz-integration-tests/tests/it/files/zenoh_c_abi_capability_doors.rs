@@ -349,6 +349,7 @@ const CAPABILITIES: &[Capability] = &[
             "wz_capi_c_transfer_endpoint_drive",
             "wz_capi_c_transfer_endpoint_drop",
             "wz_capi_c_transfer_endpoint_find_channel",
+            "wz_capi_c_transfer_endpoint_get_counts",
             "wz_capi_c_transfer_endpoint_get_next_due",
             "wz_capi_c_transfer_endpoint_give_back",
             "wz_capi_c_transfer_endpoint_judge",

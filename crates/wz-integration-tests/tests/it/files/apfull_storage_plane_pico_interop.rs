@@ -802,8 +802,8 @@ fn storage_del_stops_serving_a_pico_get(engine: HostEngine) {
 /// The host runs `--storage-gc-lifespan-ms 0`, which is what makes a 24-hour
 /// default observable inside a test: every entry is stale at the next sweep.
 /// That the lifespan is genuinely THREADED (rather than everything always being
-/// swept) is pinned deterministically by the driver's own unit test
-/// `a_within_lifespan_entry_is_retained_proving_lifespan_is_threaded`; asserting
+/// swept) is pinned in the simulated world by wz-storage-host's
+/// `an_update_is_kept_within_its_lifespan_and_swept_past_it`; asserting
 /// the retention here would mean waiting for a log NOT to appear, which is a
 /// flake wearing a proof's clothes.
 ///

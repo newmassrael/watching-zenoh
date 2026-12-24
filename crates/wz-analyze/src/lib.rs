@@ -6056,7 +6056,7 @@ mod tests {
         assert!(
             bounded.contains(
                 "\"dropped_by_limits\":{\"frames\":0,\"stream_bytes\":0,\"skipped\":0,\
-                 \"flows\":1,\"scouting\":0,\"scout_askers\":0,\
+                 \"flows\":1,\"scouting\":0,\"scout_askers\":0,\"bodies\":0,\"body_bytes\":0,\
                  \"caps\":{\"frames_per_flow\":10000,\"frames_total\":100000,\
                  \"stream_bytes_per_direction\":4194304,\"stream_bytes_total\":83886080,\
                  \"chain_bytes\":65536,\
@@ -9145,6 +9145,7 @@ mod message_name_tests {
             frame: Err(wz_session_core::parse_error::InboundParseError::Empty),
             context: Default::default(),
             exceeds_negotiated_batch: false,
+            body: Default::default(),
             carried: wz_session_core::passive::Carried::Nothing,
             inadmissible_on_link: false,
             sn_verdict: None,
@@ -9193,6 +9194,7 @@ mod message_name_tests {
             frame,
             context: Default::default(),
             exceeds_negotiated_batch: false,
+            body: Default::default(),
             carried: wz_session_core::passive::Carried::Nothing,
             inadmissible_on_link: false,
             sn_verdict: None,

@@ -5751,6 +5751,7 @@ mod tests {
 
     #[cfg(feature = "node-scouting")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_scouted_open_another_node_answers_closes_invalid_at_its_init_ack() {
         use wz_codecs::wire_const::T_MID_CLOSE;
         let (opened, next) = scouted_open_for(&[0xB0, 0xB1, 0xB2, 0xB3]);
@@ -5769,6 +5770,7 @@ mod tests {
 
     #[cfg(feature = "node-scouting")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_scouted_open_of_the_node_that_answers_goes_on_to_the_open() {
         use wz_codecs::wire_const::T_MID_OPEN;
         // The trimmed spelling, as the routing graph holds it.
@@ -5903,6 +5905,7 @@ mod tests {
     /// handshake's end folded into `DriveFailed` again (`Dialer::open_unbounded`'s
     /// `Handshake::Terminal` arm).
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_dial_the_far_end_refuses_is_a_handshake_answered_out_of_step() {
         let bound = wz_runtime_tokio::session_open::OPEN_TIMEOUT;
         assert_eq!(
@@ -5920,6 +5923,7 @@ mod tests {
     /// lost. Turned red by `Dialer::open_unbounded`'s `Handshake::LinkLost` arm folded into
     /// `DriveFailed` again.
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_dial_whose_far_end_lets_the_link_go_is_a_lost_handshake() {
         let bound = wz_runtime_tokio::session_open::OPEN_TIMEOUT;
         assert_eq!(
@@ -5938,6 +5942,7 @@ mod tests {
     /// after the dial read as `DriveFailed` or as a link that did not open
     /// (`Dialer::open_with`), or by the handshake's own bound folded into `DriveFailed`.
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_dial_the_far_end_leaves_unanswered_is_a_handshake_out_of_time() {
         let bound = Duration::from_millis(300);
         assert_eq!(
@@ -6093,6 +6098,7 @@ mod tests {
     /// as upstream's open does. Turned red by the refusal read without the node's admission.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_link_the_peer_refuses_with_max_links_is_not_a_connect_that_failed() {
         assert_eq!(
             a_dial_the_peer_refuses_with_max_links(Some(Arc::new(AdmitsEveryLink))),
@@ -6111,6 +6117,7 @@ mod tests {
     /// the same moment); the peer is told `MAX_LINKS` and no OpenSyn is sent.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_link_the_node_refuses_is_not_a_connect_that_failed() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use wz_codecs::wire_const::T_MID_CLOSE;
@@ -6913,6 +6920,7 @@ mod tests {
     /// Red when the drive refuses groups its links tell apart, or joins groups they cannot.
     #[cfg(all(feature = "peer", feature = "multicast-transport"))]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn two_groups_on_one_port_are_refused_only_where_the_links_cannot_tell_them_apart() {
         let port = std::net::UdpSocket::bind("0.0.0.0:0")
             .and_then(|probe| probe.local_addr())
@@ -7046,6 +7054,7 @@ mod tests {
     /// of the clock it was asked for would be a silent fallback.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter starts no process")]
     fn an_open_whose_stated_clock_bound_is_refused_fails() {
         const NAME: &str = "drive::tests::an_open_whose_stated_clock_bound_is_refused_fails";
         if std::env::var_os(CLOCK_BOUND_CHILD).is_some() {
@@ -7078,6 +7087,7 @@ mod tests {
     /// The router node's open, which builds its clock in its forwarder, fails the same way.
     #[cfg(feature = "router-node")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter starts no process")]
     fn a_router_node_whose_stated_clock_bound_is_refused_fails_to_open() {
         const NAME: &str =
             "drive::tests::a_router_node_whose_stated_clock_bound_is_refused_fails_to_open";
@@ -7117,6 +7127,7 @@ mod tests {
     /// a get on a set it does not read.
     #[cfg(all(feature = "router-node", feature = "query"))]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_router_node_asks_a_get_on_every_link_and_refuses_a_set() {
         use std::sync::atomic::AtomicUsize;
         use wz_capi_port::{GetOf, GetOrder, Refusal, StatementNotHonoured};
@@ -7228,6 +7239,7 @@ mod tests {
     /// width that a build could state and the session did not carry has a row that fails.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn the_init_syn_advertises_the_width_the_sn_resolution_policy_states() {
         let expected = [
             (SnResolution::Bits32, 0x02),
@@ -7292,6 +7304,7 @@ mod tests {
         feature = "local-queryable"
     ))]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_close_ends_a_get_a_kept_query_holds_open_and_returns() {
         use std::sync::atomic::AtomicUsize;
         use std::sync::mpsc::channel;
@@ -7405,6 +7418,7 @@ mod tests {
         feature = "local-queryable"
     ))]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_get_past_the_pending_bound_is_refused_and_one_ended_gives_its_place_back() {
         use std::sync::atomic::AtomicUsize;
         use std::sync::Mutex;
@@ -7594,6 +7608,7 @@ mod tests {
     /// not counted in `get_reaching`).
     #[cfg(all(feature = "peer", feature = "query"))]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_close_returns_after_a_gets_end_running_on_another_thread() {
         use std::sync::atomic::AtomicBool;
         use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -7703,6 +7718,7 @@ mod tests {
     /// listener is counted apart, so a shared port that survives is reported as what it is.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn an_open_that_dialled_a_peer_returns_with_its_face_in_the_registry() {
         const THREADS: usize = 8;
         const ROUNDS_PER_THREAD: usize = 150;

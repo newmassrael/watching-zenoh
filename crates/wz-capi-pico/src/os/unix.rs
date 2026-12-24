@@ -697,6 +697,10 @@ mod c_number {
         /// The C locale's numeric category: `None` while the C library cannot make it (it has no
         /// memory).
         pub(crate) fn made() -> Option<Self> {
+            // The interpreter has no C library to make one with.
+            if cfg!(miri) {
+                return None;
+            }
             #[cfg(any(target_os = "linux", target_vendor = "apple"))]
             {
                 // SAFETY: "C" names the locale every C library has, and a null base makes every
