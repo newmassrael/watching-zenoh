@@ -116,6 +116,20 @@ impl GroupLocator {
     }
 }
 
+/// What a group's endpoint states of the socket the link SENDS on, as written. `Default` states
+/// nothing: the host's hop limit and address, what is sent unmarked.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SendKeys {
+    /// `ttl=`: the hop limit; `None` leaves the host's, which is 1: one subnet. Whether a
+    /// datagram's header can carry it is the socket's question.
+    pub ttl: Option<u32>,
+    /// `bind=`: the local address, of the group's family. The joined socket binds the wildcard of
+    /// its family, or it would not receive the group.
+    pub bind: Option<SocketAddr>,
+    /// `dscp=`: the traffic class, in upstream's accepted set; `None` leaves it unmarked.
+    pub dscp: Option<u32>,
+}
+
 /// A UDP multicast group and the socket keys its endpoint states. Made only by
 /// [`parse_group_locator`], so each extra group and the bound address are of the group's family.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,11 +142,7 @@ pub struct UdpGroup {
     iface: (u16, u16),
     joins: heapless::Vec<IpAddr, GROUP_JOIN_CAPACITY>,
     #[cfg(feature = "multicast-locator-keys")]
-    ttl: Option<u32>,
-    #[cfg(feature = "multicast-locator-keys")]
-    bind: Option<SocketAddr>,
-    #[cfg(feature = "multicast-locator-keys")]
-    dscp: Option<u32>,
+    sends: SendKeys,
 }
 
 impl UdpGroup {
@@ -159,44 +169,11 @@ impl UdpGroup {
         &self.joins
     }
 
-    /// `ttl=`: the hop limit of what is sent, as written; `None` leaves the host's, which is 1.
-    /// Whether a datagram's header can carry it is the socket's question. Always `None` in a
-    /// build without `multicast-locator-keys`, which refuses the key.
-    pub fn ttl(&self) -> Option<u32> {
-        #[cfg(feature = "multicast-locator-keys")]
-        {
-            self.ttl
-        }
-        #[cfg(not(feature = "multicast-locator-keys"))]
-        {
-            None
-        }
-    }
-
-    /// `bind=`: the local address the sending socket binds, of the group's family. Always `None`
-    /// in a build without `multicast-locator-keys`, which refuses the key.
-    pub fn bind(&self) -> Option<SocketAddr> {
-        #[cfg(feature = "multicast-locator-keys")]
-        {
-            self.bind
-        }
-        #[cfg(not(feature = "multicast-locator-keys"))]
-        {
-            None
-        }
-    }
-
-    /// `dscp=`: the traffic class what is sent is marked with, in upstream's accepted set. Always
-    /// `None` in a build without `multicast-locator-keys`, which refuses the key.
-    pub fn dscp(&self) -> Option<u32> {
-        #[cfg(feature = "multicast-locator-keys")]
-        {
-            self.dscp
-        }
-        #[cfg(not(feature = "multicast-locator-keys"))]
-        {
-            None
-        }
+    /// What the endpoint states of the sending socket. A build without `multicast-locator-keys`
+    /// refuses each of its keys, so it has none to answer.
+    #[cfg(feature = "multicast-locator-keys")]
+    pub fn sends(&self) -> SendKeys {
+        self.sends
     }
 
     /// The words `words` took of `endpoint`'s config ([`read_udp_endpoint`]), for the group
@@ -269,11 +246,7 @@ impl UdpGroup {
             iface,
             joins,
             #[cfg(feature = "multicast-locator-keys")]
-            ttl,
-            #[cfg(feature = "multicast-locator-keys")]
-            bind,
-            #[cfg(feature = "multicast-locator-keys")]
-            dscp,
+            sends: SendKeys { ttl, bind, dscp },
         })
     }
 }
@@ -631,16 +604,25 @@ mod tests {
                 IpAddr::V4(Ipv4Addr::new(239, 1, 2, 5))
             ]
         );
-        assert_eq!(group.ttl(), Some(8));
-        assert_eq!((group.bind(), group.dscp()), (None, None));
+        assert_eq!(
+            group.sends(),
+            SendKeys {
+                ttl: Some(8),
+                bind: None,
+                dscp: None,
+            }
+        );
 
         let bound = udp("udp/239.1.2.3:7447#bind=10.0.0.1:0;dscp=0x10;bind=10.0.0.2:0;dscp=0x20");
         assert_eq!(
-            bound.bind(),
-            Some(SocketAddr::from((Ipv4Addr::new(10, 0, 0, 1), 0)))
+            bound.sends(),
+            SendKeys {
+                ttl: None,
+                bind: Some(SocketAddr::from((Ipv4Addr::new(10, 0, 0, 1), 0))),
+                dscp: Some(0x10),
+            }
         );
-        assert_eq!(bound.dscp(), Some(0x10));
-        assert_eq!((bound.iface(), bound.ttl()), (None, None));
+        assert_eq!(bound.iface(), None);
         assert!(bound.joins().is_empty());
 
         let v6 = udp("udp/[ff05::7a:7703]:0#join=ff02::1;iface=");
@@ -650,7 +632,7 @@ mod tests {
             v6.joins(),
             [IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1))]
         );
-        assert_eq!((v6.ttl(), v6.bind(), v6.dscp()), (None, None, None));
+        assert_eq!(v6.sends(), SendKeys::default());
     }
 
     /// Under zenoh's rule an empty pair of either span is passed over, and the config is read
@@ -888,7 +870,7 @@ mod tests {
                     "{endpoint}"
                 );
             }
-            assert_eq!(udp("udp/239.1.2.3:7447#ttl=").ttl(), None);
+            assert_eq!(udp("udp/239.1.2.3:7447#ttl=").sends().ttl, None);
         }
     }
 
@@ -902,10 +884,6 @@ mod tests {
         let group = udp("udp/239.1.2.3:7447#iface=eth0;join=239.1.2.4");
         assert_eq!(group.iface(), Some("eth0"), "CONTROL: iface is read");
         assert_eq!(group.joins().len(), 1, "CONTROL: join is read");
-        assert_eq!(
-            (group.ttl(), group.bind(), group.dscp()),
-            (None, None, None)
-        );
         // Laid out where the build's own rule is the one that reads past them.
         let by_name = LinkKey::Ttl.read_by_the_build();
         for (endpoint, key) in [

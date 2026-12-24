@@ -51,6 +51,8 @@ use wz_session_core::address_text::read_ip_addr;
 use wz_session_core::byte_cells::ByteBuf;
 #[cfg(feature = "host-multicast")]
 use wz_session_core::group_locator::sent_by_own;
+#[cfg(feature = "multicast-locator-keys")]
+use wz_session_core::group_locator::SendKeys;
 use wz_session_core::text_out::AddrText;
 
 #[cfg(feature = "host-multicast")]
@@ -84,22 +86,12 @@ pub struct SocketConfig<'a> {
     /// `#iface=<name>`, or an address with `interface-by-address`: the interface the membership
     /// is installed on and egress leaves by.
     pub iface: Option<&'a str>,
-    /// `#ttl=<n>`: the hop limit. `None` leaves the system's, which is 1: one subnet. Read in a
-    /// build with `multicast-locator-keys` alone, as zenoh-pico's link reads no such key.
+    /// What the locator states of the SENDING socket. Read in a build with
+    /// `multicast-locator-keys` alone, as zenoh-pico's link reads no such key.
     #[cfg(feature = "multicast-locator-keys")]
-    pub ttl: Option<u32>,
+    pub sends: SendKeys,
     /// `#join=<group>` groups, joined beside the locator's own group, each of its family.
     pub extra_joins: &'a [IpAddr],
-    /// `#bind=<address:port>`: the local address of the SENDING socket, of the group's family. The
-    /// joined socket binds the wildcard of its family, or it would not receive the group.
-    /// Read in a build with `multicast-locator-keys` alone, as zenoh-pico's link reads no such key.
-    #[cfg(feature = "multicast-locator-keys")]
-    pub bind: Option<SocketAddr>,
-    /// `#dscp=<n>`: the traffic class of what the SENDING socket sends, as written; `None` leaves
-    /// it unmarked. Read in a build with `multicast-locator-keys` alone, as zenoh-pico's link
-    /// reads no such key.
-    #[cfg(all(feature = "host-multicast", feature = "multicast-locator-keys"))]
-    pub dscp: Option<u32>,
     /// The `multicast-loopback` policy.
     pub loopback: Loopback,
     /// The `multicast-link-requires-iface` policy: a multicast LINK whose locator resolved to no
@@ -413,7 +405,8 @@ pub fn named_interface(iface: &str, v6: bool) -> Option<MulticastInterface> {
 /// The hop limit `#ttl=` states, refused above what a datagram's header can carry.
 #[cfg(feature = "multicast-locator-keys")]
 fn hop_limit(cfg: &SocketConfig<'_>) -> Result<Option<u8>, PlanError> {
-    cfg.ttl
+    cfg.sends
+        .ttl
         .map(|ttl| u8::try_from(ttl).map_err(|_| PlanError::Ttl(ttl)))
         .transpose()
 }
@@ -638,7 +631,7 @@ impl<'a> Plan<'a> {
         // A build without `multicast-locator-keys` states no hop limit and no send address, so the
         // plan is laid on the interface alone, as zenoh-pico's open binds the interface's address.
         #[cfg(feature = "multicast-locator-keys")]
-        let (hops, bind) = (hop_limit(cfg)?, cfg.bind);
+        let (hops, bind) = (hop_limit(cfg)?, cfg.sends.bind);
         #[cfg(not(feature = "multicast-locator-keys"))]
         let (hops, bind) = (None, None);
         // Read on the plan the keys made, before the host's interface is taken: the default is
@@ -1039,7 +1032,7 @@ fn lay_link_told<S: MulticastSocket>(
     let write = sent_from::<S>(&plan, cfg.loopback, hops, port).map_err(MulticastError::Socket)?;
     // The link sends on this socket alone, so it alone is marked, as upstream's link marks its own.
     #[cfg(all(feature = "host-multicast", feature = "multicast-locator-keys"))]
-    if let Some(dscp) = cfg.dscp {
+    if let Some(dscp) = cfg.sends.dscp {
         mark_traffic_class(&write.socket, dscp).map_err(MulticastError::Socket)?;
     }
     #[cfg(feature = "group-destinations")]
@@ -2967,7 +2960,10 @@ mod tests {
     #[test]
     fn a_hop_limit_above_a_byte_is_refused() {
         let ttl = |ttl| SocketConfig {
-            ttl,
+            sends: SendKeys {
+                ttl,
+                ..SendKeys::default()
+            },
             ..SocketConfig::default()
         };
         assert_eq!(hop_limit(&ttl(Some(256))), Err(PlanError::Ttl(256)));
@@ -3516,7 +3512,10 @@ mod tests {
     )]
     fn a_link_sender_leaves_by_the_address_it_binds() {
         let cfg = SocketConfig {
-            bind: Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
+            sends: SendKeys {
+                bind: Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
+                ..SendKeys::default()
+            },
             ..SocketConfig::default()
         };
         let link = Plan::of_link(IpAddr::V4(GROUP), &cfg).expect("a link bound on the loopback");
@@ -3547,7 +3546,10 @@ mod tests {
         let cfg = SocketConfig {
             iface: Some(LOOPBACK_IFACE),
             #[cfg(feature = "multicast-locator-keys")]
-            ttl: Some(3),
+            sends: SendKeys {
+                ttl: Some(3),
+                ..SendKeys::default()
+            },
             ..SocketConfig::default()
         };
         let link = Plan::of_link(IpAddr::V4(GROUP), &cfg).expect("a plan on the loopback");
@@ -3589,13 +3591,19 @@ mod tests {
         #[cfg(feature = "multicast-locator-keys")]
         let other_bind = SocketConfig {
             iface: Some(LOOPBACK_IFACE),
-            bind: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))),
+            sends: SendKeys {
+                bind: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))),
+                ..SendKeys::default()
+            },
             ..SocketConfig::default()
         };
         #[cfg(feature = "multicast-locator-keys")]
         let too_far = SocketConfig {
             iface: Some(LOOPBACK_IFACE),
-            ttl: Some(256),
+            sends: SendKeys {
+                ttl: Some(256),
+                ..SendKeys::default()
+            },
             ..SocketConfig::default()
         };
         for (cfg, refused) in [
@@ -3635,7 +3643,10 @@ mod tests {
         let cfg = SocketConfig {
             iface: Some(LOOPBACK_IFACE),
             #[cfg(feature = "multicast-locator-keys")]
-            ttl: Some(3),
+            sends: SendKeys {
+                ttl: Some(3),
+                ..SendKeys::default()
+            },
             loopback,
             ..SocketConfig::default()
         };
@@ -4001,7 +4012,10 @@ mod tests {
         for (dscp, sent_with) in [(Some(0x28), 0x28), (None, 0)] {
             let cfg = SocketConfig {
                 iface: Some(LOOPBACK_IFACE),
-                dscp,
+                sends: SendKeys {
+                    dscp,
+                    ..SendKeys::default()
+                },
                 ..SocketConfig::default()
             };
             let link = lay_link::<PosixUdpSocket>(IpAddr::V4(GROUP), 0, &cfg)
@@ -4032,7 +4046,10 @@ mod tests {
         let cfg = SocketConfig {
             iface: Some(iface),
             #[cfg(feature = "multicast-locator-keys")]
-            ttl: Some(8),
+            sends: SendKeys {
+                ttl: Some(8),
+                ..SendKeys::default()
+            },
             ..SocketConfig::default()
         };
         let group = IpAddr::V6(GROUP_V6);

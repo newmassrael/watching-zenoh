@@ -194,12 +194,8 @@ fn config_of(group: &UdpGroup, link_requires_iface: bool, loopback: Loopback) ->
     SocketConfig {
         iface: group.iface(),
         #[cfg(feature = "multicast-locator-keys")]
-        ttl: group.ttl(),
+        sends: group.sends(),
         extra_joins: group.joins(),
-        #[cfg(feature = "multicast-locator-keys")]
-        bind: group.bind(),
-        #[cfg(feature = "multicast-locator-keys")]
-        dscp: group.dscp(),
         loopback,
         link_requires_iface: link_requires_iface || !UNPINNED_LINKS,
         // No door hands a host group a rule yet, so every word of `#iface=` is a name.
