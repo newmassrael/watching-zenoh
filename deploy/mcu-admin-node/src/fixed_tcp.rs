@@ -445,7 +445,7 @@ fn start() -> Running {
             CoopLocalSet::new(&runtime),
             &STORAGE.sessions,
             &STORAGE.pumps,
-            stack,
+            stack.clone(),
         )
     }) else {
         fail("the node's arena was used before");

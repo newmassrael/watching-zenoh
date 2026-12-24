@@ -1537,6 +1537,9 @@ pub struct PassiveFrame {
     /// (`io/zenoh-transport/src/multicast/rx.rs` @ `if join.batch_size != batch_size {`),
     /// and a sender that exceeds what it stated breaks its own word.
     pub exceeds_negotiated_batch: bool,
+    /// Whether what this message carried is still what was sent. A reader of
+    /// content asks here first: see [`Body`].
+    pub body: Body,
     /// R311y583 (A2) — what this frame carried ABOVE the transport layer.
     ///
     /// Before A2 the tracker stopped here and every consumer re-did the same
@@ -1968,6 +1971,163 @@ fn inadmissible_on(handshake: LinkHandshake, frame: &InboundFrame) -> bool {
         LinkHandshake::Present => matches!(frame, InboundFrame::Join { .. }),
         #[cfg(not(feature = "codec-join"))]
         LinkHandshake::Present => false,
+    }
+}
+
+/// Whether the bytes a message carried are still held.
+///
+/// A holder bounded in bytes lets go of the oldest bodies and keeps their rows
+/// ([`crate::passive_messages::MessageList::let_go_oldest_body`]). Such a
+/// row's coordinates, headers, keys and lengths are what was sent; the bytes of
+/// its payloads are a stand-in of the same length, and a reader that would say
+/// something of their content says instead that they were let go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Body {
+    /// Every byte the message carried reads as it was sent, a message that
+    /// carried none included.
+    #[default]
+    Held,
+    /// The content was let go.
+    LetGo {
+        /// How many bytes of it went.
+        bytes: u64,
+    },
+}
+
+impl Body {
+    /// The body of a message `bytes` of whose content went.
+    pub(crate) fn less(bytes: u64) -> Self {
+        if bytes == 0 {
+            Self::Held
+        } else {
+            Self::LetGo { bytes }
+        }
+    }
+
+    /// Whether the content was let go.
+    pub fn is_let_go(self) -> bool {
+        matches!(self, Self::LetGo { .. })
+    }
+}
+
+impl PassiveFrame {
+    /// Whether a payload of `len` bytes this row carries was let go: its bytes
+    /// are then a stand-in and not what was sent. A payload too short to be
+    /// worth letting go stays, whatever became of the rest of the row.
+    pub fn payload_let_go(&self, len: usize) -> bool {
+        self.body.is_let_go() && len >= crate::unit_skeleton::LEAST_BODY
+    }
+
+    /// Heap bytes the frame holds of what its message carried: the payload it
+    /// was read from, the records read out of it (as long together as the bytes
+    /// they were read from), and the copies it carries of either.
+    pub(crate) fn body_heap(&self) -> usize {
+        let payload = match &self.frame {
+            Ok(InboundFrame::Frame { payload, .. }) => payload.len(),
+            Ok(InboundFrame::Network { payload }) => payload.len(),
+            #[cfg(feature = "reassembly")]
+            Ok(InboundFrame::Fragment { payload, .. }) => payload.len(),
+            _ => 0,
+        };
+        let records = |batch: &BatchParse| {
+            batch
+                .spans
+                .iter()
+                .fold(batch.unparsed_bytes, |sum, (_, len)| {
+                    sum.saturating_add(*len)
+                })
+        };
+        let carried = match &self.carried {
+            Carried::Batch(batch) => records(batch),
+            #[cfg(feature = "reassembly")]
+            Carried::Reassembled { batch, joined, .. } => {
+                records(batch).saturating_add(joined.len())
+            }
+            _ => 0,
+        };
+        payload
+            .saturating_add(carried)
+            .saturating_add(self.decompressed.as_ref().map_or(0, Vec::len))
+    }
+
+    /// Let go of what the message carried, records and all: the end of a row
+    /// whose unit cannot be read again without its bodies. Says how many bytes
+    /// of content went, `0` for a message that carried none.
+    pub(crate) fn let_go_of_body(&mut self) -> u64 {
+        fn emptied() -> BatchParse {
+            BatchParse {
+                messages: Vec::new(),
+                spans: Vec::new(),
+                halt: None,
+                unparsed_bytes: 0,
+                next_message_at: None,
+            }
+        }
+        let content = match &mut self.frame {
+            Ok(InboundFrame::Frame { payload, .. }) => {
+                let len = payload.len();
+                *payload = Vec::new().into();
+                len
+            }
+            Ok(InboundFrame::Network { payload }) => core::mem::take(payload).len(),
+            #[cfg(feature = "reassembly")]
+            Ok(InboundFrame::Fragment { payload, .. }) => core::mem::take(payload).len(),
+            // Nothing of it was read, so all of it is content.
+            Ok(InboundFrame::Unknown { .. }) | Err(_) => {
+                self.unit_len.saturating_sub(self.unit_offset)
+            }
+            Ok(_) => 0,
+        };
+        let content = match &mut self.carried {
+            Carried::Batch(batch) => {
+                *batch = emptied();
+                content
+            }
+            // The joined message, whose last piece the frame above held.
+            #[cfg(feature = "reassembly")]
+            Carried::Reassembled { batch, joined, .. } => {
+                *batch = emptied();
+                core::mem::take(joined).len()
+            }
+            _ => content,
+        };
+        if let Some(own) = &mut self.decompressed {
+            *own = Vec::new();
+        }
+        let bytes = content as u64;
+        if bytes > 0 {
+            self.body = Body::less(bytes);
+        }
+        bytes
+    }
+
+    /// Whether `other` is this row in everything but the content of its
+    /// bodies: what a unit read again without them has to give.
+    pub(crate) fn reads_alike(&self, other: &Self) -> bool {
+        let batch = |frame: &'_ Self| match &frame.carried {
+            Carried::Batch(batch) => Some((
+                batch.spans.clone(),
+                batch.halt,
+                batch.unparsed_bytes,
+                batch.next_message_at,
+                batch
+                    .messages
+                    .iter()
+                    .map(crate::network_message::NetworkMessage::name)
+                    .collect::<Vec<_>>(),
+            )),
+            _ => None,
+        };
+        self.unit_offset == other.unit_offset
+            && self.unit_len == other.unit_len
+            && self.batch_offset == other.batch_offset
+            && self.frame.as_ref().map(InboundFrame::kind_code).ok()
+                == other.frame.as_ref().map(InboundFrame::kind_code).ok()
+            && self.context == other.context
+            && self.undefined_mandatory_ext == other.undefined_mandatory_ext
+            && self.unit_read_whole == other.unit_read_whole
+            && core::mem::discriminant(&self.carried) == core::mem::discriminant(&other.carried)
+            && batch(self) == batch(other)
     }
 }
 
@@ -3343,6 +3503,7 @@ impl PassiveSession {
                 anchor,
                 prefix_width,
                 handshake,
+                opened: None,
             },
             resync,
         )
@@ -4260,6 +4421,9 @@ pub struct UnitInput<'a> {
     pub prefix_width: usize,
     /// Whether the link the unit arrived on carries a handshake.
     pub handshake: LinkHandshake,
+    /// `Some` when `bytes` are an lz4 batch already opened, with the length the
+    /// batch had on the wire; `None` for bytes as they crossed it.
+    pub opened: Option<usize>,
 }
 
 /// A stream unit's first byte past its length prefix, as
@@ -4438,18 +4602,17 @@ fn walk_unit(
         anchor,
         prefix_width,
         handshake,
+        opened,
     } = input;
+    let wire_len = opened.unwrap_or(bytes.len());
     let Anchor {
         offset,
         space: offset_space,
     } = anchor;
     // The end of the bytes this unit was handed as, which is what the wire
     // carried whether or not the body turns out to be an lz4 batch.
-    let wire_end = (offset_space == OffsetSpace::StreamBytes).then(|| {
-        offset
-            .saturating_add(prefix_width)
-            .saturating_add(bytes.len())
-    });
+    let wire_end = (offset_space == OffsetSpace::StreamBytes)
+        .then(|| offset.saturating_add(prefix_width).saturating_add(wire_len));
     // Whether any byte of the unit went unaccounted for, which with every
     // message decoded is what "read whole" means.
     let mut unaccounted = false;
@@ -4482,7 +4645,7 @@ fn walk_unit(
     let exceeds_negotiated_batch = judge
         .context()
         .batch_size_of(direction)
-        .is_some_and(|max| bytes.len() > max as usize);
+        .is_some_and(|max| wire_len > max as usize);
     // THE BATCH HEADER, INFERRED. With no Init in the capture nothing
     // negotiated the header, and a compressed session's batches carry it all
     // the same. A unit that does not read whole in the direction's current
@@ -4496,7 +4659,15 @@ fn walk_unit(
     // ones that keep the direction's reading as well as the ones that move it:
     // that count is what the inference rests on
     // ([`PassiveSession::batch_header_evidence`]).
-    if handshake == LinkHandshake::Present && judge.context().holds_no_init() && !bytes.is_empty() {
+    if opened.is_some() {
+        // A batch that was opened had the header, whatever told its reader so.
+        if judge.context().holds_no_init() {
+            judge.context().set_batch_header_inferred(direction, true);
+        }
+    } else if handshake == LinkHandshake::Present
+        && judge.context().holds_no_init()
+        && !bytes.is_empty()
+    {
         let header_byte = bytes
             .first()
             .is_some_and(|byte| byte & !BATCH_HEADER_COMPRESSION == 0);
@@ -4520,7 +4691,9 @@ fn walk_unit(
     // starts in it. The bit-clear arm keeps the WIRE bytes and steps over the
     // header, so every coordinate below still points at the capture; only the
     // lz4 arm reads out of a buffer this reader made.
-    let (unit, mut pos, decompressed): (&[u8], usize, bool) = if !headed {
+    let (unit, mut pos, decompressed): (&[u8], usize, bool) = if opened.is_some() {
+        (bytes, 0, true)
+    } else if !headed {
         (bytes, 0, false)
     } else if bytes
         .first()
@@ -4550,6 +4723,7 @@ fn walk_unit(
                     frame: Err(InboundParseError::CompressionFailed),
                     context: *judge.context(),
                     exceeds_negotiated_batch,
+                    body: Body::Held,
                     carried: Carried::Undecompressible,
                     inadmissible_on_link: false,
                     #[cfg(feature = "codec-frame")]
@@ -4717,6 +4891,7 @@ fn walk_unit(
             frame,
             context: *judge.context(),
             exceeds_negotiated_batch,
+            body: Body::Held,
             carried,
             inadmissible_on_link: inadmissible,
             #[cfg(feature = "codec-frame")]
@@ -4758,7 +4933,7 @@ fn walk_unit(
             .iter()
             .filter_map(|f| f.frame.as_ref().ok().and_then(frame_sn))
             .max();
-        judge.note_unit_extent(seat, bytes.len(), largest_sn);
+        judge.note_unit_extent(seat, wire_len, largest_sn);
     }
     out
 }
@@ -5123,6 +5298,22 @@ pub fn redecode_unit(
         });
     }
     Ok(frames)
+}
+
+/// The plain bytes of a unit whose rows say it is an lz4 batch, `None` when it
+/// does not open.
+pub(crate) fn open_unit(wire: &[u8]) -> Option<Vec<u8>> {
+    decompress_unit(wire)
+}
+
+/// The piece the `Fragment` at `at` of a unit's plain bytes carries, `None`
+/// when no `Fragment` stands there.
+#[cfg(feature = "reassembly")]
+pub(crate) fn piece_at(unit: &[u8], at: usize) -> Option<Vec<u8>> {
+    match parse_inbound_observed(unit.get(at..)?) {
+        Ok((InboundFrame::Fragment { payload, .. }, _)) => Some(payload),
+        _ => None,
+    }
 }
 
 /// [`redecode_unit`] was handed facts that are not the unit's.
