@@ -311,16 +311,14 @@ impl FrameRepeat<'_> {
         }
         let (read, behind) = read_body(self.header, after)?;
         sample.payload = read.payload;
-        #[cfg(feature = "pubsub-timestamp")]
-        {
+        // A part the build hands no sample is read past and not said.
+        if cfg!(feature = "pubsub-timestamp") {
             sample.timestamp = read.timestamp;
         }
-        #[cfg(feature = "pubsub-encoding")]
-        {
+        if cfg!(feature = "pubsub-encoding") {
             sample.encoding = read.encoding;
         }
-        #[cfg(feature = "pubsub-attachment")]
-        {
+        if cfg!(feature = "pubsub-attachment") {
             sample.attachment = read.attachment;
         }
         Some(behind)
