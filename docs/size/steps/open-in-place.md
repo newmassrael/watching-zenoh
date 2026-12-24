@@ -668,6 +668,75 @@ the form of leg `329fc648` of `scripts/lib/nondefault_test_legs.toml`. A change 
 the config (its chain 2,830 **E**), count the arena (1,890), lend the tables (3,070), write the engine
 (2,320), what they hand on lying in the head.
 
+### 4.4 The open's four chains against the cells that bound session 1
+
+On one thread session 1 is judged scene by scene, and the scene of the lowest limit decides **M**:
+
+| scene | reference | here, 6ea73786120 | what stands at it |
+|---|---:|---:|---|
+| a watcher | 2,840 | 4,424 | the open |
+| a second session | 2,984 | 4,312 | a declaration received, then the open's 4,264 |
+| a stream | 3,256 | not read at this tip | |
+| the main workload | 3,528 | 7,848 | the links read for a program, then an answer received |
+| a fan of queries | 3,528 | 4,824 | an answer received |
+
+The open's own limit is therefore 2,840, and **no step of the open alone wins one of these scenes**:
+beside it a declaration received stands at 4,312 in the first two, 2,496 of it the receive's before
+the declaration's first own frame, and an answer received in the last two.
+
+The open has four chains, and it is as deep as the deepest of them. Their frames at 6ea73786120, each
+with its pushed registers and its return address **M**; which stand at one moment is read off the
+calls, and the sums but the second are **E**:
+
+| chain | the frames that stand, outermost first | sum |
+|---|---|---:|
+| the reading | `open_of` 96, `place_session` 272, `place_in` 1,936, `read_open` 736, `admit_at_open` 816, `state_path` 496 | at most 4,352 |
+| the judging | 96, 272, 1,920, `state_input` 1,184, `judge` 64, `walk` 64, its closure 816, 8 | **4,424 M** |
+| the assembling | 96, 272, 1,936, `assemble_unpublished` 1,200, `session_links` 512, a drop 48 | 4,064 |
+| the dial | `open_links` 288 to 352, `look` 416, the life's `look` 432, `dial_endpoint` 240, `begin_on` 112, `begin_dial_on` 160 and 96, `begin_next` 144, `begin_on_side` 176, `begin` 416, `begin_endpoint` 96, `begin_open` 64, `ask_open` 416, `drive` 80, `wake` 64 | 3,200 to 3,264 |
+
+The dial's was 5,264 **M** at e898d61c586, before OE-2b: session 2's limits, 4,152 where it answers no
+query, are above it now. Its last 400 for session 1 are a step of the dial's.
+
+`place_in` is 688 in the api image and 1,904 in this form. The form reads `tls/` material, link
+statements, key ids and groups of a document, and drives its own links: the reading's answer 392, the
+links' parts 296, the endpoints 184, the input 160, the assembled engine 112, the statements 72, what
+the input names 64 **M**, where the api image has none of the material, the statements or the program's
+transport.
+
+**ST-8j4** takes out of the judging what few opens state: the lookup's ask, 448 of `state_input`, the
+row a made text is judged in and the reading of a link config an endpoint states, most of the
+closure's 816 **M**. The judging then stands at about 3,300 **E**, under the reading and the
+assembling, so the open's peak falls to one of those and no further.
+
+**What reaches 2,840.** All three stand on `place_in`, and its values cannot leave by siblings
+alone: the reading is read by the input, the input by the assembling. They need a place that is not a
+frame and is no byte more: the block taken ahead holds one. The arena's body is what an open does not
+write (`ArenaPart::in_body`), and the first link's receive buffer is written by the first receive, over
+bytes no open reads. The open's work lies there while the open is placed, and nothing of it is left
+when the first link is made.
+
+| value, in `place_in`'s frame **M** | B | goes |
+|---|---:|---|
+| the reading's answer | 392 | to the work's place |
+| the endpoints read | 184 | to the work's place |
+| the engine's input | 160 | to the work's place |
+| the link statements, what the input names | 136 | to the work's place |
+| the links' parts | 296 | to the work's place: made, then moved into the links by the assembling |
+| the assembled engine, `asked` | 112 | stays, the assembling stage's |
+| the rest | about 620 | divided among the stages |
+
+| chain, its stages siblings under `place_session` **E** | sum |
+|---|---:|
+| the reading: 96, 272, the stage 160, 736, 816, 496 | 2,576 |
+| the judging: 96, 272, `state_input` 736, 64, 64, 120, 8 | 1,360 |
+| the assembling: 96, 272, the stage 400, 1,200, 512, 48 | 2,528 |
+
+Each is under 2,840 with the frames of today's bodies below the stage. Memories without a block taken
+ahead keep the values in a frame, as they keep the limits and the config, and are not judged on this
+cell. The steps: ST-8j5 the assembling's half of `place_in` a stage of its own; ST-8j6 the work's
+place in the block, and the reading a stage; the dial's 400 after them.
+
 ## 5. What the replacement deletes
 
 The reading inlined into `place_session` and the input's second move; `assemble_unpublished`'s

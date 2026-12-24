@@ -1,0 +1,23 @@
+title = "what few opens state is read apart from every open's frame"
+design = "docs/size/steps/open-in-place.md"
+section = "4.4"
+status = "branch"
+branch = "open-frames-table-1225"
+change = "I13e13d7b2e44f01c222c7f7465178df3f5579c59"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner"
+# The fourth of ST-8j, for the stack of session 1's open and not for the images: the lookup's ask,
+# a made text's row and a stated link config stood in the frames that judge every open, 4,424 B
+# deep in the scene of a watcher at 6ea73786120 on one thread. It does not reach the 2,840 that
+# scene is judged by: the reading and the assembling stand at about 4,000 to 4,350 beside it, and
+# ST-8j5 and ST-8j6 take those. The two images that hold a lookup pay 80 for a body of its own.
+# Measured is this step against its parent, both read against main 0d401aa54ed.
+estimate = [0, 100]
+measured = ["nostd=0", "api=+80", "pdef=+80"]
+deletes = [
+    "the lookup's ask inlined into state_input, the place its group's locator is read into with it",
+    "the row a made text is judged in, held for every endpoint judged",
+    "the reading of a stated link config inlined into the judging of an endpoint that states none",
+]
+after = ["OE-2b2"]
