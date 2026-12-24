@@ -9,7 +9,7 @@
 //! ## The gap this closes
 //!
 //! wz's attachment WIRE ext (PUSH body ext `0x43`) was proven to carry an
-//! OPAQUE blob end-to-end wz<->wz (`metadata_wire_e2e.rs`, R311y207) — but the
+//! OPAQUE blob end-to-end wz<->wz (`wz-capi-coop` `tests::transport_mode`), but the
 //! blob's INTERNAL structure had never been decoded by a foreign peer. pico's
 //! `z_sub_attachment` does not treat the attachment as opaque: it runs
 //! `ze_deserializer_deserialize_sequence_length` then a per-element

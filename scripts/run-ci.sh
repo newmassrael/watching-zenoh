@@ -9824,18 +9824,15 @@ layer_c1ae_cargo_test_compression() {
 #      NamespaceIngress unit suite, incl the strip_nonwild_prefix oracle);
 #   2. leaves the composed put, query and reply across two namespaces to the
 #      cooperative engine's tests (7);
-#   3. runs the fragmented/reassembled e2e (transport-fragmentation forces a tiny
-#      MTU so an oversize namespaced Put exercises the strip of a rejoined
-#      message's records, dispatch_datagram_reassembling);
+#   3. leaves a rejoined message's strip and what a peer's declaration matches
+#      under a namespace to the same tests (7);
 #   4. clippy-gates the cfg-active surface (incl the test files) across the full
 #      codec combo and a narrow no-default combo (the decorator composes
 #      standalone), and builds the wz facade under the forwarded feature;
 #   5. covers the reconnect declaration-replay egress seam (the
 #      session-reconnect + declare-* clippy combo compiles `replay_namespace_*`,
 #      and `namespace_reconnect_e2e` proves a replayed declare ships namespaced —
-#      the R311y106 implementation-panel finding) and the remote-declare
-#      `matching_status` e2e (the relative-remote-table DROP decision: ingress
-#      strips inbound declares, so no namespace-qualify is needed).
+#      the R311y106 implementation-panel finding).
 #   6. (R311y107) the MULTICAST facet: the egress decorator at the single
 #      outbound chokepoint (apply_egress_multicast_item) + the PER-PEER ingress
 #      strip on the dispatcher (the `namespace_ingress_is_per_peer` proof — wz
@@ -9848,8 +9845,9 @@ layer_c1ae_cargo_test_compression() {
 #      plus the ON-path and OFF-path (session-multicast WITHOUT routing-namespace)
 #      clippy gates proving the seam composes and the off path is dead-code clean.
 #   7. the cooperative engine (docs/design/tokio-engine-exit.md, A3 and T5): a session of
-#      `wz-capi-coop` under a namespace declares, puts, asks and answers under it and reads
-#      its keys bare (`tests::namespace`), and a router node's namespace is its own session's
+#      `wz-capi-coop` under a namespace declares, puts, asks and answers under it, reads
+#      its keys bare, a rejoined message's among them, and matches the peers of its own
+#      namespace alone (`tests::namespace`), and a router node's namespace is its own session's
 #      face alone, what it routes between two faces keeping the keys they named
 #      (`tests::router_role::routed_namespace`).
 layer_c1ax_cargo_test_routing_namespace() {
@@ -9859,15 +9857,9 @@ layer_c1ax_cargo_test_routing_namespace() {
     _runci_legs_open C1ax || return 1
     _runci_leg namespace -- _runci_guarded_test "C1AX namespace" \
         cargo test -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --lib namespace --quiet
-    wz_test_args wz-runtime-tokio namespace_matching_e2e
-    _runci_leg namespace-matching-e2e -- _runci_guarded_test "C1AX namespace_matching_e2e" \
-        cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio namespace_alias_e2e
     _runci_leg namespace-alias-e2e -- _runci_guarded_test "C1AX namespace_alias_e2e" \
         cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio namespace_reassembly_e2e
-    _runci_leg namespace-reassembly-e2e -- _runci_guarded_test "C1AX namespace_reassembly_e2e" \
-        cargo test -p wz-runtime-tokio --features routing-namespace,transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio namespace_reconnect_e2e
     _runci_leg namespace-reconnect-e2e -- _runci_guarded_test "C1AX namespace_reconnect_e2e" \
         cargo test -p wz-runtime-tokio --features routing-namespace,session-reconnect "${WZ_TEST_ARGS[@]}" --quiet

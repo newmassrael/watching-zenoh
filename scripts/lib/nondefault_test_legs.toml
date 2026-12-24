@@ -2033,6 +2033,7 @@
 "wz-capi-coop:tests::congestion::the_sessions_message_reading_counts_what_its_link_received:6ad5a2e4 app-transport" = ""
 "wz-capi-coop:tests::congestion::the_sessions_message_reading_counts_what_its_link_received:6ad5a2e4 group" = ""
 "wz-capi-coop:tests::congestion::the_sessions_message_reading_counts_what_its_link_received:6ad5a2e4 resource-snapshot" = ""
+"wz-capi-coop:tests::congestion::the_sessions_message_reading_counts_what_its_link_received:6ad5a2e4 transport-stats" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900" = "wz-capi-coop|hook|tests::decl_watch::|"
 "wz-capi-coop:tests::decl_watch:::6863d900 declarations-synced-event" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 liveliness" = ""
@@ -2470,6 +2471,7 @@
 "wz-capi-coop:tests::group::what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close:6ad5a2e4 app-transport" = ""
 "wz-capi-coop:tests::group::what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close:6ad5a2e4 group" = ""
 "wz-capi-coop:tests::group::what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close:6ad5a2e4 resource-snapshot" = ""
+"wz-capi-coop:tests::group::what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close:6ad5a2e4 transport-stats" = ""
 
 # The same module without the group send socket's hold (`multicast-send-hold`, a default of
 # the crate), as the zenoh-pico preset builds the engine: a put on a full socket waits inside

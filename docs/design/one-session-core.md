@@ -969,7 +969,7 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   `LentWalk::with_frame` and `InPlaceRecord::frame` carry it to each record, and a lent Request's
   value and attachment are handed on as ranges of it (`query/in_place.rs` @ `fn in_frame`), as the
   owned projection hands them. Tokio's face pump dispatches its `RxFrame` so; the pin is
-  `wz-runtime-tokio` `files::query_reply_e2e::a_query_value_and_attachment_reach_the_handler_as_ranges_of_the_frame`.
+  `wz-session-core` `query::in_place::tests::a_lent_querys_value_and_attachment_are_ranges_of_its_shared_frame`.
 - **S1d, the walk** (`1051427537`, on the merge of `l3-parity-1130`, `843c2c1965`). The walk is
   `wz_session_core::face_read`'s: `ReadInput` (`Batch`, `Resume`, `Due`), `Walked` (`Done`,
   `Owed`, `Ended`), `RecordHand` (`record`, `event`, `fragment`, `end_records`,
@@ -1499,9 +1499,9 @@ what changes is who may write it.
 - Kept behaviour, each pinned by the test that pins it now: a record is handed before the next is
   read (`tests/direct_receive.rs`); the open turns its face as a read does
   (`tests/open_turn.rs`); a link a step ends is looked at in that turn (`tests/listen_host.rs`
-  @ `fn a_link_a_step_ends_is_looked_at_in_that_turn`); the tokio pump hands a query's value
-  and attachment as ranges of the frame (`wz-runtime-tokio`
-  `files::query_reply_e2e::a_query_value_and_attachment_reach_the_handler_as_ranges_of_the_frame`).
+  @ `fn a_link_a_step_ends_is_looked_at_in_that_turn`); a lent query's value
+  and attachment are handed as ranges of the frame (`wz-session-core`
+  `query::in_place::tests::a_lent_querys_value_and_attachment_are_ranges_of_its_shared_frame`).
 - New tests:
   - A face's row after its link is let go of holds no receive state, and the next placement
     writes it at the same address.
