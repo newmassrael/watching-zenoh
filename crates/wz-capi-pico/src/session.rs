@@ -6521,6 +6521,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
 
 /// What an open of this build takes past its session's arena under the limits its regions are laid
 /// out under; none in a build that takes no block ahead (`wz_capi_coop::open_ahead`).
+#[cfg(wz_open_ahead)]
 const AHEAD_ROWS: Option<wz_capi_coop::open_ahead::AheadRows> =
     Engine::ahead_rows(&opening_limits());
 

@@ -533,8 +533,8 @@ fn moved(bytes: &[u8]) -> z_moved_bytes_t {
 }
 
 /// A publisher's put with no options is sent from the plan its publisher kept once a put of it was
-/// heard, spends its payload, and is heard as one with the default options is, which the write
-/// family sends. One with no payload is refused, and sends nothing. Turned red by a bare put that
+/// heard, spends its payload, and is heard as one with the default options is, which goes from the
+/// plan too. One with no payload is refused, and sends nothing. Turned red by a bare put that
 /// keeps its payload, is sent twice, or never reaches its plan.
 #[test]
 fn a_bare_put_of_a_publisher_is_sent_from_its_plan_and_spends_its_payload() {
@@ -616,7 +616,11 @@ fn a_bare_put_of_a_publisher_is_sent_from_its_plan_and_spends_its_payload() {
             crate::result::Z_ERR_NULL,
             "no payload"
         );
-        assert_eq!(kept(), sent + 1, "neither from the plan");
+        assert_eq!(
+            kept(),
+            sent + 2,
+            "the put with the default options, not the one with no payload"
+        );
         crate::pubsub::z_publisher_drop(crate::pubsub::z_publisher_move(&mut publisher));
     }
     world.end([dialling, listening]);
