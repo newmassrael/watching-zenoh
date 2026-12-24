@@ -144,8 +144,8 @@ mod tests {
             let whole = keys.hash_text(&text[..end]);
             for cut in 0..=end {
                 let mut parts = keys.build_hasher();
-                parts.write(text[..cut].as_bytes());
-                parts.write(text[cut..end].as_bytes());
+                parts.write(&text.as_bytes()[..cut]);
+                parts.write(&text.as_bytes()[cut..end]);
                 assert_eq!(whole, parts.finish(), "{end} bytes cut at {cut}");
             }
         }
