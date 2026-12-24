@@ -1,9 +1,21 @@
 seq = 3637
 id = "aaddf45bcca3"
-order = 3632
 
 [submit]
 commit = "73d3336dd8f1f5d18349e169bd5c75d10e6e7046"
 base = "9abbb2846805330751a21f71f1d94ce6db97b103"
 machine = "mf977c53d872e"
 at = 1798077410
+
+[return]
+reason = "violated-alone"
+detail = "judged alone on main@3d42cc1a496b before any candidate held it: form:wz-runtime-coop.7117f39f failed (exit 1)"
+report = "m4ebcafa55b94:0000003637-aaddf45bcca3/alone-3d42cc1a496b.log"
+at = 1798090787
+spared = 7
+
+[[return.actions]]
+name = "form:wz-runtime-coop.7117f39f"
+state = "fail"
+exit = 1
+tail = ['793 | wz-own = { path = "../wz-own", optional = true }', "| ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^", "|", "= note: `cargo::unused_dependencies` is set to `warn` by default", "help: consider removing the dependency on `wz-own`", "warning: `wz-runtime-coop` (manifest) generated 1 warning"]
