@@ -129,6 +129,51 @@ unsafe fn crosses(
     }
 }
 
+/// Two peers that each listen and each dial the other hold one transport to each other over one
+/// link: the link of the second to open stands, and the dial the first makes again, refused once
+/// while nobody listened there, is a second link to a node it holds. Turned red as the test below,
+/// and by a pair that keeps both links, each of which hands on what the other's end puts.
+#[cfg(feature = "time-base")]
+#[test]
+fn two_peers_that_dial_each_other_hold_one_transport() {
+    let world = World::new();
+    let at = |n: u16| format!("[\"{}\"]", World::locator(n));
+    let peer = |listens: u16, dials: u16, what: &str| {
+        world.opened(
+            &[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", at(listens)),
+                ("connect/endpoints", at(dials)),
+            ],
+            what,
+        )
+    };
+    let first = peer(0, 1, "the first peer opens");
+    world.turns_to_rest();
+    assert_eq!(world.dials(1), 1, "refused: nobody listens there yet");
+    let second = peer(1, 0, "the second peer opens");
+    // Past the first's next dial, whose period starts at a second.
+    world.run_ms(5_000);
+    assert!(world.dials(1) >= 2, "CONTROL: the first dialled again");
+    assert_eq!(world.streams().1, 1, "one stream stays up");
+    // SAFETY: every handle is a session of the world's, used on this thread.
+    unsafe {
+        let first_zid = crate::zid::z_info_zid(z_session_loan(&*first)).id;
+        let second_zid = crate::zid::z_info_zid(z_session_loan(&*second)).id;
+        assert_eq!(
+            (transports_of(&first), links_of(&first)),
+            (vec![second_zid], vec![second_zid])
+        );
+        assert_eq!(
+            (transports_of(&second), links_of(&second)),
+            (vec![first_zid], vec![first_zid])
+        );
+        assert_eq!(crosses(&world, &first, &second, "wz/coop/crossed/one"), 1);
+        assert_eq!(crosses(&world, &second, &first, "wz/coop/crossed/other"), 1);
+    }
+    world.end([second, first]);
+}
+
 /// A peer that dials both ports another peer listens on holds one transport to it over one link,
 /// and the listener one to the dialler, and a put crosses each way. Both ports were dialled and
 /// the listener took both streams, the second of which its handshake refused and closed. Turned

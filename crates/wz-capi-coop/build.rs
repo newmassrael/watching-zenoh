@@ -327,6 +327,16 @@ fn main() {
     if matches!(policy, TablePolicy::OnUse) {
         println!("cargo:rustc-cfg=wz_on_use");
     }
+    // A session's block may be taken before its config is read (`src/open_ahead.rs`) where the
+    // host's pages are a memory of the build (`host-pages`) and the block holds the session's
+    // tables, by a region the build laid out.
+    println!("cargo:rustc-check-cfg=cfg(wz_open_ahead)");
+    if set("CARGO_FEATURE_HOST_PAGES")
+        && matches!(policy, TablePolicy::Region)
+        && (set("CARGO_CFG_UNIX") || set("CARGO_CFG_WINDOWS"))
+    {
+        println!("cargo:rustc-cfg=wz_open_ahead");
+    }
     // Whether a session keeps the rows its open reserved its arena by, for its report of its memory
     // (`memory-rows`): where it reserves one, as a session whose tables take their memory on use
     // counts its rows instead.
