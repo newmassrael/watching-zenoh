@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test of the pico library's one executable opens with a permit that counts the programs running at once, so the pools hold as many as they were made for. Four tests of the listen list came in without one. Each holds three sessions open, and now asks for the places of three. A fifth, of the replay cache, held its permit but took it after a function of its own, where the check does not read it; it now takes it first.
+'''
+changes = '''
+- wz-capi-pico tests/it/files/listen_set_peers.rs and listen_set_sockets.rs: each of the four tests opens with the permit of its three sessions
+- wz-capi-pico tests/it/files/replay_cache_doors.rs: the test of a publisher asked after its link was told takes its permit first
+'''
+verification = '''
+- on b6ff6d1d5f9: the four tests of the permits passed in the leg's 31 features that failed on the hosted run; the listen list's tests passed, 2 in the world's leg and 2 in the sockets' leg; the replay test passed in its leg, 1
+- on 3aa12d43c41, with the listen list's permits alone, the same check still named the replay test, which is how it was found
+- clippy with warnings denied and all targets, exit 0: that leg's features on 3aa12d43c41, and on b6ff6d1d5f9 the same without the admin space and with the listen set, the datagram listener and the replay cache
+- the static gates and the ported gates a lane may run, exit 0
+- not built here: the admin space with the listen set, which does not compile on main 9abbb284680; its repair is 9cdca62f0f9, of another branch
+- not run: the whole suites, Layer C1bnl, sizes, a Windows host
+'''
+carry = '''
+- none
+'''
