@@ -6471,6 +6471,11 @@
 "wz-heap:*:43253f51" = "wz-heap|hook||"
 "wz-heap:*:43253f51 -default" = ""
 
+# The chunks threads share under the model checker (`model`): two takes, two gives of one chunk and
+# a give beside a take, over every schedule and every value the memory model lets a load read.
+"wz-heap:chunks::shared::tests::searches:::e3927ecf" = "wz-heap|hook|chunks::shared::tests::searches::|"
+"wz-heap:chunks::shared::tests::searches:::e3927ecf model" = ""
+
 # What a hosted OS tells a node about its network, and the multicast sockets built from it,
 # which the tokio runtime and the cooperative host both open. The `#iface=` honor (the v4 and
 # v6 interface selectors and the tests that read them off the loopback) is compiled only with
@@ -6506,6 +6511,15 @@
 "wz-host-sync:pages:::0e9d155a" = "wz-host-sync|hook|pages::|"
 "wz-host-sync:pages:::0e9d155a commit-rows" = ""
 
+# The crate's tests in the build that names its threads: the names of a thread of the library and of
+# `std` (`thread-names`, `std-thread`), a thread's attributes (`thread-attributes`), and a hold told
+# to the counter of takes (`count-takes`).
+"wz-host-sync:tests:::357b3d3c" = "wz-host-sync|hook|tests::|"
+"wz-host-sync:tests:::357b3d3c count-takes" = ""
+"wz-host-sync:tests:::357b3d3c std-thread" = ""
+"wz-host-sync:tests:::357b3d3c thread-attributes" = ""
+"wz-host-sync:tests:::357b3d3c thread-names" = ""
+
 # The host's locks in their form of one thread (`wz-host-sync`'s `one-thread`): a lock a flag, a
 # second take on its holder failing a debug build, a condition variable no notification
 # reaches and whose timed wait sleeps out its deadline, and a spawn refused: the module that
@@ -6524,6 +6538,10 @@
 "wz-link-cause:*:2d3220c0" = "wz-link-cause|hook||"
 "wz-link-cause:*:2d3220c0 std" = ""
 
+# A socket whose state the heap has no room for (`test-support`, without `static-link-storage`).
+"wz-link-lwip:--test=heap_refused_sockets:0b7f5cf9" = "wz-link-lwip|hook|--test=heap_refused_sockets|"
+"wz-link-lwip:--test=heap_refused_sockets:0b7f5cf9 test-support" = ""
+
 # The link tier's own witness (`link_storage_allocations`, which needs the
 # lwIP init-once harness `test-support`), once on each profile: the default
 # profile is the instrument's control (the heap shape allocates and the count
@@ -6533,6 +6551,25 @@
 "wz-link-lwip:--test=link_storage_allocations:b85b4a29" = "wz-link-lwip|hook|--test=link_storage_allocations|"
 "wz-link-lwip:--test=link_storage_allocations:b85b4a29 static-link-storage" = ""
 "wz-link-lwip:--test=link_storage_allocations:b85b4a29 test-support" = ""
+
+# lwIP's sockets as the cooperative engine's links (`coop`), with the link of the heap (`alloc`) and
+# the frame lent where its MAC wrote it (`rx-hold`).
+"wz-link-lwip:datagram::tests:::909e2e19" = "wz-link-lwip|hook|datagram::tests::|"
+"wz-link-lwip:datagram::tests:::909e2e19 alloc" = ""
+"wz-link-lwip:datagram::tests:::909e2e19 coop" = ""
+"wz-link-lwip:datagram::tests:::909e2e19 rx-hold" = ""
+
+# The group link over lwIP, in the build of the row of `datagram::tests::`.
+"wz-link-lwip:group::tests:::909e2e19" = "wz-link-lwip|hook|group::tests::|"
+"wz-link-lwip:group::tests:::909e2e19 alloc" = ""
+"wz-link-lwip:group::tests:::909e2e19 coop" = ""
+"wz-link-lwip:group::tests:::909e2e19 rx-hold" = ""
+
+# The opener of the links over lwIP, in the same build.
+"wz-link-lwip:links::tests:::909e2e19" = "wz-link-lwip|hook|links::tests::|"
+"wz-link-lwip:links::tests:::909e2e19 alloc" = ""
+"wz-link-lwip:links::tests:::909e2e19 coop" = ""
+"wz-link-lwip:links::tests:::909e2e19 rx-hold" = ""
 
 # The engine's TCP stream over lwIP (`coop` in its heap form `alloc`, with `tcp`): a dial, a
 # refused dial, a peer that closes, and the stream link framing a batch over a dialled and an
@@ -7386,12 +7423,29 @@
 "wz-runtime-posix:*:d866f4e4" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:d866f4e4 host-multicast" = ""
 
+# The host's interfaces read off netlink into a buffer of the caller (`interface-list-no-heap`).
+"wz-runtime-posix:interfaces::netlink::tests:::dad002a1" = "wz-runtime-posix|hook|interfaces::netlink::tests::|"
+"wz-runtime-posix:interfaces::netlink::tests:::dad002a1 group-own-source-filter" = ""
+"wz-runtime-posix:interfaces::netlink::tests:::dad002a1 host-multicast" = ""
+"wz-runtime-posix:interfaces::netlink::tests:::dad002a1 interface-by-address" = ""
+"wz-runtime-posix:interfaces::netlink::tests:::dad002a1 interface-list-no-heap" = ""
+"wz-runtime-posix:interfaces::netlink::tests:::dad002a1 multicast-locator-keys" = ""
+
 # The host's interface walk read from Linux's routing socket (`interface-list-no-heap`): the
 # walk and the `getifaddrs` table read the same entries in the same order, and each question
 # of the host's list answers as the table's, so the two readings are held to each other.
 "wz-runtime-posix:interfaces::tests::posix:::5290b278" = "wz-runtime-posix|hook|interfaces::tests::posix::|"
 "wz-runtime-posix:interfaces::tests::posix:::5290b278 host-multicast" = ""
 "wz-runtime-posix:interfaces::tests::posix:::5290b278 interface-list-no-heap" = ""
+
+# A group's sockets with the keys of its locator (`multicast-locator-keys`) and an interface named by
+# an address (`interface-by-address`), in the build of the row of `interfaces::netlink::tests::`.
+"wz-runtime-posix:multicast::tests:::dad002a1" = "wz-runtime-posix|hook|multicast::tests::|"
+"wz-runtime-posix:multicast::tests:::dad002a1 group-own-source-filter" = ""
+"wz-runtime-posix:multicast::tests:::dad002a1 host-multicast" = ""
+"wz-runtime-posix:multicast::tests:::dad002a1 interface-by-address" = ""
+"wz-runtime-posix:multicast::tests:::dad002a1 interface-list-no-heap" = ""
+"wz-runtime-posix:multicast::tests:::dad002a1 multicast-locator-keys" = ""
 
 # The burst of a group's reads with destinations read (`group-destinations`), whose burst is
 # `wz-dgram-dest`'s: the half's burst and its wait (`multicast::tests::a_`).
@@ -7410,6 +7464,14 @@
 "wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3" = "wz-runtime-posix|hook|multicast::tests::two_group_links_|"
 "wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 group-destinations" = ""
 "wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 host-multicast" = ""
+
+# The kernel's filter of a member's own datagrams (`group-own-source-filter`), in the same build.
+"wz-runtime-posix:net::tests:::dad002a1" = "wz-runtime-posix|hook|net::tests::|"
+"wz-runtime-posix:net::tests:::dad002a1 group-own-source-filter" = ""
+"wz-runtime-posix:net::tests:::dad002a1 host-multicast" = ""
+"wz-runtime-posix:net::tests:::dad002a1 interface-by-address" = ""
+"wz-runtime-posix:net::tests:::dad002a1 interface-list-no-heap" = ""
+"wz-runtime-posix:net::tests:::dad002a1 multicast-locator-keys" = ""
 
 # The host's TCP dial and listener size each socket as its endpoint states
 # (`stream-socket-buffers`), read back from the kernel against a socket set directly.
