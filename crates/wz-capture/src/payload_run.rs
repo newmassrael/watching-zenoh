@@ -12,6 +12,31 @@
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
+
+/// The place one payload is put together in for a reader that goes over every
+/// byte of it: a buffer a walk lends to one payload after another.
+#[derive(Debug, Default)]
+pub(crate) struct Room {
+    bytes: RefCell<Vec<u8>>,
+    /// Whether `bytes` are the payload's, put together by an earlier reader.
+    holds: Cell<bool>,
+}
+
+impl Room {
+    /// The room `buffer` gives, holding no payload.
+    pub(crate) fn of(buffer: Vec<u8>) -> Self {
+        Self {
+            bytes: RefCell::new(buffer),
+            holds: Cell::new(false),
+        }
+    }
+
+    /// The buffer back, for the next payload.
+    pub(crate) fn into_buffer(self) -> Vec<u8> {
+        self.bytes.into_inner()
+    }
+}
 
 /// Where the bytes of a payload that are not at hand are read from.
 pub trait PayloadPieces {
@@ -27,6 +52,7 @@ pub struct PayloadRun<'p> {
     first: &'p [u8],
     len: usize,
     rest: Option<&'p dyn PayloadPieces>,
+    room: Option<&'p Room>,
 }
 
 impl core::fmt::Debug for PayloadRun<'_> {
@@ -45,6 +71,7 @@ impl<'p> PayloadRun<'p> {
             first: payload,
             len: payload.len(),
             rest: None,
+            room: None,
         }
     }
 
@@ -55,6 +82,19 @@ impl<'p> PayloadRun<'p> {
             first: first.get(..len).unwrap_or(first),
             len,
             rest,
+            room: None,
+        }
+    }
+
+    /// The payload put together in `room` when a reader needs it whole. A room is
+    /// one payload's: what holds it reads no other's.
+    pub(crate) fn in_room<'r>(self, room: &'r Room) -> PayloadRun<'r>
+    where
+        'p: 'r,
+    {
+        PayloadRun {
+            room: Some(room),
+            ..self
         }
     }
 
@@ -114,10 +154,29 @@ impl<'p> PayloadRun<'p> {
         self.at(0, most.min(self.len))
     }
 
-    /// All of the payload together: what a decoder that reads it from end to end
-    /// pays for.
-    pub fn whole(&self) -> Option<Cow<'p, [u8]>> {
-        self.at(0, self.len)
+    /// What `read` makes of all of the payload together, which a decoder that
+    /// goes over every byte asks for: read where it stands when it is at hand, and
+    /// put together once otherwise, however many readers ask. `None` when some of
+    /// it is not there to read.
+    pub fn with_whole<R>(&self, read: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        if self.first.len() == self.len {
+            return Some(read(self.first));
+        }
+        let Some(room) = self.room else {
+            return Some(read(&self.at(0, self.len)?));
+        };
+        if !room.holds.get() {
+            let mut bytes = room.bytes.borrow_mut();
+            bytes.clear();
+            bytes.reserve_exact(self.len);
+            while bytes.len() < self.len {
+                let next = self.from(bytes.len())?;
+                let take = next.len().min(self.len - bytes.len());
+                bytes.extend_from_slice(&next[..take]);
+            }
+            room.holds.set(true);
+        }
+        Some(read(&room.bytes.borrow()))
     }
 }
 
@@ -302,7 +361,7 @@ pub(crate) mod in_pieces {
 
 #[cfg(test)]
 mod tests {
-    use super::{PayloadPieces, PayloadReader, PayloadRun};
+    use super::{PayloadPieces, PayloadReader, PayloadRun, Room};
     use alloc::borrow::Cow;
     use alloc::vec::Vec;
     use core::cell::Cell;
@@ -321,6 +380,43 @@ mod tests {
         }
     }
 
+    fn whole(run: &PayloadRun<'_>) -> Option<Vec<u8>> {
+        run.with_whole(<[u8]>::to_vec)
+    }
+
+    #[test]
+    fn a_room_holds_one_payload_after_another_and_puts_each_together_once() {
+        let (long, short): (Vec<u8>, Vec<u8>) = ((0..20).collect(), (40..49).collect());
+        let mut buffer = Vec::new();
+        for payload in [&long, &short, &long] {
+            let pieces = Threes {
+                payload,
+                asked: Cell::new(0),
+            };
+            let room = Room::of(buffer);
+            let run = PayloadRun::in_pieces(&payload[..2], payload.len(), Some(&pieces));
+            let run = run.in_room(&room);
+            assert_eq!(whole(&run).as_ref(), Some(payload));
+            let asked = pieces.asked.get();
+            assert_eq!(whole(&run).as_ref(), Some(payload));
+            assert_eq!(pieces.asked.get(), asked, "put together a second time");
+            // What a reader does with the whole may ask for it again.
+            assert_eq!(
+                run.with_whole(|_| whole(&run)).flatten().as_ref(),
+                Some(payload)
+            );
+            buffer = room.into_buffer();
+            assert_eq!(buffer.capacity(), long.len());
+        }
+        // A payload at hand needs no room, and one that is gone leaves none held.
+        let room = Room::default();
+        let run = PayloadRun::together(&long).in_room(&room);
+        assert_eq!(whole(&run).as_ref(), Some(&long));
+        let run = PayloadRun::in_pieces(b"abc", 5, None).in_room(&room);
+        assert_eq!(whole(&run), None);
+        assert_eq!(whole(&run), None);
+    }
+
     #[test]
     fn a_payload_in_pieces_reads_as_the_one_it_is() {
         let payload: Vec<u8> = (0..20).collect();
@@ -331,7 +427,7 @@ mod tests {
             };
             let run = PayloadRun::in_pieces(&payload[..at_hand], payload.len(), Some(&pieces));
             assert_eq!(run.len(), 20);
-            assert_eq!(run.whole().as_deref(), Some(&payload[..]), "{at_hand}");
+            assert_eq!(whole(&run).as_deref(), Some(&payload[..]), "{at_hand}");
             for at in 0..=payload.len() {
                 for len in 0..=payload.len() - at {
                     assert_eq!(run.at(at, len).as_deref(), Some(&payload[at..at + len]));
@@ -404,11 +500,11 @@ mod tests {
         assert_eq!(run.up_to(3).as_deref(), Some(&b"abc"[..]));
         assert_eq!(run.at(2, 2), None);
         assert_eq!(run.from(3), None);
-        assert_eq!(run.whole(), None);
+        assert_eq!(whole(&run), None);
         assert_eq!(run.from(5).as_deref(), Some(&b""[..]));
         // No more than the payload is taken for it.
         let run = PayloadRun::in_pieces(b"abcdef", 5, None);
-        assert_eq!(run.whole().as_deref(), Some(&b"abcde"[..]));
+        assert_eq!(whole(&run).as_deref(), Some(&b"abcde"[..]));
         assert!(PayloadRun::together(b"").is_empty());
     }
 }
