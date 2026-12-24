@@ -16571,6 +16571,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How far into the session's block its arena starts, past the state and the engine.
     #[cfg(all(
         test,
+        feature = "std",
         feature = "listen",
         wz_links_lent,
         any(target_os = "linux", target_os = "android")
