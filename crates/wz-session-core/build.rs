@@ -475,17 +475,16 @@ fn main() {
     // a lend-only build, whose senders write a message from its parts into the frame, of a session
     // that declares key expressions and takes them back. Not where a send does more for each of the
     // two messages than write it: keeps it for a reconnect's replay, asks the egress gate of it,
-    // names its key in the link's own form, decorates it, counts it, or numbers it on one of
-    // several links.
+    // tells its key at the first use, decorates it, counts it, or numbers it on one of several
+    // links. What one link alone asks of the two, its own send answers
+    // (`SessionLinkActions::keeps_together`).
     println!("cargo:rustc-check-cfg=cfg(wz_key_beside)");
     let one_send_a_message = egress_gate
         || [
             "CARGO_FEATURE_SESSION_RECONNECT",
-            "CARGO_FEATURE_SHARED_KEY_IDS",
             "CARGO_FEATURE_KEYEXPR_DECLARE_ON_USE",
             "CARGO_FEATURE_ROUTING_NAMESPACE",
             "CARGO_FEATURE_TRANSPORT_STATS",
-            "CARGO_FEATURE_LINK_LOSS_COUNT",
             "CARGO_FEATURE_TRANSPORT_LOWLATENCY",
             "CARGO_FEATURE_TRANSPORT_MULTILINK",
         ]

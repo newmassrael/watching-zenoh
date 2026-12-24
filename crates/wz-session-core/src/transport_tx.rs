@@ -2883,6 +2883,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 droppable: deadline.droppable(),
                 #[cfg(feature = "link-loss-detail")]
                 control: on.control,
+                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+                pair: on.pair,
             };
             // A lean message is a batch of its own, which leaves no frame open behind it.
             #[cfg(feature = "transport-lowlatency")]
@@ -3206,6 +3208,10 @@ pub struct OutboundMessage<'a> {
     /// stands, is the session's, which keeps it for the link that comes next, and no other message
     /// has a caller that waits for its answer.
     pub told: bool,
+    /// Whether its body lays out two messages of the session's, a key expression's beside the one
+    /// made on it (`SessionLinkActions::dispatch_beside`): both are lost with their frame.
+    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+    pub pair: bool,
     /// The encoder of the network message the frame carries.
     pub body: crate::tx_buf::WireWriter<'a>,
 }
@@ -3235,6 +3241,8 @@ impl<'a> OutboundMessage<'a> {
             outbound,
             count: TxCount::new(class),
             told,
+            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+            pair: false,
             body,
         }
     }
@@ -3731,6 +3739,8 @@ impl<R: SessionRuntime> GroupTx<R> {
                 express: false,
                 #[cfg(feature = "link-loss-detail")]
                 control: message.conduit.priority == Priority::Control,
+                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+                pair: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
@@ -5274,6 +5284,9 @@ pub(crate) struct PushOn {
     /// ([`crate::send_place::PlaceMessage`]).
     #[cfg(feature = "link-loss-detail")]
     pub(crate) control: bool,
+    /// The message's body lays out two ([`OutboundMessage::pair`]).
+    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+    pub(crate) pair: bool,
     /// The message is one of the lean transport: a batch of its own, no frame
     /// ([`crate::send_place::SendPlace::push_lean`]).
     #[cfg(feature = "transport-lowlatency")]

@@ -5414,16 +5414,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.tx.conduits.frame_lend_counts()
     }
 
-    /// One message the session answered as sent that no frame carried, counted lost on the link
-    /// its conduit routes to ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
+    /// A send the session answered as sent that no frame carried, its `messages` counted lost on
+    /// the link its conduit routes to
+    /// ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
     #[cfg(all(feature = "link-loss-count", wz_data_send))]
-    fn count_lost_message(
+    fn count_lost(
         &self,
+        messages: u64,
         on: &crate::transport_tx::TxRoute<'_, R>,
         reliability: crate::reliability::Reliability,
         route: Priority,
     ) {
-        on.with_conduit_link(reliability, route, |link| link.count_lost_messages(1));
+        on.with_conduit_link(reliability, route, |link| {
+            link.count_lost_messages(messages);
+        });
     }
 
     /// R2952 — a congestion drop, counted: upstream's `tx_n_dropped` is the
@@ -5511,7 +5515,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "transport-stats")]
             self.count_congestion_drop(&self.route(), wire_reliability, route, count.class());
             #[cfg(feature = "link-loss-count")]
-            self.count_lost_message(&self.route(), wire_reliability, route);
+            self.count_lost(1, &self.route(), wire_reliability, route);
             return Ok(true);
         }
         let mut body = Vec::with_capacity(worst_case_payload);
@@ -5574,6 +5578,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
                 count,
                 told: false,
+                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+                pair: false,
                 body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
@@ -5711,6 +5717,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
                 count,
                 told: false,
+                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+                pair: false,
                 body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
@@ -11511,6 +11519,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // What the counters take of the message once it is pushed.
             count: _count,
             told,
+            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+            pair,
             body: encode_body,
         } = *message;
         // A send of its caller's own on a session whose owner defers some of its sends: deferred,
@@ -11928,6 +11938,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let take = crate::transport_tx::ConduitTake::Wait;
         use crate::transport_tx::Pushed;
         use crate::tx_deadline::PushOutcome;
+        // What this sender counts lost where no frame took its message.
+        #[cfg(all(feature = "link-loss-count", wz_key_beside))]
+        let messages = 1 + u64::from(pair);
+        #[cfg(all(feature = "link-loss-count", not(wz_key_beside)))]
+        let messages = 1;
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let route = crate::transport_tx::TxRoute {
             group: crate::transport_tx::RouteGroup::of_message(of_group),
@@ -11943,6 +11958,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 express: qos.is_express(),
                 #[cfg(feature = "link-loss-detail")]
                 control: message_priority == Priority::Control,
+                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+                pair,
                 #[cfg(feature = "transport-lowlatency")]
                 lean,
             },
@@ -12039,7 +12056,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // Answered as sent and on no wire: lost on the link it was for. A sender told of
                 // its drop above holds no message the session accepted.
                 #[cfg(feature = "link-loss-count")]
-                self.count_lost_message(&route, wire_reliability, priority);
+                self.count_lost(messages, &route, wire_reliability, priority);
                 Ok(Dispatched::Sent)
             }
             // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
@@ -12059,7 +12076,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Err(self.kept_expiry());
                 }
                 #[cfg(feature = "link-loss-count")]
-                self.count_lost_message(&route, wire_reliability, priority);
+                self.count_lost(messages, &route, wire_reliability, priority);
                 Ok(Dispatched::Sent)
             }
             // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):
@@ -14310,6 +14327,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let sent = self.dispatch_network_message_at(
                 DispatchStage::Fresh,
                 crate::transport_tx::OutboundMessage {
+                    #[cfg(feature = "link-loss-count")]
+                    pair: true,
                     body: crate::tx_buf::WireWriter::new(&both),
                     ..message
                 },
@@ -14361,10 +14380,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Whether one frame of the link holds a key expression's message and that of the entity on it,
-    /// whose texts take `text` bytes together: where it does not, each is sent apart.
+    /// whose texts take `text` bytes together: where it does not, each is sent apart. So is each on
+    /// a link that names keys in a form of its own, which may name one longer than `text` says or
+    /// keep the key expression's declaration off its wire (`Self::withholds_declaration`).
     pub fn keeps_together(&self, text: usize) -> bool {
         #[cfg(wz_key_beside)]
         {
+            #[cfg(feature = "key-wire-forms")]
+            if self.with_facts(|facts| facts.link_keys.form())
+                != crate::policy::KeyWireForm::Declared
+            {
+                return false;
+            }
             let class = crate::transport_tx::FrameClass::Reliable;
             let (budget, _) = self.link.tx.limits.frame(class);
             text.checked_add(BESIDE_HEADS)

@@ -19433,6 +19433,9 @@ mod retraction_naming {
     struct KeptLink {
         slot: Mutex<Vec<u8>>,
         frames: Mutex<Vec<Vec<u8>>>,
+        /// Drops each frame written in its slot.
+        #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+        drops: core::sync::atomic::AtomicBool,
     }
 
     impl BoxedLinkDriver for KeptLink {
@@ -19468,6 +19471,10 @@ mod retraction_naming {
             _reliability: Reliability,
             _priority: Priority,
         ) -> LinkSendOutcome {
+            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+            if self.drops.load(core::sync::atomic::Ordering::SeqCst) {
+                return LinkSendOutcome::Dropped(crate::link::LinkDropCause::Oversize);
+            }
             let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
             self.frames.lock().expect("the frames").push(written);
             LinkSendOutcome::Sent
@@ -19743,6 +19750,60 @@ mod retraction_naming {
             let sent = actions.send_interest(u64::MAX, ask, id, Some(rest), beside);
             assert_eq!(sent, Ok(()));
         });
+    }
+
+    /// A link that names keys by the shared dictionary, or each whole, is handed no pair: it may
+    /// keep the key expression's declaration off its wire, or name a longer key. The CONTROL is
+    /// the same link of the declared form. Turned red by a pair kept together on it
+    /// (`SessionLinkActions::keeps_together`).
+    #[cfg(all(wz_key_beside, feature = "shared-key-ids"))]
+    #[test]
+    fn a_link_that_names_keys_in_its_own_form_keeps_no_pair() {
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::LinkKeys;
+        let (actions, _link) = session(RetractionNaming::Declared).expect("in the build's domain");
+        actions.install_link_keys(LinkKeys::new(None, KeyWireForm::Declared, 1));
+        assert!(actions.keeps_together(8), "CONTROL");
+        for form in [KeyWireForm::Shared, KeyWireForm::Literal] {
+            actions.install_link_keys(LinkKeys::new(None, form, 1));
+            assert!(!actions.keeps_together(8), "{form:?}");
+        }
+    }
+
+    /// A pair in a frame its link lost is two messages lost, sent alone or in the frame a batch
+    /// window holds open, and one written is none. The CONTROL is the entity's message alone,
+    /// which is one. Turned red by a pair counted as the one message its send is
+    /// (`SessionLinkActions::dispatch_beside`).
+    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+    #[test]
+    fn a_pair_whose_frame_is_lost_is_two_messages_lost() {
+        use core::sync::atomic::Ordering;
+        const KEY: &str = "lab/six";
+        let id = crate::wire_key::MappedId::new(6).expect("not zero");
+        let named = crate::named_key::NamedKey::under(KEY, crate::named_key::Prefix::of(id, KEY))
+            .expect("a key under its declaration");
+        let lost_of = |drops: bool, window: bool, beside: Option<KeyBeside<'_>>| {
+            let (actions, link) =
+                session(RetractionNaming::Declared).expect("in the build's domain");
+            let before = actions.link_messages_lost_at(0).expect("one link");
+            link.drops.store(drops, Ordering::SeqCst);
+            if window {
+                assert_eq!(actions.batch_start(), Ok(()));
+            }
+            let kind = DeclaredKind::Token;
+            // Answered as the link's loss is told its sender, which is not what is judged here.
+            let _ = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            if window {
+                let _ = actions.batch_flush();
+            }
+            actions.link_messages_lost_at(0).expect("one link") - before
+        };
+        let pair = || KeyBeside::declared(6, KEY, None);
+        for window in [false, cfg!(feature = "transport-batching")] {
+            assert_eq!(lost_of(false, window, pair()), 0, "written");
+            assert_eq!(lost_of(true, window, None), 1, "CONTROL: one message");
+            assert_eq!(lost_of(true, window, pair()), 2, "in a window: {window}");
+        }
     }
 
     /// The key expression beside an interest the link does not carry is told all the same, in a

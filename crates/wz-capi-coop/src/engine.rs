@@ -20185,7 +20185,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(known) => known.len() > 0,
                     None => core.owes_history(handle),
                 };
-                owes_history = history && knows();
+                // A build that tells each change as it is made sends the two apart either way, and
+                // looks for no token.
+                owes_history = history && (!CoopTables::<Abi>::TOLD_KEPT || knows());
                 if !owes_history {
                     core.ask_liveliness_subscriber(handle, legs);
                 } else if CoopTables::<Abi>::TOLD_KEPT {
