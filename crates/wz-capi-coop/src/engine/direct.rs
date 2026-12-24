@@ -2391,7 +2391,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         match token.lent {
             #[cfg(feature = "liveliness-get")]
             TokenLent::Token(interest_id) => {
-                let key = token.key.as_str();
+                let key = token.news.sample().keyexpr;
                 self.engine.hand_token(held, face, interest_id, key);
             }
             TokenLent::News => {
@@ -2767,6 +2767,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> RepeatSink
     for DirectSink<'_, L, C, Abi>
 {
+    // Out of line: the hand's room is gone before the walk of any other record is entered.
+    #[inline(never)]
     fn take_repeats(
         &mut self,
         rest: &[u8],
