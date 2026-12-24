@@ -6745,7 +6745,7 @@ _runci_c0wv_holds() {
     _runci_fixture zenoh-c || return 1
     _runci_fixture zenoh-c-opaque-tables || return 1
     _runci_guarded_test "Layer C0wv (each gate held to what it declares it reads)" \
-        cargo test --locked --manifest-path ../tools/wz-verify/Cargo.toml -p wz-verify \
+        cargo test --locked --manifest-path ../tools/wz-verify/wz-verify/Cargo.toml \
         --bin wz-verify over_this_repository:: -- --ignored
 }
 
