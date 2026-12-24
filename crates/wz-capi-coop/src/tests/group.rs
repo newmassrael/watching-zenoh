@@ -164,9 +164,12 @@ fn two_members_learn_each_other_by_their_joins_and_a_put_crosses_the_group() {
             1,
             "the closed session's stack left the group"
         );
-        turns.until("the first member to lose the second", || {
-            first.group_member_zids().is_empty()
-        });
+        // Well inside the lease of ten seconds: the first hears the Close.
+        turns.for_ms(100);
+        assert!(
+            first.group_member_zids().is_empty(),
+            "the first member lost the second by its Close"
+        );
         SessionDrive::close(&*first);
         assert_eq!(network.leaves.load(Ordering::SeqCst), 2);
     });
@@ -2845,8 +2848,7 @@ mod asked {
     use super::super::group_stack::{open_in_world, WorldMember};
     use super::super::sim::{SetClock, Sim};
     use super::{
-        each_seed, eventually, member_config, members_know_each_other, open_member,
-        two_world_members, until_members_know_each_other, Engine, Network, Turns, GROUP,
+        each_seed, member_config, members_know_each_other, two_world_members, Network, Turns, GROUP,
     };
     use crate::tests::AppLinks;
     use crate::{EngineHold, Session};
@@ -2948,24 +2950,7 @@ mod asked {
     }
 
     /// Declare a queryable on `keyexpr` of `engine` that answers each query with `payload`.
-    fn serve(engine: &crate::EngineHold<Engine>, keyexpr: &str, payload: &'static [u8]) {
-        engine
-            .declare_entity_on_wire(
-                keyexpr,
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::queryable(
-                    Locality::Remote,
-                    false,
-                    false,
-                    crate::tests::answering(engine, keyed_answer(payload)),
-                ),
-            )
-            .expect("the engine has queryables in this build");
-    }
-
-    /// [`serve`] on a member the world's turns step.
-    fn serve_in_world(engine: &EngineHold<WorldMember>, keyexpr: &str, payload: &'static [u8]) {
+    fn serve(engine: &EngineHold<WorldMember>, keyexpr: &str, payload: &'static [u8]) {
         engine
             .declare_entity_on_wire(
                 keyexpr,
@@ -2995,137 +2980,155 @@ mod asked {
         }
     }
 
+    /// Run under each seed of `SEEDS`, every member stepped by the test's turns.
     #[test]
     fn a_get_of_the_group_is_answered_by_a_members_queryable_and_ends_with_its_final() {
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the first joins");
 
-        // Alone in the group: the group is owed no Final, so the get asks nobody.
-        let (issued, seen) = ask(&first, "demo/group/ask");
-        assert_eq!(issued, Ok(0), "a group with no member is asked nothing");
-        assert!(seen.lock().unwrap().replies.is_empty());
+            // Alone in the group: the group is owed no Final, so the get asks nobody.
+            let (issued, seen) = ask(&first, "demo/group/ask");
+            assert_eq!(issued, Ok(0), "a group with no member is asked nothing");
+            assert!(seen.lock().unwrap().replies.is_empty());
 
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        serve(&second, "demo/group/**", b"answer-over-the-group");
-        until_members_know_each_other(&first, &second);
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the second joins");
+            serve(&second, "demo/group/**", b"answer-over-the-group");
+            members_know_each_other(&turns, &first, &second);
 
-        // One leg, owed one Final by the one member: the reply and the Final come back on the
-        // group, long before the deadline would end the leg with a timeout.
-        let (issued, seen) = ask(&first, "demo/group/ask");
-        assert_eq!(issued, Ok(1), "one leg: the group");
-        eventually("the leg to end", || seen.lock().unwrap().ended);
-        assert_eq!(
-            seen.lock().unwrap().replies,
-            vec![(
-                ReplyKind::Put,
-                "demo/group/ask".to_owned(),
-                b"answer-over-the-group".to_vec()
-            )]
-        );
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
+            // One leg, owed one Final by the one member: the reply and the Final come back on the
+            // group, long before the deadline would end the leg with a timeout.
+            let (issued, seen) = ask(&first, "demo/group/ask");
+            assert_eq!(issued, Ok(1), "one leg: the group");
+            turns.until("the leg to end", || seen.lock().unwrap().ended);
+            assert_eq!(
+                seen.lock().unwrap().replies,
+                vec![(
+                    ReplyKind::Put,
+                    "demo/group/ask".to_owned(),
+                    b"answer-over-the-group".to_vec()
+                )]
+            );
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
     }
 
-    /// A member's reply whose schema is past the protocol's `u8` length reaches the get asked of the
-    /// group as the Err in its place, the member's Final after it, so the get ends inside its
+    /// A member's reply whose schema is past the protocol's `u8` length reaches the get asked of
+    /// the group as the Err in its place, the member's Final after it, so the get ends inside its
     /// timeout. The CONTROL is the same reply with a schema of that length, which comes whole.
     /// Turned red by a reply the group's writer refused that is dropped with nothing in its place
-    /// (`GroupTx::reply`).
+    /// (`GroupTx::reply`). Run under each seed of `SEEDS`, every member stepped by the test's
+    /// turns.
     #[test]
     fn a_members_reply_past_a_fields_bound_reaches_the_get_as_its_err() {
-        use wz_session_core::query_sink::AnswerParts;
-        use wz_session_core::reply_stage::ReplyParts;
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        for (keyexpr, schema) in [("demo/group/fits", 255), ("demo/group/past", 256)] {
-            let schema = "s".repeat(schema);
-            second
-                .declare_entity_on_wire(
-                    keyexpr,
-                    WireKey::literal(),
-                    None,
-                    wz_capi_port::ListenerAsk::queryable(
-                        Locality::Remote,
-                        false,
-                        false,
-                        crate::tests::answering(&second, move |query, out| {
-                            out.send(AnswerParts::keyed_encoded_parts(
-                                query.keyexpr,
-                                b"answer",
-                                (5 << 1) | 1,
-                                Some(&schema),
-                            ))
-                            .expect("a reply on the query's own key");
-                        }),
-                    ),
-                )
-                .expect("the engine has queryables in this build");
-        }
-        until_members_know_each_other(&first, &second);
-        let answer_to = |keyexpr: &str| {
-            let (issued, seen) = ask(&first, keyexpr);
-            assert_eq!(issued, Ok(1), "one leg: the group");
-            eventually("the leg to end", || seen.lock().unwrap().ended);
-            let replies = std::mem::take(&mut seen.lock().unwrap().replies);
-            replies
-                .into_iter()
-                .map(|(kind, _, payload)| (kind, payload))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            answer_to("demo/group/fits"),
-            [(ReplyKind::Put, b"answer".to_vec())],
-            "CONTROL: a schema the wire carries"
-        );
-        assert_eq!(
-            answer_to("demo/group/past"),
-            [(ReplyKind::Err, ReplyParts::UNWRITABLE_PAYLOAD.to_vec())],
-            "the Err in the reply's place"
-        );
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            use wz_session_core::query_sink::AnswerParts;
+            use wz_session_core::reply_stage::ReplyParts;
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the first joins");
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the second joins");
+            for (keyexpr, schema) in [("demo/group/fits", 255), ("demo/group/past", 256)] {
+                let schema = "s".repeat(schema);
+                second
+                    .declare_entity_on_wire(
+                        keyexpr,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::queryable(
+                            Locality::Remote,
+                            false,
+                            false,
+                            crate::tests::answering(&second, move |query, out| {
+                                out.send(AnswerParts::keyed_encoded_parts(
+                                    query.keyexpr,
+                                    b"answer",
+                                    (5 << 1) | 1,
+                                    Some(&schema),
+                                ))
+                                .expect("a reply on the query's own key");
+                            }),
+                        ),
+                    )
+                    .expect("the engine has queryables in this build");
+            }
+            members_know_each_other(&turns, &first, &second);
+            let answer_to = |keyexpr: &str| {
+                let (issued, seen) = ask(&first, keyexpr);
+                assert_eq!(issued, Ok(1), "one leg: the group");
+                turns.until("the leg to end", || seen.lock().unwrap().ended);
+                let replies = std::mem::take(&mut seen.lock().unwrap().replies);
+                replies
+                    .into_iter()
+                    .map(|(kind, _, payload)| (kind, payload))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                answer_to("demo/group/fits"),
+                [(ReplyKind::Put, b"answer".to_vec())],
+                "CONTROL: a schema the wire carries"
+            );
+            assert_eq!(
+                answer_to("demo/group/past"),
+                [(ReplyKind::Err, ReplyParts::UNWRITABLE_PAYLOAD.to_vec())],
+                "the Err in the reply's place"
+            );
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
     }
 
     /// A get whose value's schema is past the protocol's `u8` length is asked of no group, whose
-    /// writer refuses it as it writes it: the get has no leg and is over in the call. The CONTROL is
-    /// the same get with a schema of that length. Turned red by a get on a group that counts one its
-    /// writer refused as asked (`GroupFace::ask`), which waits out its timeout for the Final of a
-    /// member that was asked nothing.
+    /// writer refuses it as it writes it: the get has no leg and is over in the call. The CONTROL
+    /// is the same get with a schema of that length. Turned red by a get on a group that counts
+    /// one its writer refused as asked (`GroupFace::ask`), which waits out its timeout for the
+    /// Final of a member that was asked nothing. Run under each seed of `SEEDS`, every member
+    /// stepped by the test's turns.
     #[test]
     fn a_get_past_a_fields_bound_is_asked_of_no_group() {
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        until_members_know_each_other(&first, &second);
-        let ask_of = |schema: usize| {
-            let mut opts = QueryOptions::get()
-                .with_payload(b"value".to_vec())
-                .with_encoding(wz_session_core::sample::EncodingHint {
-                    packed_id: 7,
-                    schema: Some(vec![b's'; schema]),
-                });
-            opts.allowed_destination = Locality::Remote;
-            opts.timeout_ms = 3_000;
-            ask_with(&first, "demo/group/ask", &opts, None)
-        };
-        let (issued, _seen) = ask_of(255);
-        assert_eq!(issued, Ok(1), "CONTROL: one leg, the group");
-        let (issued, seen) = ask_of(256);
-        assert_eq!(
-            issued,
-            Ok(0),
-            "a group is asked nothing its wire cannot carry"
-        );
-        assert!(seen.lock().unwrap().ended, "and the get is over");
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the first joins");
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the second joins");
+            members_know_each_other(&turns, &first, &second);
+            let ask_of = |schema: usize| {
+                let mut opts = QueryOptions::get()
+                    .with_payload(b"value".to_vec())
+                    .with_encoding(wz_session_core::sample::EncodingHint {
+                        packed_id: 7,
+                        schema: Some(vec![b's'; schema]),
+                    });
+                opts.allowed_destination = Locality::Remote;
+                opts.timeout_ms = 3_000;
+                ask_with(&first, "demo/group/ask", &opts, None)
+            };
+            let (issued, _seen) = ask_of(255);
+            assert_eq!(issued, Ok(1), "CONTROL: one leg, the group");
+            let (issued, seen) = ask_of(256);
+            assert_eq!(
+                issued,
+                Ok(0),
+                "a group is asked nothing its wire cannot carry"
+            );
+            assert!(seen.lock().unwrap().ended, "and the get is over");
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
     }
 
     /// One entry of a get's report: its link's slot, its node and what became of the send.
@@ -3169,82 +3172,89 @@ mod asked {
     /// has one entry for each member the group's table holds, by the member's id with the group's
     /// slot, sent. The CONTROL is both members' replies. Turned red by a group noted once whatever
     /// the report asks (`ReportedLegs::note_group_of`), or by members read off no table
-    /// (`MemberIds for GroupFace`, `MulticastDispatcher::member_zid_at`).
+    /// (`MemberIds for GroupFace`, `MulticastDispatcher::member_zid_at`). Run under each seed of
+    /// `SEEDS`, every member stepped by the test's turns.
     #[cfg(feature = "link-report")]
     #[test]
     fn a_gets_report_names_each_member_of_its_group_where_asked() {
-        use wz_capi_port::PeerLists as _;
-        use wz_session_core::link_report::LinkOutcome;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            use wz_capi_port::PeerLists as _;
+            use wz_session_core::link_report::LinkOutcome;
 
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
-        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
-        // Each member answers on a key of its own, so the get's consolidation keeps both.
-        let answers_on = |engine: &crate::EngineHold<Engine>, key: &'static str| {
-            engine
-                .declare_entity_on_wire(
-                    key,
-                    WireKey::literal(),
-                    None,
-                    wz_capi_port::ListenerAsk::queryable(
-                        Locality::Remote,
-                        false,
-                        false,
-                        crate::tests::answering(engine, move |_query, out| {
-                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                                key,
-                                key.as_bytes(),
-                            ))
-                            .expect("a reply on a key under the query's");
-                        }),
-                    ),
-                )
-                .expect("the engine has queryables in this build");
-        };
-        answers_on(&second, "demo/group/two");
-        answers_on(&third, "demo/group/three");
-        let knows = |engine: &Engine, others: [u8; 2]| {
-            let zids = engine.group_member_zids();
-            others.iter().all(|member| zids.contains(&vec![*member; 4]))
-        };
-        eventually("every member to list the others", || {
-            knows(&first, [2, 3]) && knows(&second, [1, 3]) && knows(&third, [1, 2])
-        });
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the first joins");
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the second joins");
+            let third = turns
+                .open(&network, 3, member_config(3, GROUP))
+                .expect("the third joins");
+            // Each member answers on a key of its own, so the get's consolidation keeps both.
+            let answers_on = |engine: &EngineHold<WorldMember>, key: &'static str| {
+                engine
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::queryable(
+                            Locality::Remote,
+                            false,
+                            false,
+                            crate::tests::answering(engine, move |_query, out| {
+                                out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                    key,
+                                    key.as_bytes(),
+                                ))
+                                .expect("a reply on a key under the query's");
+                            }),
+                        ),
+                    )
+                    .expect("the engine has queryables in this build");
+            };
+            answers_on(&second, "demo/group/two");
+            answers_on(&third, "demo/group/three");
+            let knows = |engine: &WorldMember, others: [u8; 2]| {
+                let zids = engine.group_member_zids();
+                others.iter().all(|member| zids.contains(&vec![*member; 4]))
+            };
+            turns.until("every member to list the others", || {
+                knows(&first, [2, 3]) && knows(&second, [1, 3]) && knows(&third, [1, 2])
+            });
 
-        let report = ByMember::default();
-        let mut opts: wz_session_core::query_options::QueryOptionsOf<'_> = QueryOptions::get();
-        opts.allowed_destination = Locality::Remote;
-        opts.timeout_ms = 3_000;
-        let opts = opts.with_link_report(&report);
-        let (issued, seen) = ask_with(&first, "demo/group/*", &opts, None);
-        assert_eq!(issued, Ok(1), "one leg, the group");
-        eventually("the get to end", || seen.lock().unwrap().ended);
-        assert_eq!(
-            seen.lock().unwrap().replies.len(),
-            2,
-            "CONTROL: both members answer"
-        );
-        let noted = report.0.lock().unwrap().clone();
-        assert_eq!(noted.len(), 2, "one entry for each member: {noted:?}");
-        assert!(
-            noted
+            let report = ByMember::default();
+            let mut opts: wz_session_core::query_options::QueryOptionsOf<'_> = QueryOptions::get();
+            opts.allowed_destination = Locality::Remote;
+            opts.timeout_ms = 3_000;
+            let opts = opts.with_link_report(&report);
+            let (issued, seen) = ask_with(&first, "demo/group/*", &opts, None);
+            assert_eq!(issued, Ok(1), "one leg, the group");
+            turns.until("the get to end", || seen.lock().unwrap().ended);
+            assert_eq!(
+                seen.lock().unwrap().replies.len(),
+                2,
+                "CONTROL: both members answer"
+            );
+            let noted = report.0.lock().unwrap().clone();
+            assert_eq!(noted.len(), 2, "one entry for each member: {noted:?}");
+            assert!(
+                noted
+                    .iter()
+                    .all(|entry| entry.0 == noted[0].0 && entry.2 == LinkOutcome::Sent),
+                "the group's slot and its outcome: {noted:?}"
+            );
+            let mut nodes: Vec<_> = noted
                 .iter()
-                .all(|entry| entry.0 == noted[0].0 && entry.2 == LinkOutcome::Sent),
-            "the group's slot and its outcome: {noted:?}"
-        );
-        let mut nodes: Vec<_> = noted
-            .iter()
-            .filter_map(|entry| entry.1.map(|node| node.as_slice().to_vec()))
-            .collect();
-        nodes.sort();
-        assert_eq!(nodes, vec![vec![2u8; 4], vec![3u8; 4]]);
-        SessionDrive::close(&*third);
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
+                .filter_map(|entry| entry.1.map(|node| node.as_slice().to_vec()))
+                .collect();
+            nodes.sort();
+            assert_eq!(nodes, vec![vec![2u8; 4], vec![3u8; 4]]);
+            SessionDrive::close(&*third);
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
     }
 
     /// A get addressed to a member of the group that no link reaches, falling back to the groups,
@@ -3254,220 +3264,227 @@ mod asked {
     /// nobody, and a get addressed to no node, which both members answer. Turned red by a fallback
     /// leg not narrowed to its node (`Session::issue_order`, `admit_answers_only_of`), by a reply
     /// or a Final admitted without the member it came from (`DirectSink::sender`), or by a group
-    /// asked that does not hold the node (`GroupFace::holds_member`).
+    /// asked that does not hold the node (`GroupFace::holds_member`). Run under each seed of
+    /// `SEEDS`, every member stepped by the test's turns.
     #[cfg(feature = "get-to-peer")]
     #[test]
     fn a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone() {
-        use std::time::Duration;
-        use wz_capi_port::PeerLists as _;
-        use wz_session_core::peer_target::NodeFallback;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            use wz_capi_port::PeerLists as _;
+            use wz_session_core::peer_target::NodeFallback;
 
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
-        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
-        // Each member answers on a key of its own, so a get that consolidates keeps both; the
-        // addressed member answers after the other has answered and sent its Final.
-        let answers_on = |engine: &crate::EngineHold<Engine>, key: &'static str, late: bool| {
-            engine
-                .declare_entity_on_wire(
-                    "demo/group/**",
-                    WireKey::literal(),
-                    None,
-                    wz_capi_port::ListenerAsk::queryable(
-                        Locality::Remote,
-                        false,
-                        false,
-                        crate::tests::answering(engine, move |_query, out| {
-                            if late {
-                                std::thread::sleep(Duration::from_millis(200));
-                            }
-                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                                key,
-                                key.as_bytes(),
-                            ))
-                            .expect("a reply on a key under the query's");
-                        }),
-                    ),
-                )
-                .expect("the engine has queryables in this build");
-        };
-        answers_on(&second, "demo/group/two", true);
-        answers_on(&third, "demo/group/three", false);
-        let knows = |engine: &Engine, others: [u8; 2]| {
-            let zids = engine.group_member_zids();
-            others.iter().all(|member| zids.contains(&vec![*member; 4]))
-        };
-        eventually("every member to list the others", || {
-            knows(&first, [2, 3]) && knows(&second, [1, 3]) && knows(&third, [1, 2])
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the first joins");
+            // Each turn steps the members in the order they opened, so the third answers and sends its
+            // Final before the addressed second does. Each answers on a key of its own, so a get that
+            // consolidates keeps both.
+            let third = turns
+                .open(&network, 3, member_config(3, GROUP))
+                .expect("the third joins");
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the second joins");
+            let answers_on = |engine: &EngineHold<WorldMember>, key: &'static str| {
+                engine
+                    .declare_entity_on_wire(
+                        "demo/group/**",
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::queryable(
+                            Locality::Remote,
+                            false,
+                            false,
+                            crate::tests::answering(engine, move |_query, out| {
+                                out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                    key,
+                                    key.as_bytes(),
+                                ))
+                                .expect("a reply on a key under the query's");
+                            }),
+                        ),
+                    )
+                    .expect("the engine has queryables in this build");
+            };
+            answers_on(&second, "demo/group/two");
+            answers_on(&third, "demo/group/three");
+            let knows = |engine: &WorldMember, others: [u8; 2]| {
+                let zids = engine.group_member_zids();
+                others.iter().all(|member| zids.contains(&vec![*member; 4]))
+            };
+            turns.until("every member to list the others", || {
+                knows(&first, [2, 3]) && knows(&second, [1, 3]) && knows(&third, [1, 2])
+            });
+            let addressed = |fallback| {
+                let mut opts = QueryOptions::get()
+                    .with_target_peer([2u8; 4])
+                    .with_node_fallback(fallback);
+                opts.allowed_destination = Locality::Remote;
+                opts.timeout_ms = 3_000;
+                opts
+            };
+
+            let (issued, seen) = ask_with(
+                &first,
+                "demo/group/*",
+                &addressed(NodeFallback::Nothing),
+                None,
+            );
+            assert_eq!(issued, Ok(0), "CONTROL: no fallback, no link: nobody asked");
+            turns.until("the unasked get to end", || seen.lock().unwrap().ended);
+            assert!(seen.lock().unwrap().replies.is_empty());
+
+            let (issued, seen) = ask(&first, "demo/group/*");
+            assert_eq!(issued, Ok(1), "CONTROL: one leg, the group");
+            turns.until("the get to every node to end", || {
+                seen.lock().unwrap().ended
+            });
+            assert_eq!(
+                seen.lock().unwrap().replies.len(),
+                2,
+                "CONTROL: both members answer a get to every node"
+            );
+
+            let (issued, seen) = ask_with(
+                &first,
+                "demo/group/*",
+                &addressed(NodeFallback::Groups),
+                None,
+            );
+            assert_eq!(issued, Ok(1), "one leg: the group that holds the node");
+            turns.until("the fallback's leg to end", || seen.lock().unwrap().ended);
+            assert_eq!(
+                seen.lock().unwrap().replies,
+                vec![(
+                    ReplyKind::Put,
+                    "demo/group/two".to_owned(),
+                    b"demo/group/two".to_vec()
+                )],
+                "the addressed member's reply alone"
+            );
+            SessionDrive::close(&*third);
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
         });
-        let addressed = |fallback| {
-            let mut opts = QueryOptions::get()
-                .with_target_peer([2u8; 4])
-                .with_node_fallback(fallback);
-            opts.allowed_destination = Locality::Remote;
-            opts.timeout_ms = 3_000;
-            opts
-        };
-
-        let (issued, seen) = ask_with(
-            &first,
-            "demo/group/*",
-            &addressed(NodeFallback::Nothing),
-            None,
-        );
-        assert_eq!(issued, Ok(0), "CONTROL: no fallback, no link: nobody asked");
-        eventually("the unasked get to end", || seen.lock().unwrap().ended);
-        assert!(seen.lock().unwrap().replies.is_empty());
-
-        let (issued, seen) = ask(&first, "demo/group/*");
-        assert_eq!(issued, Ok(1), "CONTROL: one leg, the group");
-        eventually("the get to every node to end", || {
-            seen.lock().unwrap().ended
-        });
-        assert_eq!(
-            seen.lock().unwrap().replies.len(),
-            2,
-            "CONTROL: both members answer a get to every node"
-        );
-
-        let (issued, seen) = ask_with(
-            &first,
-            "demo/group/*",
-            &addressed(NodeFallback::Groups),
-            None,
-        );
-        assert_eq!(issued, Ok(1), "one leg: the group that holds the node");
-        eventually("the fallback's leg to end", || seen.lock().unwrap().ended);
-        assert_eq!(
-            seen.lock().unwrap().replies,
-            vec![(
-                ReplyKind::Put,
-                "demo/group/two".to_owned(),
-                b"demo/group/two".to_vec()
-            )],
-            "the addressed member's reply alone"
-        );
-        SessionDrive::close(&*third);
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
     }
 
     /// A get addressed to a member of the group that no link reaches, falling back to the groups
     /// for every member's answers, is asked of the group and handed the reply of each member,
     /// ending at both members' Finals, the late addressed member's among them. The CONTROL is the
     /// same get falling back to the addressed member alone, which takes its reply alone. Turned
-    /// red by a leg narrowed to its node (`admit_answers_only_of` of `Reach::answers_only_of`),
-    /// or owed the node's Final alone (`GroupFace::finals_of`),
-    /// which ends the get before the late member answers.
+    /// red by a leg narrowed to its node (`admit_answers_only_of` of `Reach::answers_only_of`), or
+    /// owed the node's Final alone (`GroupFace::finals_of`), which ends the get before the late
+    /// member answers. Run under each seed of `SEEDS`, every member stepped by the test's turns.
     #[cfg(feature = "get-to-peer")]
     #[test]
     fn a_get_to_a_node_that_falls_back_for_every_member_takes_each_members_answer() {
-        use std::time::Duration;
-        use wz_capi_port::PeerLists as _;
-        use wz_session_core::peer_target::NodeFallback;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            use wz_capi_port::PeerLists as _;
+            use wz_session_core::peer_target::NodeFallback;
 
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
-        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
-        // The member that is not addressed answers late, so a get owed the addressed member's
-        // Final alone ends before its reply.
-        let answers_on = |engine: &crate::EngineHold<Engine>, key: &'static str, late: bool| {
-            engine
-                .declare_entity_on_wire(
-                    "demo/group/**",
-                    WireKey::literal(),
-                    None,
-                    wz_capi_port::ListenerAsk::queryable(
-                        Locality::Remote,
-                        false,
-                        false,
-                        crate::tests::answering(engine, move |_query, out| {
-                            if late {
-                                std::thread::sleep(Duration::from_millis(200));
-                            }
-                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                                key,
-                                key.as_bytes(),
-                            ))
-                            .expect("a reply on a key under the query's");
-                        }),
-                    ),
-                )
-                .expect("the engine has queryables in this build");
-        };
-        answers_on(&second, "demo/group/two", false);
-        answers_on(&third, "demo/group/three", true);
-        let knows = |engine: &Engine, others: [u8; 2]| {
-            let zids = engine.group_member_zids();
-            others.iter().all(|member| zids.contains(&vec![*member; 4]))
-        };
-        eventually("every member to list the others", || {
-            knows(&first, [2, 3]) && knows(&second, [1, 3]) && knows(&third, [1, 2])
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the first joins");
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the second joins");
+            let third = turns
+                .open(&network, 3, member_config(3, GROUP))
+                .expect("the third joins");
+            // Each turn steps the members in the order they opened, so the member that is not
+            // addressed answers last, and a get owed the addressed member's Final alone ends before
+            // its reply.
+            let answers_on = |engine: &EngineHold<WorldMember>, key: &'static str| {
+                engine
+                    .declare_entity_on_wire(
+                        "demo/group/**",
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::queryable(
+                            Locality::Remote,
+                            false,
+                            false,
+                            crate::tests::answering(engine, move |_query, out| {
+                                out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                    key,
+                                    key.as_bytes(),
+                                ))
+                                .expect("a reply on a key under the query's");
+                            }),
+                        ),
+                    )
+                    .expect("the engine has queryables in this build");
+            };
+            answers_on(&second, "demo/group/two");
+            answers_on(&third, "demo/group/three");
+            let knows = |engine: &WorldMember, others: [u8; 2]| {
+                let zids = engine.group_member_zids();
+                others.iter().all(|member| zids.contains(&vec![*member; 4]))
+            };
+            turns.until("every member to list the others", || {
+                knows(&first, [2, 3]) && knows(&second, [1, 3]) && knows(&third, [1, 2])
+            });
+            let addressed = |fallback| {
+                let mut opts = QueryOptions::get()
+                    .with_target_peer([2u8; 4])
+                    .with_node_fallback(fallback);
+                opts.allowed_destination = Locality::Remote;
+                opts.timeout_ms = 3_000;
+                opts
+            };
+            let keys = |seen: &Arc<Mutex<Seen>>| {
+                let mut keys: Vec<_> = seen
+                    .lock()
+                    .unwrap()
+                    .replies
+                    .iter()
+                    .map(|(_, key, _)| key.clone())
+                    .collect();
+                keys.sort();
+                keys
+            };
+
+            let (issued, seen) = ask_with(
+                &first,
+                "demo/group/*",
+                &addressed(NodeFallback::Groups),
+                None,
+            );
+            assert_eq!(
+                issued,
+                Ok(1),
+                "CONTROL: one leg, the group that holds the node"
+            );
+            turns.until("the node's fallback to end", || seen.lock().unwrap().ended);
+            assert_eq!(
+                keys(&seen),
+                vec!["demo/group/two".to_owned()],
+                "CONTROL: the addressed member's reply alone"
+            );
+
+            let (issued, seen) = ask_with(
+                &first,
+                "demo/group/*",
+                &addressed(NodeFallback::GroupsEveryMember),
+                None,
+            );
+            assert_eq!(issued, Ok(1), "one leg: the group that holds the node");
+            turns.until("every member's fallback to end", || {
+                seen.lock().unwrap().ended
+            });
+            assert_eq!(
+                keys(&seen),
+                vec!["demo/group/three".to_owned(), "demo/group/two".to_owned()],
+                "every member's reply"
+            );
+            SessionDrive::close(&*third);
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
         });
-        let addressed = |fallback| {
-            let mut opts = QueryOptions::get()
-                .with_target_peer([2u8; 4])
-                .with_node_fallback(fallback);
-            opts.allowed_destination = Locality::Remote;
-            opts.timeout_ms = 3_000;
-            opts
-        };
-        let keys = |seen: &Arc<Mutex<Seen>>| {
-            let mut keys: Vec<_> = seen
-                .lock()
-                .unwrap()
-                .replies
-                .iter()
-                .map(|(_, key, _)| key.clone())
-                .collect();
-            keys.sort();
-            keys
-        };
-
-        let (issued, seen) = ask_with(
-            &first,
-            "demo/group/*",
-            &addressed(NodeFallback::Groups),
-            None,
-        );
-        assert_eq!(
-            issued,
-            Ok(1),
-            "CONTROL: one leg, the group that holds the node"
-        );
-        eventually("the node's fallback to end", || seen.lock().unwrap().ended);
-        assert_eq!(
-            keys(&seen),
-            vec!["demo/group/two".to_owned()],
-            "CONTROL: the addressed member's reply alone"
-        );
-
-        let (issued, seen) = ask_with(
-            &first,
-            "demo/group/*",
-            &addressed(NodeFallback::GroupsEveryMember),
-            None,
-        );
-        assert_eq!(issued, Ok(1), "one leg: the group that holds the node");
-        eventually("every member's fallback to end", || {
-            seen.lock().unwrap().ended
-        });
-        assert_eq!(
-            keys(&seen),
-            vec!["demo/group/three".to_owned(), "demo/group/two".to_owned()],
-            "every member's reply"
-        );
-        SessionDrive::close(&*third);
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
     }
 
     /// A get whose token is cancelled between two of its issue's steps, after the first hold began
@@ -3585,7 +3602,7 @@ mod asked {
             let network = Arc::new(Network::default());
             let (first, second) =
                 two_world_members(&turns, &network, |member| member_config(member, GROUP));
-            serve_in_world(&second, "demo/group/**", b"through-the-held-place");
+            serve(&second, "demo/group/**", b"through-the-held-place");
             members_know_each_other(&turns, &first, &second);
 
             let held = first.takes.group_places_held.load(Relaxed);
@@ -3621,7 +3638,7 @@ mod asked {
             let network = Arc::new(Network::default());
             let (first, second) =
                 two_world_members(&turns, &network, |member| member_config(member, GROUP));
-            serve_in_world(&second, "demo/group/**", b"answer-past-the-hand-out");
+            serve(&second, "demo/group/**", b"answer-past-the-hand-out");
             members_know_each_other(&turns, &first, &second);
 
             let handed = Arc::new(AtomicUsize::new(0));
@@ -3658,59 +3675,72 @@ mod asked {
     /// counted in the hold that writes to them (`Session::issue_order`), so the get ends with that
     /// member's answer and Final, long before its deadline. The CONTROL is the leave, which the
     /// asker heard inside the issue. Turned red by Finals counted in the first hold: the get waits
-    /// for the gone member's Final until its deadline, past the test's wait.
+    /// for the gone member's Final until its deadline, past the test's wait. Run under each seed
+    /// of `SEEDS`, every member stepped by the test's turns.
     #[cfg(feature = "std")]
     #[test]
     fn a_get_of_the_group_a_member_leaves_before_its_write_ends_with_the_members_left() {
-        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-        use wz_capi_port::PeerLists;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+            use wz_capi_port::PeerLists;
 
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
-        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
-        serve(&second, "demo/group/**", b"from-the-staying");
-        eventually("every member to list the others", || {
-            [&first, &second, &third]
-                .iter()
-                .all(|member| member.group_member_zids().len() == 2)
-        });
-
-        let left = Arc::new(AtomicBool::new(false));
-        let (asker, tells) = (first.clone(), Arc::clone(&left));
-        first.takes.mid_issue.set(Box::new(move || {
-            SessionDrive::close(&*third);
-            eventually("the asker to lose the third", || {
-                asker.group_member_zids() == [vec![2u8; 4]]
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the first joins");
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the second joins");
+            let third = turns
+                .open(&network, 3, member_config(3, GROUP))
+                .expect("the third joins");
+            serve(&second, "demo/group/**", b"from-the-staying");
+            turns.until("every member to list the others", || {
+                [&first, &second, &third]
+                    .iter()
+                    .all(|member| member.group_member_zids().len() == 2)
             });
-            tells.store(true, SeqCst);
-        }));
-        let mut opts = QueryOptions::get();
-        opts.allowed_destination = Locality::Remote;
-        opts.timeout_ms = 60_000;
-        let (issued, seen) = ask_with(&first, "demo/group/ask", &opts, None);
-        assert!(
-            left.load(SeqCst),
-            "CONTROL: the third left inside the issue"
-        );
-        assert_eq!(issued, Ok(1), "one leg: the group");
-        eventually("the get to end with the staying member's Final", || {
-            seen.lock().unwrap().ended
+
+            /// The steps the asker takes at most to read the third's Close.
+            const STEPS: usize = 16;
+            let left = Arc::new(AtomicBool::new(false));
+            let (asker, tells) = (first.clone(), Arc::clone(&left));
+            first.takes.mid_issue.set(Box::new(move || {
+                SessionDrive::close(&*third);
+                for _ in 0..STEPS {
+                    if asker.group_member_zids() == [vec![2u8; 4]] {
+                        break;
+                    }
+                    SessionDrive::step_once(&*asker, 0).expect("no read task steps a member");
+                }
+                assert_eq!(asker.group_member_zids(), [vec![2u8; 4]]);
+                tells.store(true, SeqCst);
+            }));
+            let mut opts = QueryOptions::get();
+            opts.allowed_destination = Locality::Remote;
+            opts.timeout_ms = 60_000;
+            let (issued, seen) = ask_with(&first, "demo/group/ask", &opts, None);
+            assert!(
+                left.load(SeqCst),
+                "CONTROL: the third left inside the issue"
+            );
+            assert_eq!(issued, Ok(1), "one leg: the group");
+            turns.until("the get to end with the staying member's Final", || {
+                seen.lock().unwrap().ended
+            });
+            assert_eq!(
+                seen.lock().unwrap().replies,
+                vec![(
+                    ReplyKind::Put,
+                    "demo/group/ask".to_owned(),
+                    b"from-the-staying".to_vec()
+                )],
+                "the staying member's answer"
+            );
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
         });
-        assert_eq!(
-            seen.lock().unwrap().replies,
-            vec![(
-                ReplyKind::Put,
-                "demo/group/ask".to_owned(),
-                b"from-the-staying".to_vec()
-            )],
-            "the staying member's answer"
-        );
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
     }
 
     /// A get of the group a member joins between the issue's first hold, of a group of one member,
@@ -3878,6 +3908,8 @@ mod asked {
         use std::sync::atomic::Ordering::Relaxed;
         use std::time::{Duration, Instant};
 
+        use super::{eventually, open_member, until_members_know_each_other};
+
         let network = Arc::new(Network::default());
         let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
@@ -3942,107 +3974,117 @@ mod asked {
             .any(|window| window == payload)
     }
 
-    /// A query a member's queryable keeps is answered later from the program's own thread, with
-    /// the member's read task stopped: the reply, and then the Final, are on the group by the time
-    /// each call returns, written by the answering thread as a put on the group is. A read waiting
+    /// A query a member's queryable keeps is answered later from the program's own call, with
+    /// no step of the member between: the reply, and then the Final, are on the group by the time
+    /// each call returns, written by the answering call as a put on the group is. A read waiting
     /// on the group's socket is not woken by an answer, so one left on the group's stage would
     /// leave only when that wait ends. The CONTROL is the kept query: nothing of its answer is on
-    /// the group, and the asking leg stays open, until the program answers it.
+    /// the group, and the asking leg stays open, until the program answers it. Run under each seed
+    /// of `SEEDS`, every member stepped by the test's turns.
     #[test]
     fn a_kept_query_answered_by_the_program_is_written_on_the_group_by_its_thread() {
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::new(Mutex::new(None));
-        let slot = Arc::clone(&kept);
-        let reach = crate::EngineHold::downgrade(&second);
-        second
-            .declare_entity_on_wire(
-                "demo/group/**",
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::queryable(
-                    Locality::Remote,
-                    false,
-                    false,
-                    QueryableSink::shared(
-                        move |_query: &QueryRef<'_>,
-                              row: QueryRow,
-                              _queryable: wz_capi_port::QblId| {
-                            let engine = reach.upgrade().expect("the session answering its query");
-                            *slot.lock().unwrap() =
-                                engine.keep_query(row).expect("room to keep the query");
-                        },
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the first joins");
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the second joins");
+            let kept: Arc<Mutex<Option<QueryRow>>> = Arc::new(Mutex::new(None));
+            let slot = Arc::clone(&kept);
+            let reach = crate::EngineHold::downgrade(&second);
+            second
+                .declare_entity_on_wire(
+                    "demo/group/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        QueryableSink::shared(
+                            move |_query: &QueryRef<'_>,
+                                  row: QueryRow,
+                                  _queryable: wz_capi_port::QblId| {
+                                let engine =
+                                    reach.upgrade().expect("the session answering its query");
+                                *slot.lock().unwrap() =
+                                    engine.keep_query(row).expect("room to keep the query");
+                            },
+                        ),
                     ),
-                ),
-            )
-            .expect("the engine has queryables in this build");
-        until_members_know_each_other(&first, &second);
+                )
+                .expect("the engine has queryables in this build");
+            members_know_each_other(&turns, &first, &second);
 
-        let (issued, seen) = ask(&first, "demo/group/kept");
-        assert_eq!(issued, Ok(1), "one leg: the group");
-        eventually("the second's queryable to keep the query", || {
-            kept.lock().unwrap().is_some()
-        });
-        // From here nothing writes the second's datagrams but the thread that answers.
-        SessionDrive::stop_read_task(&*second).expect("the second's read task stops");
-        let sent_by_second = || -> Vec<Vec<u8>> {
-            network
-                .datagrams
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(member, _)| *member == 2)
-                .map(|(_, datagram)| datagram.clone())
-                .collect()
-        };
-        assert!(
-            !sent_by_second()
-                .iter()
-                .any(|datagram| carries(datagram, b"kept-answer")),
-            "CONTROL: a kept query sends nothing of its own accord"
-        );
-        assert!(
-            !seen.lock().unwrap().ended,
-            "CONTROL: the leg waits for the kept query's Final"
-        );
+            let (issued, seen) = ask(&first, "demo/group/kept");
+            assert_eq!(issued, Ok(1), "one leg: the group");
+            turns.until("the second's queryable to keep the query", || {
+                kept.lock().unwrap().is_some()
+            });
+            // No turn is made until both calls returned: nothing writes the second's datagrams but the
+            // call that answers.
+            let sent_by_second = || -> Vec<Vec<u8>> {
+                network
+                    .datagrams
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(member, _)| *member == 2)
+                    .map(|(_, datagram)| datagram.clone())
+                    .collect()
+            };
+            assert!(
+                !sent_by_second()
+                    .iter()
+                    .any(|datagram| carries(datagram, b"kept-answer")),
+                "CONTROL: a kept query sends nothing of its own accord"
+            );
+            assert!(
+                !seen.lock().unwrap().ended,
+                "CONTROL: the leg waits for the kept query's Final"
+            );
 
-        let held = kept.lock().unwrap().take().expect("the kept query");
-        second
-            .reply_query(
-                held,
-                "demo/group/kept",
-                &wz_session_core::query_sink::AnswerParts::keyed("demo/group/kept", b"kept-answer")
+            let held = kept.lock().unwrap().take().expect("the kept query");
+            second
+                .reply_query(
+                    held,
+                    "demo/group/kept",
+                    &wz_session_core::query_sink::AnswerParts::keyed(
+                        "demo/group/kept",
+                        b"kept-answer",
+                    )
                     .into(),
-                wz_session_core::query_sink::ReplyFrom::default(),
-            )
-            .expect("the kept query has a route and its own key");
-        let after_reply = sent_by_second();
-        assert!(
-            after_reply
-                .iter()
-                .any(|datagram| carries(datagram, b"kept-answer")),
-            "the reply is on the group before the answering call returns"
-        );
-        second.release_query(held);
-        assert_eq!(
-            sent_by_second().len(),
-            after_reply.len() + 1,
-            "the Final is on the group before the release returns"
-        );
-        eventually("the leg to end", || seen.lock().unwrap().ended);
-        assert_eq!(
-            seen.lock().unwrap().replies,
-            vec![(
-                ReplyKind::Put,
-                "demo/group/kept".to_owned(),
-                b"kept-answer".to_vec()
-            )]
-        );
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
+                    wz_session_core::query_sink::ReplyFrom::default(),
+                )
+                .expect("the kept query has a route and its own key");
+            let after_reply = sent_by_second();
+            assert!(
+                after_reply
+                    .iter()
+                    .any(|datagram| carries(datagram, b"kept-answer")),
+                "the reply is on the group before the answering call returns"
+            );
+            second.release_query(held);
+            assert_eq!(
+                sent_by_second().len(),
+                after_reply.len() + 1,
+                "the Final is on the group before the release returns"
+            );
+            turns.until("the leg to end", || seen.lock().unwrap().ended);
+            assert_eq!(
+                seen.lock().unwrap().replies,
+                vec![(
+                    ReplyKind::Put,
+                    "demo/group/kept".to_owned(),
+                    b"kept-answer".to_vec()
+                )]
+            );
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
     }
 }
 
@@ -4051,144 +4093,149 @@ mod asked {
 /// is told of as the member comes and as it goes.
 #[cfg(feature = "connectivity")]
 mod watched {
-    use std::sync::{Arc, Condvar, Mutex};
-    use std::time::Duration;
+    use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{PeerLists, SessionDrive};
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
     use wz_session_core::link::LinkKind;
 
     use super::super::sim::each_seed;
-    use super::{
-        eventually, member_config, open_member, until_members_know_each_other, Network, Turns,
-        GROUP,
-    };
+    use super::{member_config, members_know_each_other, Network, Turns, GROUP};
 
     /// Each member's row is labelled by the group it came on, read off the config's group by the
-    /// group's row: the endpoint that group was joined by, the kind of link its members are reached
-    /// on, and whether its transports are shared-memory ones. A session joined to two groups, the
-    /// second stated as shared memory, reads the one other member on each as a row of that group's,
-    /// in the order of the groups' rows, and so do its snapshots. The CONTROL is the first group's
-    /// row, plain. Turned red by a row labelled by another group than its own, or by the
-    /// shared-memory flag of another (`GroupFaces::member_row`).
+    /// group's row: the endpoint that group was joined by, the kind of link its members are
+    /// reached on, and whether its transports are shared-memory ones. A session joined to two
+    /// groups, the second stated as shared memory, reads the one other member on each as a row of
+    /// that group's, in the order of the groups' rows, and so do its snapshots. The CONTROL is the
+    /// first group's row, plain. Turned red by a row labelled by another group than its own, or by
+    /// the shared-memory flag of another (`GroupFaces::member_row`). Run under each seed of
+    /// `SEEDS`, every member stepped by the test's turns.
     #[cfg(feature = "multicast-beside-unicast")]
     #[test]
     fn each_groups_members_rows_name_its_own_endpoint_kind_and_shm() {
-        // On a port of its own: this stack tells no group's datagrams apart.
-        let shm_group = super::group_on(7448);
-        let mut config = member_config(1, GROUP);
-        let mut shm = config.groups[0].clone();
-        shm.endpoint = shm_group.clone();
-        shm.is_shm = true;
-        config.groups.push(shm);
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, config).expect("the first joins both groups");
-        assert_eq!(network.joins_of(1), 2, "the stack joined both groups");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        let rows = || {
-            (0..)
-                .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
-                .map(|(row, texts)| {
-                    let endpoint = row.group_endpoint(&texts).map(str::to_owned);
-                    (row.zid[0], endpoint, row.kind, row.is_shm)
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            // On a port of its own: this stack tells no group's datagrams apart.
+            let shm_group = super::group_on(7448);
+            let mut config = member_config(1, GROUP);
+            let mut shm = config.groups[0].clone();
+            shm.endpoint = shm_group.clone();
+            shm.is_shm = true;
+            config.groups.push(shm);
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, config)
+                .expect("the first joins both groups");
+            assert_eq!(network.joins_of(1), 2, "the stack joined both groups");
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the second joins");
+            let rows = || {
+                (0..)
+                    .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
+                    .map(|(row, texts)| {
+                        let endpoint = row.group_endpoint(&texts).map(str::to_owned);
+                        (row.zid[0], endpoint, row.kind, row.is_shm)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            turns.until("the second to stand on both of the first's groups", || {
+                rows().len() == 2
+            });
+            assert_eq!(
+                rows(),
+                [
+                    (2, Some(GROUP.to_owned()), Some(LinkKind::Udp), false),
+                    (2, Some(shm_group.clone()), Some(LinkKind::Udp), true),
+                ],
+                "each row names its own group"
+            );
+            let faces = first.face_snapshots();
+            let read: Vec<(u8, bool, Option<String>)> = faces
+                .iter()
+                .map(|face| {
+                    let group = face.links[0].group.as_ref();
+                    (
+                        face.zid[0],
+                        face.is_shm,
+                        group.map(|group| String::from(group.endpoint.as_str())),
+                    )
                 })
-                .collect::<Vec<_>>()
-        };
-        eventually("the second to stand on both of the first's groups", || {
-            rows().len() == 2
+                .collect();
+            assert_eq!(
+                read,
+                [
+                    (2, false, Some(GROUP.to_owned())),
+                    (2, true, Some(shm_group.clone())),
+                ],
+                "each snapshot names its own group"
+            );
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
         });
-        assert_eq!(
-            rows(),
-            [
-                (2, Some(GROUP.to_owned()), Some(LinkKind::Udp), false),
-                (2, Some(shm_group.clone()), Some(LinkKind::Udp), true),
-            ],
-            "each row names its own group"
-        );
-        let faces = first.face_snapshots();
-        let read: Vec<(u8, bool, Option<String>)> = faces
-            .iter()
-            .map(|face| {
-                let group = face.links[0].group.as_ref();
-                (
-                    face.zid[0],
-                    face.is_shm,
-                    group.map(|group| String::from(group.endpoint.as_str())),
-                )
-            })
-            .collect();
-        assert_eq!(
-            read,
-            [
-                (2, false, Some(GROUP.to_owned())),
-                (2, true, Some(shm_group.clone())),
-            ],
-            "each snapshot names its own group"
-        );
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
     }
 
+    /// Run under each seed of `SEEDS`, every member stepped by the test's turns.
     #[test]
     fn each_member_is_a_transport_a_watcher_is_told_of_as_it_comes_and_goes() {
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        let told: Arc<Mutex<Vec<(FaceEventKind, FaceSnapshot)>>> = Arc::default();
-        let into = Arc::clone(&told);
-        first
-            .watch_faces(FaceEventSink::of_arc(Arc::new(
-                move |kind: FaceEventKind, face: &FaceSnapshot| {
-                    into.lock().unwrap().push((kind, face.clone()));
-                },
-            )))
-            .expect("an open session watches its faces");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        until_members_know_each_other(&first, &second);
-        eventually("the watcher to be told the second came", || {
-            told.lock()
-                .unwrap()
-                .iter()
-                .any(|(kind, face)| *kind == FaceEventKind::Up && face.zid[..4] == [2; 4])
-        });
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the first joins");
+            let told: Arc<Mutex<Vec<(FaceEventKind, FaceSnapshot)>>> = Arc::default();
+            let into = Arc::clone(&told);
+            first
+                .watch_faces(FaceEventSink::of_arc(Arc::new(
+                    move |kind: FaceEventKind, face: &FaceSnapshot| {
+                        into.lock().unwrap().push((kind, face.clone()));
+                    },
+                )))
+                .expect("an open session watches its faces");
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the second joins");
+            members_know_each_other(&turns, &first, &second);
+            turns.until("the watcher to be told the second came", || {
+                told.lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(kind, face)| *kind == FaceEventKind::Up && face.zid[..4] == [2; 4])
+            });
 
-        let faces = first.face_snapshots();
-        assert_eq!(faces.len(), 1, "one member, one transport");
-        let face = &faces[0];
-        assert_eq!(face.zid[..4], [2; 4]);
-        assert_eq!(face.whatami, 1, "a peer, in its wire form");
-        assert!(face.is_multicast);
-        assert_eq!(face.links.len(), 1);
-        let link = &face.links[0];
-        assert_eq!(link.kind, Some(LinkKind::Udp));
-        assert_eq!(link.dst, "udp/192.0.2.2:7447", "the member's address");
-        assert_eq!(link.src, "udp/239.7.7.7:7447", "the group's locator");
-        assert_eq!(
-            link.group.as_ref().map(|group| group.endpoint.as_str()),
-            Some(GROUP)
-        );
+            let faces = first.face_snapshots();
+            assert_eq!(faces.len(), 1, "one member, one transport");
+            let face = &faces[0];
+            assert_eq!(face.zid[..4], [2; 4]);
+            assert_eq!(face.whatami, 1, "a peer, in its wire form");
+            assert!(face.is_multicast);
+            assert_eq!(face.links.len(), 1);
+            let link = &face.links[0];
+            assert_eq!(link.kind, Some(LinkKind::Udp));
+            assert_eq!(link.dst, "udp/192.0.2.2:7447", "the member's address");
+            assert_eq!(link.src, "udp/239.7.7.7:7447", "the group's locator");
+            assert_eq!(
+                link.group.as_ref().map(|group| group.endpoint.as_str()),
+                Some(GROUP)
+            );
 
-        SessionDrive::close(&*second);
-        eventually("the watcher to be told the second went", || {
-            told.lock()
-                .unwrap()
-                .iter()
-                .any(|(kind, face)| *kind == FaceEventKind::Down && face.zid[..4] == [2; 4])
+            SessionDrive::close(&*second);
+            turns.until("the watcher to be told the second went", || {
+                told.lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(kind, face)| *kind == FaceEventKind::Down && face.zid[..4] == [2; 4])
+            });
+            assert!(first.face_snapshots().is_empty(), "no member stands");
+            SessionDrive::close(&*first);
         });
-        assert!(first.face_snapshots().is_empty(), "no member stands");
-        SessionDrive::close(&*first);
     }
 
-    /// What a watcher of a session's faces was told, each change with the face it names, and the
-    /// condition a test waits on for the next one: a wait ends at the change it waits for, however
-    /// long the session takes to make it.
+    /// What a watcher of a session's faces was told, each change with the face it names.
     #[derive(Default)]
     struct Told {
         changes: Mutex<Vec<(FaceEventKind, FaceSnapshot)>>,
-        came: Condvar,
     }
 
     impl Told {
@@ -4196,23 +4243,6 @@ mod watched {
         /// `member`.
         fn times(&self, kind: FaceEventKind, member: u8) -> usize {
             count(&self.changes.lock().unwrap(), kind, member)
-        }
-
-        /// Wait until the watcher was told `kind` of `member` `times` times. The bound is no
-        /// clock the session runs by: it only stops a run whose change never comes from hanging.
-        fn wait_for(&self, kind: FaceEventKind, member: u8, times: usize) {
-            let changes = self.changes.lock().unwrap();
-            let (changes, waited) = self
-                .came
-                .wait_timeout_while(changes, Duration::from_secs(120), |changes| {
-                    count(changes, kind, member) < times
-                })
-                .unwrap();
-            drop(changes);
-            assert!(
-                !waited.timed_out(),
-                "the watcher was never told {kind:?} of member {member} {times} time(s)"
-            );
         }
 
         /// The members the watcher was told came, in the order it was told.
@@ -4246,7 +4276,6 @@ mod watched {
             .watch_faces(FaceEventSink::of_arc(Arc::new(
                 move |kind: FaceEventKind, face: &FaceSnapshot| {
                     into.changes.lock().unwrap().push((kind, face.clone()));
-                    into.came.notify_all();
                 },
             )))
             .expect("an open session watches its faces");
@@ -4259,50 +4288,61 @@ mod watched {
     /// came in, and the member that came first is read first, though its zid sorts after the
     /// other's. Turned red by a reader that walks the members by any order but their rows'
     /// (`Telling::read_row` as they stand or as they were announced, `Telling::standing_faces`,
-    /// `wz_capi_port::SessionApi::next_group_member`).
+    /// `wz_capi_port::SessionApi::next_group_member`). Run under each seed of `SEEDS`, every
+    /// member stepped by the test's turns.
     #[test]
     fn every_reader_reads_the_members_in_the_order_of_their_rows() {
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        let told = watch(&first);
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
-        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
-        told.wait_for(FaceEventKind::Up, 3, 1);
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        told.wait_for(FaceEventKind::Up, 2, 1);
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the first joins");
+            let told = watch(&first);
+            let third = turns
+                .open(&network, 3, member_config(3, GROUP))
+                .expect("the third joins");
+            turns.until("the watcher to be told Up of member 3, 1 time(s)", || {
+                told.times(FaceEventKind::Up, 3) >= 1
+            });
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the second joins");
+            turns.until("the watcher to be told Up of member 2, 1 time(s)", || {
+                told.times(FaceEventKind::Up, 2) >= 1
+            });
 
-        assert_eq!(told.arrivals(), [3, 2], "told in the order they came");
-        assert_eq!(
-            first.group_member_zids(),
-            [vec![3u8; 4], vec![2u8; 4]],
-            "the walk of the members by key"
-        );
-        let standing: Vec<u8> = (0..)
-            .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
-            .map(|(row, _)| row.zid[0])
-            .collect();
-        assert_eq!(standing, [3, 2], "the rows that stand");
-        // The rows as told are the face plane's, which a build without it does not keep.
-        #[cfg(feature = "connectivity")]
-        {
-            let announced: Vec<u8> = (0..)
-                .map_while(|at| first.announced_face_link_at(at))
-                .map(|told| told.row.zid[0])
+            assert_eq!(told.arrivals(), [3, 2], "told in the order they came");
+            assert_eq!(
+                first.group_member_zids(),
+                [vec![3u8; 4], vec![2u8; 4]],
+                "the walk of the members by key"
+            );
+            let standing: Vec<u8> = (0..)
+                .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
+                .map(|(row, _)| row.zid[0])
                 .collect();
-            assert_eq!(announced, [3, 2], "the rows as told");
-        }
-        let snapshots: Vec<u8> = first
-            .face_snapshots()
-            .iter()
-            .map(|face| face.zid[0])
-            .collect();
-        assert_eq!(snapshots, [3, 2], "the faces that stand");
+            assert_eq!(standing, [3, 2], "the rows that stand");
+            // The rows as told are the face plane's, which a build without it does not keep.
+            #[cfg(feature = "connectivity")]
+            {
+                let announced: Vec<u8> = (0..)
+                    .map_while(|at| first.announced_face_link_at(at))
+                    .map(|told| told.row.zid[0])
+                    .collect();
+                assert_eq!(announced, [3, 2], "the rows as told");
+            }
+            let snapshots: Vec<u8> = first
+                .face_snapshots()
+                .iter()
+                .map(|face| face.zid[0])
+                .collect();
+            assert_eq!(snapshots, [3, 2], "the faces that stand");
 
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*third);
-        SessionDrive::close(&*first);
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*third);
+            SessionDrive::close(&*first);
+        });
     }
 
     /// A cursor counts the rows that stand as they are asked for, and no other: a member that went
@@ -4364,47 +4404,64 @@ mod watched {
     /// Each member's departure is told once: the member that left on its own, as it left, and the
     /// member that stood when the group's own link was lost, as the group's session ended, and not
     /// again when the group is joined anew and that member comes back. Turned red by an end of the
-    /// group's session that tells its members nothing (`GroupFace::members_went` not called), whose
-    /// standing member is then never told gone and is listed twice once it comes back, or one that
-    /// tells a member gone again whose departure was told.
+    /// group's session that tells its members nothing (`GroupFace::members_went` not called),
+    /// whose standing member is then never told gone and is listed twice once it comes back, or
+    /// one that tells a member gone again whose departure was told. Run under each seed of
+    /// `SEEDS`, every member stepped by the test's turns.
     #[test]
     fn each_members_departure_is_told_once() {
-        let network = Arc::new(Network::default());
-        let redialling =
-            |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
-        let first = open_member(&network, 1, redialling(1)).expect("the first joins");
-        let told = watch(&first);
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_member(&network, 2, redialling(2)).expect("the second joins");
-        let third = open_member(&network, 3, redialling(3)).expect("the third joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
-        told.wait_for(FaceEventKind::Up, 2, 1);
-        told.wait_for(FaceEventKind::Up, 3, 1);
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let redialling =
+                |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
+            let first = turns
+                .open(&network, 1, redialling(1))
+                .expect("the first joins");
+            let told = watch(&first);
+            let second = turns
+                .open(&network, 2, redialling(2))
+                .expect("the second joins");
+            let third = turns
+                .open(&network, 3, redialling(3))
+                .expect("the third joins");
+            turns.until("the watcher to be told Up of member 2, 1 time(s)", || {
+                told.times(FaceEventKind::Up, 2) >= 1
+            });
+            turns.until("the watcher to be told Up of member 3, 1 time(s)", || {
+                told.times(FaceEventKind::Up, 3) >= 1
+            });
 
-        SessionDrive::close(&*second);
-        told.wait_for(FaceEventKind::Down, 2, 1);
+            SessionDrive::close(&*second);
+            turns.until("the watcher to be told Down of member 2, 1 time(s)", || {
+                told.times(FaceEventKind::Down, 2) >= 1
+            });
 
-        network.cut(1);
-        // The third goes with the group's session, and comes back to the group joined anew.
-        told.wait_for(FaceEventKind::Down, 3, 1);
-        told.wait_for(FaceEventKind::Up, 3, 2);
-        assert_eq!(
-            first.group_member_zids(),
-            [vec![3u8; 4]],
-            "the third, once, and not the second"
-        );
-        assert_eq!(told.times(FaceEventKind::Down, 2), 1, "the second's, once");
-        assert_eq!(told.times(FaceEventKind::Down, 3), 1, "the third's, once");
-        let snapshots: Vec<u8> = first
-            .face_snapshots()
-            .iter()
-            .map(|face| face.zid[0])
-            .collect();
-        assert_eq!(snapshots, [3], "one row for the third");
+            network.cut(1);
+            // The third goes with the group's session, and comes back to the group joined anew.
+            turns.until("the watcher to be told Down of member 3, 1 time(s)", || {
+                told.times(FaceEventKind::Down, 3) >= 1
+            });
+            turns.until("the watcher to be told Up of member 3, 2 time(s)", || {
+                told.times(FaceEventKind::Up, 3) >= 2
+            });
+            assert_eq!(
+                first.group_member_zids(),
+                [vec![3u8; 4]],
+                "the third, once, and not the second"
+            );
+            assert_eq!(told.times(FaceEventKind::Down, 2), 1, "the second's, once");
+            assert_eq!(told.times(FaceEventKind::Down, 3), 1, "the third's, once");
+            let snapshots: Vec<u8> = first
+                .face_snapshots()
+                .iter()
+                .map(|face| face.zid[0])
+                .collect();
+            assert_eq!(snapshots, [3], "one row for the third");
 
-        SessionDrive::close(&*third);
-        SessionDrive::close(&*first);
+            SessionDrive::close(&*third);
+            SessionDrive::close(&*first);
+        });
     }
 }
 
@@ -4419,15 +4476,21 @@ mod alive {
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 
     use super::{
-        eventually, member_config, open_member, until_members_know_each_other, Engine, Network,
-        GROUP,
+        each_seed, member_config, members_know_each_other, open_member, Network, Turns, GROUP,
     };
 
     /// What a liveliness subscriber heard: each sample as its kind and key.
     type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
 
     /// Subscribe to the tokens on `keyexpr` of `engine`, with `history`.
-    fn subscribe(engine: &Engine, keyexpr: &str, history: bool) -> (EntityRow, Heard) {
+    fn subscribe<
+        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
+        C: wz_runtime_coop::ClockSource + Clone + 'static,
+    >(
+        engine: &crate::Session<crate::tests::AppLinks<E>, C>,
+        keyexpr: &str,
+        history: bool,
+    ) -> (EntityRow, Heard) {
         let heard: Heard = Arc::default();
         let into = heard.clone();
         let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
@@ -4448,36 +4511,40 @@ mod alive {
     }
 
     /// A token the first member declared while it was alone in the group, whose announcement no
-    /// one heard, reaches the second member's liveliness subscriber by the Interest the
-    /// subscriber asks the group with: the first answers it from the tokens its session holds.
+    /// one heard, reaches the second member's liveliness subscriber by the Interest the subscriber
+    /// asks the group with: the first answers it from the tokens its session holds. Run under each
+    /// seed of `SEEDS`, every member stepped by the test's turns.
     #[test]
     fn a_liveliness_subscriber_asks_the_group_for_the_tokens_its_members_hold() {
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let _token = first
-            .declare_entity_on_wire(
-                "demo/alive/one",
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::token(()),
-            )
-            .map(|declared| declared.id)
-            .expect("the engine has liveliness");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        until_members_know_each_other(&first, &second);
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the first joins");
+            let _token = first
+                .declare_entity_on_wire(
+                    "demo/alive/one",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .map(|declared| declared.id)
+                .expect("the engine has liveliness");
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the second joins");
+            members_know_each_other(&turns, &first, &second);
 
-        let (_subscriber, heard) = subscribe(&second, "demo/alive/**", true);
-        eventually("the first's token to reach the second's subscriber", || {
-            heard
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(kind, key)| *kind == LivelinessSampleKind::Put && key == "demo/alive/one")
+            let (_subscriber, heard) = subscribe(&second, "demo/alive/**", true);
+            turns.until("the first's token to reach the second's subscriber", || {
+                heard.lock().unwrap().iter().any(|(kind, key)| {
+                    *kind == LivelinessSampleKind::Put && key == "demo/alive/one"
+                })
+            });
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
         });
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
     }
 
     /// A liveliness subscriber's ask of the group's tokens ends on the group with the subscriber:
@@ -4574,15 +4641,29 @@ mod mapped {
     use wz_session_core::locality::Locality;
 
     use super::{
-        eventually, member_config, open_member, put_beside_the_reads, sent_beside_the_reads,
-        subscribe, until_members_know_each_other, Engine, EngineHold, Network, OpenError, GROUP,
+        each_seed, member_config, members_know_each_other, open_member, subscribe, world_put,
+        Engine, EngineHold, Network, OpenError, Turns, WorldMember, GROUP,
     };
 
     /// A member of the group, told the session's keyexprs.
     fn open_mapped(network: &Arc<Network>, member: u8) -> Result<EngineHold<Engine>, OpenError> {
+        open_member(network, member, mapped_config(member))
+    }
+
+    /// [`open_mapped`], the member stepped by `turns`.
+    fn open_mapped_in(
+        turns: &Turns,
+        network: &Arc<Network>,
+        member: u8,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
+        turns.open(network, member, mapped_config(member))
+    }
+
+    /// The config of a member told the session's keyexprs.
+    fn mapped_config(member: u8) -> crate::tests::Stated {
         let mut config: crate::tests::Stated = member_config(member, GROUP);
         config.groups[0].declarations = GroupDeclarations::Mapped;
-        open_member(network, member, config)
+        config
     }
 
     /// A key expression held on a group told the session's keyexprs is declared on the group by
@@ -4788,71 +4869,73 @@ mod mapped {
             })
     }
 
-    /// A get on a group told the session's keyexprs names its key by the declaration the group
-    /// was told, as a put does: once the declaration has left, nothing the member sends carries
-    /// the key's text again, the query included. A member that comes up asks for the keyexprs held
-    /// and is answered from the table with each key's text, as zenoh-pico answers it
+    /// A get on a group told the session's keyexprs names its key by the declaration the group was
+    /// told, as a put does: once the declaration has left, nothing the member sends carries the
+    /// key's text again, the query included. A member that comes up asks for the keyexprs held and
+    /// is answered from the table with each key's text, as zenoh-pico answers it
     /// (`vendor/zenoh-pico/src/session/interest.c` @
     /// `ret = _z_interest_send_decl_resource(zn, id, NULL, restr_key_opt);`), so the key is
     /// declared before the second comes up and the get waits for that answer, read off the
-    /// datagrams: the members knowing each other says nothing of the ask that follows a JOIN.
+    /// datagrams: the members knowing each other says nothing of the ask that follows a JOIN. Run
+    /// under each seed of `SEEDS`, every member stepped by the test's turns.
     #[cfg(feature = "query")]
     #[test]
     fn a_get_by_a_declared_keyexpr_names_its_key_by_the_declaration() {
-        use wz_capi_port::ReplyCallback;
-        use wz_session_core::query_options::QueryOptions;
-        use wz_session_core::reply_sink::ReplyRef;
-        use wz_session_core::wire_const::T_MID_JOIN;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            use wz_capi_port::ReplyCallback;
+            use wz_session_core::query_options::QueryOptions;
+            use wz_session_core::reply_sink::ReplyRef;
+            use wz_session_core::wire_const::T_MID_JOIN;
 
-        let network = Arc::new(Network::default());
-        let first = open_mapped(&network, 1).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let id = crate::tests::held_mapping(
-            &first
-                .acquire_keyexpr("demo/mapped/q")
-                .expect("a session with ids left declares a keyexpr"),
-        );
-        // The first told the group the key while it was alone: what carries the key from the
-        // first after this is its answer to the second's ask.
-        network.datagrams.lock().unwrap().clear();
-        let second = open_mapped(&network, 2).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        until_members_know_each_other(&first, &second);
-        eventually("the first to answer the second's ask", || {
-            carried(&network, 1, b"mapped/q")
-        });
-        network.datagrams.lock().unwrap().clear();
+            let network = Arc::new(Network::default());
+            let first = open_mapped_in(&turns, &network, 1).expect("the first joins");
+            let id = crate::tests::held_mapping(
+                &first
+                    .acquire_keyexpr("demo/mapped/q")
+                    .expect("a session with ids left declares a keyexpr"),
+            );
+            // The first told the group the key while it was alone: what carries the key from the
+            // first after this is its answer to the second's ask.
+            network.datagrams.lock().unwrap().clear();
+            let second = open_mapped_in(&turns, &network, 2).expect("the second joins");
+            members_know_each_other(&turns, &first, &second);
+            turns.until("the first to answer the second's ask", || {
+                carried(&network, 1, b"mapped/q")
+            });
+            network.datagrams.lock().unwrap().clear();
 
-        let mut opts = QueryOptions::get();
-        opts.allowed_destination = Locality::Remote;
-        opts.timeout_ms = 500;
-        let issued = first.issue_get(
-            &wz_capi_port::GetOrder::plain(
-                "demo/mapped/q",
-                &WireKey::aliased(id, None),
-                wz_capi_port::GetOf::Query(opts.ask()),
-            ),
-            None,
-            ReplyCallback::shared(|_view: &ReplyRef<'_>| {}),
-        );
-        assert!(issued.is_ok(), "the get was asked");
-        // The query is the first datagram after the clear that is not a beacon.
-        eventually("the query to leave", || {
-            network
-                .datagrams
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(from, datagram)| {
-                    *from == 1 && datagram.first().is_some_and(|h| h & 0x1f != T_MID_JOIN)
-                })
+            let mut opts = QueryOptions::get();
+            opts.allowed_destination = Locality::Remote;
+            opts.timeout_ms = 500;
+            let issued = first.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/mapped/q",
+                    &WireKey::aliased(id, None),
+                    wz_capi_port::GetOf::Query(opts.ask()),
+                ),
+                None,
+                ReplyCallback::shared(|_view: &ReplyRef<'_>| {}),
+            );
+            assert!(issued.is_ok(), "the get was asked");
+            // The query is the first datagram after the clear that is not a beacon.
+            turns.until("the query to leave", || {
+                network
+                    .datagrams
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(from, datagram)| {
+                        *from == 1 && datagram.first().is_some_and(|h| h & 0x1f != T_MID_JOIN)
+                    })
+            });
+            assert!(
+                !carried(&network, 1, b"mapped/q"),
+                "the query named its key by the declaration"
+            );
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
         });
-        assert!(
-            !carried(&network, 1, b"mapped/q"),
-            "the query named its key by the declaration"
-        );
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
     }
 
     /// A write filter's Interest ends on the group from the filter's row as it goes: one datagram
@@ -4895,208 +4978,222 @@ mod mapped {
 
     /// A write filter asks the group for its members' subscribers, and the answer of a member
     /// whose subscriber was declared before this session joined, which it never heard announced,
-    /// opens the filter: it holds a put back until then, and not after.
+    /// opens the filter: it holds a put back until then, and not after. Run under each seed of
+    /// `SEEDS`, every member stepped by the test's turns.
     #[test]
     fn a_write_filter_asks_the_group_and_a_members_answer_opens_it() {
-        let network = Arc::new(Network::default());
-        let second = open_mapped(&network, 2).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        let _heard = subscribe(&second, "demo/mapped/**");
-        let first = open_mapped(&network, 1).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        until_members_know_each_other(&first, &second);
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let second = open_mapped_in(&turns, &network, 2).expect("the second joins");
+            let _heard = subscribe(&second, "demo/mapped/**");
+            let first = open_mapped_in(&turns, &network, 1).expect("the first joins");
+            members_know_each_other(&turns, &first, &second);
 
-        let filter = first
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                "demo/mapped/a",
-                &WireKey::literal(),
-                None,
-                Locality::Remote,
-                None,
-            )
-            .expect("a session with ids left declares a filter")
-            .id;
-        eventually("the member's answer to open the filter", || {
-            !first.write_filter_holds_back(filter)
+            let filter = first
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "demo/mapped/a",
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares a filter")
+                .id;
+            turns.until("the member's answer to open the filter", || {
+                !first.write_filter_holds_back(filter)
+            });
+            first.undeclare_write_filter(filter);
+            SessionDrive::close(&*first);
+            SessionDrive::close(&*second);
         });
-        first.undeclare_write_filter(filter);
-        SessionDrive::close(&*first);
-        SessionDrive::close(&*second);
     }
 
     /// A put names its key by the keyexpr the session declared, which a member that joined after
     /// the declaration learns by asking the group for its members' keyexprs as it comes up: the
-    /// put reaches its subscriber.
+    /// put reaches its subscriber. Run under each seed of `SEEDS`, every member stepped by the
+    /// test's turns.
     #[test]
     fn a_put_by_a_declared_keyexpr_reaches_a_member_that_asked_for_it() {
-        let network = Arc::new(Network::default());
-        let first = open_mapped(&network, 1).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let held = first
-            .acquire_keyexpr("demo/mapped/b")
-            .expect("a session with ids left declares a keyexpr");
-        let id = crate::tests::held_mapping(&held);
-        let second = open_mapped(&network, 2).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        until_members_know_each_other(&first, &second);
-        let heard = subscribe(&second, "demo/mapped/**");
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let first = open_mapped_in(&turns, &network, 1).expect("the first joins");
+            let held = first
+                .acquire_keyexpr("demo/mapped/b")
+                .expect("a session with ids left declares a keyexpr");
+            let id = crate::tests::held_mapping(&held);
+            let second = open_mapped_in(&turns, &network, 2).expect("the second joins");
+            members_know_each_other(&turns, &first, &second);
+            let heard = subscribe(&second, "demo/mapped/**");
 
-        eventually("a put by the declaration to reach the second", || {
-            sent_beside_the_reads(|| {
-                first.publish_on_wire_all(
-                    "demo/mapped/b",
-                    &WireKey::aliased(id, None),
-                    b"by-its-declaration",
-                    &wz_session_core::publish_options::PublishOptions::put()
-                        .with_locality(wz_session_core::locality::Locality::Remote),
-                )
+            turns.until("a put by the declaration to reach the second", || {
+                first
+                    .publish_on_wire_all(
+                        "demo/mapped/b",
+                        &WireKey::aliased(id, None),
+                        b"by-its-declaration",
+                        &wz_session_core::publish_options::PublishOptions::put()
+                            .with_locality(wz_session_core::locality::Locality::Remote),
+                    )
+                    .expect("a put the group carries");
+                heard
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|payload| payload == b"by-its-declaration")
             });
-            heard
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|payload| payload == b"by-its-declaration")
+            // A literal put still reaches it, by the same group.
+            world_put(&first, "demo/mapped/c", b"by-its-literal");
+            turns.until("a literal put to reach the second", || {
+                heard
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|payload| payload == b"by-its-literal")
+            });
+            held.release(&*first);
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
         });
-        // A literal put still reaches it, by the same group.
-        put_beside_the_reads(&first, "demo/mapped/c", b"by-its-literal");
-        eventually("a literal put to reach the second", || {
-            heard
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|payload| payload == b"by-its-literal")
-        });
-        held.release(&*first);
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
     }
 
-    /// A member that asks the group for its keyexprs as it comes up has not admitted the member
-    /// it asks yet, and drops a frame of a member it has not admitted: the answer reaches it
-    /// because a JOIN of the member asked leaves between the ask and the answer. Read off the order
-    /// the group's datagrams were sent in once the answer has left, not off how long it took.
-    /// Turned red by an answer sent at once while the JOIN the ask asked for is left to the next
-    /// step (`GroupTx::join_ahead` where the group's read answers a member).
+    /// A member that asks the group for its keyexprs as it comes up has not admitted the member it
+    /// asks yet, and drops a frame of a member it has not admitted: the answer reaches it because
+    /// a JOIN of the member asked leaves between the ask and the answer. Read off the order the
+    /// group's datagrams were sent in once the answer has left, not off how long it took. Turned
+    /// red by an answer sent at once while the JOIN the ask asked for is left to the next step
+    /// (`GroupTx::join_ahead` where the group's read answers a member). Run under each seed of
+    /// `SEEDS`, every member stepped by the test's turns.
     #[test]
     fn a_members_ask_for_keyexprs_is_answered_behind_a_join_of_the_member_asked() {
-        use wz_session_core::wire_const::T_MID_JOIN;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            use wz_session_core::wire_const::T_MID_JOIN;
 
-        let is_join = |datagram: &[u8]| datagram.first().is_some_and(|h| h & 0x1f == T_MID_JOIN);
-        let carries = |datagram: &[u8]| datagram.windows(8).any(|at| at == b"mapped/e");
-        let network = Arc::new(Network::default());
-        let first = open_mapped(&network, 1).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let held = first
-            .acquire_keyexpr("demo/mapped/e")
-            .expect("a session with ids left declares a keyexpr");
-        // The first told the group the key while it was alone: no answer to an ask.
-        network.datagrams.lock().unwrap().clear();
-        let second = open_mapped(&network, 2).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        eventually("the first to answer the second's ask", || {
-            network
-                .datagrams
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(from, datagram)| *from == 1 && carries(datagram.as_slice()))
-        });
-        let sent = network.datagrams.lock().unwrap().clone();
-        // The second's first datagram that is no beacon is the ask it sends as it comes up.
-        let ask = sent
-            .iter()
-            .position(|(from, datagram)| *from == 2 && !is_join(datagram.as_slice()))
-            .expect("the second asked");
-        let answer = sent
-            .iter()
-            .position(|(from, datagram)| *from == 1 && carries(datagram.as_slice()))
-            .expect("the first answered");
-        assert!(ask < answer, "CONTROL: the answer follows the ask");
-        assert!(
-            sent.get(ask..answer).is_some_and(|between| between
-                .iter()
-                .any(|(from, datagram)| *from == 1 && is_join(datagram.as_slice()))),
-            "a JOIN of the first lies between the second's ask and the first's answer"
-        );
-        held.release(&*first);
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
-    }
-
-    /// A member whose group link was lost joins the group again with a join of its own, which asks
-    /// the group for its members' keyexprs once more, behind that join's first JOIN: a member
-    /// that still holds the old join's numbers takes nothing of the new one before its JOIN. Read
-    /// off the order the datagrams were sent in once the ask was answered, not off how long it
-    /// took. Turned red by an ask made before the join's link is up, spent there and reaching no
-    /// one (`Groups::ask_group` called before the join is up), or one that leaves ahead of the join's first JOIN
-    /// (`GroupTx::join_at_once` establishing the link before it).
-    #[test]
-    fn a_member_joined_again_asks_for_keyexprs_behind_its_first_join() {
-        use wz_session_core::wire_const::T_MID_JOIN;
-
-        let is_join = |datagram: &[u8]| datagram.first().is_some_and(|h| h & 0x1f == T_MID_JOIN);
-        let carries = |datagram: &[u8]| datagram.windows(8).any(|at| at == b"mapped/r");
-        let redialling = |member: u8| {
-            let mut config: crate::tests::Stated = member_config(member, GROUP);
-            config.groups[0].declarations = GroupDeclarations::Mapped;
-            config.limits = crate::tests::rejoined_after(100);
-            config
-        };
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, redialling(1)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let held = first
-            .acquire_keyexpr("demo/mapped/r")
-            .expect("a session with ids left declares a keyexpr");
-        // The first told the group the key while it was alone: what carries the key from the
-        // first after this is an answer to an ask.
-        network.datagrams.lock().unwrap().clear();
-        let second = open_member(&network, 2, redialling(2)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        until_members_know_each_other(&first, &second);
-        // The first join's ask is answered before the cut, so an answer read after it is the new
-        // join's: knowing each other's JOIN says nothing of the ask that follows it.
-        eventually(
-            "the first to answer the ask of the second's first join",
-            || {
+            let is_join =
+                |datagram: &[u8]| datagram.first().is_some_and(|h| h & 0x1f == T_MID_JOIN);
+            let carries = |datagram: &[u8]| datagram.windows(8).any(|at| at == b"mapped/e");
+            let network = Arc::new(Network::default());
+            let first = open_mapped_in(&turns, &network, 1).expect("the first joins");
+            let held = first
+                .acquire_keyexpr("demo/mapped/e")
+                .expect("a session with ids left declares a keyexpr");
+            // The first told the group the key while it was alone: no answer to an ask.
+            network.datagrams.lock().unwrap().clear();
+            let second = open_mapped_in(&turns, &network, 2).expect("the second joins");
+            turns.until("the first to answer the second's ask", || {
                 network
                     .datagrams
                     .lock()
                     .unwrap()
                     .iter()
-                    .any(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))
-            },
-        );
-
-        network.cut(2);
-        // What the second sends from here on is its new join's: the old one's link is closed.
-        let from = network.datagrams.lock().unwrap().len();
-        // The first answers the first join's ask behind a JOIN of its own, which may leave after
-        // the cut: only a datagram carrying the key after the new join's first one answers it.
-        let new_join_and_answer = |sent: &[(u8, Vec<u8>)]| {
-            let opened = sent.iter().position(|(member, _)| *member == 2)?;
-            let answer = sent[opened..]
+                    .any(|(from, datagram)| *from == 1 && carries(datagram.as_slice()))
+            });
+            let sent = network.datagrams.lock().unwrap().clone();
+            // The second's first datagram that is no beacon is the ask it sends as it comes up.
+            let ask = sent
                 .iter()
-                .position(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))?;
-            Some((opened, opened + answer))
-        };
-        eventually(
-            "the first to answer the ask of the second's new join",
-            || new_join_and_answer(&network.datagrams.lock().unwrap()[from..]).is_some(),
-        );
-        assert_eq!(network.joins_of(2), 2, "CONTROL: joined again");
-        let sent = network.datagrams.lock().unwrap()[from..].to_vec();
-        let (opened, answer) =
-            new_join_and_answer(sent.as_slice()).expect("the first answered the new join");
-        assert!(
-            is_join(sent[opened].1.as_slice()),
-            "the new join's first datagram is its JOIN"
-        );
-        assert!(opened < answer, "CONTROL: the answer follows the new join");
-        held.release(&*first);
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
+                .position(|(from, datagram)| *from == 2 && !is_join(datagram.as_slice()))
+                .expect("the second asked");
+            let answer = sent
+                .iter()
+                .position(|(from, datagram)| *from == 1 && carries(datagram.as_slice()))
+                .expect("the first answered");
+            assert!(ask < answer, "CONTROL: the answer follows the ask");
+            assert!(
+                sent.get(ask..answer).is_some_and(|between| between
+                    .iter()
+                    .any(|(from, datagram)| *from == 1 && is_join(datagram.as_slice()))),
+                "a JOIN of the first lies between the second's ask and the first's answer"
+            );
+            held.release(&*first);
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
+    }
+
+    /// A member whose group link was lost joins the group again with a join of its own, which asks
+    /// the group for its members' keyexprs once more, behind that join's first JOIN: a member that
+    /// still holds the old join's numbers takes nothing of the new one before its JOIN. Read off
+    /// the order the datagrams were sent in once the ask was answered, not off how long it took.
+    /// Turned red by an ask made before the join's link is up, spent there and reaching no one
+    /// (`Groups::ask_group` called before the join is up), or one that leaves ahead of the join's
+    /// first JOIN (`GroupTx::join_at_once` establishing the link before it). Run under each seed
+    /// of `SEEDS`, every member stepped by the test's turns.
+    #[test]
+    fn a_member_joined_again_asks_for_keyexprs_behind_its_first_join() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            use wz_session_core::wire_const::T_MID_JOIN;
+
+            let is_join =
+                |datagram: &[u8]| datagram.first().is_some_and(|h| h & 0x1f == T_MID_JOIN);
+            let carries = |datagram: &[u8]| datagram.windows(8).any(|at| at == b"mapped/r");
+            let redialling = |member: u8| {
+                let mut config: crate::tests::Stated = member_config(member, GROUP);
+                config.groups[0].declarations = GroupDeclarations::Mapped;
+                config.limits = crate::tests::rejoined_after(100);
+                config
+            };
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, redialling(1))
+                .expect("the first joins");
+            let held = first
+                .acquire_keyexpr("demo/mapped/r")
+                .expect("a session with ids left declares a keyexpr");
+            // The first told the group the key while it was alone: what carries the key from the
+            // first after this is an answer to an ask.
+            network.datagrams.lock().unwrap().clear();
+            let second = turns
+                .open(&network, 2, redialling(2))
+                .expect("the second joins");
+            members_know_each_other(&turns, &first, &second);
+            // The first join's ask is answered before the cut, so an answer read after it is the new
+            // join's: knowing each other's JOIN says nothing of the ask that follows it.
+            turns.until(
+                "the first to answer the ask of the second's first join",
+                || {
+                    network
+                        .datagrams
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))
+                },
+            );
+
+            network.cut(2);
+            // What the second sends from here on is its new join's: the old one's link is closed.
+            let from = network.datagrams.lock().unwrap().len();
+            // The first answers the first join's ask behind a JOIN of its own, which may leave after
+            // the cut: only a datagram carrying the key after the new join's first one answers it.
+            let new_join_and_answer = |sent: &[(u8, Vec<u8>)]| {
+                let opened = sent.iter().position(|(member, _)| *member == 2)?;
+                let answer = sent[opened..]
+                    .iter()
+                    .position(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))?;
+                Some((opened, opened + answer))
+            };
+            turns.until(
+                "the first to answer the ask of the second's new join",
+                || new_join_and_answer(&network.datagrams.lock().unwrap()[from..]).is_some(),
+            );
+            assert_eq!(network.joins_of(2), 2, "CONTROL: joined again");
+            let sent = network.datagrams.lock().unwrap()[from..].to_vec();
+            let (opened, answer) =
+                new_join_and_answer(sent.as_slice()).expect("the first answered the new join");
+            assert!(
+                is_join(sent[opened].1.as_slice()),
+                "the new join's first datagram is its JOIN"
+            );
+            assert!(opened < answer, "CONTROL: the answer follows the new join");
+            held.release(&*first);
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
     }
 
     /// What the first member, joined again, answers a member that comes up: before its join ends
@@ -5105,7 +5202,7 @@ mod mapped {
     /// datagrams the first sent once the newcomer opened, up to the first JOIN behind the answer
     /// that carries `kept`: the answer is queued whole at the ask and drained in one go, so it has
     /// left by then.
-    fn answer_after_a_join_again_with_keys_changed_while_ended() -> Vec<Vec<u8>> {
+    fn answer_after_a_join_again_with_keys_changed_while_ended(turns: &Turns) -> Vec<Vec<u8>> {
         use wz_capi_port::PeerLists;
         use wz_session_core::wire_const::T_MID_JOIN;
 
@@ -5118,11 +5215,11 @@ mod mapped {
             config
         };
         let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, redialling(1)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_mapped(&network, 2).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        until_members_know_each_other(&first, &second);
+        let first = turns
+            .open(&network, 1, redialling(1))
+            .expect("the first joins");
+        let second = open_mapped_in(turns, &network, 2).expect("the second joins");
+        members_know_each_other(turns, &first, &second);
         let kept = first
             .acquire_keyexpr("demo/mapped/kept")
             .expect("a session with ids left declares a keyexpr");
@@ -5132,7 +5229,7 @@ mod mapped {
 
         // The stack joins no group until the keys changed.
         network.cut_off(1);
-        eventually("the first's ended join to be read", || {
+        turns.until("the first's ended join to be read", || {
             first.group_member_zids().is_empty()
         });
         assert_eq!(network.joins_of(1), 1, "CONTROL: not joined again yet");
@@ -5141,13 +5238,12 @@ mod mapped {
             .acquire_keyexpr("demo/mapped/new")
             .expect("a session with ids left declares a keyexpr");
         network.cut_off.lock().unwrap().clear();
-        eventually("the first to join the group again", || {
+        turns.until("the first to join the group again", || {
             network.joins_of(1) == 2
         });
 
         let from = network.datagrams.lock().unwrap().len();
-        let third = open_mapped(&network, 3).expect("a newcomer joins");
-        SessionDrive::start_read_task(&*third).expect("the newcomer's read task starts");
+        let third = open_mapped_in(turns, &network, 3).expect("a newcomer joins");
         let answered = |sent: &[(u8, Vec<u8>)]| -> Option<Vec<Vec<u8>>> {
             let firsts: Vec<&Vec<u8>> = sent
                 .iter()
@@ -5165,7 +5261,7 @@ mod mapped {
                     .collect(),
             )
         };
-        eventually("the first to answer the newcomer's ask", || {
+        turns.until("the first to answer the newcomer's ask", || {
             answered(&network.datagrams.lock().unwrap()[from..]).is_some()
         });
         let sent = answered(&network.datagrams.lock().unwrap()[from..])
@@ -5178,33 +5274,40 @@ mod mapped {
         sent
     }
 
-    /// A keyexpr a member declares while its join of the group has ended is in the answer it
-    /// gives a member that asks once it is joined again: the answer is read from the session's
-    /// keyexpr table at the ask. Turned red by an answer read from what the joins told the group,
-    /// which a join that has ended skips (`GroupFace::tell` returning early).
+    /// A keyexpr a member declares while its join of the group has ended is in the answer it gives
+    /// a member that asks once it is joined again: the answer is read from the session's keyexpr
+    /// table at the ask. Turned red by an answer read from what the joins told the group, which a
+    /// join that has ended skips (`GroupFace::tell` returning early). Run under each seed of
+    /// `SEEDS`, every member stepped by the test's turns.
     #[test]
     fn a_key_declared_while_the_join_has_ended_is_answered_once_joined_again() {
-        let sent = answer_after_a_join_again_with_keys_changed_while_ended();
-        assert!(
-            sent.iter()
-                .any(|datagram| datagram.windows(10).any(|at| at == b"mapped/new")),
-            "the key declared while the join had ended is answered"
-        );
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let sent = answer_after_a_join_again_with_keys_changed_while_ended(&turns);
+            assert!(
+                sent.iter()
+                    .any(|datagram| datagram.windows(10).any(|at| at == b"mapped/new")),
+                "the key declared while the join had ended is answered"
+            );
+        });
     }
 
     /// A keyexpr a member lets go while its join of the group has ended is not in the answer it
     /// gives a member that asks once it is joined again. Turned red by an answer read from what
-    /// the joins told the group, which a join that has ended does not retract
-    /// (`GroupFace::tell` returning early).
+    /// the joins told the group, which a join that has ended does not retract (`GroupFace::tell`
+    /// returning early). Run under each seed of `SEEDS`, every member stepped by the test's turns.
     #[test]
     fn a_key_let_go_while_the_join_has_ended_is_not_answered_once_joined_again() {
-        let sent = answer_after_a_join_again_with_keys_changed_while_ended();
-        assert!(
-            !sent
-                .iter()
-                .any(|datagram| datagram.windows(11).any(|at| at == b"mapped/gone")),
-            "the key let go while the join had ended is not answered"
-        );
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let sent = answer_after_a_join_again_with_keys_changed_while_ended(&turns);
+            assert!(
+                !sent
+                    .iter()
+                    .any(|datagram| datagram.windows(11).any(|at| at == b"mapped/gone")),
+                "the key let go while the join had ended is not answered"
+            );
+        });
     }
 }
 
@@ -7947,7 +8050,7 @@ mod member_keyexprs {
     use wz_session_core::push_build::build_push_aliased;
     use wz_session_core_test_support as fx;
 
-    use super::{eventually, member_config, open_member, subscribe, Network, GROUP};
+    use super::{each_seed, member_config, subscribe, Network, Turns, GROUP};
     use crate::tests::group_said::{beacon, hand_in};
 
     /// The two members, and the key each declares under the keyexpr id 1.
@@ -7968,221 +8071,244 @@ mod member_keyexprs {
     }
 
     /// Each member puts by the id 1, the payload its own key: each put reaches the subscriber of
-    /// the key its member declared, and only that one.
+    /// the key its member declared, and only that one. Run under each seed of `SEEDS`, every
+    /// member stepped by the test's turns.
     #[test]
     fn a_put_by_a_members_id_reaches_the_key_that_member_declared() {
-        let network = Arc::new(Network::default());
-        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
-        SessionDrive::start_read_task(&*session).expect("the read task starts");
-        let on_a = subscribe(&session, "demo/alias/a");
-        let on_b = subscribe(&session, "demo/alias/b");
-        declare_one_id_for_two_keys(&network);
-        for (member, key) in MEMBERS {
-            let push = build_push_aliased(1, None, key.as_bytes()).expect("a put by the id");
-            hand_in(&network, 1, member, &encode_frame_with_push(1, push, true));
-        }
-        eventually("each member's put on its own key", || {
-            !on_a.lock().unwrap().is_empty() && !on_b.lock().unwrap().is_empty()
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let on_a = subscribe(&session, "demo/alias/a");
+            let on_b = subscribe(&session, "demo/alias/b");
+            declare_one_id_for_two_keys(&network);
+            for (member, key) in MEMBERS {
+                let push = build_push_aliased(1, None, key.as_bytes()).expect("a put by the id");
+                hand_in(&network, 1, member, &encode_frame_with_push(1, push, true));
+            }
+            turns.until("each member's put on its own key", || {
+                !on_a.lock().unwrap().is_empty() && !on_b.lock().unwrap().is_empty()
+            });
+            assert!(
+                on_a.lock()
+                    .unwrap()
+                    .iter()
+                    .all(|payload| payload == b"demo/alias/a"),
+                "the subscriber of the first member's key heard only that member's put"
+            );
+            assert!(
+                on_b.lock()
+                    .unwrap()
+                    .iter()
+                    .all(|payload| payload == b"demo/alias/b"),
+                "the subscriber of the second member's key heard only that member's put"
+            );
+            SessionDrive::close(&*session);
         });
-        assert!(
-            on_a.lock()
-                .unwrap()
-                .iter()
-                .all(|payload| payload == b"demo/alias/a"),
-            "the subscriber of the first member's key heard only that member's put"
-        );
-        assert!(
-            on_b.lock()
-                .unwrap()
-                .iter()
-                .all(|payload| payload == b"demo/alias/b"),
-            "the subscriber of the second member's key heard only that member's put"
-        );
-        SessionDrive::close(&*session);
     }
 
-    /// Each member declares a subscriber by the id 1: each opens the session's write filter on
-    /// the key its own member declared.
+    /// Each member declares a subscriber by the id 1: each opens the session's write filter on the
+    /// key its own member declared. Run under each seed of `SEEDS`, every member stepped by the
+    /// test's turns.
     #[test]
     fn a_subscriber_by_a_members_id_opens_the_filter_on_the_key_that_member_declared() {
-        let network = Arc::new(Network::default());
-        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
-        SessionDrive::start_read_task(&*session).expect("the read task starts");
-        let filter = |key: &str| {
-            session
-                .declare_write_filter(
-                    FilterPlane::Subscribers,
-                    key,
-                    &WireKey::literal(),
-                    None,
-                    Locality::Remote,
-                    None,
-                )
-                .expect("a session with ids left declares")
-                .id
-        };
-        let (on_a, on_b) = (filter("demo/alias/a"), filter("demo/alias/b"));
-        assert!(
-            session.write_filter_active(on_a) && session.write_filter_active(on_b),
-            "CONTROL: no member holds a subscriber yet"
-        );
-        declare_one_id_for_two_keys(&network);
-        for (member, _) in MEMBERS {
-            let subscriber = fx::stamped(fx::declare(fx::decl_subscriber(2, 1, None)));
-            hand_in(
-                &network,
-                1,
-                member,
-                &encode_frame_with_declare(1, subscriber, true),
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let filter = |key: &str| {
+                session
+                    .declare_write_filter(
+                        FilterPlane::Subscribers,
+                        key,
+                        &WireKey::literal(),
+                        None,
+                        Locality::Remote,
+                        None,
+                    )
+                    .expect("a session with ids left declares")
+                    .id
+            };
+            let (on_a, on_b) = (filter("demo/alias/a"), filter("demo/alias/b"));
+            assert!(
+                session.write_filter_active(on_a) && session.write_filter_active(on_b),
+                "CONTROL: no member holds a subscriber yet"
             );
-        }
-        eventually(
-            "each member's subscriber to open the filter on its own key",
-            || !session.write_filter_active(on_a) && !session.write_filter_active(on_b),
-        );
-        SessionDrive::close(&*session);
+            declare_one_id_for_two_keys(&network);
+            for (member, _) in MEMBERS {
+                let subscriber = fx::stamped(fx::declare(fx::decl_subscriber(2, 1, None)));
+                hand_in(
+                    &network,
+                    1,
+                    member,
+                    &encode_frame_with_declare(1, subscriber, true),
+                );
+            }
+            turns.until(
+                "each member's subscriber to open the filter on its own key",
+                || !session.write_filter_active(on_a) && !session.write_filter_active(on_b),
+            );
+            SessionDrive::close(&*session);
+        });
     }
 
-    /// The first member leaves after both declared a subscriber under the id 2: its subscriber goes
-    /// with it, handed to the session as the undeclaration it would have sent, so the write filter
-    /// on its key closes again, while the member that stays keeps the filter on its own key open.
-    /// Turned red by a departure that hands the session nothing of what the member declared
+    /// The first member leaves after both declared a subscriber under the id 2: its subscriber
+    /// goes with it, handed to the session as the undeclaration it would have sent, so the write
+    /// filter on its key closes again, while the member that stays keeps the filter on its own key
+    /// open. Turned red by a departure that hands the session nothing of what the member declared
     /// (`DirectSink::retract_member`), or that retracts the other member's subscriber of one id.
+    /// Run under each seed of `SEEDS`, every member stepped by the test's turns.
     #[test]
     fn a_member_that_leaves_takes_its_subscriber_and_the_other_keeps_its_own() {
-        let network = Arc::new(Network::default());
-        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
-        SessionDrive::start_read_task(&*session).expect("the read task starts");
-        let filter = |key: &str| {
-            session
-                .declare_write_filter(
-                    FilterPlane::Subscribers,
-                    key,
-                    &WireKey::literal(),
-                    None,
-                    Locality::Remote,
-                    None,
-                )
-                .expect("a session with ids left declares")
-                .id
-        };
-        let (on_a, on_b) = (filter("demo/alias/a"), filter("demo/alias/b"));
-        declare_one_id_for_two_keys(&network);
-        for (member, _) in MEMBERS {
-            let subscriber = fx::stamped(fx::declare(fx::decl_subscriber(2, 1, None)));
-            hand_in(
-                &network,
-                1,
-                member,
-                &encode_frame_with_declare(1, subscriber, true),
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let filter = |key: &str| {
+                session
+                    .declare_write_filter(
+                        FilterPlane::Subscribers,
+                        key,
+                        &WireKey::literal(),
+                        None,
+                        Locality::Remote,
+                        None,
+                    )
+                    .expect("a session with ids left declares")
+                    .id
+            };
+            let (on_a, on_b) = (filter("demo/alias/a"), filter("demo/alias/b"));
+            declare_one_id_for_two_keys(&network);
+            for (member, _) in MEMBERS {
+                let subscriber = fx::stamped(fx::declare(fx::decl_subscriber(2, 1, None)));
+                hand_in(
+                    &network,
+                    1,
+                    member,
+                    &encode_frame_with_declare(1, subscriber, true),
+                );
+            }
+            turns.until("CONTROL: each member's subscriber opens its filter", || {
+                !session.write_filter_active(on_a) && !session.write_filter_active(on_b)
+            });
+            let [(leaving, _), _] = MEMBERS;
+            let mut close = [0u8; 8];
+            let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+            hand_in(&network, 1, leaving, &close[..len]);
+            turns.until("the leaving member's subscriber goes with it", || {
+                session.write_filter_active(on_a)
+            });
+            assert!(
+                !session.write_filter_active(on_b),
+                "the staying member's subscriber of the same id keeps its filter open"
             );
-        }
-        eventually("CONTROL: each member's subscriber opens its filter", || {
-            !session.write_filter_active(on_a) && !session.write_filter_active(on_b)
+            SessionDrive::close(&*session);
         });
-        let [(leaving, _), _] = MEMBERS;
-        let mut close = [0u8; 8];
-        let len = encode_multicast_close_into_slice(&mut close).expect("a close");
-        hand_in(&network, 1, leaving, &close[..len]);
-        eventually("the leaving member's subscriber goes with it", || {
-            session.write_filter_active(on_a)
-        });
-        assert!(
-            !session.write_filter_active(on_b),
-            "the staying member's subscriber of the same id keeps its filter open"
-        );
-        SessionDrive::close(&*session);
     }
 
     /// The first member leaves after both declared the id 1: what it declared goes with it, and
     /// the member that stays keeps its own declaration of the same id, so its put by the id still
-    /// reaches the key it declared, and only that one.
+    /// reaches the key it declared, and only that one. Run under each seed of `SEEDS`, every
+    /// member stepped by the test's turns.
     #[test]
     fn a_member_that_leaves_takes_its_keyexprs_and_the_other_keeps_its_own() {
-        let network = Arc::new(Network::default());
-        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
-        SessionDrive::start_read_task(&*session).expect("the read task starts");
-        let on_a = subscribe(&session, "demo/alias/a");
-        let on_b = subscribe(&session, "demo/alias/b");
-        declare_one_id_for_two_keys(&network);
-        let [(leaving, _), (staying, _)] = MEMBERS;
-        let mut close = [0u8; 8];
-        let len = encode_multicast_close_into_slice(&mut close).expect("a close");
-        hand_in(&network, 1, leaving, &close[..len]);
-        let push = build_push_aliased(1, None, b"after").expect("a put by the id");
-        hand_in(&network, 1, staying, &encode_frame_with_push(1, push, true));
-        eventually("the staying member's put on its own key", || {
-            !on_b.lock().unwrap().is_empty()
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let on_a = subscribe(&session, "demo/alias/a");
+            let on_b = subscribe(&session, "demo/alias/b");
+            declare_one_id_for_two_keys(&network);
+            let [(leaving, _), (staying, _)] = MEMBERS;
+            let mut close = [0u8; 8];
+            let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+            hand_in(&network, 1, leaving, &close[..len]);
+            let push = build_push_aliased(1, None, b"after").expect("a put by the id");
+            hand_in(&network, 1, staying, &encode_frame_with_push(1, push, true));
+            turns.until("the staying member's put on its own key", || {
+                !on_b.lock().unwrap().is_empty()
+            });
+            assert!(
+                on_a.lock().unwrap().is_empty(),
+                "nothing reaches the key of the member that left"
+            );
+            SessionDrive::close(&*session);
         });
-        assert!(
-            on_a.lock().unwrap().is_empty(),
-            "nothing reaches the key of the member that left"
-        );
-        SessionDrive::close(&*session);
     }
 
     /// The first member declares as many keyexprs as one peer may, then the second declares one
     /// and puts by it. A session that keeps its members' keyexprs (`GroupDeclarations::Mapped`)
     /// holds the second member's too and the put arrives; one of zenoh-pico's default
     /// (`GroupDeclarations::Entities`) holds one peer's for the whole group, so the put names an
-    /// id it does not hold and is dropped, while the member's put on the key itself, sent after it,
-    /// arrives. Turned red by a face that holds every member's whatever its session tells the
-    /// group, or by one that holds one peer's where the session keeps them.
+    /// id it does not hold and is dropped, while the member's put on the key itself, sent after
+    /// it, arrives. Turned red by a face that holds every member's whatever its session tells the
+    /// group, or by one that holds one peer's where the session keeps them. Run under each seed of
+    /// `SEEDS`, every member stepped by the test's turns.
     #[test]
     fn a_groups_face_holds_every_members_keyexprs_only_where_its_session_keeps_them() {
-        use wz_capi_port::group::GroupDeclarations;
-        use wz_session_core::caps;
-        use wz_session_core::push_build::build_push_literal;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            use wz_capi_port::group::GroupDeclarations;
+            use wz_session_core::caps;
+            use wz_session_core::push_build::build_push_literal;
 
-        let most = u16::try_from(caps::MAX_PEER_KEYEXPR_ALIASES).expect("the bound fits an id");
-        if caps::MAX_PEER_KEYEXPR_ALIASES > caps::MAX_MEMBER_KEYEXPRS {
-            // One member may not declare as many as one peer's bound: the face is never full.
-            return;
-        }
-        let declare = |id: wz_session_core::wire_id::ExprId, key: &str| {
-            fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)))
-        };
-        for (told, kept) in [
-            (GroupDeclarations::Mapped, true),
-            (GroupDeclarations::Entities, false),
-        ] {
-            let network = Arc::new(Network::default());
-            let mut config = member_config(1, GROUP);
-            for join in &mut config.groups {
-                join.declarations = told;
+            let most = u16::try_from(caps::MAX_PEER_KEYEXPR_ALIASES).expect("the bound fits an id");
+            if caps::MAX_PEER_KEYEXPR_ALIASES > caps::MAX_MEMBER_KEYEXPRS {
+                // One member may not declare as many as one peer's bound: the face is never full.
+                return;
             }
-            let session = open_member(&network, 1, config).expect("the member joins");
-            SessionDrive::start_read_task(&*session).expect("the read task starts");
-            let heard = subscribe(&session, "demo/alias/b");
-            let [(filling, _), (second, key)] = MEMBERS;
-            let mut datagram = beacon(filling);
-            for (sn, id) in (0u64..).zip(1..=most) {
-                let one = declare(id, &format!("demo/fill/{id}"));
-                datagram.extend_from_slice(&encode_frame_with_declare(sn, one, true));
+            let declare = |id: wz_session_core::wire_id::ExprId, key: &str| {
+                fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)))
+            };
+            for (told, kept) in [
+                (GroupDeclarations::Mapped, true),
+                (GroupDeclarations::Entities, false),
+            ] {
+                let network = Arc::new(Network::default());
+                let mut config = member_config(1, GROUP);
+                for join in &mut config.groups {
+                    join.declarations = told;
+                }
+                let session = turns.open(&network, 1, config).expect("the member joins");
+                let heard = subscribe(&session, "demo/alias/b");
+                let [(filling, _), (second, key)] = MEMBERS;
+                let mut datagram = beacon(filling);
+                for (sn, id) in (0u64..).zip(1..=most) {
+                    let one = declare(id, &format!("demo/fill/{id}"));
+                    datagram.extend_from_slice(&encode_frame_with_declare(sn, one, true));
+                }
+                hand_in(&network, 1, filling, &datagram);
+                let mut datagram = beacon(second);
+                datagram.extend_from_slice(&encode_frame_with_declare(0, declare(1, key), true));
+                hand_in(&network, 1, second, &datagram);
+                let by_id = build_push_aliased(1, None, b"by the id").expect("a put by the id");
+                hand_in(&network, 1, second, &encode_frame_with_push(1, by_id, true));
+                let by_key = build_push_literal(key, b"by the key").expect("a put by the key");
+                hand_in(
+                    &network,
+                    1,
+                    second,
+                    &encode_frame_with_push(2, by_key, true),
+                );
+                turns.until("the second member's put on its key itself", || {
+                    heard.lock().unwrap().iter().any(|put| put == b"by the key")
+                });
+                assert_eq!(
+                    heard.lock().unwrap().iter().any(|put| put == b"by the id"),
+                    kept,
+                    "{told:?}: the put by the id the second member declared"
+                );
+                SessionDrive::close(&*session);
             }
-            hand_in(&network, 1, filling, &datagram);
-            let mut datagram = beacon(second);
-            datagram.extend_from_slice(&encode_frame_with_declare(0, declare(1, key), true));
-            hand_in(&network, 1, second, &datagram);
-            let by_id = build_push_aliased(1, None, b"by the id").expect("a put by the id");
-            hand_in(&network, 1, second, &encode_frame_with_push(1, by_id, true));
-            let by_key = build_push_literal(key, b"by the key").expect("a put by the key");
-            hand_in(
-                &network,
-                1,
-                second,
-                &encode_frame_with_push(2, by_key, true),
-            );
-            eventually("the second member's put on its key itself", || {
-                heard.lock().unwrap().iter().any(|put| put == b"by the key")
-            });
-            assert_eq!(
-                heard.lock().unwrap().iter().any(|put| put == b"by the id"),
-                kept,
-                "{told:?}: the put by the id the second member declared"
-            );
-            SessionDrive::close(&*session);
-        }
+        });
     }
 }
 
@@ -8954,10 +9080,15 @@ mod member_interest {
     }
 
     /// A group keeps nothing of a member's FUTURE Interest: a subscriber declared after the answer
-    /// reaches the member as every declaration reaches the group, announced, and not as an answer
-    /// to the Interest. It holds with `interest-future` and without it. Turned red by a later
-    /// declaration that leaves no announcement on the group (`Replays::tell_groups`), or by one sent
-    /// as an answer of the Interest.
+    /// reaches the member as every declaration reaches the group, announced, and not as an answer to
+    /// the Interest. It holds with `interest-future` and without it. Turned red by a later declaration
+    /// that leaves no announcement on the group (`Replays::tell_groups`), or by one sent as an answer
+    /// of the Interest. A member of a compressing group learns another from its JOIN and hears it
+    /// leave by its Close before any lease runs out, as a member of a plain group does (CONTROL): each
+    /// leaves through the group's send place in a batch of its own, the `BatchHeader` in front, as the
+    /// group's data does. Turned red by a JOIN or a Close the send place sends bare
+    /// (`SendPlace::send_unframed`), which the other member drops. Run under each seed of `SEEDS`,
+    /// every member stepped by the test's turns.
     #[test]
     fn a_members_future_interest_is_met_by_the_announcement_of_a_later_declaration() {
         const INTEREST: u64 = 9;
@@ -8993,114 +9124,118 @@ mod member_interest {
         SessionDrive::close(&*session);
     }
 }
-/// A member of a compressing group learns another from its JOIN and hears it leave by its Close
-/// before any lease runs out, as a member of a plain group does (CONTROL): each leaves through the
-/// group's send place in a batch of its own, the `BatchHeader` in front, as the group's data does.
-/// Turned red by a JOIN or a Close the send place sends bare (`SendPlace::send_unframed`), which
-/// the other member drops.
 #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
 #[test]
 fn a_member_of_a_compressing_group_hears_another_leave_before_its_lease() {
-    use wz_session_core::wire_const::T_MID_CLOSE;
-    for compression in [false, true] {
-        let network = Arc::new(Network::default());
-        let config = |member| {
-            let mut config = member_config(member, GROUP);
-            for group in &mut config.groups {
-                group.profile.compression = compression;
-            }
-            config
-        };
-        let first = open_member(&network, 1, config(1)).expect("the first joins");
-        let second = open_member(&network, 2, config(2)).expect("the second joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        until_members_know_each_other(&first, &second);
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        use wz_session_core::wire_const::T_MID_CLOSE;
+        for compression in [false, true] {
+            let network = Arc::new(Network::default());
+            let config = |member| {
+                let mut config = member_config(member, GROUP);
+                for group in &mut config.groups {
+                    group.profile.compression = compression;
+                }
+                config
+            };
+            let first = turns.open(&network, 1, config(1)).expect("the first joins");
+            let second = turns
+                .open(&network, 2, config(2))
+                .expect("the second joins");
+            members_know_each_other(&turns, &first, &second);
 
-        // The lease is ten seconds and the wait five: the first hears the Close.
-        SessionDrive::close(&*second);
-        eventually("the first member to lose the second", || {
-            first.group_member_zids().is_empty()
-        });
-        let departure = network
-            .datagrams
-            .lock()
-            .unwrap()
-            .iter()
-            .rev()
-            .find(|(member, _)| *member == 2)
-            .map(|(_, datagram)| datagram.clone())
-            .expect("the second sent its Close");
-        let written: &[u8] = if compression {
-            &[0x00, T_MID_CLOSE, 0x00]
-        } else {
-            &[T_MID_CLOSE, 0x00]
-        };
-        assert_eq!(departure, written, "compression {compression}");
-        SessionDrive::close(&*first);
-    }
+            SessionDrive::close(&*second);
+            // Well inside the lease of ten seconds: the first hears the Close.
+            turns.for_ms(100);
+            assert!(
+                first.group_member_zids().is_empty(),
+                "compression {compression}: the first member lost the second by its Close"
+            );
+            let departure = network
+                .datagrams
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|(member, _)| *member == 2)
+                .map(|(_, datagram)| datagram.clone())
+                .expect("the second sent its Close");
+            let written: &[u8] = if compression {
+                &[0x00, T_MID_CLOSE, 0x00]
+            } else {
+                &[T_MID_CLOSE, 0x00]
+            };
+            assert_eq!(departure, written, "compression {compression}");
+            SessionDrive::close(&*first);
+        }
+    });
 }
 
 /// Two members of a compressing group exchange a put, each of its batches behind the
-/// `BatchHeader`, and a put whose payload lz4 shortens crosses lz4-compressed (CONTROL: a put of
-/// a plain group crosses as it is written). Turned red by a group's data batch the send place
-/// offers bare (`SendPlace::offer_batch`), which the other member drops, or a read of the group
-/// that does not inflate what it reads.
+/// `BatchHeader`, and a put whose payload lz4 shortens crosses lz4-compressed (CONTROL: a put of a
+/// plain group crosses as it is written). Turned red by a group's data batch the send place offers
+/// bare (`SendPlace::offer_batch`), which the other member drops, or a read of the group that does
+/// not inflate what it reads. Run under each seed of `SEEDS`, every member stepped by the test's
+/// turns.
 #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
 #[test]
 fn a_put_crosses_a_compressing_group_compressed() {
-    use wz_session_core::compression::decompress_batch;
-    let payload = b"a group batch compresses this, ".repeat(24);
-    for compression in [false, true] {
-        let network = Arc::new(Network::default());
-        let config = |member| {
-            let mut config = member_config(member, GROUP);
-            for group in &mut config.groups {
-                group.profile.compression = compression;
-            }
-            config
-        };
-        let first = open_member(&network, 1, config(1)).expect("the first joins");
-        let second = open_member(&network, 2, config(2)).expect("the second joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        until_members_know_each_other(&first, &second);
-        let heard = subscribe(&second, "demo/group/**");
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        use wz_session_core::compression::decompress_batch;
+        let payload = b"a group batch compresses this, ".repeat(24);
+        for compression in [false, true] {
+            let network = Arc::new(Network::default());
+            let config = |member| {
+                let mut config = member_config(member, GROUP);
+                for group in &mut config.groups {
+                    group.profile.compression = compression;
+                }
+                config
+            };
+            let first = turns.open(&network, 1, config(1)).expect("the first joins");
+            let second = turns
+                .open(&network, 2, config(2))
+                .expect("the second joins");
+            members_know_each_other(&turns, &first, &second);
+            let heard = subscribe(&second, "demo/group/**");
 
-        let since = network.datagrams.lock().unwrap().len();
-        put_beside_the_reads(&first, "demo/group/a", &payload);
-        eventually("the second member to hear the put", || {
-            heard.lock().unwrap().contains(&payload)
-        });
-        let sent: Vec<Vec<u8>> = network.datagrams.lock().unwrap()[since..]
-            .iter()
-            .filter(|(member, _)| *member == 1)
-            .map(|(_, datagram)| datagram.clone())
-            .collect();
-        let carries = |datagram: &[u8]| {
-            datagram
-                .windows(payload.len())
-                .any(|window| window == payload.as_slice())
-        };
-        if compression {
-            assert!(
-                !sent.iter().any(|datagram| carries(datagram)),
-                "no batch of a compressing group carries the payload as it is written"
-            );
-            assert!(
-                sent.iter().any(|datagram| datagram.first() == Some(&0x01)
-                    && decompress_batch(datagram, 65_536).is_some_and(|batch| carries(&batch))),
-                "one batch carries the payload lz4-compressed behind its header"
-            );
-        } else {
-            assert!(
-                sent.iter().any(|datagram| carries(datagram)),
-                "CONTROL: a plain group's batch carries the payload as it is written"
-            );
+            let since = network.datagrams.lock().unwrap().len();
+            world_put(&first, "demo/group/a", &payload);
+            turns.until("the second member to hear the put", || {
+                heard.lock().unwrap().contains(&payload)
+            });
+            let sent: Vec<Vec<u8>> = network.datagrams.lock().unwrap()[since..]
+                .iter()
+                .filter(|(member, _)| *member == 1)
+                .map(|(_, datagram)| datagram.clone())
+                .collect();
+            let carries = |datagram: &[u8]| {
+                datagram
+                    .windows(payload.len())
+                    .any(|window| window == payload.as_slice())
+            };
+            if compression {
+                assert!(
+                    !sent.iter().any(|datagram| carries(datagram)),
+                    "no batch of a compressing group carries the payload as it is written"
+                );
+                assert!(
+                    sent.iter().any(|datagram| datagram.first() == Some(&0x01)
+                        && decompress_batch(datagram, 65_536).is_some_and(|batch| carries(&batch))),
+                    "one batch carries the payload lz4-compressed behind its header"
+                );
+            } else {
+                assert!(
+                    sent.iter().any(|datagram| carries(datagram)),
+                    "CONTROL: a plain group's batch carries the payload as it is written"
+                );
+            }
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
         }
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
-    }
+    });
 }
 
 /// A build that sends only from the slots its links lend refuses a member whose group compresses,
