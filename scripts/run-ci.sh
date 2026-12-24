@@ -10165,45 +10165,20 @@ layer_c1ay_cargo_test_router_hat() {
     wz_test_args wz-ap-demo check_sessions_binary
     _runci_leg check-sessions-binary -- _runci_guarded_test "C1AY check_sessions_binary" \
         cargo test -p wz-ap-demo "${WZ_TEST_ARGS[@]}" --quiet
-    # The `driver` key of a `--sessions` session: roles that run on the session the document names,
-    # over a real loopback link (a listener holding a subscriber and a queryable, a client that
-    # publishes, puts, deletes and asks), a refused driver that names its key path, and the check
-    # that accepts a well formed one. A fourth case: a question to a suspended peer ends at its own
-    # deadline, which is the sweep a session of this process runs beside its drive loop. Two more
-    # (docs/target-build-contract.md 5c): the workload a driver plays reaches the listener (a stream
-    # at a decimal rate with a made payload, a replay of hex and text samples with mutations, each
-    # counted at the length sent), and `--driver-vocabulary` is the role table. A seventh: a Poisson
-    # stream and a stream of bursts reach the listener in full.
+    # The `driver` key of a `--sessions` session at the program: `--driver-vocabulary` is the role
+    # table (docs/target-build-contract.md 5c), a well formed driver passes the check, and a refused
+    # one names its key path and starts nothing.
     wz_test_args wz-ap-demo sessions_driver_binary
     _runci_leg sessions-driver-binary -- _runci_guarded_test "C1AY sessions_driver_binary" \
         cargo test -p wz-ap-demo "${WZ_TEST_ARGS[@]}" --quiet
-    # The other driver roles, one target per family, each over real `--sessions`
-    # processes and each with its count pinned: liveliness (a token seen to appear
-    # and go, its history, a liveliness get), and the declared querier, the
-    # forwarder and the pulled subscriber. Both are in the default build.
-    wz_test_args wz-ap-demo sessions_driver_liveliness_binary
-    _runci_leg sessions-driver-liveliness-binary -- _runci_guarded_test "C1AY sessions_driver_liveliness_binary" \
-        cargo test -p wz-ap-demo "${WZ_TEST_ARGS[@]}" --quiet
-    # The querier's fourth case is the closed loop (`think_ms`): each question after the last
-    # one's final.
-    wz_test_args wz-ap-demo sessions_driver_query_binary
-    _runci_leg sessions-driver-query-binary -- _runci_guarded_test "C1AY sessions_driver_query_binary" \
-        cargo test -p wz-ap-demo "${WZ_TEST_ARGS[@]}" --quiet
-    # The roles behind a build feature: the advanced publisher and subscriber
-    # (`advanced`) and the group member and viewer (`group`). Each target is
-    # `#![cfg(.. feature ..)]`, so a build that lost the feature would compile an
-    # empty target and `cargo test` would exit 0 having run nothing.
-    wz_test_args wz-ap-demo sessions_driver_advanced_binary
-    _runci_leg sessions-driver-advanced-binary -- _runci_guarded_test "C1AY sessions_driver_advanced_binary" \
-        cargo test -p wz-ap-demo --features advanced "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-ap-demo sessions_driver_group_binary
-    _runci_leg sessions-driver-group-binary -- _runci_guarded_test "C1AY sessions_driver_group_binary" \
-        cargo test -p wz-ap-demo --features group "${WZ_TEST_ARGS[@]}" --quiet
-    # The same document run on the cooperative engine (`--coop-engine`), with its scout role: the
-    # target is `#![cfg(feature = "engine-coop")]`, and its scout test enters a network of its own.
-    wz_test_args wz-ap-demo sessions_driver_coop_binary
-    _runci_leg sessions-driver-coop-binary -- _runci_guarded_test "C1AY sessions_driver_coop_binary" \
-        cargo test -p wz-ap-demo --features engine-coop,scouting-active "${WZ_TEST_ARGS[@]}" --quiet
+    # What the roles do, on two sessions that meet with no host between them: the tokio engine's
+    # over a link in memory, the cooperative one's (`engine-coop`) in a simulated world under each
+    # seed of the run. With them the roles behind a build feature, the survey the `scout` role asks
+    # (`scouting-active`), and the `--coop-engine` single run's own meetings (`coop_demo`), whose
+    # late subscriber is given the cached history (`advanced`).
+    _runci_leg sessions-driver-roles -- _runci_guarded_test "C1AY sessions_driver roles" \
+        cargo test -p wz-ap-demo --features engine-coop,advanced,group,scouting-active \
+        --bin wz-ap-demo "${WZ_TEST_TARGET[@]}" --quiet -- sessions_driver coop_demo::
     # R2087 (open-debt item 506) — the same argv -> exit status seam, for the qos
     # x lowlatency exclusivity that wiring `--qos` into `initiator_offer` made
     # this binary responsible for. Run at the feature set where BOTH modes are
@@ -10238,30 +10213,27 @@ layer_c1ay_cargo_test_router_hat() {
         cargo test -p wz-ap-demo \
         --features transport-multilink,routing-peer,transport-lowlatency,transport-qos,session-extcompression,session-extshm \
         "${WZ_TEST_ARGS[@]}" --quiet
-    # R2099 (open-debt item 512) — `listen/endpoints` is a LIST and the node binds
-    # every member of it. The unit half lives in `stock_config_tests` above (the
-    # argv carries both); this is the half no unit test can reach — the run-mode
-    # HOST's bind, which took `listen[0]` while the report said APPLIED.
+    # The node hosts as a process, in the one build that has both of them (`run_peer_until`,
+    # `run_router_hat_until`) and a document to start them from: a fix to one host leaves the other
+    # as it was, and every unit test passes with a flag that reaches neither.
     #
-    # The arms START NODES and DIAL them, so this is the slowest lane in C1AY by
-    # a wide margin. That is what the claim costs: a TCP connect to a bound-but-
-    # unaccepted port succeeds out of the kernel backlog, so only a real session
-    # open separates "two sockets exist" from "the accept loop watches both".
-    #
-    # The feature set is the file's own `cfg` gate plus `scouting-responder`:
-    # `zenoh-config` for `--config`, and BOTH binding run-modes because the two
-    # hosts (`run_peer_until` / `run_router_hat_until`) wrote their own bind and
-    # a fix to one would leave the other exactly as item 512 found it.
+    # Every endpoint a document lists is bound, and takes a session in: a dial to a port nobody
+    # accepts on is completed by the host, so only an open tells two sockets from two listeners.
+    # `unixsock` is the listener a test dials by a name it chose. The connect and listen phases end
+    # a node as it was told and leave one that was told nothing running, wz's behaviour before the
+    # budgets existed and upstream's default column. Beside them a node's clock (`time-hlc`), its
+    # start window, the stack its first thread has, a one-shot client's connect budget and
+    # partition, and the sessions of one process.
     wz_test_args wz-ap-demo config_listen_endpoints_binary
-    _runci_leg config-listen-endpoints-binary -- _runci_guarded_test "C1AY config_listen_endpoints_binary" \
+    _runci_leg demo-as-a-process -- _runci_guarded_test "C1AY the demo as a process" \
         cargo test -p wz-ap-demo \
-        --features zenoh-config,routing-peer,router-hat-router,scouting-responder \
-        "${WZ_TEST_ARGS[@]}" --quiet
+        --features zenoh-config,routing-peer,router-hat-router,scouting-responder,time-hlc,unixsock \
+        "${WZ_TEST_TARGET[@]}" --quiet
     # R2158 (unregistered open-debt item 230) — the CLIENT `--reconnect`
     # supervisor's re-dial schedule comes from `connect/retry`, and its default
     # when the document omits the section stays pico's constant.
     #
-    # The same argv -> behaviour seam the three legs above exist for, and the
+    # The same argv -> behaviour seam the legs above exist for, and the
     # same reason a unit test cannot stand in: `zenoh_config` proves the file
     # parses, `stock_config_tests` proves the argv carries the flag, and
     # `runner::client_reconnect_schedule_tests` proves the mapping keeps pico's
@@ -10277,35 +10249,6 @@ layer_c1ay_cargo_test_router_hat() {
     wz_test_args wz-ap-demo reconnect_retry_schedule_binary
     _runci_leg reconnect-retry-schedule-binary -- _runci_guarded_test "C1AY reconnect_retry_schedule_binary" \
         cargo test -p wz-ap-demo --features zenoh-config \
-        "${WZ_TEST_ARGS[@]}" --quiet
-    # R2159 (unregistered open-debt item 229) — the connection-retry LIFECYCLE:
-    # a node told to give up finitely GIVES UP, and a node told nothing keeps
-    # running.
-    #
-    # The seam every leg above exists for, at the one place it is a PROCESS
-    # question rather than an argv one. `zenoh_config` proves the five keys
-    # parse, `stock_config_tests` proves they reach flags, `startup_phase`'s own
-    # unit tests prove the policy resolves to upstream's arm — and all of them
-    # pass on a build where the flags reach nothing, which is the state item 229
-    # recorded. Only running the binary shows whether the node stops.
-    #
-    # `routing-peer` is named because the MESH run-modes are the wz hosts that
-    # own a bind phase and a dial phase together: `exit_on_failure: false` means
-    # "come up anyway", which is only an instruction on a node with a listener
-    # to come up as. `zenoh-config` adds the two `--config` arms — the
-    # invocation the item is actually about.
-    #
-    # Three arms are CONTROLS asserting a node is still running, and they carry
-    # as much of this round as the fatal ones do. wz's behaviour before it IS
-    # upstream's default column, so a change that made an unconfigured node give
-    # up would be a regression no fatal arm could see.
-    #
-    # One test here runs no node: it reads this binary's own source and refuses
-    # a listen address built from a port that was learned and released. The
-    # other arms cannot see that defect, which failed only under a race.
-    wz_test_args wz-ap-demo startup_phase_lifecycle_binary
-    _runci_leg startup-phase-lifecycle-binary -- _runci_guarded_test "C1AY startup_phase_lifecycle_binary" \
-        cargo test -p wz-ap-demo --features zenoh-config,routing-peer \
         "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.routing-router-hat -- \
         _c1ay_cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat --quiet -- -D warnings
@@ -23952,18 +23895,6 @@ PY
     _runci_leg a-pico-c-abi-session-joins-the-group-its-connect-names -- _runci_guarded_test "M a pico C ABI session joins the group its connect names" \
         cargo test -p wz-capi-pico --features object-pool "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
-    # The `scout` role of a `--sessions` driver: one process answers Scouts from a
-    # `scouting.multicast` block, a second asks from inside its own session and
-    # prints the Hello it hears. It needs a multicast route and nothing else.
-    #
-    # This `cargo test` builds the demo binary at ITS OWN feature set
-    # (`scouting-active,scouting-responder`) into `target/debug`. The legs above
-    # read the forms their tests state, each in a directory of its own, so this
-    # build replaces nothing they read.
-    wz_test_args wz-ap-demo sessions_driver_scout_binary
-    _runci_leg sessions-scout-role -- _runci_guarded_test "M sessions scout role" \
-        cargo test -p wz-ap-demo --features scouting-active,scouting-responder \
-        "${WZ_TEST_ARGS[@]}" -- --ignored
     _runci_legs_close
 }
 
