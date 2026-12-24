@@ -116,6 +116,7 @@ pub(in crate::engine) fn lend_session<
         ))]
         config,
         limits,
+        counts,
         texts,
         judged,
         #[cfg(feature = "reassembly-router")]
@@ -196,6 +197,10 @@ pub(in crate::engine) fn lend_session<
         )
     };
     let links = made.links();
+    #[cfg(all(feature = "host-pages", wz_face_spans))]
+    const {
+        Session::<L, C, Abi>::OPEN_ROWS_HELD
+    };
     // SAFETY: the arena was reserved by `plan` (`reserved`), whose offsets each table below is
     // made at, once, and nothing is lent of it but through these tables.
     let laid = unsafe { arena.laid(plan.head_bytes()) };
@@ -231,8 +236,12 @@ pub(in crate::engine) fn lend_session<
     unsafe {
         addr_of_mut!((*core).holds.places).write(<Abi::Places as wz_capi_port::AbiPlaces>::laid(
             &laid,
-            Session::<L, C, Abi>::ABI_PLACES_AT,
-            &crate::arena::of_limits!(crate::arena::abi_rows, limits)?,
+            wz_capi_port::PlacesAt {
+                record: Session::<L, C, Abi>::ABI_PLACES_AT.record,
+                opened: Session::<L, C, Abi>::ABI_PLACES_AT.cells,
+                kept: plan.places().kept_places_at(),
+            },
+            counts.kinds,
         ));
     }
     // The rows of the groups, the plan's count, none made: the lend makes each where it lies once
@@ -276,7 +285,10 @@ pub(in crate::engine) fn lend_session<
                     )))
                 })
         },
-        entropy_at: plan.places().entropy_from(&laid),
+        entropy_at: laid.span(
+            plan.places().entropy_at(),
+            super::super::entropy_cell_bytes::<L>(),
+        ),
         runtime,
         local,
     };
@@ -331,12 +343,10 @@ pub(in crate::engine) fn lend_session<
     // which writes each once; the block is held after every owner written in it (`StateHolds`), and
     // neither moves nor goes back before them.
     let region_places = unsafe { StateLayout::places_at(state.as_ptr()) };
-    #[cfg(feature = "queryable")]
-    let held_queries = crate::arena::of_limits!(crate::arena::held_queries, limits)?;
     // SAFETY: as above, for the plain tables' fields: each table is held by the plane or the
     // state it is moved into, both dropped before the block.
     #[cfg(feature = "queryable")]
-    let tables = unsafe { StatePlaces::tables(region_places, held_queries) };
+    let tables = unsafe { StatePlaces::tables(region_places, counts.held_queries) };
     // SAFETY: as above, for the rooms' places: the table is held by the rooms, which the session's
     // state drops before the block.
     let room_places = unsafe { StatePlaces::rooms(region_places, plan.face_sets()) };
@@ -404,7 +414,7 @@ pub(in crate::engine) fn lend_session<
         RegistryRegion::bind(
             StateRegion::registry_at(state.as_ptr()),
             limits,
-            &crate::arena::of_limits!(crate::arena::table_rows, limits)?,
+            counts.tables,
         )
     };
     // The gossip's rows, each filled before the table is made over them.

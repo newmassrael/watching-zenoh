@@ -96,6 +96,8 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     pub(in crate::engine) config: &'a CoopConfig,
     /// The session limits the tables are held to.
     pub(in crate::engine) limits: &'a SessionLimits,
+    /// What those limits count of the session's own declarations, as the plan was laid out by it.
+    pub(in crate::engine) counts: crate::arena::LentCounts<'a>,
     /// The texts of the endpoints, written into the rows the plan laid out for them, and the groups
     /// the session joins, each read into its row.
     pub(in crate::engine) texts: &'a OpenEndpoints<'a>,
