@@ -1,0 +1,29 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Four crates' tests that reached the host's sockets and clock are each put where their question is. What a kernel answers (where a datagram was sent, whether a packet socket is granted, what a tap lost, which interface a multicast socket leaves by) is asked from the crate's tests/system, by public calls, and every receive there waits for something sent before it or for a count the kernel itself gave.
+What was no kernel's question left the sockets: the raw Ethernet link's framing runs over a wire in memory, and the Zephyr waits over a stack in memory that a test build answers the socket calls with, since a Linux kernel is no stand-in for Zephyr's stack.
+A time a wait took is no longer a verdict in any of them: a wait is judged by what it asked of the stack, or by what it answered.
+'''
+changes = '''
+- wz-dgram-dest: tests/system/files/destinations.rs, three tests; one body for Linux, macOS and Windows where the POSIX and the Windows half had one each
+- wz-packet-socket: tests/system holds the privilege question and the tap's three; the framed link's tests run over a wire in memory; the tap's rate is a bench that reads an interface another program sends on; Layer C1bs builds and asks the system target by name, its two ignored tests take turns by a lock and no longer by one test thread
+- wz-host-net: tests/system/files/multicast.rs, twelve tests; the two waits over sockets are judged by their answer and by the datagram queued before them
+- wz-runtime-zephyr: src/calls.rs names the five socket calls the waits and the writes read, Zephyr's in a build and an in-memory stack's in a test build; six tests moved onto it, and a connect the stack ended with an error is now read back too
+- artifact_root_lint: the exemption for the name C1bs parses follows the target's new name
+- windows_crate_test.py: target=NAME runs one [[test]] of the crate in the library's place, so the tests of a tests/system can be asked for on a Windows machine
+- platform.yml: capi-coop's step runs the system targets of wz-dgram-dest and wz-host-net on Linux, macOS and Windows, each judged by the names its listing gives, so a run of none is a fail
+'''
+verification = '''
+- wz-dgram-dest: 4 tests by name on Linux, 0 failed
+- wz-packet-socket with tap: 10 tests by name, 0 failed; its two that need CAP_NET_RAW run by name inside the isolated network of scripts/lib/netns-topology.sh, 2 passed
+- wz-host-net, all features: 7 unit and 12 system tests by name, 0 failed
+- wz-runtime-zephyr: 9 tests by name on the heap profile and 6 on the slot profile, 0 failed
+- clippy of each crate, all targets, default form and all features: 0
+- 14 static gates and the four wz-verify gates: 0; artifact_root_lint's tests: 5 passed; the landing preflight on the tip after the merge of the flake rules: no gate refuses, 1g and 1n among those run
+- No product code moved but the path of five imports: no image is measured
+- On the tip itself, Linux, default features: wz_dgram_dest_system 3 passed, wz_host_net_system 11 passed; windows_crate_test.py --selftest: 48 of 48
+- Not run on Windows or on macOS: the hosted job judges them (Platform, capi-coop); nor was Layer C1bs run whole
+'''
+carry = '''
+- The Platform night's capi-coop rows are the first reading of the two system targets on Windows and macOS: 2 tests of wz_dgram_dest_system and 6 of wz_host_net_system are expected there on Windows, counted from the cfg lines and not seen; the step is observed, not a gate, until two consecutive nights read it green
+'''
