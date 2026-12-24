@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The pre-push hook compiled a candidate's forms, minutes of work, before gates that take seconds had spoken. On 2026-12-24 a candidate of twenty items was compiled in 30 forms for 13 minutes and then refused by a gate that reads two files. The compile of the landing's forms is now the hook's last gate and is not asked where one before it refused; the hook says how many refused and that the forms were not compiled. The other gates still all run, so one push shows every refusal. A form that compiled is kept as before, so the next candidate loses nothing.
+'''
+changes = '''
+- .githooks/pre-push: gate 1l after gate 2, and not asked after a refusal
+- scripts/lib/push_verdict_gate.py: the hook run whole, with a refusal of a gate of seconds, of the store's check and of the compile
+- docs/agent-reference.md: says the order
+'''
+verification = '''
+- The hook's own test, which runs it whole in a repository of its own, passes; it is red with the skip taken out and with the gate put back in its old place.
+- bash parses the hook and the static gates pass.
+'''
+carry = '''
+- A gate that could not judge the push does not stop the compile, since only a refusal decides the candidate.
+'''
