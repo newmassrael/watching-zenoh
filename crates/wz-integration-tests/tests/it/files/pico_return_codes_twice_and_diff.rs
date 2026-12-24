@@ -321,8 +321,9 @@ static const case_t CASES[] = {
 
 static void stating(z_owned_config_t *cfg, const case_t *c) {
     z_config_default(cfg);
-    /* No scout of either library runs on a tcp locator, so no window opens. */
-    zp_config_insert(z_loan_mut(*cfg), Z_CONFIG_MULTICAST_LOCATOR_KEY, "tcp/224.0.0.224:7446");
+    /* No scout of either library runs on a tcp locator, whose port here is none, so no window
+       opens. */
+    zp_config_insert(z_loan_mut(*cfg), Z_CONFIG_MULTICAST_LOCATOR_KEY, "tcp/224.0.0.224:0");
     if (zp_config_insert(z_loan_mut(*cfg), c->key, c->text) != Z_OK) {
         printf("insert-refused %s\n", c->name);
     }
