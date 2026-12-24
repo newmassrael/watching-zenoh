@@ -1940,7 +1940,15 @@ impl LiveDissection {
         paths: &str,
         after_seq: u64,
     ) -> Result<String, wz_capture::field_values::ValuesError> {
-        self.field_values_since_windowed(declarations, selector, filter, paths, after_seq, 0)
+        self.field_values_since_windowed(
+            declarations,
+            selector,
+            filter,
+            paths.into(),
+            wz_capture::value_limit::ValueLimit::NONE,
+            after_seq,
+            0,
+        )
     }
 
     /// [`Self::field_values_since`] for the records of at most `max_rows`
@@ -1964,12 +1972,20 @@ impl LiveDissection {
     /// every message that arrived, as [`Self::field_values_since`]'s does, and the
     /// payloads it picked past the window are kept until a cursor passes them
     /// ([`Self::memory`] counts them as `values`).
+    ///
+    /// `questions` is a path list, or questions that each name the key they are
+    /// asked about; `limit` is how much of one string or byte string is written,
+    /// each value then with its size
+    /// ([`wz_capture::value_limit`]).
+    // Eight: the ask's six, the window and the handle, each the door's own.
+    #[allow(clippy::too_many_arguments)]
     pub fn field_values_since_windowed(
         &mut self,
         declarations: &str,
         selector: &str,
         filter: &wz_capture::filter::Filter,
-        paths: &str,
+        questions: wz_capture::field_values::Asked<'_>,
+        limit: wz_capture::value_limit::ValueLimit,
         after_seq: u64,
         max_rows: u64,
     ) -> Result<String, wz_capture::field_values::ValuesError> {
@@ -1988,7 +2004,8 @@ impl LiveDissection {
                 declarations,
                 selector,
                 filter,
-                paths,
+                asked: questions,
+                limit,
                 after_seq,
                 through_seq,
             },

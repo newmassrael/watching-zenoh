@@ -15,30 +15,23 @@
 //! set the wrong reason would otherwise still tear the session down and pass
 //! every test that only looks at the state.
 
-#![cfg(all(
-    feature = "transport-unicast",
-    feature = "codec-init-body",
-    feature = "session-extqos"
-))]
-
 use std::sync::Arc;
 
-use wz_codecs::wire_const::T_MID_CLOSE;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
-};
-use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver, CloseReason,
-    DriverLoopOutcome, SessionInitParams,
-};
-use wz_runtime_tokio::{LinkEvent, RxFrame};
-use wz_runtime_tokio_test_support::{
+use super::world::{
     close_the_peer_reads, fixture_params_of_each_establishment_failure,
-    fixture_session_init_params, LifecycleRecordingDriver, QueueDriver,
+    fixture_session_init_params, new_session_actions, new_session_engine, poll_and_dispatch_one,
+    LifecycleRecordingDriver, QueueDriver, SetClock,
 };
+use wz_codecs::wire_const::T_MID_CLOSE;
+use wz_session_core::close_reason::CloseReason;
+use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::extqos::QosLinkError;
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
+use wz_session_core::link::{BoxedLinkDriver, LinkEvent, RxFrame};
+use wz_session_core::session_fsm_unicast::{
+    SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
+};
+use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_wire_fixtures::craft_initsyn_wire_with_qos_link;
 
 /// What an acceptor did with one InitSyn: the outcome of the dispatch, the
@@ -52,17 +45,17 @@ struct Answer {
     answered: bool,
 }
 
-async fn acceptor_answers(params: SessionInitParams, init_syn_wire: Vec<u8>) -> Answer {
+fn acceptor_answers(params: SessionInitParams, init_syn_wire: Vec<u8>) -> Answer {
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
     let actions =
-        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     engine.process_event(E::InboundStart);
 
     let mut queue = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(init_syn_wire))]);
-    let outcome = poll_and_dispatch_one(&mut queue, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut queue, &actions, &mut engine);
 
     let mut close_byte = None;
     let mut answered = false;
@@ -93,10 +86,10 @@ async fn acceptor_answers(params: SessionInitParams, init_syn_wire: Vec<u8>) -> 
 /// nor 1) is refused: the dispatch names the `QoSLink` reason, the acceptor
 /// does not answer, it records GENERIC, and the Close it sends, under an
 /// `establishment-failure` that sends one, says so.
-#[tokio::test]
-async fn an_unreadable_qos_link_closes_generic_on_the_wire() {
+#[test]
+fn an_unreadable_qos_link_closes_generic_on_the_wire() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
-        let answer = acceptor_answers(params, craft_initsyn_wire_with_qos_link(0b1000)).await;
+        let answer = acceptor_answers(params, craft_initsyn_wire_with_qos_link(0b1000));
         assert!(
             matches!(
                 answer.outcome,
@@ -129,13 +122,12 @@ async fn an_unreadable_qos_link_closes_generic_on_the_wire() {
 /// with no band and no class) is answered with an InitAck and closes nothing.
 /// Without it the refusal above would also pass an acceptor that refused every
 /// InitSyn carrying the extension.
-#[tokio::test]
-async fn a_readable_qos_link_is_answered() {
+#[test]
+fn a_readable_qos_link_is_answered() {
     let answer = acceptor_answers(
         fixture_session_init_params(),
         craft_initsyn_wire_with_qos_link(0b001),
-    )
-    .await;
+    );
     assert!(
         !matches!(answer.outcome, DriverLoopOutcome::QosLinkRejected(_)),
         "a readable QoSLink must not be refused; got {:?}",

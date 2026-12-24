@@ -6038,6 +6038,118 @@
       "carry_forward_bullets": [
         "the engine's tests do not build with std beside the whole of the host profile's features: a test's assertion that a row's front is under a page (engine/direct.rs) does not hold there; no lane builds that form"
       ]
+    },
+    "Round 7066": {
+      "decision_summary": "The zenohd build takes its lock on every host. scripts/build-zenohd.sh held \"one build per version at a time\" with util-linux's flock program, which only Linux has: Git Bash and macOS have none, and the script stopped there.\nThe lock is now held by a process of the oracle store, which takes it with what the host has: a BSD lock, or on Windows msvcrt's lock of the file's first byte. The script runs itself inside that process and asks the store again before it builds, so two checkouts that want one router still build it once. On a host with flock the build is handed the lock's descriptor, as before, and goes on holding it when the holder is killed.\nThe body was the fixture store's (fixtures.py); it is oracle_store.py's now and the fixture store calls it, so there is one.",
+      "changes_bullets": [
+        "oracle_store.py: locked, lock_held and native_argv, moved from fixtures.py; the new command with-lock runs a command inside the version's lock and answers with its status; paths no longer prints the lock",
+        "build-zenohd.sh: runs itself with --under-lock inside oracle_store.py with-lock; any other argument is refused",
+        "fixtures.py: calls oracle_store.locked and native_argv; its selftest's lock and program arms moved with them"
+      ],
+      "verification_bullets": [
+        "fixtures.py --selftest: 80 properties, over the moved lock",
+        "14 static gates and the four wz-verify gates: 0",
+        "Not run by the author, whose guard refuses them: oracle_store.py selftest and check, and one run of build-zenohd.sh",
+        "Not run on Windows or macOS"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The rest of build-zenohd.sh still finishes on Linux alone: it names the plugins .so and the router without a suffix, and the C ABI jobs install no toolchain of zenoh's channel. The tests that ask for a zenohd stay off other hosts until it does",
+        "Four shell scripts still build without a lock where flock is absent, and say so: build-sce.sh, build-codec-gen.sh, wz-verify.sh and the pruning of sce-codegen-oracle.sh. Their stores are written by renames, so what a host without flock loses there is a second build and not a wrong one",
+        "The digest of build-zenohd.sh names the store's products and the hosted caches, so every machine and each hosted variant builds its zenohd once more"
+      ]
+    },
+    "Round 7067": {
+      "decision_summary": "Every submission waited for the push hook's home-path rule, and most of the wait was for blobs that could not decide it. The rule grades each commit a push publishes: a path is the commit's own addition where the count of its lines rose over every parent. For a merge of main it read, for each parent, every file that parent's side had moved, one git process a blob, and dropped them after it had counted them. A path that one parent's diff lacks is now dropped before a blob of it is read. The verdict is the same function of the same commits.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-home-path/src/lib.rs: a merge's paths are those every parent's diff names, before any is read"
+      ],
+      "verification_bullets": [
+        "The rule's four tests and the thirteen of its gate pass. The new one gives a merge whose one-sided blobs cannot be read, and it is graded; the arm of a merge that adds a line of its own is still refused.",
+        "Counted over twelve submissions of the queue: 1838 blobs become 49, 2387 become 326, 3297 become 456; an item with no merge reads what it read.",
+        "clippy of the package and the static gates: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The seconds of a submission's push are read again from the queue's record after the landing; they were not measured beside the change."
+      ]
+    },
+    "Round 7068": {
+      "decision_summary": "A consumer of the live handle can bound what is written of each string and byte string, and can ask a payload path of one key expression's messages. The limit is given to the decoder and not applied to the finished text: protobuf, CBOR, CDR and a described rest keep the first bytes of a value and step over the rest by the length their format wrote before it, so the copy, the base64, the escapes, the UTF-8 check and the digest are of what is written. A cut value says so by type: whole_bytes and cut stand on every value of a document asked for under a limit, and on no other, so the documents of the older doors keep their text. A cut string ends at a character, and what the limit left out was not judged. A question is a struct of a path and a key expression rather than a notation inside the path text, because a key expression's chunk may begin with the character such a notation would need. The key is the one the payload is read under, which for a message sent in pieces is the joined message's own. Three values are read to their end and not copied, because nothing states where they end or how long they are in UTF-8: a JSON string, a CDR wstring, and the text of a protobuf field no schema names. This is the first of two steps: a message that arrived in fragments is still joined once to be read, the walked tree still copies the payload, and the values fold still keeps a copy of a payload between calls.",
+      "changes_bullets": [
+        "wz-session-core utf8_prefix: the first bytes of a run as text, cut at a character",
+        "wz-app-schema and wz-app-frame: a schema's message read with a limit on each value, and how long each is whole",
+        "wz-capture value_limit: the limit, the size a cut value says, and every built-in format reading under it",
+        "wz-capture field_values: questions of a path and a key; a message no question is of is not decoded and has no record",
+        "wz-capi-dissect: wz_dissect_live_field_values_asked, wz_dissect_live_row_facts_limited and wz_dissect_value_question, revision 74 of that library's own number; the older doors are these with no limit",
+        "document revisions: fields 105, row_facts 46, field_values 8, each gaining cut",
+        "the fuzz target of the live handle and the surface parity table name the two doors"
+      ],
+      "verification_bullets": [
+        "by counts and not by time: a limited read of a 2 KB value and of a 2 MB one copies the same bytes in the same number of allocations, in the seven formats that write a value's length before it (tests/value_limit_allocations.rs, 1 passed)",
+        "wz-capture, dissect and fixtures: 2173 passed, 2 ignored, among them a cut string at a character's end, a value whose tail is no UTF-8, a question of its own key on a message whole and in pieces, and a question refused for its path, its key or its count",
+        "wz-capi-dissect: 319 passed, 6 ignored, on the tip merged with main; the two doors, their NULL and refused arguments, and the older doors' text unchanged",
+        "wz-session-core utf8_prefix: 3 passed; wz-app-frame, proto-text: 25 passed",
+        "clippy with warnings denied and all targets, exit 0: wz-session-core in two forms, wz-app-schema, wz-app-frame, wz-capture in two forms, wz-capi-dissect, wz-analyze",
+        "the live fuzz target compiles; the C consumer passes the syntax check of a C and a C++ compiler",
+        "the static gates and capi_abi_pin's selftest: exit 0",
+        "tools/wz-verify: clippy exit 0, and the 8 unit tests of the surface parity gate passed",
+        "not run: the C consumer linked, the bound-name and surface parity gates, the images' sizes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A limited read of a message that came in fragments still copies the message a fixed number of times before its decoder is asked: by the allocator's count 17.8 MB for a 2 MB message at the values door and 35.7 MB at the row facts door, which walks it twice. The places are the fragments read as owned payloads, twice; the join, which grows as it is filled; the joined bytes cloned into the row; the batch read as owned messages; the values fold's copy; and, for row facts, the walked trees' payloads. The next step removes them",
+        "The C consumer was not linked or run; its lane runs after landing",
+        "The images' sizes were not measured; no feature the shipped forms name reaches the protobuf reader this changes"
+      ]
+    },
+    "Round 7069": {
+      "decision_summary": "Thirteen files of handshake tests that ran on the tokio engine's runtime run over the session core alone now, on a clock and a link the tests hold, so removing the tokio engine takes none of them and none waits on a wall clock. The two that refuse a multilink key and a shared-memory commitment drive stand-ins that answer as the two hosts would.",
+      "changes_bullets": [
+        "thirteen files move from wz-runtime-tokio's tests to wz-session-core tests/it/files/handshake, over one shared world of a held clock and link",
+        "a leg of its own and layer C1cb build and run them in the form their module asks for, session-extshm among it",
+        "the legs of the tokio engine that ran a moved file alone go, and deploy/test-sets/removed.toml says of the 61 recorded names where each runs now",
+        "wz-auth: a test of its own refuses a key the responder cannot read",
+        "the system-layer row the move empties is removed",
+        "no product code is changed"
+      ],
+      "verification_bullets": [
+        "wz-session-core files::handshake: 157 passed",
+        "nine mutations of the session core in three runs, 29 tests red, each of the first eleven files with at least one of its own; one mutation of the two reject arms, the one test of each of the last two files red",
+        "wz-auth a_responder_refuses_a_key_it_cannot_read passed; wz-runtime-tokio link_congestion_tests: 27 passed",
+        "clippy, all targets, exit 0: wz-session-core default, the leg's form and all features, wz-runtime-tokio and wz-auth default and all features",
+        "18 static gates exit 0; fact_owner_gate --entities exit 1 on its list of duplicate names"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "two files of the fifteen stay with the tokio engine and go with it: session_ingress_acl_e2e and transport_compose_e2e"
+      ]
+    },
+    "Round 7070": {
+      "decision_summary": "The test that holds a document's reading to what it did before the table walked zext compares what each document states, in words, and no longer a digest of one build form's Debug text.",
+      "changes_bullets": [
+        "wz-capi-pico config_policy tests: each document of the corpus names what it states as a config's and as a runtime's, or its refusal; the table of digests is deleted.",
+        "A thing no document states is not written, so a field a form of the build adds moves no reading; the program's transport and the dictionary of key ids are refused in a build without them."
+      ],
+      "verification_bullets": [
+        "At faa9a2202e9, main 673a74dc849 merged in: the test passes with every host feature of wz-capi-pico, 1 ran, where main fails it.",
+        "At 7c6222130be, main cbb475cae40 merged in: it passes with its declared leg's features alone, 1 ran; clippy --all-targets -D warnings exits 0 in both forms.",
+        "Static gates of the lane's list exit 0; fact_owner_gate --entities exits 1 on main alike. No image was measured: the change is in a test module alone."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
