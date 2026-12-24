@@ -19,22 +19,24 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::WireKey;
+use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::query_sink::AnswerParts;
 #[cfg(not(wz_owners))]
 use wz_session_core::WhatAmI;
 
-use super::get::{ask, remote_get, Leg};
+use super::get::{ask, remote_get, settle, Leg};
 use super::listen::{
     arrived, counting, host, known_at_peer, put, read_until_quiet, world_listener_under,
 };
-use super::sim::{each_seed, IpEngine, Sim, SESSION_HOST};
 #[cfg(not(wz_owners))]
-use super::sim::{Dialler, StandIn};
+use super::sim::Dialler;
+use super::sim::StandIn;
+use super::sim::{each_seed, IpEngine, Sim, SESSION_HOST};
 #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
 use super::world_group::open_member;
-use super::{client_config, config_zid};
+use super::{client_config, config_zid, CatchAll, Command};
 use crate::{CoopConfig, EngineHold};
 #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
 use wz_capi_port::PeerLists;
@@ -508,6 +510,93 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
         assert!(
             turns * 4 < RUN,
             "seed {seed:#x}: the face was turned {turns} times for {RUN} gets"
+        );
+    });
+}
+
+/// The deadline of the gets [`ended_under_steady_traffic`] asks, in milliseconds.
+const STEADY_DEADLINE_MS: u32 = 8;
+
+/// How long after it was asked, in microseconds of the world's clock, the get `issue` asks ended
+/// whose session is pushed a message each millisecond from then on, by a peer that carried out
+/// `command` and so answers nothing. `issue` asks it of the session inside a wait of its read task
+/// at rest and answers what tells whether it ended. The pushes go on until it did, so no wait of the
+/// read runs to its bound: only a read that looks at the deadline between two messages ends it.
+/// CONTROL: each push was heard by the rest after it.
+fn ended_under_steady_traffic<E: Fn() -> bool + 'static>(
+    seed: u64,
+    command: Command,
+    issue: impl Fn(&IpEngine) -> E + 'static,
+) -> u64 {
+    /// The pushes a get may go unended for before its test fails: well past its deadline.
+    const PUSHES: usize = 4 * STEADY_DEADLINE_MS as usize;
+    let sim = Sim::new(seed);
+    let router: StandIn = sim.stand_in(CatchAll::None);
+    let engine = sim.open_ip(sim.config());
+    let heard = counting(&engine, "demo/quiet/**");
+    settle(&sim, &router, &engine, command);
+    sim.spend_idle_waits();
+    read_until_quiet(&engine, 1);
+    let ended_us = Rc::new(RefCell::new(None));
+    let (asking, record, clock) = (engine.clone(), ended_us.clone(), sim.clock());
+    let mut asked = None;
+    sim.read_task_at_each_rest(&engine, move |rest| {
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            rest,
+            "CONTROL: seed {seed:#x}: each push heard by the rest after it"
+        );
+        let (ended, asked_us) = asked.get_or_insert_with(|| (issue(&asking), clock.now_us()));
+        if ended() {
+            *record.borrow_mut() = Some(clock.now_us() - *asked_us);
+            return false;
+        }
+        clock.advance_ms(1);
+        router.push(KEY, b"q");
+        rest < PUSHES
+    });
+    let ended = ended_us.take();
+    ended.unwrap_or_else(|| panic!("seed {seed:#x}: open after {PUSHES} pushes"))
+}
+
+/// A get nobody answers ends at its deadline though its session is never without a message to read:
+/// a peer that sends one each millisecond keeps every wait of the read task from running to the
+/// deadline it was given. Turned red by a get whose leg does not lower the due the read's passes look
+/// at (`Ledger::owe_leg_due`).
+#[test]
+fn a_get_under_steady_traffic_ends_at_its_deadline() {
+    each_seed(|seed| {
+        let ended = ended_under_steady_traffic(seed, Command::Silence, |engine| {
+            let mut opts = remote_get();
+            opts.timeout_ms = STEADY_DEADLINE_MS;
+            let (issued, leg) = ask(engine, "demo/steady/get", &opts, None);
+            assert_eq!(issued, Ok(1), "one leg, the peer's");
+            move || leg.lock().unwrap().ended
+        });
+        assert_eq!(
+            ended,
+            u64::from(STEADY_DEADLINE_MS) * 1_000,
+            "seed {seed:#x}"
+        );
+    });
+}
+
+/// The liveliness get under the same traffic, its Interest answered by nobody, ends at its deadline
+/// too. Turned red as the get above it.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_liveliness_get_under_steady_traffic_ends_at_its_deadline() {
+    each_seed(|seed| {
+        let ended = ended_under_steady_traffic(seed, Command::MuteInterests, |engine| {
+            let (issued, leg) =
+                super::snapshot::ask(engine, "demo/steady/token", STEADY_DEADLINE_MS, None);
+            assert_eq!(issued, Ok(1), "one leg, the peer's");
+            move || leg.lock().unwrap().ended
+        });
+        assert_eq!(
+            ended,
+            u64::from(STEADY_DEADLINE_MS) * 1_000,
+            "seed {seed:#x}"
         );
     });
 }
