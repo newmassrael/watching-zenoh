@@ -418,7 +418,7 @@ NAMED_PAST_A_ROLE = {
     "crates/wz-capi-pico/src/link_stability_tests.rs": "a module the crate compiles in its tests alone",
     "crates/wz-integration-tests/src/": "tests: no package holds them",
     "crates/wz-platform/src/image_stand_in.rs": "the kernel a kernel-less image's tests link, not the library",
-    "crates/wz-router-core/src/router_forward/table_sharing_tests/benches/mod.rs":
+    "crates/wz-router-core/src/router_forward/table_sharing_tests.rs":
         "a module the crate compiles in its tests alone",
     "crates/wz-zenoh-runtime/src/": "zenoh's own names of its runtimes' threads (<role>-<n>), which its users read",
     "crates/wz-zenoh-shm/src/watchdog/periodic_task.rs": "zenoh's own names of its watchdog's threads",

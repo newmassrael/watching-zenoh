@@ -63,3 +63,7 @@
 "C1cb :: wz-runtime-tokio|tests/it/main.rs|files::session_fsm_driver_loop::r76_rx_malformed_surfaces_parse_error_and_framing_close" = "runs over the session core alone, in wz-session-core files::handshake"
 "C1cb :: wz-runtime-tokio|tests/it/main.rs|files::session_fsm_driver_loop::r90_rx_frame_push_payload_decodes_via_push_codec" = "runs over the session core alone, in wz-session-core files::handshake"
 "C1cb :: wz-runtime-tokio|tests/it/main.rs|files::session_fsm_driver_loop::the_declaration_watch_runs_from_the_establishment_until_the_peers_final" = "runs over the session core alone, in wz-session-core files::handshake"
+"Msr :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_declarations_of_one_face_measured_against_their_count" = "times one thread, in table_sharing_tests::benches"
+"Msr :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_face_lookups_of_a_delivery_measured_against_the_faces_held" = "times one thread, in table_sharing_tests::benches"
+"Msr :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan" = "times one thread, in table_sharing_tests::benches"
+"Msr :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_writes_of_an_admission_measured_against_the_faces_already_up" = "times one thread, in table_sharing_tests::benches"
