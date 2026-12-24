@@ -1,5 +1,5 @@
 value = "e898d61c5861ea2c7ed7230843afc2120e72e5bb"
-at = 1798151192
+at = 1798151571
 
 [[prefixes]]
 items = [3989, 3942, 3944, 3945, 3948, 3950, 3951, 3952, 3953, 3954, 3955, 3956, 3957]
@@ -45,6 +45,16 @@ exit = 1
 items = [3935, 3989, 3942, 3944, 3945, 3948, 3950, 3951, 3952, 3953, 3954, 3955, 3956, 3957, 3958, 3960, 3961, 3963, 3966, 3967, 3969, 3971, 3972, 3973, 3976, 3977, 3984, 3985, 3987, 3990, 3991, 3992, 3993, 3995, 3996, 4001, 4005]
 verdict = "derive-failed"
 said = "the derive actions wz-config-write abi-file file-round test-sets census-shards size-file size-view hosted-read feature-models regen-codegen formal-transport-models crossimpl-links test-legs-owed: test-legs-owed failed (exit 1)"
+
+[[prefixes.units]]
+name = "test-legs-owed"
+state = "fail"
+exit = 1
+
+[[prefixes]]
+items = [3935, 4012, 3942, 3944, 3945, 3948, 3950, 3951, 3952, 3953, 3954, 3955, 3956, 3957, 3958, 3960, 3961, 3963, 3966, 3967, 3969, 3971, 3972, 3973, 3976, 3977, 3984, 3985, 3987, 3990, 3991, 3992, 3993, 3995, 3996, 4001, 4003, 4005]
+verdict = "derive-failed"
+said = "the derive actions wz-config-write abi-file file-round census-shards size-file size-view feature-models regen-codegen formal-transport-models crossimpl-links test-legs-owed: test-legs-owed failed (exit 1)"
 
 [[prefixes.units]]
 name = "test-legs-owed"
