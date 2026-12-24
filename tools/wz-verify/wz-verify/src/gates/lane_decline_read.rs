@@ -60,6 +60,14 @@ static FRAMING: LazyLock<Re> = LazyLock::new(|| {
 /// evidence of the lane's.
 static TEST_SETS_BLOCK: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^(?:test-sets ran|test-sets closed): ", pyre::NONE));
+/// What a lane's leg ledger says of each leg as it begins and as it ends (`leg_words.py`,
+/// `LEG_WORDS`). It says so of a leg that declined too, so it is no evidence of work.
+static LEG_LINE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"^runci legs (?:began|passed|failed|declined|skipped): ",
+        pyre::NONE,
+    )
+});
 /// The decline vocabulary: the one token `run-ci.sh` writes.
 static DECLINE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bSKIP\b", pyre::NONE));
 /// libtest's summary, `--quiet` included: its passed and its failed tests, each of them selected
@@ -104,13 +112,15 @@ fn verdict_of(lane: &str) -> String {
 const FINDINGS: [&str; 3] = ["ZEROTEST", "DECLINED", "SILENT"];
 const CLASSES: [&str; 4] = ["ZEROTEST", "DECLINED", "SILENT", "WORKED"];
 
-/// The lane's own lines: the runner's framing and test-sets block removed, blank lines dropped.
+/// The lane's own lines: the runner's framing and test-sets block and the ledger's word of each leg
+/// removed, blank lines dropped.
 fn lane_lines(slice_text: &str) -> Vec<&str> {
     py::splitlines(slice_text)
         .into_iter()
         .filter(|line| {
             FRAMING.match_(line).is_none()
                 && TEST_SETS_BLOCK.match_(line).is_none()
+                && LEG_LINE.match_(line).is_none()
                 && !py::strip(line).is_empty()
         })
         .collect()
@@ -386,6 +396,12 @@ const CASES: &[(&str, &str, &str, &str)] = &[
         "test-sets ran: X X a|p|src/lib.rs|m::t\ntest-sets closed: X 1 0123456789ab\n",
         "SILENT",
         "a lane with nothing but the runner's test-sets block printed nothing",
+    ),
+    (
+        "declined_with_legs",
+        "runci legs began: Qz a\n  Qz SKIP (Zephyr venv absent: /nope)\nrunci legs declined: Qz a\n",
+        "DECLINED",
+        "the ledger's word of a leg that declined is not the lane's work",
     ),
 ];
 

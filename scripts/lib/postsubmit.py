@@ -188,6 +188,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate_ledger as ledger  # noqa: E402
 import lane_decl  # noqa: E402
+import leg_words  # noqa: E402
 import quarantine_gate  # noqa: E402
 import red_lanes  # noqa: E402
 
@@ -400,7 +401,7 @@ def turned(before: dict | None, record: dict, rowed: set[str]) -> dict:
 
 def legs_in_report(report: str, lane_id: str) -> list[str] | None:
     """The legs the output of unit `lane_id` in a bx report says its ledger failed
-    (`runci_plan.failed_legs`), for a part of a lane parted by its legs; None for any other unit,
+    (`leg_words.failed_legs`), for a part of a lane parted by its legs; None for any other unit,
     one the report holds no output of, or an output that does not name them whole."""
     import runci_plan  # noqa: PLC0415 -- read on use: it reads the dispatch tables, which most commands need not
     import test_sets  # noqa: PLC0415
@@ -409,7 +410,7 @@ def legs_in_report(report: str, lane_id: str) -> list[str] | None:
     if part is None or lane not in runci_plan.LEG_PARTED:
         return None
     output = test_sets.unit_outputs(report).get(lane_id)
-    return runci_plan.failed_legs("\n".join(output[0]), lane) if output is not None else None
+    return leg_words.failed_legs("\n".join(output[0]), lane) if output is not None else None
 
 
 def kept_legs(root: Path, lane_id: str, recs: list[dict]) -> list[str] | None:

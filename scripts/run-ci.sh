@@ -828,6 +828,8 @@ _runci_unreached_report() {
 #     the legs that ran by a mark in the ledger's directory, at any width: a close
 #     where every leg declined prints a SKIP line, not an OK line, so the decline
 #     reading sees a lane that ran nothing.
+#   * Each leg is said as it begins and as it ends, a line each (`_runci_legs_say`), so
+#     what a run that was cut had judged is read off its log.
 #   * `_runci_legs_close` prints every failed and every skipped leg and returns 1
 #     if there is either; the lane returns what it returns.
 #   * A malformed leg (a name outside [a-z0-9][a-z0-9._-]*, a name declared
@@ -1038,6 +1040,7 @@ _runci_leg_absent() {
 # which the prerequisite's own line already said once.
 _runci_legs_absent_after() {
     echo "  $1 leg $2 not run: needs $3, which is absent here" >&2
+    (( _RUNCI_LEGS_WIDTH > 1 )) || _runci_legs_say declined "$1" "$2"
     : >"$_RUNCI_LEGS_MARKS/+absent/$2"
     _RUNCI_LEGS_PASSED=$((_RUNCI_LEGS_PASSED + 1))
     _RUNCI_LEGS_DECLINED+=("$2")
@@ -1111,6 +1114,30 @@ _runci_legs_budget() {
     return 0
 }
 
+# One leg's word for the run's log: `began`, then `passed`, `failed` or `declined`, or `skipped`
+# alone. Said as it happens and not at the close, so a run cut before its close still says which legs
+# it judged, and which one it was in (leg_words.py, `legs_said`, the one reader). It goes to the
+# ledger's own stderr: a leg whose call sends its streams elsewhere is said all the same.
+#   _runci_legs_say <word> <lane> <leg>
+_runci_legs_say() {
+    if [[ -n "$_RUNCI_LEGS_SEES" ]]; then
+        echo "runci legs $1: $2 $3" >&9
+    else
+        echo "runci legs $1: $2 $3" >&2
+    fi
+}
+
+# The word of a leg whose command ended `<how>` (`_runci_leg_failed`): what its exit and its mark say.
+#   _runci_legs_say_end <lane> <leg> <how>
+_runci_legs_say_end() {
+    local _rl_said=failed
+    if [[ "$3" == 0 ]]; then
+        _rl_said=passed
+        [[ ! -e "$_RUNCI_LEGS_MARKS/$2" ]] || _rl_said=declined
+    fi
+    _runci_legs_say "$_rl_said" "$1" "$2"
+}
+
 # Let go of the streams `_runci_legs_open` held.
 _runci_legs_unsee() {
     if [[ -n "$_RUNCI_LEGS_SEES" ]]; then
@@ -1159,6 +1186,7 @@ _runci_leg() {
     _RUNCI_LEGS_DECLARED+=("$_rl_leg")
     if [[ -n "$_rl_why" ]]; then
         echo "  ${_rl_lane} FAIL: leg '${_rl_leg}' is malformed: ${_rl_why}" >&2
+        _runci_legs_say failed "$_rl_lane" "$_rl_leg"
         _RUNCI_LEGS_FAILED+=("$_rl_leg")
         _RUNCI_LEGS_UNMET+=("$_rl_leg")
         return 0
@@ -1171,6 +1199,7 @@ _runci_leg() {
     for _rl_dep in ${_rl_deps[@]+"${_rl_deps[@]}"}; do
         if _runci_legs_member "$_rl_dep" ${_RUNCI_LEGS_UNMET[@]+"${_RUNCI_LEGS_UNMET[@]}"}; then
             echo "  ${_rl_lane} leg ${_rl_leg} skipped: depends on ${_rl_dep}" >&2
+            _runci_legs_say skipped "$_rl_lane" "$_rl_leg"
             _RUNCI_LEGS_SKIPPED+=("${_rl_leg} (depends on ${_rl_dep})")
             _RUNCI_LEGS_UNMET+=("$_rl_leg")
             return 0
@@ -1210,11 +1239,13 @@ _runci_leg() {
     if [[ -n "$_RUNCI_LEGS_SEES" && /dev/fd/2 -ef /dev/fd/9 ]]; then
         _rl_e=1
     fi
+    _runci_legs_say began "$_rl_lane" "$_rl_leg"
     _RUNCI_LEGS_MARK="$_RUNCI_LEGS_MARKS/$_rl_leg"
     _runci_leg_read "$_rl_lane" "$_rl_leg" "$_rl_o" "$_rl_e" "$@"
     _rl_rc=$?
     _RUNCI_LEGS_MARK=""
     [[ -z "$_RUNCI_LEG_READ" ]] || _rl_rc="${_RUNCI_LEG_READ}:${_rl_rc}"
+    _runci_legs_say_end "$_rl_lane" "$_rl_leg" "$_rl_rc"
     if [[ "$_rl_rc" == 0 ]]; then
         _RUNCI_LEGS_PASSED=$((_RUNCI_LEGS_PASSED + 1))
         if [[ -e "$_RUNCI_LEGS_MARKS/$_rl_leg" ]]; then
@@ -1368,7 +1399,7 @@ _runci_legs_run_held() {
     local _rl_total=${#_RUNCI_LEGS_HELD[@]}
     local -a _rl_state=() _rl_active=() _rl_ended=() _rl_kept=() _rl_deps=()
     local -A _rl_index=() _rl_of=()
-    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_leg _rl_ready _rl_moved _rl_absent _rl_note="" _rl_ho _rl_he
+    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_said _rl_leg _rl_ready _rl_moved _rl_absent _rl_note="" _rl_ho _rl_he
     local _rl_settled=0 _rl_shown=0
     for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
         _rl_state[_rl_i]=held
@@ -1413,6 +1444,9 @@ _runci_legs_run_held() {
                 _rl_word="absent:${_rl_absent}"
             fi
             if [[ -n "$_rl_word" ]]; then
+                _rl_said=skipped
+                [[ "$_rl_word" != absent:* ]] || _rl_said=declined
+                _runci_legs_say "$_rl_said" "$_rl_lane" "${_RUNCI_LEGS_HELD[_rl_i]}"
                 _rl_state[_rl_i]="$_rl_word"
                 _rl_settled=$((_rl_settled + 1))
                 _rl_moved=1
@@ -1421,6 +1455,7 @@ _runci_legs_run_held() {
             if (( ! _rl_ready || ${#_rl_active[@]} >= _RUNCI_LEGS_WIDTH )) || [[ -z "$_rl_note" ]]; then
                 continue
             fi
+            _runci_legs_say began "$_rl_lane" "${_RUNCI_LEGS_HELD[_rl_i]}"
             (
                 trap 'printf "%s\n" "$BASHPID" >&"$_rl_note"' EXIT
                 if [[ -n "${_RUNCI_LEGS_HELD_OUT[_rl_i]}" ]]; then
@@ -1476,6 +1511,7 @@ _runci_legs_run_held() {
                     _rl_word="$(<"$_rl_dir/$_rl_i.rc")"
                 fi
                 [[ "$_rl_word" =~ ^((over|unread):)?[0-9]+$ ]] || _rl_word=lost
+                _runci_legs_say_end "$_rl_lane" "${_RUNCI_LEGS_HELD[_rl_i]}" "$_rl_word"
                 _rl_state[_rl_i]="$_rl_word"
                 _rl_settled=$((_rl_settled + 1))
             done
@@ -1487,6 +1523,7 @@ _runci_legs_run_held() {
             # loop that turned forever would judge nothing.
             for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
                 if [[ "${_rl_state[_rl_i]}" == held ]]; then
+                    _runci_legs_say failed "$_rl_lane" "${_RUNCI_LEGS_HELD[_rl_i]}"
                     _rl_state[_rl_i]=lost
                     _rl_settled=$((_rl_settled + 1))
                 fi
@@ -1594,9 +1631,9 @@ _runci_legs_close() {
     fi
     echo "  ${_rl_lane} FAIL: ${_rl_failed} of ${_rl_total} leg(s) failed:" \
          "${_RUNCI_LEGS_FAILED[*]-}" >&2
-    # A line a failed leg, then their count: a reader of a log in which the lane ran whole (a
-    # hosted job) says which of its parts failed from these (runci_plan.py failed_legs), and a log
-    # that lost a line or the count says no set at all rather than a short one.
+    # Each failed leg said again, then their count: a reader of a log in which the lane ran whole (a
+    # hosted job) says which of its parts failed from these (leg_words.py failed_legs), of a log cut
+    # to its end too, and a log that lost a line or the count says no set at all rather than a short one.
     local _rl_leg
     for _rl_leg in ${_RUNCI_LEGS_FAILED[@]+"${_RUNCI_LEGS_FAILED[@]}"}; do
         echo "runci legs failed: ${_rl_lane} ${_rl_leg}" >&2
@@ -1720,6 +1757,26 @@ _runci_legs_selftest() {
     _rl_expect "a malformed leg is one too" "runci legs failed: FX nosep" "$_rl_out"
     _rl_expect "and the reds are counted" "runci legs closed: FX 5" "$_rl_out"
     _rl_refuse "a skipped leg is no red" "runci legs failed: FX after-red" "$_rl_out"
+    _rl_expect "it is said as skipped" "runci legs skipped: FX after-red" "$_rl_out"
+    _rl_refuse "and never as begun" "runci legs began: FX after-red" "$_rl_out"
+    _rl_expect "a leg is said as it begins and as it ends" \
+        $'runci legs began: FX green\nrunci legs passed: FX green\n' "$_rl_out"
+
+    # A run cut in the middle of a leg, which never reaches the close: what it had judged is on the
+    # log, and the leg it was in has begun and not ended.
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        _runci_legs_open FX || exit 9
+        _runci_leg red -- false
+        _runci_leg declines -- _runci_skip environment "  FX SKIP (the fixture tool is absent)"
+        _runci_leg cut -- exit 0
+        _runci_leg after -- true
+    } 2>&1 )"
+    _rl_expect "a cut run says the red it had" $'runci legs failed: FX red\n' "$_rl_out"
+    _rl_expect "and a decline as one" "runci legs declined: FX declines" "$_rl_out"
+    _rl_expect "and the leg it was in" "runci legs began: FX cut" "$_rl_out"
+    _rl_refuse "which it does not say ended" "ed: FX cut" "$_rl_out"
+    _rl_refuse "and none after it" "FX after" "$_rl_out"
 
     # A clean ledger closes green with its derived evidence line.
     _rl_out="$( {
@@ -1804,6 +1861,11 @@ _runci_legs_selftest() {
         _runci_legs_close
         echo "close=$? verdict=${_RUNCI_LEGS_VERDICT}"
     } 2>&1 )"
+    _rl_expect "a leg at a width is said as it ends, before a slower one declared ahead of it" \
+        "runci legs passed: FX quick" "${_rl_out%%$'\n'first*}"
+    _rl_expect "one skipped is said there too" "runci legs skipped: FX after-red" "$_rl_out"
+    _rl_expect "and one whose call sends its streams elsewhere" "runci legs passed: FX quiet" "$_rl_out"
+    _rl_out="$(grep -v '^runci legs [a-z]*: FX [a-z-]*$' <<<"$_rl_out")"
     _rl_expect "legs at a width are shown in the order declared, a slow one first" \
         $'first\nsecond\n  FX FAIL: leg red exited 1\n  FX leg after-red skipped: depends on red\n  FX leg after-skip skipped: depends on after-red\nthird\n' \
         "$_rl_out"
@@ -1851,8 +1913,9 @@ _runci_legs_selftest() {
         _runci_leg second -- printf '<%s>\n' '$HOME' "two  blanks"
         _runci_legs_close
     } 2>&1 )"
-    _rl_expect "a held leg's words reach its command as given" \
-        $'<a b><*><><$HOME>\n<two  blanks>' "$_rl_out"
+    _rl_expect "a held leg's words reach its command as given" '<a b><*><>' "$_rl_out"
+    # shellcheck disable=SC2016  # the dollar is the word under test, never expanded
+    _rl_expect "a dollar and two blanks among them" $'<$HOME>\n<two  blanks>' "$_rl_out"
 
     # A width of one is the order written, and a width that is no count, or one
     # given after a leg, fails the lane rather than run its legs some other way.
