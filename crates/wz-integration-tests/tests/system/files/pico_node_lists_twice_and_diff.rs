@@ -75,29 +75,40 @@ fn answer(link: &mut TcpStream, reply: &[u8]) {
     link.write_all(&framed).expect("the reply is written");
 }
 
-/// The peer of one dial: it answers the InitSyn and the OpenSyn, and hands what follows to the end
-/// of the link.
-fn peer(listener: &TcpListener) -> Vec<u8> {
-    let (mut link, _) = listener.accept().expect("the program dials");
-    answer(
-        &mut link,
-        &craft_initack_wire_with_caps(&[0xC0, 0x01], SN_RES, BATCH),
-    );
-    answer(&mut link, &craft_openack_wire(0));
-    let mut said = Vec::new();
-    // A program that is done may reset the link: what it said before is all there is.
-    let _ = link.read_to_end(&mut said);
-    said
+/// The dial that has reached `listener`, blocking as the test reads and writes it, or none yet.
+fn dialled(listener: &TcpListener) -> Option<TcpStream> {
+    listener
+        .set_nonblocking(true)
+        .expect("a listener that is asked");
+    match listener.accept() {
+        Ok((link, _)) => {
+            link.set_nonblocking(false).expect("a link that blocks");
+            Some(link)
+        }
+        Err(why) if why.kind() == ErrorKind::WouldBlock => None,
+        Err(why) => panic!("the listener takes no dial: {why}"),
+    }
 }
 
-/// The program `probe` of the library in `libdir`, run to its end with `argument` and the address
-/// of a peer of this process: what it prints, and what its session said to the peer once open. A
-/// program that ends without dialling fails here: its exit is what is waited for, and not its dial.
+/// What the ended `program` printed.
+fn printed(program: &mut Child) -> String {
+    let mut stdout = String::new();
+    program
+        .stdout
+        .take()
+        .expect("its output is piped")
+        .read_to_string(&mut stdout)
+        .expect("its output is text");
+    stdout
+}
+
+/// The program `probe` of the library in `libdir`, run to its end with `argument` and the address of
+/// this test as the peer it dials: what it prints, and what its session said to the peer once open. A
+/// program that ends without dialling fails here with what it said.
 pub(super) fn run(probe: &Path, libdir: &Path, argument: &str) -> (String, Vec<u8>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
     let address = listener.local_addr().expect("the port the kernel chose");
-    let peer = std::thread::spawn(move || peer(&listener));
-    let out = Command::new(probe)
+    let mut program = Command::new(probe)
         .args([argument, &format!("tcp/{address}")])
         .env("LD_LIBRARY_PATH", libdir)
         .stdin(Stdio::null())
@@ -114,7 +125,7 @@ pub(super) fn run(probe: &Path, libdir: &Path, argument: &str) -> (String, Vec<u
     });
     let mut link = first.unwrap_or_else(|status| {
         panic!(
-            "{} ended ({status}) as a {mode} and never dialled, and said:\n{}",
+            "{} ended ({status}) for {argument} and never dialled, and said:\n{}",
             probe.display(),
             printed(&mut program)
         )
@@ -125,19 +136,25 @@ pub(super) fn run(probe: &Path, libdir: &Path, argument: &str) -> (String, Vec<u
     );
     answer(&mut link, &craft_openack_wire(0));
     // The link is held to the program's end: one that closed first would leave the session no node.
+    // The end is asked for before the link is read, so the last read has all the program said.
+    link.set_nonblocking(true).expect("a link that is asked");
+    let mut said = Vec::new();
     let status = until("the program's end", || {
-        program
+        let ended = program
             .try_wait()
-            .expect("the program is this test's child")
+            .expect("the program is this test's child");
+        // A program that is done may reset the link: what it said before is all there is.
+        let _ = link.read_to_end(&mut said);
+        ended
     });
     drop(link);
     let stdout = printed(&mut program);
     assert!(
-        out.status.success(),
+        status.success(),
         "{} failed for {argument}, and said:\n{stdout}",
         probe.display()
     );
-    (stdout, peer.join().expect("the peer of the dial"))
+    (stdout, said)
 }
 
 /// What the program of the library in `libdir` lists of a session of `mode`.
