@@ -84,4 +84,4 @@ row.
 
 The opener is tested where Miri reads it (`session_time::tests`, `std` and `time-base`): a window
 reads the host's clock with no time base and the program's with one, and a refusal is answered.
-The assembly on a time base is tested end to end by the zenoh-c ABI (`tests/it/files/time_base_open.rs`).
+The assembly on a time base is tested end to end by the zenoh-c ABI (`src/session/coop_engine/tests/program_time.rs`).

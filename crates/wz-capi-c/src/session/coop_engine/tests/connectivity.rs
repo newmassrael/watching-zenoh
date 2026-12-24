@@ -10,6 +10,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
+use super::pair::{listens, LISTENERS};
 use crate::abi::{z_owned_session_t, z_owned_string_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT};
 use crate::events::{
     z_closure_link, z_closure_link_event, z_closure_transport, z_closure_transport_event,
@@ -309,27 +310,6 @@ fn lists(session: &z_owned_session_t) -> Lists {
         );
     }
     lists
-}
-
-/// The peers that listen here: a plain one, and one that keeps a south of clients apart, whose
-/// peers are the faces of its other side.
-const LISTENERS: &[(&str, Option<&str>)] = &[
-    ("a plain peer", None),
-    #[cfg(feature = "router-node")]
-    (
-        "a peer with a south of clients",
-        Some(r#"{ south: [ { filters: [ { modes: ["client"] } ] } ] }"#),
-    ),
-];
-
-/// A peer that listens in `world`, its `gateway` as given.
-fn listens(world: &Arc<World>, gateway: Option<&str>) -> Node {
-    let mut entries = vec![
-        ("mode", "\"peer\"".to_owned()),
-        ("listen/endpoints", format!("[\"{}\"]", World::locator(0))),
-    ];
-    entries.extend(gateway.map(|stated| ("gateway", stated.to_owned())));
-    world.opened(&entries, "the listener opens")
 }
 
 /// A peer that dials the listener of `world`, up and at rest, and its id.
