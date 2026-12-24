@@ -201,8 +201,10 @@ ZEXT_API bool ZEXT_CALL zext_locality_is_valid(z_locality_t locality);
  * they lie, so a program without a heap reads it (z_encoding_to_string
  * allocates a string). Nothing is copied: mime is the library's static table,
  * not NUL-terminated, and NULL for an id the table does not name; schema lies
- * in the encoding and is valid while the encoding is, NULL for none (an empty
- * schema is none). A struct the library writes, under the SIZED STRUCTS rule;
+ * in the encoding and is valid while the encoding lies where it was read (a
+ * short one lies in the z_owned_encoding_t itself, so a move of it takes the
+ * bytes along) and is not written, NULL for none (an empty schema is none). A
+ * struct the library writes, under the SIZED STRUCTS rule;
  * its base ends at schema_len.
  *
  * text_mime and text_schema read the encoding as the text it was made from:

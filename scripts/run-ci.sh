@@ -14501,13 +14501,12 @@ layer_c1co_pico_client_dials_a_listener() {
             "${WZ_TEST_ARGS[@]}"
     done
     # A fifth leg: the cooperative client that scouts. A `z_open` that names no locator looks for
-    # one over the engine's own window, and finds nobody on a group nobody answers
-    # (`crates/wz-capi-pico/tests/open_scouts_for_a_locator.rs`).
-    wz_test_args wz-capi-pico open_scouts_for_a_locator
+    # one and finds nobody on a group nobody answers, on a time base of the test's
+    # (`crates/wz-capi-pico/src/scout_world.rs`).
     _runci_leg scout-os-host -- _runci_guarded_test "C1co scout os-host" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,link-udp,link-tcp,scout,object-pool" \
-        "${WZ_TEST_ARGS[@]}"
+        --features "os-host,link-udp,link-tcp,scout,time-base" \
+        --lib scout_world::
     # A sixth: the observation plane's instruments hosted by the cooperative engine with no task
     # (the supervision instrument). The supervisor and the event log are the node's and not a
     # session's (`wz-capi-port`'s `observation`), so the two door tests run here, one test each,
@@ -15831,7 +15830,7 @@ layer_c1m_session_lwip() {
     # listener takes them on, over loopback sockets (its unit tests and its `tests/system`).
     _runci_leg posix-tcp-seam -- _runci_guarded_test "C1m posix tcp seam" \
         cargo test -p wz-runtime-posix --lib --test wz_runtime_posix_system \
-        stream:: --quiet
+        stream:: --no-fail-fast --quiet
     # The host's multicast seam (`wz_runtime_posix::group`): the receivers of one host share the
     # group's port, a group that is not one is not joined, a member sends from a port of its own
     # with the hop limit it was given, and a released transport is silent. The fifth test of the
@@ -17926,7 +17925,7 @@ layer_c1bs_live_capture() {
     _runci_leg clippy-packet-socket-alltargets.tap -- \
         _c1bs_cargo clippy -p wz-packet-socket --features tap --all-targets --quiet -- -D warnings
     _runci_leg unprivileged -- _runci_guarded_test "C1bs live_capture unprivileged" \
-        cargo test -p wz-packet-socket --features tap --lib --test wz_packet_socket_system live_capture:: --quiet
+        cargo test -p wz-packet-socket --features tap --lib --test wz_packet_socket_system live_capture:: --no-fail-fast --quiet
     _runci_leg reexport -- _c1bs_reexport
     _runci_leg locate-test-binary -- _c1bs_locate_bin
     # The legs that read through the privilege lean on this one; with no way to hold it they
@@ -30036,6 +30035,20 @@ layer_e18_zenoh_family_conformance() {
     _runci_leg zenoh-api-admin-get-beside-declarations -- _runci_guarded_test "Layer E18 (differential, zenoh admin get beside declarations)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_api_admin_get_beside_declarations
+    # The four files that open sessions, on the engine the default build does not select: the same
+    # package built with `engine-coop` alone, its tests and their controls the ones above.
+    _runci_leg zenoh-api-session.coop -- _runci_guarded_test "Layer E18 (differential, zenoh session open and close, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_session
+    _runci_leg zenoh-api-peer-publisher-before-router.coop -- _runci_guarded_test "Layer E18 (differential, zenoh peer publisher before a router, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_peer_publisher_before_router
+    _runci_leg zenoh-api-client-admin-space.coop -- _runci_guarded_test "Layer E18 (differential, zenoh client admin space, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_client_admin_space
+    _runci_leg zenoh-api-admin-get-beside-declarations.coop -- _runci_guarded_test "Layer E18 (differential, zenoh admin get beside declarations, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_admin_get_beside_declarations
     _runci_leg zenoh-ts-stack-stamp -- _runci_guarded_test "Layer E18 (differential, zenoh timestamp stack stamp)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_ts_stack_stamp

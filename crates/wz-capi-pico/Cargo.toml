@@ -1767,10 +1767,10 @@ task-deadlines = [
 config-drive = []
 # `redeclare`: `zext_session_redeclare`, a session's declarations told to its peers again.
 redeclare = ["unstable-api"]
-# `get-to-peer`: the `destination` member of `zext_get`'s options, a get addressed to one node;
-# without it a destination is `ZEXT_ERR_UNSUPPORTED` and the `targeted-query` policy still refuses
+# `get-to-peer`: the `destination` member of `zext_get`'s options and of `zext_liveliness_get`'s,
+# a get addressed to one node; without it a destination is `ZEXT_ERR_UNSUPPORTED` and the `targeted-query` policy still refuses
 # one by name. The engine asks it of the one node's link with its `get-to-peer`, selected here.
-get-to-peer = ["query", "wz-capi-coop?/get-to-peer"]
+get-to-peer = ["query", "wz-capi-port/addressed-tokens", "wz-capi-coop?/get-to-peer"]
 # `get-options`: the `ended` member of `zext_get`'s options and `zext_liveliness_get`, a get whose
 # program is told how it ended.
 get-options = ["unstable-api", "query"]
@@ -1885,10 +1885,13 @@ publisher-metadata = ["publisher-settings", "wz-capi-coop?/filter-listeners"]
 # cooperative engine (`wz-capi-coop`'s `gossip`), under the policy the `scouting/gossip` keys of
 # the config's document resolve to (`src/gossip.rs`). Pico itself has no such plane, and the
 # preset leaves it off (decision Q7 of docs/c-abi-engine-and-memory.md). A session that gossips
-# admits its links (`link-admission`), as the policy's `held_on_by` declares.
+# admits its links (`link-admission`), as the policy's `held_on_by` declares, and keeps the lists a
+# face is owed ahead of what other threads send it, which a session whose every send ends in its
+# call does not (`reader-never-waits`).
 gossip = [
     "peer",
     "link-admission",
+    "reader-never-waits",
     "wz-capi-coop?/gossip",
     "dep:wz-router-core",
     "wz-router-core/gossip",
@@ -2613,6 +2616,9 @@ base64 = "0.22"
 # tests, from the crate that names no engine: a test build of this crate must not link the tokio
 # runtime (`wz-runtime-tokio` refuses to be built beside the lent-only selectors `os-host` names).
 wz-host-test-support = { path = "../wz-host-test-support", features = ["tls-fixtures"] }
+# The datagram socket the engine's scout asks by (`udp_link::DatagramSocket`), which the scouting
+# group the tests stand up answers (`src/scout_world.rs`).
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false }
 # The synthetic segment profile and its hand-laid piece builder (`segment_profile::synthetic`,
 # behind `fixtures`): the oracle the segment sender's door tests hold every piece to, which lays
 # each field by hand and computes the CRC from the model's parameters, not from a parsed profile.

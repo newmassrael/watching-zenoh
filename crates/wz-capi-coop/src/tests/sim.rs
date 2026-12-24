@@ -110,7 +110,7 @@ use wz_runtime_coop::session_drive::LinkListener;
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 use wz_runtime_coop::session_drive::ReadySet;
 use wz_runtime_coop::session_drive::{
-    BodyPlace, DialBegun, Dialled, HeapBody, HeldDial, LinkProto, LinkWait, LinkWaits, Locator,
+    BodyPlace, Dialled, HeapBody, HeldDial, KeepDial, LinkProto, LinkWait, LinkWaits, Locator,
     OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
 };
 use wz_runtime_coop::stream_link::{
@@ -1541,9 +1541,9 @@ impl SessionDatagramLink for SimEnd {
         WORLD.with(|world| world.read_ons.set(world.read_ons.get() + 1));
     }
 
-    // The buffer is the end's own, written by a receive alone; unless the test has the world's
-    // links say nothing of it (`Sim::links_lend_again`), as a link of a pool's buffers does.
-    fn leaves_lent(&self) -> bool {
+    // The buffer is the end's own, written by a receive alone, so there is nothing to let go of;
+    // unless the test has the world's links leave nothing (`Sim::links_lend_again`).
+    fn leave_lent(&self) -> bool {
         self.keeps_input() && !WORLD.with(|world| world.lends_again.get())
     }
 
@@ -2522,14 +2522,12 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
     fn begin_initiator_in(
         &self,
         to: Locator,
+        keep: impl KeepDial<PlannedDial>,
         place: &mut dyn BodyPlace<SimBody>,
-    ) -> Result<DialBegun<PlannedDial>, LinkOpenError> {
+    ) -> Result<(), LinkOpenError> {
         let under_way = match self.dials.met(to) {
             DialPlan::Made => {
-                return self
-                    .links
-                    .open_initiator_in(to, place)
-                    .map(|()| DialBegun::Made)
+                return self.links.open_initiator_in(to, place);
             }
             DialPlan::HeldThenRefused(ms) => {
                 self.clock.advance_ms(ms);
@@ -2540,7 +2538,8 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
             DialPlan::Unanswered => PlannedDial::Silent,
             DialPlan::MadeWhenTold => self.told(to),
         };
-        Ok(DialBegun::Pending(under_way))
+        keep.keep(under_way);
+        Ok(())
     }
 }
 
@@ -5150,9 +5149,9 @@ impl Sim {
         WORLD.with(|world| world.keeps_nothing.set(true));
     }
 
-    /// Have the world's links not say that a datagram passed over lies on
-    /// (`SessionDatagramLink::leaves_lent`), as a link does whose buffer another link may read
-    /// into, so a session has them keep one it left a query of and lend it again.
+    /// Have the world's links leave no datagram passed over where it was lent
+    /// (`SessionDatagramLink::leave_lent`), as a link does whose socket has it back as the lend
+    /// ends, so a session has them keep one it left a query of and lend it again.
     #[cfg(all(feature = "push", feature = "queryable"))]
     pub(super) fn links_lend_again(&self) {
         WORLD.with(|world| world.lends_again.set(true));
