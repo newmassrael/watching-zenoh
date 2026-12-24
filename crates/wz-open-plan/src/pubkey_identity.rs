@@ -333,7 +333,7 @@ mod tests {
     use super::*;
     use pkcs1::der::{Document, Encode};
     use pkcs1::{LineEnding, UintRef};
-    use rand::rngs::OsRng;
+    use rand::{rngs::StdRng, SeedableRng};
     use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey};
     use rsa::traits::{PrivateKeyParts, PublicKeyParts};
 
@@ -367,8 +367,10 @@ mod tests {
         .map_err(|e| format!("{e:?}"))
     }
 
-    fn keypair() -> rsa::RsaPrivateKey {
-        rsa::RsaPrivateKey::new(&mut OsRng, 512).expect("512-bit test RSA key")
+    /// The key of `seed`, small for test speed.
+    fn keypair(seed: u64) -> rsa::RsaPrivateKey {
+        rsa::RsaPrivateKey::new(&mut StdRng::seed_from_u64(seed), 512)
+            .expect("512-bit test RSA key")
     }
 
     fn uint(value: &BigUintRsa) -> Vec<u8> {
@@ -438,7 +440,7 @@ mod tests {
 
     #[test]
     fn a_valid_pair_is_the_identity_rsa_reads() {
-        let key = keypair();
+        let key = keypair(1);
         let public = rsa::RsaPublicKey::from(&key)
             .to_pkcs1_pem(LineEnding::LF)
             .expect("public PEM");
@@ -452,7 +454,7 @@ mod tests {
 
     #[test]
     fn a_public_key_that_is_not_the_private_keys_half_is_refused() {
-        let key = keypair();
+        let key = keypair(2);
         let private = private_pem(&key, |_| {});
         let n = uint(key.n());
         let e = uint(key.e());
@@ -467,7 +469,7 @@ mod tests {
 
     #[test]
     fn a_private_key_whose_primes_do_not_make_its_modulus_is_refused() {
-        let key = keypair();
+        let key = keypair(3);
         let public = public_pem(&uint(key.n()), &uint(key.e()));
         let private = private_pem(&key, |parts| parts[3] = plus(&parts[3], 2));
         assert!(judged(&public, &private).is_err());
@@ -477,7 +479,7 @@ mod tests {
 
     #[test]
     fn a_private_key_whose_exponent_does_not_invert_e_is_refused() {
-        let key = keypair();
+        let key = keypair(4);
         let public = public_pem(&uint(key.n()), &uint(key.e()));
         let private = private_pem(&key, |parts| parts[2] = plus(&parts[2], 2));
         assert!(judged(&public, &private).is_err());
@@ -488,7 +490,7 @@ mod tests {
 
     #[test]
     fn a_public_modulus_over_4096_bits_is_refused() {
-        let key = keypair();
+        let key = keypair(5);
         let private = private_pem(&key, |_| {});
         let mut wide = vec![0u8; 4097_usize.div_ceil(8)];
         wide[0] = 0x01;
@@ -509,7 +511,7 @@ mod tests {
 
     #[test]
     fn a_public_exponent_out_of_range_is_refused() {
-        let key = keypair();
+        let key = keypair(6);
         let n = uint(key.n());
         let private = private_pem(&key, |_| {});
         for e in [
@@ -528,7 +530,7 @@ mod tests {
 
     #[test]
     fn an_even_modulus_and_a_text_that_is_not_a_key_are_refused() {
-        let key = keypair();
+        let key = keypair(7);
         let private = private_pem(&key, |_| {});
         let mut even = uint(key.n());
         *even.last_mut().expect("bytes") &= 0xfe;
@@ -544,7 +546,7 @@ mod tests {
 
     #[test]
     fn a_file_pair_is_read_as_rsa_reads_it() {
-        let key = keypair();
+        let key = keypair(8);
         let public = rsa::RsaPublicKey::from(&key)
             .to_pkcs1_pem(LineEnding::LF)
             .expect("public PEM");
@@ -602,7 +604,7 @@ mod tests {
 
     #[test]
     fn the_identity_is_never_printed() {
-        let key = keypair();
+        let key = keypair(9);
         let public = rsa::RsaPublicKey::from(&key)
             .to_pkcs1_pem(LineEnding::LF)
             .expect("public PEM");
