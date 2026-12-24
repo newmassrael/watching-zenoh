@@ -23,7 +23,7 @@ use wz_session_core::queryable_info::QueryableInfo;
 
 use crate::face::FaceId;
 use crate::hash::{LocalKeySet, RemoteKeyHasher};
-use crate::key_tree::{HeldKey, KeyTree};
+use crate::key_tree::{HeldKey, KeyTree, Store};
 use crate::persistent_map::AssignedKeyMap;
 use crate::rows::{Chained, Chains, Place, Rows};
 
@@ -97,6 +97,8 @@ pub struct DeclaredRows<V> {
     /// The keys some face declares, each heading its declarations and counting the faces they are
     /// of.
     keys: KeyTree,
+    /// The one store of the tree.
+    store: Store,
 }
 
 /// The declarations on one key some face declares.
@@ -116,7 +118,7 @@ impl<V> Copy for Holders<'_, V> {}
 impl<'s, V> Holders<'s, V> {
     fn rows(self) -> impl Iterator<Item = &'s Declaration<V>> {
         let rows = &self.store.declarations;
-        core::iter::successors(self.store.keys.first(self.node), |at| {
+        core::iter::successors(self.store.keys.first(self.node, self.store.store), |at| {
             rows[*at].on_key.after
         })
         .map(|at| &rows[at])
@@ -150,11 +152,13 @@ impl<V> DeclaredRows<V> {
     /// No declaration, for the router whose keys are `hasher`: the keys and the ids are the
     /// faces' to choose, so both are hashed under them.
     pub fn new(hasher: RemoteKeyHasher) -> Self {
+        let mut keys = KeyTree::new(hasher);
         Self {
             declarations: Rows::new(),
             by_id: Chains::new(),
             by_face: AssignedKeyMap::default(),
-            keys: KeyTree::new(hasher),
+            store: keys.store(),
+            keys,
         }
     }
 
@@ -225,7 +229,7 @@ impl<V> DeclaredRows<V> {
     /// the key and among the face's at once, so that neither a key of many faces nor a face of many
     /// keys is walked past the end of the other.
     fn first_on(&self, face: FaceId, node: Place) -> Option<Place> {
-        let mut on_key = self.keys.first(node);
+        let mut on_key = self.keys.first(node, self.store);
         let mut of_face = self.by_face.get(&face).copied();
         while let (Some(here), Some(there)) = (on_key, of_face) {
             if self.declarations[here].face == face {
@@ -287,15 +291,16 @@ impl<V: Clone> DeclaredRows<V> {
 
     /// The declarations on exactly `keyexpr`; `None` when no face declares it.
     pub fn holders(&self, keyexpr: &str) -> Option<Holders<'_, V>> {
-        let node = self.keys.heading(keyexpr)?;
+        let node = self.keys.heading(keyexpr, self.store)?;
         Some(Holders { store: self, node })
     }
 
     /// How many faces declare exactly `keyexpr`, however many ids each holds on it: a count the
     /// key keeps, where counting the faces whose ids name it is a scan of every face.
     pub fn faces_naming(&self, keyexpr: &str) -> usize {
-        self.holders(keyexpr)
-            .map_or(0, |holders| self.keys.count(holders.node) as usize)
+        self.holders(keyexpr).map_or(0, |holders| {
+            self.keys.count(holders.node, self.store) as usize
+        })
     }
 
     /// How many declarations name exactly `keyexpr`, counting each id of each face.
@@ -368,11 +373,12 @@ impl<V: Clone> DeclaredRows<V> {
     /// not say yet that it names that key.
     fn enter_key(&mut self, at: Place, node: Place) {
         let face = self.declarations[at].face;
-        let first = self.keys.first(node);
+        let first = self.keys.first(node, self.store);
         let (before, after) = match self.first_on(face, node) {
             Some(beside) => (Some(beside), self.declarations[beside].on_key.after),
             None => {
-                self.keys.head(node, Some(at), self.keys.count(node) + 1);
+                let faces = self.keys.count(node, self.store) + 1;
+                self.keys.head(node, self.store, Some(at), faces);
                 (None, first)
             }
         };
@@ -394,19 +400,19 @@ impl<V: Clone> DeclaredRows<V> {
             face, node, on_key, ..
         } = self.declarations[at];
         let beside = |of: Option<Place>| of.is_some_and(|of| self.declarations[of].face == face);
-        let faces =
-            self.keys.count(node) - u32::from(!beside(on_key.before) && !beside(on_key.after));
+        let last = !beside(on_key.before) && !beside(on_key.after);
+        let faces = self.keys.count(node, self.store) - u32::from(last);
         let first = match on_key.before {
             Some(before) => {
                 self.declarations.at_mut(before).on_key.after = on_key.after;
-                self.keys.first(node)
+                self.keys.first(node, self.store)
             }
             None => on_key.after,
         };
         if let Some(after) = on_key.after {
             self.declarations.at_mut(after).on_key.before = on_key.before;
         }
-        self.keys.head(node, first, faces);
+        self.keys.head(node, self.store, first, faces);
     }
 
     /// What `face` holds on `keyexpr`, of an owner that keeps one declaration a face and key
@@ -509,7 +515,7 @@ impl<V: Clone> DeclaredRows<V> {
     /// Every key the tree finds may intersect `keyexpr`, with its holders.
     fn every_meeting(&self, keyexpr: &str) -> impl Iterator<Item = (&str, Holders<'_, V>)> + '_ {
         self.keys
-            .meeting(keyexpr, usize::MAX)
+            .meeting(keyexpr, self.store, usize::MAX)
             .unwrap_or_default()
             .into_iter()
             .map(|node| (&**self.keys.key(node), Holders { store: self, node }))

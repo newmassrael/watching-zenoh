@@ -21,12 +21,14 @@ use core::fmt;
 use core::hash::{BuildHasher, Hash};
 
 use crate::hash::RemoteKeyHasher;
-use crate::key_tree::{HeldKey, KeyTree};
+use crate::key_tree::{HeldKey, KeyTree, Store};
 use crate::rows::{Chained, Chains, Place, Rows};
 
 /// An index of members of type `M` by keyexpr. See the module documentation.
 pub struct KeyexprIndex<M> {
     keys: KeyTree,
+    /// The one store of the tree.
+    store: Store,
     members: Rows<Member<M>>,
     /// The members by the node they stand under and themselves.
     by_member: Chains,
@@ -59,8 +61,10 @@ impl<M> KeyexprIndex<M> {
     /// An empty index of the router whose keys are `hasher`: a chunk and a member are a remote's to
     /// choose, so both are hashed under them.
     pub fn new(hasher: RemoteKeyHasher) -> Self {
+        let mut keys = KeyTree::new(hasher);
         Self {
-            keys: KeyTree::new(hasher),
+            store: keys.store(),
+            keys,
             members: Rows::new(),
             by_member: Chains::new(),
         }
@@ -90,7 +94,7 @@ impl<M> KeyexprIndex<M> {
     /// past that many, a scan of every member it holds elsewhere. A walk visits states, a set of
     /// them kept, and costs more a member found than a scan costs a member tried.
     pub fn intersecting_within(&self, keyexpr: &str, most: usize) -> Option<Vec<&M>> {
-        let nodes = self.keys.meeting(keyexpr, most)?;
+        let nodes = self.keys.meeting(keyexpr, self.store, most)?;
         Some(
             nodes
                 .into_iter()
@@ -100,8 +104,10 @@ impl<M> KeyexprIndex<M> {
     }
 
     fn members_of(&self, node: Place) -> impl Iterator<Item = &M> + '_ {
-        core::iter::successors(self.keys.first(node), |at| self.members[*at].after)
-            .map(|at| &self.members[at].member)
+        core::iter::successors(self.keys.first(node, self.store), |at| {
+            self.members[*at].after
+        })
+        .map(|at| &self.members[at].member)
     }
 }
 
@@ -114,7 +120,7 @@ impl<M: Hash + Eq> KeyexprIndex<M> {
     /// The keyexprs `member` is stored under, found by asking every keyexpr.
     pub fn keyexprs_of<'s>(&'s self, member: &'s M) -> impl Iterator<Item = &'s HeldKey> + 's {
         self.keys
-            .heads()
+            .heads(self.store)
             .into_iter()
             .filter(move |node| self.members_of(*node).any(|held| held == member))
             .map(|node| self.keys.key(node))
@@ -146,7 +152,7 @@ impl<M: Hash + Eq + Clone> KeyexprIndex<M> {
         if self.member_at(node, hash, &member).is_some() {
             return false;
         }
-        let after = self.keys.first(node);
+        let after = self.keys.first(node, self.store);
         let place = self.members.insert(Member {
             member,
             node,
@@ -159,7 +165,8 @@ impl<M: Hash + Eq + Clone> KeyexprIndex<M> {
             self.members.at_mut(after).before = Some(place);
         }
         self.by_member.enter(&mut self.members, place);
-        self.keys.head(node, Some(place), self.keys.count(node) + 1);
+        let held = self.keys.count(node, self.store);
+        self.keys.head(node, self.store, Some(place), held + 1);
         true
     }
 
@@ -177,12 +184,12 @@ impl<M: Hash + Eq + Clone> KeyexprIndex<M> {
         let first = match gone.before {
             Some(before) => {
                 self.members.at_mut(before).after = gone.after;
-                self.keys.first(gone.node)
+                self.keys.first(gone.node, self.store)
             }
             None => gone.after,
         };
-        self.keys
-            .head(gone.node, first, self.keys.count(gone.node) - 1);
+        let held = self.keys.count(gone.node, self.store);
+        self.keys.head(gone.node, self.store, first, held - 1);
         self.keys.release(gone.node);
         true
     }
@@ -192,6 +199,7 @@ impl<M> Clone for KeyexprIndex<M> {
     fn clone(&self) -> Self {
         Self {
             keys: self.keys.clone(),
+            store: self.store,
             members: self.members.clone(),
             by_member: self.by_member.clone(),
         }
@@ -263,11 +271,11 @@ mod tests {
 
     /// Every `(keyexpr, member)` the index holds, read off its nodes' lists.
     fn stored(index: &KeyexprIndex<u32>) -> BTreeSet<(String, u32)> {
-        let nodes = index.keys.walk("**", usize::MAX).found;
+        let nodes = index.keys.walk("**", index.store, usize::MAX).found;
         let mut out = BTreeSet::new();
         for node in nodes {
             let held: Vec<u32> = index.members_of(node).copied().collect();
-            assert_eq!(held.len(), index.keys.count(node) as usize);
+            assert_eq!(held.len(), index.keys.count(node, index.store) as usize);
             out.extend(
                 held.into_iter()
                     .map(|m| (index.keys.key(node).to_string(), m)),
@@ -380,7 +388,7 @@ mod tests {
             index.insert(&format!("mesh/dev_{i}"), i);
         }
         index.insert("mesh/dev_7", 1_000_000);
-        let walk = index.keys.walk("mesh/dev_7", usize::MAX);
+        let walk = index.keys.walk("mesh/dev_7", index.store, usize::MAX);
         let found: BTreeSet<u32> = index
             .intersecting("mesh/dev_7")
             .into_iter()
@@ -401,7 +409,7 @@ mod tests {
         index.insert("mesh/*", 2_000);
         index.insert("**", 3_000);
         index.insert("mesh/**/x", 4_000);
-        let walk = index.keys.walk("mesh/dev_7", usize::MAX);
+        let walk = index.keys.walk("mesh/dev_7", index.store, usize::MAX);
         let found: BTreeSet<u32> = index
             .intersecting("mesh/dev_7")
             .into_iter()
