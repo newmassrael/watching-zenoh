@@ -2331,6 +2331,8 @@ pub(super) mod reads_under_way {
     }
 
     /// The calls refused in this process.
+    // Read by the test of a close beside its link's reader alone (`super::super::stream`).
+    #[cfg(feature = "ws")]
     pub(in super::super) fn refused() -> usize {
         REFUSED.load(Ordering::SeqCst)
     }
