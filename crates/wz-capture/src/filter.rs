@@ -2650,6 +2650,18 @@ impl Filter {
         self.reads_value() || self.reads_tree() || self.reads_e2e()
     }
 
+    /// The most bytes this selector reads of a payload, for a walk that reads a
+    /// row no further than its readers do
+    /// (`crate::ordered_fold::OrderedFold::payload_bytes_read`): all of them
+    /// where a term reads content, and none otherwise.
+    pub(crate) fn payload_bytes_read(&self) -> usize {
+        if self.reads_content() {
+            usize::MAX
+        } else {
+            0
+        }
+    }
+
     /// `true` when some term reads the row's facts ([`RowFacts`]): for a
     /// plane that judges two rows by one record (an exchange's request and its
     /// close) to judge the second apart only when the answer can differ.

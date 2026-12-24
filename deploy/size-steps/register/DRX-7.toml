@@ -14,7 +14,7 @@ after = ["DRX-6"]
 # +160 B, api +16, static RAM 0; declare 896 to 576 B in pdef and 912 to 592 in api; and 81 instructions
 # more for every Declare, for which it was held (note 8). This form has no callback at the face's split. At
 # 9cadd7cd0dd over main 673a74dc849 it reads: nostd 0, pdef +112 B, api +80, all text, static RAM 0; declare 912
-# to 160 B in both, a token's Declare 1,552 to 1,136 down to the end of its planes.
+# to 160 B in both, a token's Declare 1,552 to 1,136 down to the end of its planes. DRX-8 pays the 112 and the 80 back.
 estimate = [0, 120]
 deletes = ["the token's room and hand in DirectSink::declare", "SplitWith"]
 adds = ["DirectSink::declare_token"]

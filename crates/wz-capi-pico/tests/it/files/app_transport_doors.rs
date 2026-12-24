@@ -53,6 +53,10 @@ use wz_capi_pico::app_transport::{
     ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
     ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
+#[cfg(feature = "app-transport-lend")]
+use wz_capi_pico::receive_place::{
+    zext_receive_place_t, zext_transport_receive_commit, zext_transport_receive_lend,
+};
 use wz_capi_pico::result::{
     ZEXT_ERR_LINK_UNKNOWN, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
 };
@@ -170,6 +174,9 @@ struct Pipe {
     /// The threads that tell a transport of a link a moment after the call that began it (a dial
     /// up, a stream writable again), which reach the transport through its slot.
     later_threads: Mutex<Vec<Thread>>,
+    /// The places a stream's bytes are received into, where the pipe's stack receives so.
+    #[cfg(feature = "app-transport-lend")]
+    lent: lent::Places,
 }
 
 impl Pipe {
@@ -389,6 +396,16 @@ unsafe extern "C" fn on_send(
         }
     }
     let bytes = std::slice::from_raw_parts(data, take);
+    #[cfg(feature = "app-transport-lend")]
+    if pipe.lent.lending() {
+        return match pipe.receive_into_a_place(ctx.side.other(), peer, bytes) {
+            Ok(taken) => {
+                *written = taken;
+                ZEXT_LINK_OK
+            }
+            Err(answer) => answer,
+        };
+    }
     if !pipe.took(pipe.through(ctx.side.other(), |transport| {
         zext_transport_received(
             transport,
@@ -408,6 +425,8 @@ unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {
     let ctx = ctx(context);
     let pipe = &ctx.pipe;
     pipe.closes.fetch_add(1, Ordering::SeqCst);
+    #[cfg(feature = "app-transport-lend")]
+    pipe.lent.closed(ctx.side, link);
     // A member that closes its group link has left the group.
     {
         let mut groups = pipe.groups.lock().unwrap();
@@ -428,11 +447,21 @@ unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {
         let _ = pipe.through(ctx.side.other(), |transport| {
             zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
         });
+        // No close of a link whose end the program told need come, so its place goes back here.
+        #[cfg(feature = "app-transport-lend")]
+        pipe.lent.closed(ctx.side.other(), peer);
     }
 }
 
-unsafe extern "C" fn on_drained(context: *mut c_void, _link: zext_link_t) {
-    ctx(context).pipe.drained.fetch_add(1, Ordering::SeqCst);
+unsafe extern "C" fn on_drained(context: *mut c_void, link: zext_link_t) {
+    let ctx = ctx(context);
+    ctx.pipe.drained.fetch_add(1, Ordering::SeqCst);
+    // The end that found no place to receive into sends again.
+    if let Some(peer) = ctx.pipe.peer_of(ctx.side, link) {
+        let _ = ctx.pipe.through(ctx.side.other(), |transport| {
+            zext_transport_event(transport, peer, ZEXT_LINK_EVENT_WRITABLE)
+        });
+    }
 }
 
 unsafe extern "C" fn on_drop(context: *mut c_void) {
@@ -2212,6 +2241,237 @@ mod time_base {
             wait_until("both transports to drop", Duration::from_secs(10), || {
                 pipe.drops.load(Ordering::SeqCst) == 2
             });
+        });
+    }
+}
+
+/// A stack that receives a stream's bytes into the places its session lends, as one with
+/// receives posted ahead does (`zext_transport_receive_lend`, `zext_transport_receive_commit`).
+#[cfg(feature = "app-transport-lend")]
+mod lent {
+    use super::*;
+    use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
+
+    /// The places of the pipe's streams that no receive runs into now, by the link each is lent of.
+    #[derive(Default)]
+    pub(super) struct Places {
+        lending: AtomicBool,
+        /// Set where the stack's receive into a link's place ends after the program closed the
+        /// link, not as it does.
+        late: AtomicBool,
+        /// How many receives the places took.
+        received: AtomicUsize,
+        posted: Mutex<Posted>,
+    }
+
+    #[derive(Default)]
+    struct Posted {
+        places: HashMap<(Side, u64), Place>,
+        closed: HashSet<(Side, u64)>,
+    }
+
+    struct Place(zext_receive_place_t);
+
+    // SAFETY: a place is the program's to receive into and to commit from any thread.
+    unsafe impl Send for Place {}
+
+    const NONE: zext_receive_place_t = zext_receive_place_t {
+        struct_size: core::mem::size_of::<zext_receive_place_t>(),
+        data: std::ptr::null_mut(),
+        len: 0,
+        _transport: std::ptr::null_mut(),
+        link: 0,
+        _loan: 0,
+    };
+
+    /// Give `place` back with nothing received.
+    fn give_back(mut place: zext_receive_place_t) {
+        // SAFETY: a place lent and not committed since, which no receive runs into.
+        let code = unsafe { zext_transport_receive_commit(&mut place, 0) };
+        assert_eq!(
+            code, Z_OK,
+            "a place is given back whatever became of its link"
+        );
+        assert!(place.data.is_null(), "and no other is lent for it");
+    }
+
+    impl Places {
+        pub(super) fn lending(&self) -> bool {
+            self.lending.load(Ordering::SeqCst)
+        }
+
+        /// `link` of `side` ended, by the session's close or by the program's word: its place is
+        /// given back there, but where the stack's receive ends later.
+        pub(super) fn closed(&self, side: Side, link: u64) {
+            let place = {
+                let mut posted = self.posted.lock().unwrap();
+                posted.closed.insert((side, link));
+                if self.late.load(Ordering::SeqCst) {
+                    None
+                } else {
+                    posted.places.remove(&(side, link))
+                }
+            };
+            if let Some(Place(place)) = place {
+                give_back(place);
+            }
+        }
+
+        /// Keep `place`, the next of `link`, but give it back where the link closed meanwhile.
+        fn post(&self, side: Side, link: u64, place: zext_receive_place_t) {
+            let late = self.late.load(Ordering::SeqCst);
+            let mut posted = self.posted.lock().unwrap();
+            if posted.closed.contains(&(side, link)) && !late {
+                drop(posted);
+                give_back(place);
+            } else {
+                posted.places.insert((side, link), Place(place));
+            }
+        }
+    }
+
+    impl Pipe {
+        /// Receive as much of `bytes` on `link` of `side` as the place lent of it holds: how many,
+        /// or what the send that carried them answers.
+        pub(super) fn receive_into_a_place(
+            &self,
+            side: Side,
+            link: u64,
+            bytes: &[u8],
+        ) -> Result<usize, zext_link_result_t> {
+            let kept = self
+                .lent
+                .posted
+                .lock()
+                .unwrap()
+                .places
+                .remove(&(side, link));
+            let mut place = kept.map_or(NONE, |place| place.0);
+            if place.data.is_null() {
+                let code = self.through(side, |transport| {
+                    // SAFETY: a transport the slot holds for the call, or null.
+                    unsafe { zext_transport_receive_lend(transport, link, &mut place) }
+                });
+                match code {
+                    Z_OK => {}
+                    // The transport tells `drained` once a place is free.
+                    ZEXT_ERR_LINK_FULL => return Err(ZEXT_LINK_WOULD_BLOCK),
+                    refused => {
+                        self.took(refused);
+                        return Err(ZEXT_LINK_CLOSED);
+                    }
+                }
+            }
+            let taken = bytes.len().min(place.len);
+            // SAFETY: the place is lent to this receive for `place.len` bytes.
+            let code = unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), place.data, taken);
+                zext_transport_receive_commit(&mut place, taken)
+            };
+            if !self.took(code) {
+                return Err(ZEXT_LINK_CLOSED);
+            }
+            self.lent.received.fetch_add(1, Ordering::SeqCst);
+            if !place.data.is_null() {
+                self.lent.post(side, link, place);
+            }
+            Ok(taken)
+        }
+    }
+
+    /// Two sessions whose streams are received into the places each lends: the handshake, a
+    /// sequence cut by partial sends and would-blocks, and a get cross whole. Each place is given
+    /// back from inside the program's close, and nothing holds a transport after its session.
+    /// Turned red by a byte lost or doubled between two places, a session that does not wake for a
+    /// commit, and a loan whose reference is let go of twice or never.
+    #[test]
+    fn a_sequence_and_a_get_are_received_into_the_places_the_sessions_lend() {
+        let _program = crate::programs::admit();
+        model::check_with(SESSIONS, || {
+            let pipe = Arc::new(Pipe::default());
+            pipe.lent.lending.store(true, Ordering::SeqCst);
+            pipe.faults.store(true, Ordering::SeqCst);
+            let listening = make_transport(&pipe, Side::Listening);
+            let dialling = make_transport(&pipe, Side::Dialling);
+            unsafe {
+                let listener = open_over(Z_CONFIG_LISTEN_KEY, LISTEN, listening);
+                let dialler = open_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling);
+                let (heard, mut subscriber) = subscribe(&listener, c"demo/pipe/**");
+                converge(&dialler, c"demo/pipe/probe", &heard, "probe");
+                heard.payloads.lock().unwrap().clear();
+                let sequence: Vec<Vec<u8>> = (0..40)
+                    .map(|n| format!("seq-{n:03}").into_bytes())
+                    .collect();
+                for item in &sequence {
+                    let item = std::str::from_utf8(item).unwrap();
+                    assert_eq!(put(&dialler, c"demo/pipe/seq", item), Z_OK);
+                }
+                let arrived = || -> Vec<Vec<u8>> {
+                    let heard = heard.payloads.lock().unwrap();
+                    let of_sequence = heard.iter().filter(|payload| payload.starts_with(b"seq-"));
+                    of_sequence.cloned().collect()
+                };
+                wait_until_told(
+                    "the whole sequence",
+                    Duration::from_secs(15),
+                    || arrived().len() >= sequence.len(),
+                    || Some(pipe.summary()),
+                );
+                assert_eq!(arrived(), sequence, "every put arrives once, in order");
+                z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+                put_and_get(&listener, &dialler);
+                close(dialler);
+                close(listener);
+            }
+            assert!(
+                pipe.lent.received.load(Ordering::SeqCst) > 40,
+                "each put of the sequence was received into a place"
+            );
+            drop_transport(&pipe, Side::Dialling);
+            drop_transport(&pipe, Side::Listening);
+            wait_until("both transports to drop", Duration::from_secs(10), || {
+                pipe.drops.load(Ordering::SeqCst) == 2
+            });
+        });
+    }
+
+    /// A stack whose receives end after both sessions closed and the program let its own
+    /// references go: no close waits for them, the stack still writes each place whole, and each
+    /// place given back lets its own transport go, whose drop runs once, in that commit. Turned red
+    /// by a close that waits for a loan, a place freed under its receive, and a transport that
+    /// does not outlive its last loan's commit.
+    #[test]
+    fn receives_that_end_after_the_sessions_and_the_references_give_each_transport_back() {
+        let _program = crate::programs::admit();
+        model::check_with(SESSIONS, || {
+            let pipe = Arc::new(Pipe::default());
+            pipe.lent.lending.store(true, Ordering::SeqCst);
+            pipe.lent.late.store(true, Ordering::SeqCst);
+            let listening = make_transport(&pipe, Side::Listening);
+            let dialling = make_transport(&pipe, Side::Dialling);
+            unsafe {
+                let listener = open_over(Z_CONFIG_LISTEN_KEY, LISTEN, listening);
+                let dialler = open_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling);
+                put_and_get(&listener, &dialler);
+                close(dialler);
+                close(listener);
+            }
+            drop_transport(&pipe, Side::Dialling);
+            drop_transport(&pipe, Side::Listening);
+            let places = std::mem::take(&mut pipe.lent.posted.lock().unwrap().places);
+            let sides: HashSet<Side> = places.keys().map(|(side, _)| *side).collect();
+            assert_eq!((places.len(), sides.len()), (2, 2), "one of each end");
+            assert_eq!(pipe.drops.load(Ordering::SeqCst), 0, "the places hold both");
+            for (ended, (_, Place(place))) in places.into_iter().enumerate() {
+                // SAFETY: the place is lent for `place.len` bytes until its commit.
+                unsafe { std::ptr::write_bytes(place.data, 0xee, place.len) };
+                give_back(place);
+                assert_eq!(
+                    pipe.drops.load(Ordering::SeqCst),
+                    ended + 1,
+                    "in the commit"
+                );
+            }
         });
     }
 }
