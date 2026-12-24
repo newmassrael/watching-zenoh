@@ -47,6 +47,9 @@ const STEPS: usize = 4_096;
 /// How long a peer waits before it dials a lost link again.
 const REDIAL_MS: u64 = 50;
 
+/// How long a read of the session reported on may wait for input, where a test states nothing else.
+const READ_MS: u32 = 100;
+
 /// The place of the session reported on among the sessions of a [`Net`]; each peer's follows it.
 const SUBJECT: usize = 0;
 
@@ -353,11 +356,35 @@ impl World {
 
     /// As [`Self::on_clock`], of a session with room for `room` peers, `peers` of them there.
     fn with_room(
+        peers_and_room: [usize; 2],
+        limits: SessionLimits,
+        policy: SessionPolicy,
+        owner_waits: bool,
+        moves: impl Fn() -> Option<crate::ClockMovesWord>,
+    ) -> Self {
+        Self::of(peers_and_room, limits, policy, owner_waits, moves, READ_MS)
+    }
+
+    /// Two peers beside a session under `policy` whose reads the config bounds at `idle_wait_ms`.
+    fn reading_for(idle_wait_ms: u32, policy: SessionPolicy) -> Self {
+        Self::of(
+            [2; 2],
+            client_config().limits,
+            policy,
+            true,
+            || None,
+            idle_wait_ms,
+        )
+    }
+
+    /// As [`Self::with_room`], the reads of the session reported on bounded at `idle_wait_ms`.
+    fn of(
         [peers, room]: [usize; 2],
         limits: SessionLimits,
         policy: SessionPolicy,
         owner_waits: bool,
         moves: impl Fn() -> Option<crate::ClockMovesWord>,
+        idle_wait_ms: u32,
     ) -> Self {
         let sim = Sim::new(SEED);
         let net = Arc::new(Net::default());
@@ -370,6 +397,7 @@ impl World {
                     zid: config_zid(0xa0),
                     max_faces: room + 1,
                     clock_moves: moves(),
+                    idle_wait_ms,
                     ..config
                 })
                 .under(limits)
@@ -857,6 +885,147 @@ fn a_short_step_finds_what_came_since_the_last() {
             "the steps after sample {sample}"
         );
     }
+}
+
+/// How many of `reads` reads the program makes with no bound of its own (`zp_spin_once`) of
+/// `session` ended with nothing asked of its rows, how many gathered a wait, and how many asked its
+/// links' stack.
+fn read_ends(session: &Driven, reads: usize) -> [usize; 3] {
+    let takes = &session.engine.takes;
+    let read = || {
+        [
+            &takes.short_steps,
+            &takes.pass_wait_dues,
+            &takes.links_asked,
+        ]
+        .map(|count| count.load(Ordering::SeqCst))
+    };
+    let before = read();
+    for _ in 0..reads {
+        assert!(session.engine.spin_once(), "a session that stands");
+    }
+    let after = read();
+    core::array::from_fn(|at| after[at] - before[at])
+}
+
+/// A read the program makes of a session whose config waits for nothing ends as a step bounded at
+/// nothing does: with nothing asked where nothing came, and with the marked link's row turned where
+/// a sample did, which it hands out. The CONTROL is the sample. Turned red by a read that takes its
+/// bound from its caller alone (`Session::read_for_program`), which gathers a wait each time. A
+/// build whose stacks keep a timer of their own marks no link.
+#[cfg(not(feature = "quic"))]
+#[test]
+fn a_read_of_a_session_that_waits_for_nothing_ends_as_a_step_does() {
+    const READS: usize = 50;
+    let world = World::reading_for(0, SessionPolicy::defaults());
+    let heard = world.subscribed();
+    let _ = world.subject.step();
+    assert_eq!(read_ends(&world.subject, READS), [READS, 0, 0], "quiet");
+    for sample in 1..=3_u8 {
+        let before = turned_or_asked(&world.subject);
+        world.peers[usize::from(sample) % 2].put(&[sample]);
+        assert_eq!(
+            read_ends(&world.subject, 1),
+            [0; 3],
+            "a link holds sample {sample}"
+        );
+        assert_eq!(
+            heard.lock().unwrap().last(),
+            Some(&sample),
+            "CONTROL: the read hands it out"
+        );
+        let after = turned_or_asked(&world.subject);
+        assert_eq!(after[0] - before[0], 1, "by its link's mark");
+        assert_eq!(
+            read_ends(&world.subject, READS),
+            [READS, 0, 0],
+            "after sample {sample}"
+        );
+    }
+}
+
+/// A read the program makes of a session whose config bounds its wait makes that wait each time,
+/// though a step before it left word that nothing is there, and hands out what comes. The CONTROL
+/// is the step that ends at that word. Turned red by a program's read that ends by the word whatever
+/// its config waits (`Session::program_wait_us` at nothing), which a program that polls by its
+/// socket's timeout spins on.
+#[test]
+fn a_read_of_a_session_that_waits_makes_its_wait_though_a_step_found_nothing() {
+    const READS: usize = 5;
+    let world = World::reading_for(READ_MS, SessionPolicy::defaults());
+    let heard = world.subscribed();
+    let _ = world.subject.step();
+    assert_eq!(
+        short(&world.subject, 1)[0],
+        1,
+        "CONTROL: a step ends at once"
+    );
+    let [short, waited, _] = read_ends(&world.subject, READS);
+    assert_eq!([short, waited], [0, READS], "each read waits");
+    world.peers[0].put(&[7]);
+    let _ = read_ends(&world.subject, 1);
+    assert_eq!(
+        heard.lock().unwrap().last(),
+        Some(&7),
+        "the read hands it out"
+    );
+}
+
+/// A step made inside a callback the session's own put runs reads nothing: with nothing there it ends
+/// as any step does, and where a peer's sample came it is told a read is under way and hands the
+/// sample to no callback inside another; the next step hands it out. The CONTROL is that next step.
+/// Turned red by a door that turns a marked row whose reader is a callback (`Session::read_seated`
+/// asked nothing), or that looks where nothing is there.
+#[cfg(feature = "local-subscriber")]
+#[test]
+fn a_step_inside_the_callback_of_the_sessions_own_put_reads_nothing() {
+    let world = World::reading_for(0, super::delivering_locally(&client_config()));
+    let heard = world.subscribed();
+    let answers: Arc<Mutex<Vec<_>>> = Arc::default();
+    let (told, session) = (
+        Arc::clone(&answers),
+        EngineHold::downgrade(&world.subject.engine),
+    );
+    world
+        .subject
+        .engine
+        .declare_entity_on_wire(
+            "demo/own",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::SessionLocal,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    if let Some(engine) = session.upgrade() {
+                        told.lock().unwrap().push(engine.step_once(0));
+                    }
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    let own = || {
+        world
+            .subject
+            .engine
+            .publish_on_wire_all(
+                "demo/own",
+                &WireKey::literal(),
+                &[1],
+                &PublishOptions::put().with_locality(Locality::SessionLocal),
+            )
+            .expect("a put to the session itself");
+    };
+    world.settles("the declarations to cross", |_| true);
+    let _ = world.subject.step();
+    own();
+    world.peers[0].put(&[7]);
+    own();
+    assert!(heard.lock().unwrap().is_empty(), "read by no callback");
+    let answers = answers.lock().unwrap();
+    assert_eq!(answers.len(), 2, "CONTROL: each put ran the callback");
+    assert_eq!(answers[1], Err(wz_capi_port::StepRefused::ReadUnderWay));
+    let _ = world.subject.step();
+    assert_eq!(*heard.lock().unwrap(), [7], "CONTROL: the next step reads");
 }
 
 /// The steps of `session` that turned the rows their door found marked, and those that asked its

@@ -178,7 +178,7 @@ fn step_reported(
             next_due_ms: done.next_due_ms,
             sends_not_made,
             writes_not_sent: done.writes_not_sent,
-            faces_up: u16::try_from(done.faces_up).unwrap_or(u16::MAX),
+            faces_up: done.faces_up,
             ..Default::default()
         }),
         Err(refused) => Err(result_of(Err(refused))),

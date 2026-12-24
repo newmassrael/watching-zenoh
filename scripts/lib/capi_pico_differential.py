@@ -825,6 +825,7 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         decls = [f"{view} {v};", f"memset(&{v}, {JUNK}, sizeof {v});", f"{view} {v}_was;",
                  f"memcpy(&{v}_was, &{v}, sizeof {v});"]
         after = [f'{_P}_int({key}, "{f}.untouched", memcmp(&{v}, &{v}_was, sizeof {v}) == 0);',
+                 f'if (!{_P}_ok) {_P}_int({key}, "{f}.empty", z_view_{stem}_is_empty(&{v}));',
                  f"if ({_P}_ok) {{", *("    " + r for r in _readers(stem, f"z_view_{stem}_loan(&{v})", f, key)), "}"]
         return Made(decls, f"&{v}", f"&{v}", after)
     plain = _PLAIN.fullmatch(spelling)
@@ -1051,7 +1052,14 @@ def _stronger(record: list[str], cls: str, own: dict[str, str]) -> str | None:
     held = [name for name, value in fields.items() if name.endswith(".check") and value != "0"]
     if held:
         return f"{', '.join(held)} is not the gravestone"
-    written = [name for name, value in fields.items() if name.endswith(".untouched") and value != "1"]
+    # A view is the exception to the plain out parameters: a refusal leaves it empty, as an owned
+    # target is left the gravestone, the program having handed it uninitialized.
+    views = {name.removesuffix(".empty"): value for name, value in fields.items() if name.endswith(".empty")}
+    unread = [name for name, value in views.items() if value != "1"]
+    if unread:
+        return f"{', '.join(unread)}: a refused view was not left empty"
+    written = [name for name, value in fields.items()
+               if name.endswith(".untouched") and name.removesuffix(".untouched") not in views and value != "1"]
     if written:
         return f"{', '.join(written)}: a plain out parameter was written"
     return None
@@ -1392,6 +1400,14 @@ def _runner_selftest() -> list[str]:
          run((k, "rc=-127"), (k, "a2.untouched=0")), {k: "stronger t::x"}, "a plain out parameter was written"),
         ("a stronger row whose plain out value stood", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a2.untouched=1")), {k: "stronger t::x"}, None),
+        ("a stronger row whose view was emptied", run((k, "signal=11")),
+         run((k, "rc=-127"), (k, "a2.untouched=0"), (k, "a2.empty=1")), {k: "stronger t::x"}, None),
+        ("a stronger row whose view was left as the program had it", run((k, "signal=11")),
+         run((k, "rc=-127"), (k, "a2.untouched=1"), (k, "a2.empty=0")), {k: "stronger t::x"},
+         "a refused view was not left empty"),
+        ("a stronger row whose view is empty and plain out value written", run((k, "signal=11")),
+         run((k, "rc=-127"), (k, "a2.empty=1"), (k, "a3.untouched=0")), {k: "stronger t::x"},
+         "a3.untouched: a plain out parameter was written"),
         ("a reference that did not run whole", own + f"{k}\trc=0\n", run((k, "rc=0")), {}, "did not run whole"),
         ("a cell the wz arm did not record", run((k, "rc=0")), own + f"{_P}\tcells=1\n", {}, "recorded nothing"),
         ("a cell only the wz arm recorded", run((k, "rc=0")), run((k, "rc=0"), ("z_g 0 call", "rc=0")), {},

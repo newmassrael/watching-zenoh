@@ -10,7 +10,7 @@
 //! every push to the landing queue. The binary is its own package because of where it runs: a push
 //! waits for it, and the gates binary is built again at each change of any gate.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// `git <args>` in the repository judged: what it printed, or the refusal it ends the rule with.
 pub type Git<'g> = &'g dyn Fn(&[&str]) -> Result<Vec<u8>, Raised>;
@@ -46,6 +46,15 @@ pub const LEDGER: &str =
 
 fn is_ledger(path: &str) -> bool {
     path == LEDGER_MAIN || (path.starts_with(LEDGER_SEGMENTS) && path.ends_with(".json"))
+}
+
+/// What a change of `path` is graded under.
+fn graded_as(path: &str) -> &str {
+    if is_ledger(path) {
+        LEDGER
+    } else {
+        path
+    }
 }
 
 /// `haystack.find(needle, from)`.
@@ -192,20 +201,33 @@ pub fn grade_range(
             parents.iter().copied().map(Some).collect()
         };
         // A path is this commit's own addition only if the count rose over every parent: a path
-        // equal to one parent's blob is absent from that parent's diff and drops out.
+        // equal to one parent's blob is absent from that parent's diff and drops out. It is
+        // dropped before a blob of it is read: in a merge of main those are every file main moved.
+        let changed = parents
+            .into_iter()
+            .map(|parent| changed_blobs(git, parent, commit))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut everywhere: HashSet<&str> = changed[0].iter().map(|c| graded_as(&c.0)).collect();
+        for rows in &changed[1..] {
+            let here: HashSet<&str> = rows.iter().map(|c| graded_as(&c.0)).collect();
+            everywhere.retain(|path| here.contains(path));
+        }
         let mut per_parent: Vec<BTreeMap<String, (usize, usize)>> = Vec::new();
-        for parent in parents {
+        for rows in &changed {
             let mut raised_here = BTreeMap::new();
             // A ledger file the commit leaves alone counts the same on both sides, so the
             // ledger's change is the sum over the ledger files it changed.
             let mut ledger = (0, 0);
-            for (path, old_oid, new_oid) in changed_blobs(git, parent, commit)? {
-                let (before, after) = (counter.count(&old_oid)?, counter.count(&new_oid)?);
-                if is_ledger(&path) {
+            for (path, old_oid, new_oid) in rows {
+                if !everywhere.contains(graded_as(path)) {
+                    continue;
+                }
+                let (before, after) = (counter.count(old_oid)?, counter.count(new_oid)?);
+                if is_ledger(path) {
                     ledger.0 += before;
                     ledger.1 += after;
                 } else if after > before {
-                    raised_here.insert(path, (before, after));
+                    raised_here.insert(path.clone(), (before, after));
                 }
             }
             if ledger.1 > ledger.0 {
@@ -346,6 +368,41 @@ mod tests {
         assert_eq!((kept.code, kept.stderr.as_str()), (0, ""));
         let ledger = judge(&one_commit(LEDGER_MAIN, 0, 1), "/h", "p0..c1").expect("git runs");
         assert!(ledger.stderr.contains(LEDGER), "{}", ledger.stderr);
+    }
+
+    /// A merge raises `both.txt` over its two parents, and each parent moved a file of its own and
+    /// one of the ledger's: a blob of those is one the rule has no use for.
+    #[test]
+    fn home_path_merge_reads_no_blob_only_one_parent_moved() {
+        let row =
+            |old: &str, new: &str, path: &str| format!(":100644 100644 {old} {new} M\0{path}\0");
+        let git = |args: &[&str]| {
+            Ok(match args {
+                ["rev-list", ..] => b"c1c1c1c1c1c1c1 p1 p2\n".to_vec(),
+                ["diff-tree", .., "p1", _] => {
+                    (row("a1", "b2", "theirs.txt") + &row("a3", "b4", "both.txt")).into_bytes()
+                }
+                ["diff-tree", .., "p2", _] => (row("a5", "b6", LEDGER_MAIN)
+                    + &row("a7", "b8", "ours.txt")
+                    + &row("a9", "b4", "both.txt"))
+                    .into_bytes(),
+                ["cat-file", "blob", "a3"] => b"clean\n".to_vec(),
+                ["cat-file", "blob", "a9"] => b"/h/x\n".to_vec(),
+                ["cat-file", "blob", "b4"] => b"/h/x\n/h/y\n".to_vec(),
+                other => return Err(Raised::runtime(format!("{other:?}"))),
+            })
+        };
+        let (commits, blobs, findings) = grade_range(&git, "/h", "p1..c1").expect("three blobs");
+        assert_eq!((commits, blobs), (1, 3));
+        assert_eq!(
+            findings,
+            [Finding {
+                commit: "c1c1c1c1c1c1c1".into(),
+                path: "both.txt".into(),
+                before: 1,
+                after: 2,
+            }]
+        );
     }
 
     #[test]

@@ -1394,6 +1394,10 @@ pub mod zid_hex;
 // library's admin space). It needs no allocator, so no cfg gates it: every emitter reaches it.
 pub mod json;
 
+// The start of a long text, cut at a character: what a reader shows of a value longer than it was
+// asked for. Unconditional, because it needs nothing.
+pub mod utf8_prefix;
+
 // One document, two encodings: the structured writer (`doc_out::DocOut`) a
 // dissection document is written through, with a JSON and a CBOR encoding
 // behind it that are the same document (RFC 8949 §6.2). Gated on `alloc` and
