@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test that compares what a failed open answers on wz and on the real zenoh-pico compared nothing: its probe did not link. zenoh-pico's header declares z_scout_options_default and no source of it defines one. The probe writes the fields of the options itself, so it links against both libraries and compares again.
+'''
+changes = '''
+- crates/wz-integration-tests: the probe of pico_open_failure_on_wz_capi fills z_scout_options_t field by field
+'''
+verification = '''
+- At 90bcf68627c, the merge of this night's eight tips over main 673a74dc849: a_failed_open_names_its_cause_as_the_real_library_does and a_scout_on_a_locator_it_cannot_scout_on_answers_as_the_real_library_does passed; clippy of wz-integration-tests over all targets, exit 0
+- The static gates of a lane at 90bcf68627c: exit 0 each, except fact_owner_gate --entities, whose exit 1 names types this item does not touch
+- No product source changes; the images were not measured
+'''
+carry = '''
+- With the probe linked the test showed a second difference, an open answered -102 for -120 by chance of timing, which has another cause and an item of its own
+'''
