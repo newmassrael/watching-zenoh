@@ -74,10 +74,12 @@ const MESSAGES: usize = 3;
 /// Fragments of one message, in every capture.
 const PIECES: usize = 34;
 /// A payload that fills them with the largest pieces a stream carries, and one
-/// that fills them with pieces of `SMALL_PIECE`: each message has a header of its
-/// own before its payload, so the last piece is part full.
+/// that fills them with pieces a tenth as long, which are still longer than what
+/// a walk goes through to find where a row's payload begins: a shorter row is read
+/// whole, by other steps. Each message has a header of its own before its payload,
+/// so the last piece is part full.
 const LARGE: usize = LARGEST_PIECE * PIECES - LARGEST_PIECE / 2;
-const SMALL_PIECE: usize = 1_000;
+const SMALL_PIECE: usize = LARGEST_PIECE / 10;
 const SMALL: usize = SMALL_PIECE * PIECES - SMALL_PIECE / 2;
 /// The first bytes of a value a call writes.
 const FIRST: u64 = 64;
