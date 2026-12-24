@@ -1063,5 +1063,8 @@ pico door, and `WriteStatements::states_levels_alone`, whose question `goes_by_p
 stays for a session's own puts, a set, a group and an attachment stated beside the write.
 
 **What it costs a put that asks nothing.** The word of its asks read once, the place of a report written
-once and read after each send (LC-K2; the first step carried the report in each leg by value). **RAM:**
+once and read after each send (LC-K2; the first step carried the report in each leg by value). The kept
+put lies in the frame of the call that sends it, made there of its head, its payload and its body
+(`HeadPut::of`, `HeadPut::saying`, `KeptPut::of`), so nothing is handed to a body that calls its sender
+back (LC-K3). **RAM:**
 one byte a face for its link's slot, in room the row's alignment leaves, in a build with `link-sets` alone.

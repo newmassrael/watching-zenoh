@@ -13,7 +13,11 @@ owner = "rx-session-1223"
 # PushOn, the flush of an express put): the two are measured together before the row is closed. Also on what
 # LC-K raised with threads: a bare put by 24, one that states its levels or a report by 49, one with an
 # encoding and an attachment by 93, a delete with a report 57,545 over 57,547 for sixteen; and on the same
-# delete in one thread, 56,938 against 49,586, which is not told apart by function yet. Not measured yet.
+# delete in one thread, 56,938 against 49,586, which is not told apart by function yet. MEASURED, 1aeaa66fbfc to cc7750c27f8, sixteen in one batch: a bare put
+# 21,402 to 21,018 in one thread (20,358) and 21,961 to 21,641 with threads (26,831); a delete with a report
+# 56,890 to 57,082 (49,586) and 57,497 to 57,721 (57,547), a cell turned to lost by 174. Where it went, a put:
+# the bare one lend_kept -43, publish_kept -13, put_prepared's closure +23, legs_unheld +9; the delete
+# lend_kept -52, put_own +33, the closure +23, legs_unheld +8. The rest is LC-K3's.
 # IMAGES of cc7750c27f8 over main 5ef54e15bd9, the whole branch: pico-client-coop-nostd +2304, pico-default
 # +4560, pico-api-coop-nostd +4416, the DLL +4784; RAM +0 in each. Told apart by the sums of the steps under
 # it: LC-9P1a and LC-9P1b +2304, +4640, +4496, +4864; LC-K 0, +32, +32, +32; this step 0, -112, -112, -112,
