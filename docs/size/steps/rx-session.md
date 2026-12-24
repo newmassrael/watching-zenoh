@@ -1089,8 +1089,23 @@ repeat reads those by the codecs' own readers; the key, its row and the call com
 | `call_pinned` 112 and 213 not named | 0 to 325 go | all go | 0 to 325: a plain repeat pays neither, so d9's holds unless handing the time keeps some |
 | the time read and handed | 105 to 135 | 80 to 130 | none to speak of |
 
-From one starting message the two agree. As the scene is averaged, with the Push read whole in it, the value would be
-about 4,080 to 4,140, which is over the target; without it, 3,750 to 3,800, which is under. Not measured yet.
+From one starting message the two agree. The cell is judged on the mean, the Push read whole among its eight, so the
+step alone comes to about 4,100 to 4,140 and does not win: 150 to 190 more must go.
+
+d9's pair of the plain put at `22299b8a538`, the kept Pushes off and on, says where the open lines lie. Each number is
+of a put, a mean of eight.
+
+| line | off | on | what it says |
+|---|---:|---:|---|
+| `call_pinned` | 148 | 16 | the whole read's alone: it goes with a repeat but for the one Push of eight |
+| the 213 not named: `sample_of`, `judge_entry_body`, `fan_reaches`, `WireexprView`, `PublicationBody::lent`, `ExtEntryView`, `hears` | 300 | 30 | the same. They are the whole read's bodies: that they are those of the 213 is read from their being in no repeat, not from a profile of a put with a time |
+| the first Push's, in the mean of a scene of repeats: the read's bodies 169, `note` 10 of them | | 169 | what is taken off the whole read comes off here by an eighth: the chain of one entry 44, `KeyFacts::of` 14, the empty value 3 |
+| `begin_repeat` | 0 | 46 | a repeat's own, once a frame |
+| copies of memory | 59 | 122 | 63 more with the repeats than without. Not known yet whether the first Push's or each repeat's |
+
+So the sum for the scene is 4,100 to 4,140, less 120 to 160 by rxs-O, less about 60 by the whole read's rows above:
+3,880 to 3,960 against 3,952. That is at the line and not a win that is shown; the 63 of the copies are the next thing to
+read. All of it is an estimate.
 
 ## 3. Axis 1: the read of the link
 
