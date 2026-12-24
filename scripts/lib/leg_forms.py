@@ -599,6 +599,11 @@ class Sources:
         self._read = {p: s for p, s in self._read.items() if d and not p.startswith(f"{d}/")}
         self._words = {p: s for p, s in self._words.items() if d and not p.startswith(f"{d}/")}
 
+    def drop(self, path: str) -> None:
+        """Let go of one source."""
+        self._read.pop(path, None)
+        self._words.pop(path, None)
+
     def placed(self, d: str) -> list[tuple[str, bool, tuple[tuple, ...]]]:
         """(source, whether a target beside the library loads it, the predicates its modules are
         under) of every source a target of the package in d loads."""
@@ -1642,9 +1647,12 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
                     lost.setdefault(home, {}).setdefault(lack, set()).update(found)
                     # A dependent cannot name the feature that took the item away: it is asked as it stands.
                     uses |= {u for u in found if u.dependents}
-                before.forget(home)
         if path in tip.entries:
             touched[path] = change.new | change.beside
+        # Each is read again with its package: held until then, a landing's sources stand in memory together.
+        sources.drop(path)
+        if before is not None:
+            before.drop(path)
     asked_all: dict[Condition, str] = {}
     report = Report([], asked_all, {u.name for u in uses}, [], {}, [], 0)
     reached: set[str] = set()
@@ -1991,6 +1999,22 @@ def selftest() -> None:
 
     def taken(report: Report) -> list[tuple[str, tuple[str, ...]]]:
         return [(form.package, form.tokens) for form, _ in report.forms]
+
+    # No source a change names is held where its packages are asked. Red if either tree's is not let go: the
+    # derivation then grows with the landing, and one of ten items passed the tool's memory.
+    held: list[tuple[int, int]] = []
+    ask_all, two = conditions, {path: FIXTURE[path] + "\npub fn more() {}\n" for path in (group, reader)}
+
+    def asking(*given):
+        held.append((len(given[1]._read), len(given[7]._read)))
+        return ask_all(*given)
+
+    globals()["conditions"] = asking
+    try:
+        more = Change(frozenset({1}), frozenset({1}))
+        assert asked(two, {path: more for path in two}).asked and held and set(held) == {(0, 0)}, held
+    finally:
+        globals()["conditions"] = ask_all
 
     # A diff is read as the lines of each side, and as the neighbours of a removal.
     read = changes("diff --git a/a.rs b/a.rs\nindex 1..2\n--- a/a.rs\n+++ b/a.rs\n@@ -4,2 +3,0 @@ fn x\n-a\n-b\n"
@@ -2411,12 +2435,13 @@ def selftest() -> None:
         assert (ran.returncode, ran.stdout) == (0, f"{len(words)}\n") and plan_units(words) == many_units, (len(words), ran)
     assert plain_bytes > 2 << 20 and unit_words(crowd_units[:3]) == [json.dumps(u, sort_keys=True) for u in crowd_units[:3]], plain_bytes
     packed = unit_words(crowd_units)
-    for broken in (packed[0][:-9], PACKED + "?", PACKED + "bm9uZQ==", PACKED + base64.b64encode(lzma.compress(b'[{"name": "x"}]')).decode(), '{"name": "x"}'):
+    for broken in (packed[0][:-9], PACKED + "?", PACKED + "bm9uZQ==", PACKED + base64.b64encode(lzma.compress(b'[{"name": "x"}]', preset=PRESET)).decode(), '{"name": "x"}'):
         try:
             plan_units([broken])
         except ValueError:
             continue
         raise AssertionError(f"{broken[:40]!r} was read as units")
+    del crowd_units, many_units, words, packed
 
     # Ranked: the plain builds of the changed packages first, then by the conditions each was the
     # first to answer, across workspaces; equal counts keep the order they were taken in. Red if a
