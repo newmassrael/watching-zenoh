@@ -8,6 +8,7 @@ use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use wz_capi_pico::config_policy::zext_config_set_policy;
 use wz_capi_pico::link_settings::{
     zext_config_set_link_settings, zext_link_carrier_t, zext_link_settings_default,
     zext_link_settings_t,
@@ -26,7 +27,8 @@ use wz_host_test_support::stall::until;
 /// link. The lease is judged on a clock the test moves.
 const LEASE_MS: u64 = 3_600_000;
 
-/// A peer's config of `endpoints`, each a key and its locator with the stack that carries it.
+/// A peer's config of `endpoints`, each a key and its locator with the stack that carries it, a
+/// listener's port 0 the kernel's to choose.
 pub(crate) fn peer(endpoints: &[(u8, &CStr, zext_link_carrier_t)]) -> z_owned_config_t {
     // SAFETY: a config made here, C strings, and a whole statement for each endpoint.
     unsafe {
@@ -35,6 +37,10 @@ pub(crate) fn peer(endpoints: &[(u8, &CStr, zext_link_carrier_t)]) -> z_owned_co
         let loan = z_config_loan_mut(&mut cfg);
         let mode = zp_config_insert(loan, Z_CONFIG_MODE_KEY, c"peer".as_ptr());
         assert_eq!(mode, Z_OK);
+        assert_eq!(
+            zext_config_set_policy(loan, c"listen-port-zero".as_ptr(), c"on".as_ptr()),
+            Z_OK
+        );
         for (key, locator, carrier) in endpoints {
             assert_eq!(zp_config_insert(loan, *key, locator.as_ptr()), Z_OK);
             let mut settings: zext_link_settings_t = std::mem::zeroed();

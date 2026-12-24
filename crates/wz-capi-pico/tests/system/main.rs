@@ -11,6 +11,7 @@
     feature = "peer",
     feature = "link-tcp",
     feature = "link-settings",
+    feature = "config-policy",
     feature = "app-transport",
     feature = "time-base",
     feature = "session-step",

@@ -4888,7 +4888,10 @@
 "wz-capi-pico:--test=subscriber_bound:93e587a6 session-step" = ""
 "wz-capi-pico:--test=subscriber_bound:93e587a6 time-base" = ""
 "wz-capi-pico:--test=time_base_accept:219bed2b" = "wz-capi-pico|hook|--test=time_base_accept|"
+"wz-capi-pico:--test=time_base_accept:219bed2b app-transport" = ""
+"wz-capi-pico:--test=time_base_accept:219bed2b config-drive" = ""
 "wz-capi-pico:--test=time_base_accept:219bed2b object-pool" = ""
+"wz-capi-pico:--test=time_base_accept:219bed2b session-step" = ""
 "wz-capi-pico:--test=time_base_accept:219bed2b time-base" = ""
 
 # The two sides together, each made from its own door (`transfer_doors`, whose module is behind
@@ -5582,7 +5585,8 @@
 "wz-capi-pico:files::link_facts_doors:::37120f9b time-base" = ""
 
 # A peer on each address of a listen list exchanges with the listener, in the simulated world
-# of `it` (`files::listen_set_peers::`, `listen-set`).
+# of `it` (`files::listen_set_peers::`, `listen-set`): two `tcp/` addresses, a `tcp/` and a `udp/`
+# one, and an entry of two `udp/` ones (`udp-listen`).
 "wz-capi-pico:files::listen_set_peers:::a2c0f848" = "wz-capi-pico|hook|files::listen_set_peers::|"
 "wz-capi-pico:files::listen_set_peers:::a2c0f848 app-transport" = ""
 "wz-capi-pico:files::listen_set_peers:::a2c0f848 config-drive" = ""
@@ -5590,13 +5594,7 @@
 "wz-capi-pico:files::listen_set_peers:::a2c0f848 object-pool" = ""
 "wz-capi-pico:files::listen_set_peers:::a2c0f848 session-step" = ""
 "wz-capi-pico:files::listen_set_peers:::a2c0f848 time-base" = ""
-
-# The same exchange over the host's sockets: a `tcp/` and a `udp/` address of one list, and an
-# entry of two `udp/` addresses (`files::listen_set_sockets::`, `listen-set`).
-"wz-capi-pico:files::listen_set_sockets:::091e8a33" = "wz-capi-pico|hook|files::listen_set_sockets::|"
-"wz-capi-pico:files::listen_set_sockets:::091e8a33 listen-set" = ""
-"wz-capi-pico:files::listen_set_sockets:::091e8a33 object-pool" = ""
-"wz-capi-pico:files::listen_set_sockets:::091e8a33 udp-listen" = ""
+"wz-capi-pico:files::listen_set_peers:::a2c0f848 udp-listen" = ""
 
 # A publisher for its own session alone counted against a peer's subscriber, the listener and
 # its dialler driven by the program on its own time over streams of its transport: the option
@@ -6037,6 +6035,7 @@
 "wz-capi-pico:link_settings:::48f66ad6" = "wz-capi-pico|hook|link_settings::|"
 "wz-capi-pico:link_settings:::48f66ad6 app-transport" = ""
 "wz-capi-pico:link_settings:::48f66ad6 config-drive" = ""
+"wz-capi-pico:link_settings:::48f66ad6 config-policy" = ""
 "wz-capi-pico:link_settings:::48f66ad6 link-dispatch" = ""
 "wz-capi-pico:link_settings:::48f66ad6 object-pool" = ""
 "wz-capi-pico:link_settings:::48f66ad6 session-step" = ""
@@ -6051,6 +6050,7 @@
 "wz-capi-pico:link_settings:::b81a045f" = "wz-capi-pico|hook|link_settings::|"
 "wz-capi-pico:link_settings:::b81a045f app-transport" = ""
 "wz-capi-pico:link_settings:::b81a045f config-drive" = ""
+"wz-capi-pico:link_settings:::b81a045f config-policy" = ""
 "wz-capi-pico:link_settings:::b81a045f link-settings" = ""
 "wz-capi-pico:link_settings:::b81a045f link-times" = ""
 "wz-capi-pico:link_settings:::b81a045f object-pool" = ""
@@ -6062,6 +6062,7 @@
 "wz-capi-pico:link_settings:::faf7b601" = "wz-capi-pico|hook|link_settings::|"
 "wz-capi-pico:link_settings:::faf7b601 app-transport" = ""
 "wz-capi-pico:link_settings:::faf7b601 config-drive" = ""
+"wz-capi-pico:link_settings:::faf7b601 config-policy" = ""
 "wz-capi-pico:link_settings:::faf7b601 link-tasks" = ""
 "wz-capi-pico:link_settings:::faf7b601 object-pool" = ""
 "wz-capi-pico:link_settings:::faf7b601 session-step" = ""
@@ -6487,13 +6488,15 @@
 
 # A time base the program supplies (`zext_time_base_*`): the doors' refusals and ownership
 # and a listening session that runs on the program's time with its control on the system's
-# (`time_base::`) and a silent inbound link held to the accept timeout of the program's time
-# (`files::time_base_accept::`): every name says `time_base`, which is the filter. The default build first, then the multi-threaded peer,
-# where the session's clock itself and its read's word run too.
+# (`time_base::`). The default build first, then the multi-threaded peer, where the session's clock
+# itself and its read's word run too. The session's listener takes a port the kernel chooses, which
+# its config's policy asks for (`config-policy`).
 "wz-capi-pico:time_base:0a17fd74" = "wz-capi-pico|hook|time_base|"
+"wz-capi-pico:time_base:0a17fd74 config-policy" = ""
 "wz-capi-pico:time_base:0a17fd74 time-base" = ""
 "wz-capi-pico:time_base:967b38c0" = "wz-capi-pico|hook|time_base|"
 "wz-capi-pico:time_base:967b38c0 -default" = ""
+"wz-capi-pico:time_base:967b38c0 config-policy" = ""
 "wz-capi-pico:time_base:967b38c0 connectivity" = ""
 "wz-capi-pico:time_base:967b38c0 link-tcp" = ""
 "wz-capi-pico:time_base:967b38c0 link-udp" = ""

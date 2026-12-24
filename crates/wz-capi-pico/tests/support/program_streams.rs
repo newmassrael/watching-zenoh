@@ -95,6 +95,9 @@ pub(crate) enum Answers {
     /// The listener takes the dial, and both ends are ended once its first write was carried
     /// back: a node that answers a dial and closes the link before the dialler's `OpenSyn`.
     EndedAfterAnswer,
+    /// The test takes the dial, as a peer that is no session: what the dialler sends is read in
+    /// [`Streams::handed`] and answered with [`Streams::send_bare`].
+    Bare,
 }
 
 /// A dial a session made, where it crossed the network ([`Streams::dials`]).
@@ -123,7 +126,8 @@ struct Carried {
     listeners: Vec<(CString, End)>,
     /// The two ends of each stream.
     streams: Vec<[End; 2]>,
-    /// The listener's end of each stream the test dialled itself ([`Streams::dial_bare`]).
+    /// The session's end of each stream whose other end the test holds: one it dialled itself
+    /// ([`Streams::dial_bare`]), or a dial it took ([`Answers::Bare`]).
     bare: Vec<End>,
     /// Streams accepted, which names each one's remote end.
     accepted: u8,
@@ -487,6 +491,10 @@ impl Streams {
                 self.carried().unanswered.push(dial);
                 ZEXT_LINK_OK
             }
+            Answers::Bare => {
+                self.carried().bare.push(dial);
+                ZEXT_LINK_OK
+            }
             Answers::AtOnce | Answers::EndedAfterAnswer => self.take(dial, locator),
         };
         if answered == ZEXT_LINK_OK {
@@ -565,7 +573,7 @@ impl Streams {
     }
 
     /// Dial the session that listens on [`Self::LOCATOR`] as a peer that is no session and send it
-    /// `bytes`: the listener's link of the stream. What the listener sends on it is taken and goes
+    /// `bytes`, or say nothing where there are none: the listener's link of the stream. What the listener sends on it is taken and goes
     /// to nobody, so it is read in [`Self::handed`], as is the listener's close.
     #[cfg(feature = "link-tcp")]
     pub(crate) fn dial_bare(&self, bytes: &[u8]) -> zext_link_t {
@@ -581,6 +589,27 @@ impl Streams {
             .accepted_by(listener, false)
             .expect("the listener takes it");
         self.carried().bare.push(end);
+        if !bytes.is_empty() {
+            self.send_bare(end.link, bytes);
+        }
+        end.link
+    }
+
+    /// The end of the bare stream that is the session's link `link`.
+    #[cfg(feature = "link-tcp")]
+    fn bare_end(&self, link: zext_link_t) -> End {
+        let carried = self.carried();
+        let mut bare = carried.bare.iter();
+        *bare
+            .find(|end| end.link == link)
+            .expect("a stream the test holds an end of")
+    }
+
+    /// Hand the session `bytes` on its link `link`, a stream the test holds the other end of
+    /// ([`Self::dial_bare`], [`Answers::Bare`]).
+    #[cfg(feature = "link-tcp")]
+    pub(crate) fn send_bare(&self, link: zext_link_t, bytes: &[u8]) {
+        let end = self.bare_end(link);
         // SAFETY: a loan of a transport of the streams, and bytes valid for the call.
         let taken = unsafe {
             zext_transport_received(
@@ -591,8 +620,15 @@ impl Streams {
                 core::ptr::null(),
             )
         };
-        assert_eq!(taken, Z_OK, "the listener's link takes the bytes");
-        end.link
+        assert_eq!(taken, Z_OK, "the session's link takes the bytes");
+    }
+
+    /// End the session's link `link` from the end the test holds, nothing said on it.
+    #[cfg(feature = "link-tcp")]
+    pub(crate) fn end_bare(&self, link: zext_link_t) {
+        let end = self.bare_end(link);
+        self.carried().bare.retain(|bare| *bare != end);
+        self.tell(end, ZEXT_LINK_EVENT_CLOSED);
     }
 
     /// Carry `bytes` from `from` to the other end of its stream: what the send answers.

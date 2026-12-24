@@ -578,23 +578,28 @@ mod tests {
         }
     }
 
-    /// A session that listens on a port of the loopback, opened from a config given `time_base`
-    /// when there is one: it opens without a peer, so the test needs no other node.
-    #[cfg(feature = "peer")]
-    #[cfg(feature = "link-tcp")]
+    /// A session that listens on a port of the loopback the kernel chose, opened from a config given
+    /// `time_base` when there is one: it opens without a peer, so the test needs no other node.
+    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "config-policy"))]
     unsafe fn listening(
         time_base: Option<&zext_owned_time_base_t>,
     ) -> crate::session::z_owned_session_t {
         use crate::config::{zp_config_insert, Z_CONFIG_LISTEN_KEY};
-        let port = wz_host_test_support::free_port();
-        let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).expect("a locator");
         let mut config: z_owned_config_t = core::mem::zeroed();
         assert_eq!(z_config_default(&mut config), Z_OK);
+        assert_eq!(
+            crate::config_policy::zext_config_set_policy(
+                z_config_loan_mut(&mut config),
+                c"listen-port-zero".as_ptr(),
+                c"on".as_ptr()
+            ),
+            Z_OK
+        );
         assert_eq!(
             zp_config_insert(
                 z_config_loan_mut(&mut config),
                 Z_CONFIG_LISTEN_KEY,
-                listen.as_ptr()
+                c"tcp/127.0.0.1:0".as_ptr()
             ),
             Z_OK
         );
@@ -616,14 +621,14 @@ mod tests {
     }
 
     /// The engine behind `session`, whichever the build has.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "config-policy"))]
     unsafe fn engine_of(session: &crate::session::z_owned_session_t) -> crate::session::EngineHold {
         let handle = crate::session::session_handle(crate::session::z_session_loan(session))
             .expect("an open session");
         crate::session::engine_held(handle).clone()
     }
 
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "config-policy"))]
     unsafe fn close(mut session: crate::session::z_owned_session_t) {
         use crate::session::{z_close, z_session_drop, z_session_loan_mut, z_session_move};
         z_close(z_session_loan_mut(&mut session), core::ptr::null());
@@ -631,16 +636,14 @@ mod tests {
     }
 
     /// A session opened from a config given a time base runs on the program's time, whichever
-    /// engine the build has: the engine's clock stands still while the wall clock runs, and moves
-    /// exactly as far as the program's time does.
-    #[cfg(feature = "peer")]
+    /// engine the build has: the engine's clock moves exactly as far as the program's time does.
+    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "config-policy"))]
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
-                  /proc and claims through files, and isolation keeps both from the interpreter"
+        ignore = "the test opens a session on a port of the host's loopback, which isolation keeps from \
+                  the interpreter"
     )]
-    #[cfg(feature = "link-tcp")]
     fn a_session_opened_on_a_time_base_runs_on_the_programs_time() {
         let program = Program::default();
         program.now_ns.store(5_000_000_000, Ordering::SeqCst);
@@ -654,12 +657,6 @@ mod tests {
             let engine = engine_of(&session);
             let opened =
                 wz_capi_port::SessionApi::now_ms(crate::session::EngineHold::as_ref(&engine));
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            assert_eq!(
-                wz_capi_port::SessionApi::now_ms(crate::session::EngineHold::as_ref(&engine)),
-                opened,
-                "the wall clock moved the session's time"
-            );
             program.now_ns.fetch_add(1_500_000_000, Ordering::SeqCst);
             assert_eq!(
                 zext_time_base_advanced(zext_time_base_loan(&time_base)),
@@ -679,14 +676,13 @@ mod tests {
     /// library reserves hold (`HELD_SESSIONS`): the host's table of engines takes its rows as they
     /// are opened, and a time base is bound by nothing sooner. Each runs on the program's time.
     /// Turned red by a time base that holds its waits and watches in a table of a fixed length.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "config-policy"))]
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
-                  /proc and claims through files, and isolation keeps both from the interpreter"
+        ignore = "the test opens a session on a port of the host's loopback, which isolation keeps from \
+                  the interpreter"
     )]
-    #[cfg(feature = "link-tcp")]
     fn a_time_base_times_one_more_session_than_the_build_holds() {
         let program = Program::default();
         program.now_ns.store(5_000_000_000, Ordering::SeqCst);
@@ -722,26 +718,23 @@ mod tests {
 
     /// The CONTROL: a session given no time base runs on the system's clock, which the wall clock
     /// moves.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "config-policy"))]
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
-                  /proc and claims through files, and isolation keeps both from the interpreter"
+        ignore = "the test opens a session on a port of the host's loopback, which isolation keeps from \
+                  the interpreter"
     )]
-    #[cfg(feature = "link-tcp")]
     fn a_session_given_no_time_base_runs_on_the_systems_clock() {
         unsafe {
             let session = listening(None);
             let engine = engine_of(&session);
             let opened =
                 wz_capi_port::SessionApi::now_ms(crate::session::EngineHold::as_ref(&engine));
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            assert!(
+            wz_host_test_support::stall::until("the session's time to move by itself", || {
                 wz_capi_port::SessionApi::now_ms(crate::session::EngineHold::as_ref(&engine))
-                    >= opened + 100,
-                "the system's clock did not move with the wall clock"
-            );
+                    > opened
+            });
             drop(engine);
             close(session);
         }

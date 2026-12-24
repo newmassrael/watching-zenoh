@@ -17,16 +17,17 @@
 /// zenoh's transport message ids, the low five bits of a header.
 pub(crate) const MID_INIT: u8 = 0x01;
 pub(crate) const MID_OPEN: u8 = 0x02;
+pub(crate) const MID_CLOSE: u8 = 0x03;
 pub(crate) const MID_KEEP_ALIVE: u8 = 0x04;
 pub(crate) const MID_FRAME: u8 = 0x05;
 pub(crate) const MID_FRAGMENT: u8 = 0x06;
 pub(crate) const MID_JOIN: u8 = 0x07;
 /// The bits of a header that name its message.
-const MID: u8 = 0x1F;
+pub(crate) const MID: u8 = 0x1F;
 /// An INIT's or an OPEN's `A` flag: the answer, not the opening message.
 pub(crate) const FLAG_ACK: u8 = 0x20;
 /// An INIT's or a JOIN's `S` flag: the resolutions and the batch size follow the zid.
-const FLAG_SIZE: u8 = 0x40;
+pub(crate) const FLAG_SIZE: u8 = 0x40;
 /// An OPEN's `T` flag: the lease is in seconds.
 const FLAG_OPEN_SECONDS: u8 = 0x40;
 /// A JOIN's `T` flag: the lease is in seconds.
@@ -65,6 +66,23 @@ pub(crate) fn batches(stream: &[u8]) -> Vec<&[u8]> {
         at += 2 + len;
     }
     out
+}
+
+/// `batch` as a stream carries it, its length first.
+pub(crate) fn on_a_stream(batch: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(batch.len()).expect("a batch a stream carries");
+    let mut out = len.to_le_bytes().to_vec();
+    out.extend_from_slice(batch);
+    out
+}
+
+/// Append `value` to `out` as a zint.
+pub(crate) fn put_zint(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push((value & 0x7F) as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
 }
 
 /// The place past an INIT's or a JOIN's zid.
