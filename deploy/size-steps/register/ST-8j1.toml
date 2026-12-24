@@ -1,0 +1,20 @@
+title = "TLS material read only where a session states any"
+design = "docs/size/steps/open-in-place.md"
+section = "4.3"
+status = "branch"
+branch = "open-head-1224"
+change = "I4e4e4ba41511f9bd33b0c8298e748135174389fc"
+families = ["open-close"]
+cases = ["pico-peer-coop"]
+owner = "one-owner"
+# The first of ST-8j. Every open of a build with a TLS link read the session's twelve keys and its
+# endpoints in a frame of 1,312 B under the open's own 3,168 and the reading's 912, the deepest
+# chain of the listening session's open once ST-8c stands (5,472 B). A session that states no key
+# and no endpoint of a link that reads one is answered the material no key gives, and the chain
+# after it is the assembly's, 5,408 by the count of the same build's frames. The stage stays for a
+# session that states any. No body of the four images reads TLS material.
+estimate = [0, 0]
+deletes = [
+    "the reading of TLS material by the open of a session that states none",
+]
+after = ["ST-8c"]

@@ -21,6 +21,9 @@ pub mod still_clock;
 // The seeds the simulated worlds of the tests run under.
 pub mod seeds;
 
+// What a harness that feeds a session bytes shares with the next.
+pub mod fed_input;
+
 // The tasks of a test, polled where it says or turned to their ends in the order of a seed.
 pub mod turns;
 

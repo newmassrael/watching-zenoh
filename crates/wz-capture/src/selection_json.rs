@@ -792,6 +792,13 @@ impl OrderedFold for SelectionFold {
         self.planes.as_ref().is_some_and(|p| p.filter.reads_tree())
     }
 
+    /// The planes judge, and tally nothing of a payload.
+    fn payload_bytes_read(&self) -> usize {
+        self.planes
+            .as_ref()
+            .map_or(0, |p| p.filter.payload_bytes_read())
+    }
+
     /// What the row plane reads, which holds what the census planes read.
     fn wants_message(&self, frame: &crate::messages::Row<'_>) -> bool {
         self.planes
@@ -821,7 +828,17 @@ impl OrderedFold for SelectionFold {
         // The census planes are handed the bytes exactly where their own walk
         // hands them, so each reads what it reads in one walk.
         let census_bytes = message.filter(|_| payloads.wants_message(frame));
-        payloads.feed(flow, list, packet, frame, census_bytes, grouping);
+        // Its verdicts are what is asked of the payload plane, so the payloads the
+        // selector picks are held against no encoding.
+        payloads.feed_selecting(
+            flow,
+            list,
+            packet,
+            frame,
+            census_bytes,
+            grouping,
+            Some(&mut |_| {}),
+        );
         exchanges.feed(flow, list, packet, frame, census_bytes, grouping);
         let ctx = grouping
             .context(list)

@@ -143,16 +143,6 @@ pub const ALLOWED: &[Site] = &[
     // The fuzz harnesses of the network ingress: each makes the session it feeds, with nothing above
     // it to hand a snapshot down, so it is the creator, as an integration test is.
     Site::new(
-        "crates/wz-fuzz/coop-engine/fuzz_targets/coop_read.rs",
-        "config",
-        "creator: the harness opens the engine it feeds over the build defaults, a fuzz target of the build",
-    ),
-    Site::new(
-        "crates/wz-fuzz/coop-engine/fuzz_targets/coop_read.rs",
-        "<module>",
-        "creator: the fuzz target's body assembles the engine it feeds with the build defaults' snapshot, the one its config opens under",
-    ),
-    Site::new(
         "crates/wz-fuzz/session-heap/fuzz_targets/session_unicast.rs",
         "params",
         "creator: the harness makes the session it feeds over the build defaults, a fuzz target of the build",

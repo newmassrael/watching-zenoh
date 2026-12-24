@@ -399,6 +399,11 @@ workspace = true
 name = "wz_integration_tests_it"
 path = "tests/it/main.rs"
 
+# The tests whose subject is the host itself, in the place docs/design/flake-zero.md gives them.
+[[test]]
+name = "wz_integration_tests_system"
+path = "tests/system/main.rs"
+
 [[test]]
 name = "wz_integration_tests_it_wz_capi_pico"
 path = "tests/it_wz_capi_pico/main.rs"

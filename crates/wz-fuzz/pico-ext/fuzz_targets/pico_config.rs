@@ -44,8 +44,8 @@ use wz_capi_pico::{
     z_config_move, z_loaned_config_t, z_owned_config_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
 };
-use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
+use wz_host_test_support::fed_input::units;
 
 /// The most key ids one statement names: the door judges each entry alike.
 const MOST_KEY_IDS: u8 = 9;

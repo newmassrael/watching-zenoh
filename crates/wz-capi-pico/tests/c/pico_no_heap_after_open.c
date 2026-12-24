@@ -717,8 +717,8 @@ static void on_node(const z_id_t *id, void *arg) {
     ++*(int *)arg;
 }
 
-/* Whether a session of the dialler is linked to the listener, a client's or a peer's: a peer
- * lists it among its peers and a client among its routers. Asked only outside a count. */
+/* Whether a session of the dialler is linked to the listener, a client's or a peer's, by both of
+ * the session's lists of its nodes. Asked only outside a count. */
 static int linked(const z_owned_session_t *s) {
     int nodes = 0;
     z_owned_closure_zid_t each;
