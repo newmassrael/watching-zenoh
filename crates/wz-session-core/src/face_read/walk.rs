@@ -540,13 +540,16 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // the next pass end it.
     //
     // A session that stood and stands yet, of a link that held input, is asked nothing more.
-    let stands = stood && rx.stands();
-    if due | !took | !stands {
-        // A walk that took nothing turned nothing, and asks no more of the session. The causes are
-        // joined: a way of its own to each would call the serve in two places, and its body would no
-        // longer be the walk's.
-        let opened = took && !settled && rx.established();
-        let turned = opened | (took & (stood != stands));
+    let stands = took && stood && rx.stands();
+    if due | !stands {
+        // A walk that took nothing turned nothing, and asks no more of the session; one whose session
+        // stood is asked nothing of its handshake.
+        let turned = took
+            && if stood {
+                !stands
+            } else {
+                !settled && rx.established()
+            };
         if (due | !took | turned) && rx.serve(now_ms, hand) {
             return Walked::Ended;
         }
