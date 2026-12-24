@@ -221,6 +221,18 @@ impl<D: RawEthDevice + Send + Sync + 'static> DatagramSocket for RawEthSocket<D>
     fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, GroupSend> {
         Ok(None)
     }
+
+    fn lost_cause_of(_: &GroupSend) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
+    }
 }
 
 /// The address the group goes by where a link names its peer by one: raw Ethernet has none.

@@ -3755,6 +3755,22 @@ mod tests {
             fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
                 Ok(None)
             }
+
+            fn lost_cause_of(_: &PosixNetError) -> Option<wz_session_core::link::LostCause> {
+                None
+            }
+
+            fn lost_datagram(_: &PosixNetError) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
+                None
+            }
+
+            fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+                DatagramSocket::local(self)
+            }
+
+            fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+                false
+            }
         }
 
         impl MulticastSocket for NoHost {

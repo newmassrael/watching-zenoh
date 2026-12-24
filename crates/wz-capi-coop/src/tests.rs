@@ -5455,6 +5455,18 @@ impl DatagramSocket for WatchedUdp {
             <host::UdpSocket as DatagramSocket>::input_wait(&self.0)
         }
     }
+
+    fn lost_cause_of(error: &host::NetError) -> Option<wz_session_core::link::LostCause> {
+        <host::UdpSocket as DatagramSocket>::lost_cause_of(error)
+    }
+
+    fn local_toward(&self, peer: core::net::SocketAddr) -> core::net::SocketAddr {
+        <host::UdpSocket as DatagramSocket>::local_toward(&self.0, peer)
+    }
+
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        <host::UdpSocket as DatagramSocket>::interfaces_of(&self.0, address, each)
+    }
 }
 
 /// The host's waits ([`host::Waits`]), each counted in [`WATCHED`] by what ended it. The host's

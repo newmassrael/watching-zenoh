@@ -132,6 +132,18 @@ impl DatagramSocket for Datagrams {
     fn input_wait(&self) -> Option<WaitOn> {
         Some(WaitOn::Socket(HANDLE))
     }
+
+    fn lost_datagram(_: &Broken) -> Option<crate::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
+    }
 }
 
 /// A connected stream over the test's wire.

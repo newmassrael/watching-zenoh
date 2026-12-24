@@ -2547,7 +2547,8 @@
 # keep a send place each and whose group resumes an answer its socket refused part of
 # (`tests::group_congested::owed::`), and a reply the socket had no room for dropped and charged
 # to the transport's `tx.n_dropped`, as the tokio engine's group counts it. Over the build of
-# `tests::group::` above, whose filter does not reach the module.
+# `tests::group::` above, whose filter does not reach the module. With `udp-listen`, where every
+# datagram link holds its socket as a port's peer's link does and is told a refusal through it.
 # NOT YET MEASURED.
 "wz-capi-coop:tests::group_congested:::a2b75760" = "wz-capi-coop|hook|tests::group_congested::|"
 "wz-capi-coop:tests::group_congested:::a2b75760 app-transport" = ""
@@ -2555,6 +2556,7 @@
 "wz-capi-coop:tests::group_congested:::a2b75760 query" = ""
 "wz-capi-coop:tests::group_congested:::a2b75760 queryable" = ""
 "wz-capi-coop:tests::group_congested:::a2b75760 transport-stats" = ""
+"wz-capi-coop:tests::group_congested:::a2b75760 udp-listen" = ""
 
 # The same module where one send lock takes every face's sends (`threads` without
 # `face-send-places`) and the groups lie beside the links (`multicast-beside-unicast`): a put
