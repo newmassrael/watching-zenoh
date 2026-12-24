@@ -19508,9 +19508,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _owed = ended_walk.then(|| self.deliveries.owe());
             let after_calls = taken.callback.is_none();
             drop(core);
-            // What it held, then its timeout, by the end's walk of the one hand-out, from its row
+            // What it held, then its timeout, by the one body of every get's call, from its row
             // in hand or through the call begun where one of it ran.
-            self.call_pinned(None, true, pinned::Walk::Ended(&mut taken), false);
+            self.call_get(pinned::GetHand::Ended(&mut taken));
             // What it held is given back where it lies, with no lock taken for it: the next hold
             // that holds a reply fills its rows.
             // SAFETY: the rows lie apart from the tables (the assertion above), which stand while
@@ -21279,44 +21279,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "queryable")]
     fn send_reply(&self, answer: &query::Answer, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         let (generation, raised) = (answer.generation, &answer.raised);
-        let fits = |core: &EngineState<L, C, Abi>| {
-            let (payload, attachment) = parts.bounded_lengths();
-            let most = core.engine.limits.max_reply_payload_bytes();
-            if !most.admits(payload) || !most.admits(attachment) {
-                return Err(ReplyError::PayloadTooLarge);
-            }
-            Ok(())
-        };
-        // The session's own get is answered to its pending entry, which is the registry's: what
-        // the entry's consolidation forwards at once is handed to the leg's callback by this
-        // thread, once it lets go of the session, and what it holds is handed out when the answer
-        // ends (`Self::answer`).
         #[cfg(feature = "local-queryable")]
         if generation == query::LOCAL_QUERY {
-            let Some(mut core) = self.live() else {
-                return Ok(());
-            };
-            fits(&core.0)?;
-            // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
-            // a buffer of shared memory as its page, as it keeps the owned projection's.
-            let reply = wz_session_core::reply::LocalReplyView::new(*parts);
-            let reply = reply.record();
-            // Completed before the admission, as a peer's reply is (`Self::hand_reply`).
-            #[cfg(feature = "pubsub-ts-stack")]
-            let arrived = core.0.hand().arrived_stack(&reply);
-            #[cfg(feature = "pubsub-ts-stack")]
-            let reply = ReplyRef {
-                ts_stack: arrived.as_ref().or(reply.ts_stack),
-                ..reply
-            };
-            let call = core.0.hand().admit_local_reply(&reply);
-            drop(core);
-            if let Some(call) = call {
-                // A callback that steps the session from inside the reply hands out nothing
-                // itself, as one inside a delivery does.
-                self.call_pinned(None, true, pinned::Walk::Reply(&reply, call), false);
-            }
-            return Ok(());
+            return self.answer_own_get(parts);
         }
         // The place the query came by, kept in its row as it arrived and read off it for the
         // reply: a reply goes there while the place holds the session the query came on, and is
@@ -21404,13 +21369,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             },
         };
-        let stale = self.write_at_query_place(generation, &reply, &mut |core| match fits(core) {
-            Ok(()) => Some(at),
-            Err(refusal) => {
-                refused.set(Some(refusal));
-                None
-            }
-        });
+        let stale =
+            self.write_at_query_place(generation, &reply, &mut |core| match Self::reply_fits(
+                core, parts,
+            ) {
+                Ok(()) => Some(at),
+                Err(refusal) => {
+                    refused.set(Some(refusal));
+                    None
+                }
+            });
         if stale == Some(true) {
             self.plane.note_stale();
         }
@@ -21418,6 +21386,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             raised.set(true);
         }
         refused.take().map_or(Ok(()), Err)
+    }
+
+    /// Whether the payload and the attachment of the reply `parts` describe are within the session's
+    /// `MAX_REPLY_PAYLOAD_BYTES`.
+    #[cfg(feature = "queryable")]
+    fn reply_fits(core: &EngineState<L, C, Abi>, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
+        let (payload, attachment) = parts.bounded_lengths();
+        let most = core.engine.limits.max_reply_payload_bytes();
+        if !most.admits(payload) || !most.admits(attachment) {
+            return Err(ReplyError::PayloadTooLarge);
+        }
+        Ok(())
+    }
+
+    /// One reply to the session's own get, answered to its pending entry, which is the registry's:
+    /// what the entry's consolidation forwards at once is handed to the leg's callback by this
+    /// thread, once it lets go of the session, and what it holds is handed out when the answer
+    /// ends (`Self::answer`). Refused and dropped as [`Self::send_reply`] says.
+    // Out of line: the reply as the get is handed it lies in this frame, and a reply that goes onto
+    // a link holds none of it.
+    #[cfg(all(feature = "queryable", feature = "local-queryable"))]
+    #[inline(never)]
+    fn answer_own_get(&self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
+        let Some(mut core) = self.live() else {
+            return Ok(());
+        };
+        Self::reply_fits(&core.0, parts)?;
+        // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
+        // a buffer of shared memory as its page, as it keeps the owned projection's.
+        let reply = wz_session_core::reply::LocalReplyView::new(*parts);
+        let reply = reply.record();
+        // Completed before the admission, as a peer's reply is (`Self::hand_reply`).
+        #[cfg(feature = "pubsub-ts-stack")]
+        let arrived = core.0.hand().arrived_stack(&reply);
+        #[cfg(feature = "pubsub-ts-stack")]
+        let reply = ReplyRef {
+            ts_stack: arrived.as_ref().or(reply.ts_stack),
+            ..reply
+        };
+        let call = core.0.hand().admit_local_reply(&reply);
+        drop(core);
+        if let Some(call) = call {
+            // A callback that steps the session from inside the reply hands out nothing
+            // itself, as one inside a delivery does.
+            self.call_get(pinned::GetHand::Reply(&reply, call));
+        }
+        Ok(())
     }
 
     /// The legs of one operation on the answer to a query, written to the place the query came
@@ -22032,7 +22047,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let call = held.0.hand().admit_own_token(get, &reply);
             drop(held);
             if let Some(call) = call {
-                self.call_pinned(None, true, pinned::Walk::Reply(&reply, call), false);
+                self.call_get(pinned::GetHand::Reply(&reply, call));
             }
         }
     }

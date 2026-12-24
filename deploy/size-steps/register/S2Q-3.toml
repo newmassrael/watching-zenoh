@@ -1,0 +1,31 @@
+title = "a query's answer holds one record of the query, one reply and one hand of its walk"
+design = "docs/size/steps/session2-stack.md"
+section = "9.1"
+status = "branch"
+branch = "s2q3b-1224"
+change = "I76b3f07cdd8f2d8f780fcee2950e1aa78f085feb"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Step 3 of S2. The query answered in its callback is session 2's peak alone, 8,968 B at b33b5335f45,
+# 68 over the target. Estimated from the values of each frame: reply_query -368, run_peer_queryable
+# -184, walk_read -360, call_pinned by what a get's call held in it.
+# Read at c3009ee8b0d against main 4b5e47a8740, with S2Q-1g, S2Q-4, one-read-4a and rxs-W3 in it: session
+# 2's stack 9,176 to 7,864 B, 1,036 under the target, session 1's 6,440 as it was. Instructions: a
+# send -238, a query 35,425 to 34,499, a declaration 46,247 to 45,837, the opening call as it was; the
+# query phase of the scene -3,672 in session 1 and -3,352 in session 2.
+# A receive +29, at each of its three sizes: rxs-W3 with one-read-4a costs it 116 (row rxs-W3), S2Q-1g
+# gives 11 back and S2Q-4 moves none. IDLE-1 owes the 116.
+# The four commits alone, a2dd3d9c671 against 8c2ca0422e8: session 2's stack 9,000 to 7,864 B, a receive
+# -77 at each size, a query -209, a declaration -154, session 2's opening again -482.
+# Every reading here holds the fourth commit, the hand of a face's walk kept where it is made. Main has
+# that work from commit 89977fa7f96 (row AO-rx-stack), whose form stands: this row deletes the other three.
+# The four images are not measured yet.
+estimate = [-100, 100]
+deletes = [
+    "a get's call in call_pinned, with the two arms of Walk that carried it (Reply, Ended) and the ABI Walk named for it",
+    "the reply to the session's own get inlined in send_reply",
+    "run_peer_queryable's second QueryRef, made to name the asker's link",
+]
+adds = []
+after = ["S2Q-4"]
