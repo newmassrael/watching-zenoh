@@ -81,13 +81,16 @@ fn base64_writes_the_rfc_4648_vectors() {
 
 /// The request a client writes is the one zenoh's WebSocket library writes for `ws://<host>`,
 /// and the server's reader takes it, answering the accept value of its key. A buffer too short for
-/// it is refused rather than cut. Turned red by a header the server side does not read.
+/// it is refused rather than cut, and so is a host name that would end its field. The host is the
+/// name written where the endpoint writes one, as zenoh's library writes the URL's, at the port of
+/// the address the name resolved to. Turned red by a header the server side does not read, or by a
+/// request that names the address a name resolved to.
 #[test]
 fn a_client_request_is_written_whole_and_read_back_by_the_server() {
     let key = client_key(b"the sample nonce");
     let mut out = [0u8; 256];
     let at = SocketAddr::from(([127, 0, 0, 1], 7447));
-    let len = write_request(&mut out, at, &key).expect("room");
+    let len = write_request(&mut out, None, at, &key).expect("room");
     assert_eq!(
         &out[..len],
         &b"GET / HTTP/1.1\r\nHost: 127.0.0.1:7447\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"[..]
@@ -100,9 +103,23 @@ fn a_client_request_is_written_whole_and_read_back_by_the_server() {
         }
     );
     let v6 = SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 80));
-    let len = write_request(&mut out, v6, &key).expect("room");
+    let len = write_request(&mut out, None, v6, &key).expect("room");
     assert!(out[..len].starts_with(b"GET / HTTP/1.1\r\nHost: [::1]:80\r\n"));
-    assert_eq!(write_request(&mut [0u8; 40], at, &key), None);
+    assert_eq!(write_request(&mut [0u8; 40], None, at, &key), None);
+
+    let len = write_request(&mut out, Some("router.example"), v6, &key).expect("room");
+    assert!(out[..len].starts_with(b"GET / HTTP/1.1\r\nHost: router.example:80\r\nConnection: "));
+    assert!(matches!(
+        read_request(&out[..len]),
+        RequestRead::Upgrade { head_len, .. } if head_len == len
+    ));
+    for ends_its_field in ["router\r\nX: y", "router example", "router\u{7f}"] {
+        assert_eq!(
+            write_request(&mut out, Some(ends_its_field), at, &key),
+            None,
+            "{ends_its_field:?}"
+        );
+    }
 }
 
 /// The server's reader takes the request of a client whose header names and order differ, any

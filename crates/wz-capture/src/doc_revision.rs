@@ -6788,6 +6788,20 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: SELECTOR_FIELDS_R1_CARRIES,
     },
+    // Revision 4 of the memory document ADDS `payload_room`, after `e2e`, and
+    // retires nothing: the one buffer a handle puts a payload that came in
+    // pieces together in, for a format that has to go over every byte of it. It
+    // is 0 until a rule reads such a payload and then as long as the longest one
+    // read. No word moves; `total` includes it.
+    DocumentShape {
+        document: MEMORY,
+        revision: 4,
+        keys: MEMORY_R4_KEYS,
+        retiring: &[],
+        families: &[],
+        planes: &[],
+        carries: &[],
+    },
 ];
 
 // The key sets below are MEASURED, never transcribed: each was printed by the
@@ -15106,6 +15120,44 @@ pub const MEMORY_R3_KEYS: &[&str] = &[
     "lists",
     "name",
     "packets",
+    "payload_rows",
+    "pending",
+    "plaintext",
+    "quic_packets",
+    "revision",
+    "row_digests",
+    "rows",
+    "runs",
+    "scope",
+    "scouting",
+    "selection",
+    "small",
+    "sparse",
+    "streams",
+    "tls_records",
+    "total",
+    "unit",
+    "unit_log",
+    "values",
+    "whole_rows",
+    "wire_ends",
+];
+
+/// The memory document's key set at revision 4: revision 3's and `payload_room`.
+pub const MEMORY_R4_KEYS: &[&str] = &[
+    "census",
+    "chains",
+    "document",
+    "drain",
+    "e2e",
+    "exchange_rows",
+    "fields",
+    "joined",
+    "kept",
+    "lists",
+    "name",
+    "packets",
+    "payload_room",
     "payload_rows",
     "pending",
     "plaintext",
@@ -78663,7 +78715,8 @@ mod tests {
             // To 3 when it gained `values`, what the values door keeps, and
             // `e2e`, what the end-to-end judge keeps: two keys, no word moves
             // and nothing retires.
-            (MEMORY, 3),
+            // To 4 when it counted the buffer a payload is put together in.
+            (MEMORY, 4),
             // The typed values of a few payload field paths.
             // To 3 when a reply's pieces were joined per query, apart from the
             // live ones, and a request's or an error's were joined no more.
