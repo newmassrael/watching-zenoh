@@ -42,7 +42,7 @@ here from what cargo writes; bx RFC 0084 makes the same trace from the run's sys
 take its place. A pass whose reads cannot be read (an artifact with no dep-info) says UNAUDITED and
 is unmeasured.
 
-    python3 scripts/lib/shape_runner.py --cwd D [--env K=V]... [--inputs I] -- cargo ...
+    python3 -I scripts/lib/shape_runner.py --cwd D [--env K=V]... [--inputs I] -- cargo ...
     python3 scripts/lib/shape_runner.py --selftest
 
 Exit: 0 the shape compiled (and read nothing its key leaves out); 1 it did not; 2 usage; 3

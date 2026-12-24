@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A round of the landing queue spends its time on work the merge did not change. The round of 13 items that made main 9abbb2846805 was read step by step, and the inputs of each derive action were compared over 25 rounds: seven derive actions ran as one chain because each reads or writes a place another declares, no form's pass was ever kept, and items that carried the same derived record, or neighbouring rows of one table, met as a text conflict. The design note holds the table, the seven properties a round must have, what violates each and the repair. The first repairs are here; running the forms side by side is measured apart.
+'''
+changes = '''
+- docs/design/landing-rounds-by-content.md: the steps of one round, the properties, the repairs and what is expected of each
+- scripts/lib/test_sets.py: a pending record holds nothing its name does not say, so two items with one growth hold one file
+- bx.toml: file-round names the scripts it reads, which takes the edge from wz-config-write to it out of the derive chain
+- scripts/lib/preflight_shapes.py, scripts/lib/leg_forms.py: the form runner starts isolated (python3 -I)
+- scripts/lib/row_table.py, .gitattributes, bx.toml: five tab-separated tables, system-layer.tsv among them, merge by their rows
+- crates/wz-zenoh-macros/build.rs, crates/wz-zenoh-shm/build.rs: each says what it reads
+'''
+verification = '''
+- selftests: test_sets 90 arms (two writers of one growth write one file, byte for byte), row_table 79 cases, doc_rows 38, shape_runner 15, preflight_shapes 88, leg_forms
+- test_sets, row_table and doc_rows --check, and the static gates, pass on the tip merged with main 3d42cc1a496
+- clippy of zenoh-macros and zenoh-shm, all targets, warnings denied
+- the forms run again were counted over ten landings of the landing log: 248 of 258, and 246 keyed by what the compiler opens alone
+'''
+carry = '''
+- a form's pass is still not kept while cargo, clippy and git look for files of the account; bx is to answer for those
+- abi-file still joins the derive chain by its input deploy/**; its declaration waits for a decision
+- the seconds a round saves are read from the first rounds after this landing
+'''

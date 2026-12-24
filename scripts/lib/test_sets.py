@@ -81,8 +81,8 @@ read; nor is a `cargo test` a quoted message or a step's name only mentions.
 Hosted CI runs every lane on each push to main and each layer prints its block there as it does in
 the fleet, so a record is gathered from that run rather than from running the lanes again:
 `--harvest RUN` reads the logs of the run's jobs (`gh api`), takes the rows of each layer that
-passed and every timing a job printed, judges and pends them as `--pend` does, and commits the pending files, each with a line
-and the commit naming the run, its workflow and its commit. The unit is the layer, not the job: a
+passed and every timing a job printed, judges and pends them as `--pend` does, and commits the pending files,
+the commit naming the run, its workflow and its commit. The unit is the layer, not the job: a
 job that failed holds the layers before its red, passed. A layer is taken when its block is whole
 and closed (the rule `unit_readings` reads a unit by) and its log holds the line `run_layer` prints
 after the last reading that can refuse the pass (`PASSED`). A run is read only when it is a
@@ -442,26 +442,26 @@ def unread_of(readings: dict[str | None, UnitReading] | None, units: list[str],
 
 def pending_name(layer: str, rows: set[str]) -> str:
     return f"{layer}.{rows_digest(rows)}.txt"
-def write_pending(directory: pathlib.Path, grown: dict[str, set[str]],
-                  note: str = "") -> list[pathlib.Path]:
-    """One pending file a layer, named by its rows, so two runs that grew alike write one file;
-    `note`, a comment line, says where the rows came from."""
+def write_pending(directory: pathlib.Path, grown: dict[str, set[str]]) -> list[pathlib.Path]:
+    """One pending file a layer, named by its rows and holding nothing its name does not say, so
+    two items that carry one growth hold one file and their merge has nothing to settle. Where the
+    rows came from is the commit's to say."""
     written = []
     for layer, rows in sorted(grown.items()):
         if not rows:
             continue
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / pending_name(layer, rows)
-        path.write_text(render_record(rows, RECORD_HEADER + ((note,) if note else ())), encoding="utf-8")
+        path.write_text(render_record(rows, RECORD_HEADER), encoding="utf-8")
         written.append(path)
     return written
 
 
 
 
-def write_gone(directory: pathlib.Path, gone: dict[str, set[str]], note: str = "") -> list[pathlib.Path]:
+def write_gone(directory: pathlib.Path, gone: dict[str, set[str]]) -> list[pathlib.Path]:
     """The gone rows of each layer, under `directory/gone/`, as `write_pending` writes grown ones."""
-    return write_pending(directory / GONE_DIR, gone, note)
+    return write_pending(directory / GONE_DIR, gone)
 
 
 def removed_names(table: dict[str, str], layer: str) -> set[str]:
@@ -485,10 +485,10 @@ def pend_logs(texts: list[str], records: pathlib.Path,
 
 
 def pend_blocks(blocks: dict[str, set[str]], times: dict[str, dict[str, str]], records: pathlib.Path,
-                pending: pathlib.Path, note: str = "") -> tuple[list[str], list[pathlib.Path]]:
+                pending: pathlib.Path) -> tuple[list[str], list[pathlib.Path]]:
     """Judge the rows each layer ran against its record, and write what the landing files: the
     grown rows and the gone ones, with the rows an earlier run's pending files hold of the labels
-    this one did not run, and the timings; `note` heads each file. (findings, files written)."""
+    this one did not run, and the timings. (findings, files written)."""
     findings: list[str] = []
     removed_path = records / "removed.toml"
     removed = row_table.parse(removed_path.read_text(encoding="utf-8")).values() \
@@ -508,8 +508,8 @@ def pend_blocks(blocks: dict[str, set[str]], times: dict[str, dict[str, str]], r
                 now.update(row for row in record_rows(old.read_text(encoding="utf-8"))
                            if row.partition(SEP)[0] not in ran_labels)
                 old.unlink()
-    written = write_pending(pending, grown, note) + write_gone(pending, gone, note)
-    return findings, written + write_times_pending(pending / "times", times, note)
+    written = write_pending(pending, grown) + write_gone(pending, gone)
+    return findings, written + write_times_pending(pending / "times", times)
 
 
 # ---------------------------------------------------------------------------
@@ -652,8 +652,7 @@ def harvest(run_id: str, base: str, pending: pathlib.Path) -> int:
         print(f"test-sets: FAIL run {run_id} is not read: {got.refused}", file=sys.stderr)
         return 1
     workflow = pathlib.PurePath(str(run.get("path") or "?")).name
-    note = f"# Pended from hosted run {run_id} ({workflow}, {run.get('event')}) at {sha}."
-    findings, written = pend_blocks(got.blocks, got.times, RECORD_DIR, pending, note)
+    findings, written = pend_blocks(got.blocks, got.times, RECORD_DIR, pending)
     for line in got.said:
         print(f"test-sets: {line}")
     for path in written:
@@ -797,9 +796,8 @@ def gather(repo: str, read_file: pathlib.Path, out: pathlib.Path, apply: bool) -
         record, one = lane_verdicts.read_each([run], record, read)
         rc = rc or one
     grown, late = lacked(blocks, times, now)
-    note = "# Kept from main's hosted runs (scripts/lib/test_sets.py --gather)."
-    write_pending(out, grown, note)
-    write_times_pending(out / TIMES_DIR.name, late, note)
+    write_pending(out, grown)
+    write_times_pending(out / TIMES_DIR.name, late)
     # Last: a reading that ended before its files were written has read no run.
     record.save(read_file)
     print(f"test-sets: {sum(map(len, grown.values()))} name(s) of {len(grown)} layer(s) and "
@@ -884,8 +882,7 @@ def carry(base: str, ahead: list[str]) -> int:
     grown, late = lacked(blocks, times, held)
     # A file of the same rows is the item's own already, and stays as it was committed.
     grown = {layer: rows for layer, rows in grown.items() if not (PENDING_DIR / pending_name(layer, rows)).exists()}
-    note = "# Carried from main's hosted runs (scripts/lib/test_sets.py --carry)."
-    for path in write_pending(PENDING_DIR, grown, note) + write_times_pending(PENDING_DIR / TIMES_DIR.name, late, note):
+    for path in write_pending(PENDING_DIR, grown) + write_times_pending(PENDING_DIR / TIMES_DIR.name, late):
         print(path.relative_to(ROOT).as_posix(), flush=True)
     return 0
 
@@ -972,13 +969,12 @@ def times_rows(text: str | None) -> dict[str, str]:
     return {} if text is None else row_table.parse(text).values()
 
 
-def render_times(rows: dict[str, str], note: str = "") -> str:
-    return row_table.render(row_table.Table(TIMES_HEADER + ((note,) if note else ()),
+def render_times(rows: dict[str, str]) -> str:
+    return row_table.render(row_table.Table(TIMES_HEADER,
                                             tuple(row_table.Row(k, rows[k]) for k in sorted(rows))))
 
 
-def write_times_pending(directory: pathlib.Path, timed: dict[str, dict[str, str]],
-                        note: str = "") -> list[pathlib.Path]:
+def write_times_pending(directory: pathlib.Path, timed: dict[str, dict[str, str]]) -> list[pathlib.Path]:
     """One pending file a layer under `directory`, named by its rows (`write_pending`)."""
     written = []
     for layer, rows in sorted(timed.items()):
@@ -986,7 +982,7 @@ def write_times_pending(directory: pathlib.Path, timed: dict[str, dict[str, str]
             continue
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / pending_name(layer, {f"{k}={v}" for k, v in rows.items()})
-        path.write_text(render_times(rows, note), encoding="utf-8")
+        path.write_text(render_times(rows), encoding="utf-8")
         written.append(path)
     return written
 
@@ -2425,6 +2421,13 @@ def selftest() -> int:
         same = base / "same"
         expect("two runs that grew alike write one pending file",
                len({p.name for p in write_pending(same, one) + write_pending(same, one)}) == 1)
+        # Red if a pending file holds what its name does not say (the run it came from): two items that
+        # carry one growth then hold two texts under one path, and meet in a conflict.
+        alike = {"C1x": {row_key("C1x one", "p|t|a")}}
+        writers = [write_pending(base / "carried", alike)[0],
+                   pend_blocks(alike, {}, base / "none", base / "harvested")[1][0]]
+        expect("every writer of one growth writes one file, byte for byte",
+               len({(p.name, p.read_bytes()) for p in writers}) == 1, writers)
 
     log = ("x test-sets timed: C1cn hosted-ubuntu22 wz-a:population 2026-12-08T10:00:00Z 41.5\n"
            f"{TIMED}: C1cn hosted-ubuntu22 leg-b 2026-12-08T09:00:00Z 7\n"
@@ -2809,10 +2812,9 @@ def selftest() -> int:
            and "not completed" in str(refusals[2]) and "not an ancestor" in str(refusals[3]), refusals)
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
-        _, written = pend_blocks(got.blocks, got.times, base / "records", base / "pending",
-                                 "# Pended from hosted run 7.")
-        expect("a pending file says the run its rows came from",
-               len(written) == 1 and "# Pended from hosted run 7." in written[0].read_text()
+        _, written = pend_blocks(got.blocks, got.times, base / "records", base / "pending")
+        expect("a hosted run's rows are pended",
+               len(written) == 1
                and record_rows(written[0].read_text()) == {row_key("h one", "p|src/lib.rs|a")},
                [p.read_text() for p in written])
     runci_text = (ROOT / RUNCI).read_text(encoding="utf-8")

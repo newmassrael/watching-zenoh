@@ -114,6 +114,8 @@ from collections import Counter
 from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import row_table  # noqa: E402
+from row_table import Refused  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -159,10 +161,6 @@ _NAME = re.compile(rf"{NAME}\Z")
 _RULE = re.compile(r"^\|\s*:?-{3,}")
 _CELL = re.compile(r"(?<!\\)\|")
 _RUN = re.compile(r"([A-Z]*)(\d+)-([A-Z]*)(\d+)\Z")
-
-
-class Refused(ValueError):
-    """A conflict whose rows do not merge by key."""
 
 
 def row_key(line: str) -> str | None:
@@ -213,58 +211,20 @@ def closed_ids(spec: str) -> frozenset[str]:
 # --- the merge ------------------------------------------------------------------------------------
 
 
+def _table_row(line: str) -> str:
+    """`row_key` of a line of a conflict; ValueError for one that is no row."""
+    key = row_key(line)
+    if key is None:
+        raise ValueError(f"a line that is no table row: {line[:60]!r}")
+    # Two tables each side added at one place would be merged into one under our header.
+    if _RULE.match(line):
+        raise ValueError("a table's rule, so the conflict is not rows of one table")
+    return key
+
+
 def merge_rows(base: list[str], ours: list[str], theirs: list[str]) -> list[str]:
     """The lines of one conflict merged by their rows' keys (the module's docstring); `Refused`."""
-    keyed: list[dict[str, str]] = []
-    for side, lines in (("the ancestor's", base), ("our", ours), ("their", theirs)):
-        rows: dict[str, str] = {}
-        for line in lines:
-            key = row_key(line)
-            if key is None:
-                raise Refused(f"{side} side holds a line that is no table row: {line[:60]!r}")
-            # Two tables each side added at one place would be merged into one under our header.
-            if _RULE.match(line):
-                raise Refused(f"{side} side holds a table's rule, so the conflict is not rows of one table")
-            if key in rows:
-                raise Refused(f"{side} side holds the key {key!r} twice")
-            rows[key] = line
-        keyed.append(rows)
-    b, o, t = keyed
-
-    def merged(key: str) -> str | None:
-        lb, lo, lt = b.get(key), o.get(key), t.get(key)
-        if lo == lt:
-            return lo
-        if lb == lo:
-            return lt
-        if lb == lt:
-            return lo
-        what = ("added on both sides, differently" if lb is None
-                else "changed on one side and removed on the other" if lo is None or lt is None
-                else "changed on both sides, differently")
-        raise Refused(f"the row {key!r} was {what}")
-
-    out: list[tuple[str, str | None]] = [(key, merged(key)) for key in o]
-    order = list(t)
-    for i, key in enumerate(order):
-        if key in o:
-            continue
-        line = merged(key)
-        if line is None:
-            continue
-        keys = [k for k, _ in out]
-        at = 0
-        for before in reversed(order[:i]):
-            if before in keys:
-                at = keys.index(before) + 1
-                break
-        # Past the rows our side added there, so two sides' additions at one place keep ours first.
-        while at < len(out) and out[at][0] not in b and out[at][0] not in t:
-            at += 1
-        out.insert(at, (key, line))
-    if all(list(side) == sorted(side) for side in (b, o, t)):
-        return [line for _, line in sorted((k, line) for k, line in out if line is not None)]
-    return [line for _, line in out if line is not None]
+    return row_table.merge_lines(base, ours, theirs, _table_row)
 
 
 def _labels(label: str) -> tuple[str, str, str]:

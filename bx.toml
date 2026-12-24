@@ -1651,7 +1651,10 @@ inputs = [
     "mnemosyne.toml",
     "scripts/file-round.sh",
     "scripts/append-round.sh",
-    "scripts/lib/**",
+    "scripts/wz-verify.sh",
+    "scripts/lib/*.py",
+    "scripts/lib/*.sh",
+    "scripts/lib/tool_budgets.toml",
     "deploy/gate-landings.toml",
 ]
 outputs = ["docs/.atomic/workspace.atomic.json", "docs/.atomic/ledger/segment-*.json",
@@ -2144,7 +2147,7 @@ local = "never"
 # filed on the candidate, with the numbers the register and the store give them there, and the
 # derived commit carries the fixed message below. The message states no number because the register
 # and the store are the places that know them; nothing here reads a number from a commit subject.
-# The two write disjoint files. `file-round` writes the gate headers under scripts/lib, which
+# The two write disjoint files. `file-round` writes `deploy/gate-landings.toml`, which
 # `abi-file` reads, so `abi-file` runs after it (bx RFC 0029, 4.8); `file-round` reads nothing
 # `abi-file` writes, so the order has one direction. `regen-codegen` derives `out/**` from the SCXML
 # sources, whole; it reads nothing another derive writes, and only a candidate that changes what it
@@ -2290,11 +2293,17 @@ driver = "python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-s
 # without its leg is refused there too. What a merge cannot judge (a feature the merged manifests
 # no longer declare) the legs' and the census's own checks judge on the merged tree. The replay of
 # the merges that met in the two tables before they were rows is the driver's --selftest.
+# The tab-separated tables, one line a row under its first cell, merge by the same driver
+# (row_table.py, "Tables of one line a row"): every lane writes rows of them, and neighbouring
+# rows met as text.
 # .gitattributes names the same driver as `wz-row-table` for a session's own clone.
 [land.merge.row-table]
 paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml",
           "scripts/lib/lane_forms.toml", "deploy/test-sets/removed.toml",
-          "docs/crossimpl/links.toml", "deploy/neutral-basis-owed.toml"]
+          "docs/crossimpl/links.toml", "deploy/neutral-basis-owed.toml",
+          "docs/deterministic-tests/python-nondeterministic.tsv", "docs/deterministic-tests/python-system-layer.tsv",
+          "docs/deterministic-tests/system-layer.tsv",
+          "docs/deterministic-tests/wall-clock-lines.tsv", "tools/wz-verify/retired-scripts.tsv"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
 # THE ROW TABLES OF THE LOGIC CENSUS AND OF THE TOKIO EXIT'S NOTE ARE MERGED BY THEIR ROWS. Lanes
