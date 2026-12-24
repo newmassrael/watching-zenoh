@@ -29,9 +29,20 @@ A receive of one batch by the threaded library whose build keeps repeated Pushes
   spare at 8 and 64 B, which B2 and B4-2 reach only together and only if the counts hold.
 - From 64 to 1,024 B zenoh-pico pays 9 more and this path 258. That is the payload's two copies, from the
   socket's ring and into the lent buffer (`rx-session.md` 2.10), which no step here touches.
-- Misses of the first level are no figure of a step here. A message goes over as many lines of code as
-  zenoh-pico's, 292 against 284, and reads more of them again (M). What evicts them is not known. The
-  promise of the cell, 215 a message at 8 B, stays a condition of its completion.
+- **With the walk's step and B4-1 the receive reads fewer lines into the first level than zenoh-pico** where the
+  hand of repeats takes the message (M, the mean of two linkers over twenty layouts):
+
+  | payload | zenoh-pico | with B4-1 |
+  |---|---:|---:|
+  | 8 B | 242.6 | 221.5 |
+  | 64 B | 244.4 | 222.9 |
+  | 1,024 B | 269.6 | 237.5 |
+
+  With one of the linkers the 8 B cell has 1.3 to spare. The two steps met it together; neither was measured
+  alone. Where that hand does not take the message the receive loses, at 382.
+- What evicts a line is the level's size and not where two lines fall, so a line of code the receive no longer
+  reads for the first time is a miss less. By that count B4-1 is worth 2 to 3 lines and B2 3 to 4 (E). One
+  layout strays by 10, more than either: a step is judged on its instructions, and its lines over twenty layouts.
 
 ## 2. B4-1: the buffer is found where a payload is kept
 
@@ -79,7 +90,7 @@ zenoh-pico's 3,669 (M), 1,368 over. The pieces inside the closure are 28 to 33 o
 A stream that takes bytes between the two asks wakes the session, which a later step reads. That the first
 answer may be told in place of the second is to be proved by a test before the second ask goes.
 
-The lines of code this was estimated to take off are no reason to build it (section 1): it is judged on
+It takes 3 to 4 lines of code off what a receive reads for the first time (E, section 1), and is judged on
 instructions.
 
 ## 5. B4-3 is not to be built
