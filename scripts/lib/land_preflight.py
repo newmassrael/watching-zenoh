@@ -166,6 +166,7 @@ from merge_keeps_parents_gate import (  # noqa: E402
     remerge,
     run_within,
 )
+import hosted_artifacts  # noqa: E402
 import opcount_lowered  # noqa: E402
 import opcount_ratchet  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
@@ -1391,33 +1392,50 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                and not list((root / ".git").glob("wz-land-index.*")), _text(root, "status", "--porcelain"))
         # What a lane of main read below its row, on a main that holds the row, asked of a program in
         # GitHub's place.
+        import test_sets  # noqa: PLC0415 -- the fixture's alone; no landing's preflight reads the records
+
+        # A record so old no artifact of its time is kept, which loses nothing where no run of main ended since.
+        long_ago, to_come, then = "20200101T000000Z", "20990101T000000Z", "2026-12-24T00:00:00Z"
+        no_run, one_run = ({"total_count": len(runs), "workflow_runs": runs} for runs in ([], [
+            {"id": 71, "path": ".github/workflows/nightly.yml", "created_at": "2020-02-01T00:00:00Z"}]))
+
+        def read_up_to(at: str) -> str:
+            """The record of a main whose last landing read the runs up to that time."""
+            return "# Read.\n\n" + "".join(f'"{name}" = "{at}"\n'
+                                           for name in sorted((opcount_lowered.ARTIFACT, test_sets.HOSTED_NAME)))
+
+        def marks_in(commit: str) -> list[str]:
+            return [name.partition(".")[0].rpartition("/")[2] for name in _text(
+                root, "ls-tree", "-r", "--name-only", commit, "--", hosted_artifacts.PENDING).split()]
+
         tool = {"valgrind": "3"}
         row = {"ir": 100.0, "waits": 1.0, "commit": "a" * 40, "date": "2026-12-13", "counts": "1 2",
                "instrument": opcount_ratchet.digest(tool)}
         fewer = {**row, "ir": 90.0, "commit": start, "of": {"ir": 100.0, "commit": "a" * 40}}
         rowed = fx.commit({
             opcount_ratchet.TABLE: opcount_ratchet.render({"cells": {"get/op": row}, "instruments": {row["instrument"]: tool}}),
-            opcount_ratchet.LOWERED: opcount_ratchet.render(opcount_ratchet.EMPTY, lowered=True)})
+            opcount_ratchet.LOWERED: opcount_ratchet.render(opcount_ratchet.EMPTY, lowered=True),
+            hosted_artifacts.READ: read_up_to(long_ago)})
         git(root, "branch", "-f", TARGET, rowed)
         theirs = fx.commit({"b.txt": "this item's own\n"})
         with zipfile.ZipFile(tools / "lowered.zip", "w") as into:
             into.writestr("get.json", opcount_ratchet.render(
                 {"cells": {"get/op": fewer}, "instruments": {row["instrument"]: tool}}, lowered=True))
         (tools / "artifacts.json").write_text(json.dumps({"artifacts": [{
-            "id": 5, "name": opcount_lowered.ARTIFACT, "expired": False, "size_in_bytes": 400,
+            "id": 5, "name": opcount_lowered.ARTIFACT, "expired": False, "size_in_bytes": 400, "created_at": then,
             "workflow_run": {"head_branch": "main", "repository_id": 1, "head_repository_id": 1}}]}), encoding="utf-8")
+        (tools / "runs.json").write_text(json.dumps(no_run), encoding="utf-8")
         hub = tools / "gh"
         # And what main's runs kept of the tests they ran, under a name and a number of its own.
-        import test_sets  # noqa: PLC0415 -- the fixture's alone; no landing's preflight reads the records
-
         ran_there = {"C1z": {test_sets.row_key("leg one", "p|src/lib.rs|t")}}
         with zipfile.ZipFile(tools / "tests.zip", "w") as into:
             into.writestr(test_sets.pending_name("C1z", ran_there["C1z"]), test_sets.render_record(ran_there["C1z"]))
         (tools / "tests.json").write_text(json.dumps({"artifacts": [{
-            "id": 6, "name": test_sets.HOSTED_NAME, "expired": False, "size_in_bytes": 400,
+            "id": 6, "name": test_sets.HOSTED_NAME, "expired": False, "size_in_bytes": 400, "created_at": then,
             "workflow_run": {"head_branch": "main", "repository_id": 1, "head_repository_id": 1}}]}), encoding="utf-8")
         # It knows no flag for escape bytes, as an older gh does not (`commit_verdict.gh_api_flags`).
         hub.write_text('#!/bin/sh\nhere="$(dirname "$0")"\ncase "$2" in\n--*) exit 1 ;;\n'
+                       '*/runs[?]*) cat "$here/runs.json" ;;\n'
                        f'*name={test_sets.HOSTED_NAME}*) cat "$here/tests.json" ;;\n'
                        '*name=*) cat "$here/artifacts.json" ;;\n*/6/zip) cat "$here/tests.zip" ;;\n'
                        '*) cat "$here/lowered.zip" ;;\nesac\n', encoding="utf-8")
@@ -1433,6 +1451,9 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         names = _text(root, "ls-tree", "-r", "--name-only", after, "--", "deploy/test-sets/pending").split()
         expect("land.sh: the same commit carries the tests main's runs ran that its records lack",
                names == [f"deploy/test-sets/pending/{test_sets.pending_name('C1z', ran_there['C1z'])}"], (names, said))
+        # Red when what a landing read is not marked, and every later one reads it again.
+        expect("land.sh: and marks up to when each was read",
+               marks_in(after) == [opcount_lowered.ARTIFACT, test_sets.HOSTED_NAME], (marks_in(after), said))
         # Red when a landing carries again what an open item does: two files of one test met in a merge, and
         # the count the filing derives from both was refused of each author.
         (tools / "queue.json").write_text(json.dumps({"order": [7, 8], "items": [
@@ -1449,6 +1470,16 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             {"seq": 7, "id": "id7", "commit": queued, "branch": "b7", "state": "open"}]}), encoding="utf-8")
         rc, said, took, after = land(theirs, "--commit", theirs)
         expect("land.sh: a landing with no round is submitted as it was named", rc == 0 and took == [theirs], (rc, said))
+        # Red when what no landing can read any more goes unsaid, or is said and the item lands.
+        (tools / "runs.json").write_text(json.dumps(one_run), encoding="utf-8")
+        rc, said, took, after = land(theirs, "--commit", theirs, *told)
+        expect("land.sh: a landing that finds a run of main no landing can read any more names it and is not submitted",
+               rc == 1 and took == [] and after == theirs and "71 (nightly.yml" in said and "can be read no more" in said
+               and not _text(root, "status", "--porcelain", "--", "docs", "deploy").strip(), (rc, said))
+        repaired = fx.commit({hosted_artifacts.READ: read_up_to(to_come)})
+        rc, said, took, after = land(repaired, "--commit", repaired, *told)
+        expect("land.sh: an item that repairs it by the row lands", rc == 0 and took == [after], (rc, said))
+        (tools / "runs.json").write_text(json.dumps(no_run), encoding="utf-8")
         # Beside a round, the files of main's runs. Red when the hook's refusal leaves one of them.
         cli.write_text('#!/bin/sh\necho "a new orphan" >&2\nexit 1\n', encoding="utf-8")
         hook.write_text("#!/bin/sh\nexec python3 -I scripts/lib/validate_once.py\n", encoding="utf-8")

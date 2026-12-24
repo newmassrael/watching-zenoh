@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A landing carried what main's hosted runs kept for the tree from the newest twenty artifacts, and lost the rest with no word once more than twenty lay between two landings. A larger number would lose them later. GitHub lists an artifact no more once its days end, so its listing cannot say what was lost either. Main now says up to when its runs were read: a landing asks page after page back to that time, carries a mark with what it read, and the filing moves the row only by a mark that starts where the row stands, so an item that never landed moves nothing. Where the days of a run ended before a landing read it, the landing names the runs and is not submitted; the item that takes the rows again sets the row.
+'''
+changes = '''
+- scripts/lib/hosted_artifacts.py: the reading back to the mark, the marks, their filing and what is lost
+- deploy/hosted-read/read.toml: up to when each kind was read, begun at 2026-12-24T00:00:00Z
+- scripts/lib/test_sets.py, scripts/lib/opcount_lowered.py: both carriers read from the mark and leave one
+- bx.toml: the derive hosted-read, and row_table.py among the inputs of opcount-file
+- scripts/land.sh: a loss is not submitted; what merely cannot be read now still holds nothing back
+'''
+verification = '''
+- The selftests of hosted_artifacts (27), opcount_lowered (16), test_sets (90), derive_outputs_gate and land_preflight: rc 0; land_preflight runs land.sh against a program in GitHub's place, the loss and its repair among its arms.
+- derive_outputs_gate --check, test_sets --check and the static gates: rc 0.
+'''
+carry = '''
+- A test file of an artifact that does not read leaves the mark where it is and is said at every landing; it is refused as lost only once its days end.
+- No landing has filed a mark by the queue yet: the first landing after this one does.
+'''

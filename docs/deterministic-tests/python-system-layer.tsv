@@ -39,6 +39,7 @@ scripts/lib/gate_ledger.py	pending	clock,random,process	census 2026-11-28: reach
 scripts/lib/gate_reason_claims.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/git_tree.py	system	clock,process	its subject is a repository as git reads it: the selftest commits fixture repositories it makes and reads them back through git, and holds a fork of its own open on the host clock while the reader of the process that made it ends
 scripts/lib/gitlinks.py	system	process	its subject is a submodule pin as git holds it: the selftest makes fixture repositories, pins one inside another and reads the gitlink and the pinned commit back through git
+scripts/lib/hosted_artifacts.py	system	process	its subject is the landing's derive as bx runs it: the selftest runs the filing of the marks as a process in a copy that holds only the derive's declared inputs, and judges what it filed
 scripts/lib/jobs.py	system	clock,thread	its subject is a pool of forked workers as the host runs them: the selftest forks workers, kills some and stops a pool, and reads what the others made, the time of each item taken on the host clock
 scripts/lib/kit_compare.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/kit_size_delta.py	pending	process	census 2026-11-28: reached before the gate
