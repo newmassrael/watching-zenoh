@@ -652,6 +652,16 @@ jobs:
     timeout-minutes: 30
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'windows-router')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and only git's
+      # setting refuses a longer one: NTFS holds it.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
       # The pin, its channel and the action are the tree's own; no submodule is read.
       - name: Checkout
         uses: actions/checkout@v4
