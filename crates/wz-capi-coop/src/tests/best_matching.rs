@@ -263,6 +263,12 @@ fn a_query_of_the_complete_ones_asks_every_peer_that_may_hold_one() {
     let lowers = wz_session_core::limits::SessionLimits::defaults()
         .select_max_remote_decls(Quota::at_most(1))
         .is_ok();
+    // The second peer's own session passes over its incomplete queryable, where the Request carries
+    // the target.
+    let untold = usize::from(
+        wz_session_core::policy::SessionPolicy::defaults().request_target()
+            == wz_session_core::policy::RequestTarget::Omit,
+    );
     const FOUR: [(&str, bool); 4] = [
         (COVERS, true),
         (COVERS, false),
@@ -280,8 +286,7 @@ fn a_query_of_the_complete_ones_asks_every_peer_that_may_hold_one() {
                 0,
                 [0; 4],
             ),
-            // The second peer's queryable is asked nothing by its own session, as it is not complete.
-            (QueryTarget::AllComplete, FOUR, true, 3, [1, 0, 0, 1]),
+            (QueryTarget::AllComplete, FOUR, true, 3, [1, untold, 0, 1]),
         ] {
             if misses && !lowers {
                 // A build whose domain is one value states no lower quota.
@@ -350,6 +355,7 @@ fn a_group_is_not_asked_beside_the_peer_that_covers_the_key() {
     use super::listen::{arrived, host};
     use super::sim::SESSION_HOST;
     use super::world_group::open_member;
+    use wz_capi_port::PeerLists;
 
     each_seed(|seed| {
         for (complete, expected) in [(true, [1, 0]), (false, [1, 1])] {
