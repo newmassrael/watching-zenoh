@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The gate that asks whether each field of a zenoh-pico options struct is read now also reads the facts an entity's declare door is handed by its row, where a querier's options name their encoding. Without it the next steps of the replacement RL, which put those facts in the row, are refused for a field the code reads as before.
+'''
+changes = '''
+- scripts/lib/pico_option_field_reader_gate.py: a static of type DeclareRow is a facts table, as one of a Facts type is; two cases in its selftest
+'''
+verification = '''
+- at d869d564894, on main 23e56125455: the gate's selftest exits 0; its check exits 1 for twelve findings main has without this item, and this item adds none
+- merged with b160cb58643, which is in the queue and answers the twelve: check exits 0
+- merged with either RL tip in the queue: the same twelve, and no finding of theirs
+'''
+carry = '''
+- none
+'''
