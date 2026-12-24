@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The platform surface matrix named four tests of the old engine as the witnesses of the Tcp, Tls, Udp and Ws links on macOS and Windows, so those tests could not leave with that engine. The witnesses are now the C ABI's system tests, which open both ends of a session on the cooperative engine over the host's own link and carry a put across it.
+'''
+changes = '''
+- platform_surface_matrix, the script and its port: an EVIDENCE name is a wz-runtime-tokio target, or one test of another package as package/target/test; the gate reads that very test in the file its module path names, under that package's own features
+- Tcp, Udp and Ws are witnessed by wz_capi_c_system files::links::a_client_reaches_a_peer_over_tcp, _over_udp and _over_ws, and Tls by files::tls::a_client_that_trusts_the_peers_certificate_reaches_it_over_tls; accept_and_open_session, udp_seam_e2e, ws_e2e and tls_e2e are named no more
+- A leg builds each package once under its own features, runs the named tests with --exact, and passes only with as many passed as it named; a result is read by its executable's name
+'''
+verification = '''
+- wz-verify's tests of the gate and the gate over this repository: 10 passed; the script's --selftest and --check: 0; clippy of wz-verify, all targets: 0
+- The Windows and macOS legs as derived run 8 and 11 targets, wz_capi_c_system among them
+- The leg's command for wz-capi-c ran on Linux: the 4 named tests passed
+- The static gates: 0
+- Not run: the legs themselves, which run on macOS and Windows alone
+'''
+carry = '''
+- The first Platform night is to be read for the leg's wz_capi_c_system line on both hosts: 4 passed. The leg builds wz-capi-c besides, under a step limit of 20 minutes
+- nightly.yml's portability job runs accept_and_open_session by name, which whoever deletes that file has to take out
+'''
