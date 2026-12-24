@@ -1,6 +1,6 @@
 # A program's transport receives into the session's own place
 
-Status: steps 1 to 3 of section 8 built. A structural replacement: the queue a stream's bytes are
+Status: steps 1 to 3 of section 8 built, the model of step 4 written. A structural replacement: the queue a stream's bytes are
 copied into and out of goes, and the bytes are parsed where the program's stack wrote them.
 
 E = estimate, M = measured.
@@ -228,8 +228,8 @@ The ring stays for datagrams. A build without the capability is unchanged.
 1. The table: places, loan, commit, the part a cut batch leaves; unit tests.
 2. The link reads its row's place; the deletions of section 6.
 3. The two functions, the header, the capability and its basis line.
-4. The model: a loan as a call of the program's own in `docs/formal/app-transport`, with a part taken
-   out for each promise (a row freed with a loan out; a second loan; a loan ended by a close).
+4. The model: `LentPlaces` in `docs/formal/app-transport`, a module beside the table's, with a part
+   taken out for each promise.
 5. The ABI record.
 
 Tests, the first in the model too: no place goes free with the program told full and owed nothing;

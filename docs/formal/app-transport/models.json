@@ -486,6 +486,114 @@
         }
       ],
       "no_progress": "a superposition on AppTransport, whose runs state the table's progress (Unblocks, DrainedTold, Forgotten, AcceptedLetGo); the cause is decided within a step of the table, and what this module states of it is safety"
+    },
+    {
+      "module": "LentPlaceService",
+      "decision": "zext_receive_place_t, crates/wz-capi-core/include/zext/transport.h, \"RECEIVING INTO THE SESSION'S PLACE\"",
+      "abstract": true,
+      "runs": []
+    },
+    {
+      "module": "LentPlaces",
+      "decision": "the two places of a stream link and the loan of one, crates/wz-session-core/src/app_link_table.rs and app_link_table/places.rs, and the commit, crates/wz-capi-pico/src/receive_place.rs",
+      "parts": {
+        "SettleAtOnce": "TRUE",
+        "OneLoan": "TRUE",
+        "KeepLentRow": "TRUE",
+        "KeepReadRow": "TRUE",
+        "CloseKeepsLoan": "TRUE",
+        "OldestFirst": "TRUE",
+        "HoldTransport": "TRUE",
+        "RefLast": "TRUE"
+      },
+      "promise": "Refines",
+      "refines": "LentPlaceService",
+      "progress": [
+        "DrainedTold",
+        "Forgotten"
+      ],
+      "runs": [
+        {
+          "config": "LentPlaces.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "LentPlaces_live.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "LentPlaces_live_without_fairness.cfg",
+          "expect": "violates",
+          "property": "Forgotten",
+          "against": "the fairness of LiveSpec",
+          "promise": "kept",
+          "why": "the promise is of safety alone (its Spec has no fairness); Forgotten stands on the fairness"
+        },
+        {
+          "config": "LentPlaces_without_settle_at_once.cfg",
+          "expect": "violates",
+          "invariant": "RefusalOwed",
+          "without": "SettleAtOnce",
+          "promise": "broken"
+        },
+        {
+          "config": "LentPlaces_without_settle_at_once_told.cfg",
+          "expect": "violates",
+          "property": "DrainedTold",
+          "without": "SettleAtOnce",
+          "promise": "broken"
+        },
+        {
+          "config": "LentPlaces_without_one_loan.cfg",
+          "expect": "violates",
+          "invariant": "OneLoanOut",
+          "without": "OneLoan",
+          "promise": "broken"
+        },
+        {
+          "config": "LentPlaces_without_keep_lent_row.cfg",
+          "expect": "violates",
+          "invariant": "LentStands",
+          "without": "KeepLentRow",
+          "promise": "broken"
+        },
+        {
+          "config": "LentPlaces_without_keep_read_row.cfg",
+          "expect": "violates",
+          "invariant": "ReadRowHeld",
+          "without": "KeepReadRow",
+          "promise": "kept",
+          "why": "the promise names no row: the session that reads one still stands, so the memory stands with it"
+        },
+        {
+          "config": "LentPlaces_without_close_keeps_loan.cfg",
+          "expect": "violates",
+          "invariant": "LoanIsTheTables",
+          "without": "CloseKeepsLoan",
+          "promise": "broken"
+        },
+        {
+          "config": "LentPlaces_without_oldest_first.cfg",
+          "expect": "violates",
+          "invariant": "ReadInOrder",
+          "without": "OldestFirst",
+          "promise": "broken"
+        },
+        {
+          "config": "LentPlaces_without_hold_transport.cfg",
+          "expect": "violates",
+          "invariant": "DropAfterLoans",
+          "without": "HoldTransport",
+          "promise": "broken"
+        },
+        {
+          "config": "LentPlaces_without_ref_last.cfg",
+          "expect": "violates",
+          "invariant": "NothingAfterDrop",
+          "without": "RefLast",
+          "promise": "broken"
+        }
+      ]
     }
   ]
 }
