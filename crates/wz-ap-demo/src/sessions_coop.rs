@@ -431,7 +431,7 @@ mod tests {
     /// done whatever the node; a session alone is neither, and one whose client closed is not
     /// Established again. Turned red by either read off the routers and the peers alone, which
     /// leave a client out.
-    #[cfg(not(feature = "preset-ap-full"))]
+    #[cfg(coop_sessions)]
     #[test]
     fn a_listening_peer_reached_by_a_client_alone_is_established() {
         use crate::sessions_driver::port::DriverSession;

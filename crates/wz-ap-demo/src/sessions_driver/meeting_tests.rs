@@ -184,7 +184,7 @@ fn turns(of: Duration) -> u32 {
 /// is told with the engine and with everything the two sessions said.
 fn on_each_engine(meeting: &Meeting<'_>, judge: impl Fn(&Met)) {
     judged("the tokio engine", &on_tokio(meeting), &judge);
-    #[cfg(all(feature = "engine-coop", not(feature = "preset-ap-full")))]
+    #[cfg(coop_sessions)]
     wz_runtime_tokio_test_support::seeds::each_seed(|seed| {
         judged("the cooperative engine", &on_coop(seed, meeting), &judge);
     });
@@ -329,7 +329,7 @@ async fn serve_end(
 
 /// `meeting` between two nodes of a world of `seed`, each opened from the configuration the run
 /// makes of a document's session and followed as the run follows it.
-#[cfg(all(feature = "engine-coop", not(feature = "preset-ap-full")))]
+#[cfg(coop_sessions)]
 fn on_coop(seed: u64, meeting: &Meeting<'_>) -> Met {
     use crate::sessions::Mode;
     use crate::sessions_coop::{config_of, watch_nodes, Link};
@@ -758,7 +758,7 @@ fn a_viewer_sees_the_member_another_session_joins() {
 /// The run says each node a listening session accepts and, once it is gone, that it is, and a
 /// dialling session that lost its node ends by itself. Turned red by a node said twice, one whose
 /// end is not said, or a dialling session that stays without the node it reached.
-#[cfg(all(feature = "engine-coop", not(feature = "preset-ap-full")))]
+#[cfg(coop_sessions)]
 #[test]
 fn a_cooperative_session_says_the_nodes_it_reaches_come_and_go() {
     let quiet = r#"{ role: "liveliness_token", key: "demo/alive" }"#;
