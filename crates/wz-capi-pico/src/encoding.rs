@@ -1304,17 +1304,14 @@ mod tests {
         );
     }
 
-    /// An owned encoding reads its schema from the room of its own slot, and a schema set on it is
+    /// An owned encoding past its words reads its schema from the room of its own slot, and a schema set on it is
     /// written into that room; an empty one takes the schema and its flag away.
     #[test]
     fn an_owned_encoding_reads_and_sets_its_schema_in_its_own_room() {
-        let mut owned = z_owned_encoding_t::null_value();
+        let mut owned = plain_with(&PAST_WORDS);
+        assert!(!is_mark(owned.handle), "CONTROL: it has a slot");
         // SAFETY: live locals.
         unsafe {
-            assert_eq!(
-                z_encoding_from_str(&mut owned, c"text/plain;utf8".as_ptr()),
-                Z_OK
-            );
             let held = owned.handle.cast::<HeldEncoding>();
             let room = core::ptr::addr_of!((*held).kept) as usize;
             let room = room..room + core::mem::size_of::<BoundedEncoding>();
@@ -1356,8 +1353,7 @@ mod tests {
     }
 
     /// A schema set on an encoding that holds one replaces it, and an id the table names no
-    /// constant for keeps its number through every set, the schema flag following the bytes, in a
-    /// slot of its own. Turned red by a set that reads the id from the table, keeps the schema it
+    /// constant for keeps its number through every set, the schema flag following the bytes. Turned red by a set that reads the id from the table, keeps the schema it
     /// replaced, or leaves the flag of one taken away.
     #[test]
     fn a_set_schema_replaces_the_one_held_and_an_unlisted_id_keeps_its_number() {
