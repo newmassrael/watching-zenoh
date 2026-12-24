@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 418c20186027ccf90f00bd32fa3de9918e4961475dab97335f69ed4d369e2930
+// source-hash: e4689e1bc0d779da89713430f80289c784f5f28ae577053b8323e15fa3973f32
 // source: clock_quality.scxml
 
 
@@ -1159,6 +1159,8 @@ impl<A: ClockQualityActions + 'static> ::core::ops::DerefMut for ClockQualityCom
 compile_error!("feature `alloc` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "app-link", not(feature = "alloc")))]
 compile_error!("feature `app-link` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "app-link-lend", not(feature = "app-link")))]
+compile_error!("feature `app-link-lend` requires `app-link`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "carries-keep-alive-after-send", not(feature = "transport-keepalive")))]
 compile_error!("feature `carries-keep-alive-after-send` requires `transport-keepalive`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "clock-source", not(feature = "clock-quality")))]

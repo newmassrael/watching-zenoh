@@ -173,6 +173,10 @@ pub struct QueryRoom {
 pub fn project_request(record: &crate::driver_loop::InPlaceRecord<'_, '_>) -> Option<RequestOwned> {
     #[cfg(not(feature = "rx-lent-only"))]
     {
+        #[cfg(wz_asked_requests)]
+        if let Some(ask) = record.asked() {
+            return super::in_place::project_request(&ask.read_again()?.view);
+        }
         super::in_place::project_request(record.request()?)
     }
     #[cfg(feature = "rx-lent-only")]

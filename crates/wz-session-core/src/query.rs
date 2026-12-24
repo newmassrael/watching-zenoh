@@ -2495,6 +2495,8 @@ impl<C, P: Storage, I> QueryableRegistry<C, P, I> {
 mod in_place;
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 pub use in_place::request_final;
+#[cfg(wz_asked_requests)]
+pub(crate) use in_place::RequestAsk;
 
 // A peer's query handed to the queryables it reaches one at a time, each with no lock held.
 #[cfg(all(feature = "request-query", feature = "storage-profile"))]
@@ -3717,6 +3719,21 @@ impl QueryPeer {
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
+        // A Query handed as what it asks, the view it was read by let go of.
+        #[cfg(wz_asked_requests)]
+        if let Some(ask) = record.asked() {
+            self.dispatch_asked(
+                queryables,
+                cx,
+                ask,
+                #[cfg(all(feature = "rx-shared-bytes", feature = "request-query"))]
+                record.frame(),
+                MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+                pending_replies,
+                pending_final_rids,
+            );
+            return;
+        }
         if let Some(request) = record.request_read() {
             self.dispatch_request_in_place(
                 queryables,

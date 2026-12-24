@@ -692,6 +692,7 @@ TYPICAL = {
     "signed": ("one",),
     "out-value": ("valid",),
     "value-read": ("typical",),
+    "options": ("defaulted",),
 }
 
 #: A role (design, 3.2): a parameter that is the length of the buffer another one points to, by
@@ -704,6 +705,10 @@ LENGTH_OF = {
     ("z_string_copy_from_substr", 3): 2,
     ("z_view_slice_from_buf", 3): 2,
 }
+#: A role: a parameter that is a key of a config, whose typical value is one a config has.
+CONFIG_KEY = frozenset({("zp_config_get", 2), ("zp_config_insert", 2)})
+#: A role: a returned text that ends at a NUL, so it is read and not only placed.
+TEXT_RETURNS = frozenset({"zp_config_get"})
 PAST_BUFFER = "a length past its buffer reads memory neither library owns"
 
 #: How a value of an owned type is made, by the type's stem: live, live-empty and boundary (one
@@ -714,6 +719,9 @@ _LIVE = {
               'z_slice_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
     "bytes": ('z_bytes_copy_from_buf(&{v}, (const uint8_t *)"live", 4)', "z_bytes_empty(&{v})",
               'z_bytes_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
+    # zenoh-pico's null config is the config of no property, so its empty one is that state.
+    "config": ('(void)(z_config_default(&{v}), zp_config_insert(z_config_loan_mut(&{v}), Z_CONFIG_LISTEN_KEY, "live"))',
+               "z_internal_config_null(&{v})", "z_config_default(&{v})"),
 }
 #: What is read of a loaned value, by its stem: each a field and the C that prints it from the
 #: loan {l} under the record key {k}.
@@ -724,6 +732,7 @@ _READERS = {
               '{p}_hex({k}, "{f}.data", z_slice_data({l}), z_slice_len({l}));'),
     "bytes": ('{p}_size({k}, "{f}.len", z_bytes_len({l}));',),
     "reply_err": ('{p}_size({k}, "{f}.payload-len", z_bytes_len(z_reply_err_payload({l})));',),
+    "config": ('{p}_config({k}, "{f}", {l});',),
 }
 #: What is read of a plain value an out parameter receives, by its type.
 _VALUE_READERS = {
@@ -781,7 +790,8 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
             return Made([], f"({ctype}){value}")
         if family == "unsigned":
             top = _UNSIGNED_MAX[ctype]
-            value = {"zero": "0", "one": "1", "typical": "42", "max-minus-one": f"{top} - 1", "max": top}[cls]
+            typical = "Z_CONFIG_LISTEN_KEY" if (fn, at) in CONFIG_KEY else "42"
+            value = {"zero": "0", "one": "1", "typical": typical, "max-minus-one": f"{top} - 1", "max": top}[cls]
         else:
             low, top = _SIGNED[ctype]
             value = {"min": low, "minus-one": "-1", "zero": "0", "one": "1", "max": top}[cls]
@@ -816,8 +826,20 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         if family == "moved":
             return Made(decls, f"z_{stem}_move(&{o})", f"&{o}",
                         [f'{_P}_int({key}, "{f}.source-check", z_internal_{stem}_check(&{o}));'])
-        loan = f"z_{stem}_loan(&{o})" if family == "loaned-read" else f"z_{stem}_loan_mut(&{o})"
-        return Made(decls, loan, f"&{o}")
+        if family == "loaned-read":
+            return Made(decls, f"z_{stem}_loan(&{o})", f"&{o}")
+        # What a call leaves of a value it may write.
+        return Made(decls, f"z_{stem}_loan_mut(&{o})", f"&{o}",
+                    [f'{_P}_int({key}, "{f}.source-check", z_internal_{stem}_check(&{o}));',
+                     *_readers(stem, f"z_{stem}_loan(&{o})", f, key)])
+    if family == "options":
+        ctype = spelling.removeprefix("const ").removesuffix(" *")
+        fill = {"zeroed": f"memset(&{v}, 0, sizeof {v});", "defaulted": f"{ctype.removesuffix('_t')}_default(&{v});",
+                "member-out-of-range": f"memset(&{v}, 0xff, sizeof {v});"}[cls]
+        # The members and not the padding: a store of each member and a copy of a whole struct leave
+        # the padding differently, and no program reads it.
+        after = [f"__builtin_clear_padding(&{v});", f'{_P}_bytes({key}, "{f}", &{v}, sizeof {v});']
+        return Made([f"{ctype} {v};", fill], f"&{v}", f"&{v}", None if spelling.startswith("const ") else after)
     if family == "view-target":
         if cls != "junk":
             return f"the class {cls} of {family} is not made yet"
@@ -909,7 +931,8 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
         out.append(f'{_P}_say({key}, "with", "{" ".join(used)}");')
     bases = [(i, made[i].base) for i in range(1, len(params) + 1) if made[i].base]
     if ret == "void":
-        out += [f"{fn}({args});", f"int {_P}_ok = 1;"]
+        # Said, so a call that returns and leaves nothing to read has a record.
+        out += [f"{fn}({args});", f'{_P}_say({key}, "ret", "void");', f"int {_P}_ok = 1;"]
     elif ret == "z_result_t":
         out += [f"z_result_t {_P}_r = {fn}({args});", f'{_P}_int({key}, "rc", (long long){_P}_r);',
                 f"int {_P}_ok = {_P}_r == 0;"]
@@ -917,10 +940,15 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
         out += [f'{_P}_int({key}, "ret", (long long){fn}({args}));', f"int {_P}_ok = 1;"]
     elif ret in _UNSIGNED_MAX:
         out += [f'{_P}_size({key}, "ret", (size_t){fn}({args}));', f"int {_P}_ok = 1;"]
+    elif fn in TEXT_RETURNS:
+        out += [f"const char *{_P}_p = {fn}({args});", f'{_P}_say({key}, "ret", {_P}_p == NULL ? "null" : {_P}_p);',
+                f"int {_P}_ok = 1;"]
     elif ret.endswith("*"):
         out.append(f"const void *{_P}_p = (const void *){fn}({args});")
         loaned = _STEM.fullmatch(ret)
-        if loaned and loaned.group(1) == "loaned":
+        if loaned and loaned.group(1) == "loaned" and cls == "junk":
+            out.append(f'{_P}_say({key}, "ret", {_P}_p == NULL ? "null" : "non-null");')
+        elif loaned and loaned.group(1) == "loaned":
             # A loan is read through its readers and placed as null or not: where it points is
             # the library's representation, which zenoh-pico's header documents no promise of.
             out += [f'{_P}_say({key}, "ret", {_P}_p == NULL ? "null" : "non-null");',
@@ -937,8 +965,11 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
         out.append(f"int {_P}_ok = 1;")
     else:
         return [f'{_P}_say({key}, "unmade", "the return type {ret} is not read yet");']
-    for i in range(1, len(params) + 1):
-        out += made[i].after or []
+    # A function that hands back a pointer into its argument makes no value of it, so what it was
+    # given uninitialised is so still, and no reader reads it.
+    if not (cls == "junk" and ret.endswith("*")):
+        for i in range(1, len(params) + 1):
+            out += made[i].after or []
     out.append(f"(void){_P}_ok;")
     return out
 
@@ -974,6 +1005,19 @@ static void @_hex(const char *k, const char *f, const void *p, size_t n) {
     printf("[");
     for (size_t i = 0; i < n; i++) printf("%02x", b[i]);
     printf("]\n");
+}
+static void @_bytes(const char *k, const char *f, const void *p, size_t n) {
+    for (size_t at = 0; at < n; at += 64) {
+        char part[64];
+        snprintf(part, sizeof part, "%s+%zu", f, at);
+        @_hex(k, part, (const unsigned char *)p + at, n - at < 64 ? n - at : 64);
+    }
+}
+static void @_config(const char *k, const char *f, const z_loaned_config_t *c) {
+    for (unsigned key = 0; key <= UINT8_MAX; key++) {
+        const char *v = zp_config_get(c, (uint8_t)key);
+        if (v != NULL) printf("%s\t%s.%02x=%.64s\n", k, f, key, v);
+    }
 }
 '''
 
@@ -1370,7 +1414,8 @@ def selftest() -> int:
 #: aliases another, and one that returns a pointer that is no loan.
 _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_contiguous_view",
                      "z_entity_global_id_new", "z_string_copy_from_str", "z_slice_copy_from_buf",
-                     "z_reply_err_take_from_loaned", "z_string_data")
+                     "z_reply_err_take_from_loaned", "z_string_data", "zp_config_insert", "zp_config_get",
+                     "z_put_options_default", "z_config_drop", "z_config_loan_mut", "z_config_move")
 
 
 def _runner_selftest() -> list[str]:
@@ -1448,11 +1493,26 @@ def _runner_selftest() -> list[str]:
          "an aliased argument is the loan of the object the other argument of its type holds"),
         ('"z_entity_global_id_new 1 valid", "a1.untouched"', "an out value is read for being untouched"),
         ('"z_string_copy_from_str 1 gravestone", "a1.check"', "an owned target's check is recorded"),
+        ('zp_config_insert(z_config_loan_mut(&o1), (uint8_t)(Z_CONFIG_LISTEN_KEY), "demo/example/a")',
+         "a config's key is typically one a config has"),
+        ('_config("zp_config_insert 3 typical", "a1", z_config_loan(&o1))', "a loaned value a call may write is read after it"),
+        ('"zp_config_get 2 typical", "ret", ' + _P + '_p == NULL ? "null" : ' + _P + '_p', "a returned text is read"),
+        ("memset(&a1, 0xff, sizeof a1);", "an options struct of members out of their range"),
+        ("z_put_options_default(&a1);\n    z_put_options_default(&a1);", "an options struct holding its defaults"),
+        ("__builtin_clear_padding(&a1);", "the padding of an options struct is not compared"),
+        ('z_config_drop(NULL);\n    ' + _P + '_say("z_config_drop 1 null", "ret", "void");',
+         "a call that returns nothing says it returned"),
         ("pid_t child = fork();", "each cell runs in a child"),
         (f'"{_P}\\tcells=%zu\\n"', "the program counts its cells"),
     ):
         if needle not in text:
             failures.append(f"--program: {what}: {needle!r} is not in the program")
+    for needle, what in (
+        ('_config("z_config_loan_mut 1 junk"', "the loan of an uninitialised value is read"),
+        ('"z_config_move 1 junk", "a1.check"', "an uninitialised value a function only points into is read"),
+    ):
+        if needle in text:
+            failures.append(f"--program: {what}: {needle!r} is in the program")
     first = keys[0]
     skipped = program(_with(real, cells={**real.cells, first: "exempt a reason of words"}), list(_RUNNER_FUNCTIONS))
     if f'{_P}_say("{first}", "skipped", "exempt");' not in skipped:
