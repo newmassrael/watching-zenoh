@@ -483,10 +483,19 @@ fn label(name: &'static str, carrier: Span, value: &'static str) -> Field {
 /// the VLE reader here is the same VLE reader the codec uses — a walker
 /// cannot disagree with the codec about how many bytes a VLE occupies,
 /// because it is not a second implementation.
+#[derive(Clone)]
 pub struct SpanCursor<'a> {
     cur: SceCursor<'a>,
+    /// The length of what is walked, [`Self::absent`] included.
     len: usize,
     base: usize,
+    /// Bytes at the end of what is walked that `cur` does not hold
+    /// ([`Front`](crate::unit_front::Front)). Only [`Self::content`] and
+    /// [`Self::skip`] step over them, and every other read that reaches them
+    /// answers as at the end of a buffer.
+    absent: usize,
+    /// The most bytes kept of a content field that runs into the absent ones.
+    keep: usize,
 }
 
 impl<'a> SpanCursor<'a> {
@@ -503,6 +512,20 @@ impl<'a> SpanCursor<'a> {
             cur: SceCursor::new(buf),
             len: buf.len(),
             base,
+            absent: 0,
+            keep: usize::MAX,
+        }
+    }
+
+    /// Wrap a run of which only the first bytes are at hand, with spans as
+    /// [`Self::with_base`] reports them over the whole of it.
+    pub(crate) fn over(front: crate::unit_front::Front<'a>, base: usize) -> Self {
+        Self {
+            cur: SceCursor::new(front.bytes),
+            len: front.bytes.len().saturating_add(front.absent),
+            base,
+            absent: front.absent,
+            keep: front.keep,
         }
     }
 
@@ -512,12 +535,12 @@ impl<'a> SpanCursor<'a> {
     pub fn offset(&self) -> usize {
         // The cursor never holds more than the buffer it was made over.
         self.base
-            .saturating_add(self.len.saturating_sub(self.cur.remaining()))
+            .saturating_add(self.len.saturating_sub(self.remaining()))
     }
 
-    /// Bytes left to read.
+    /// Bytes left to read, the absent ones included.
     pub fn remaining(&self) -> usize {
-        self.cur.remaining()
+        self.cur.remaining().saturating_add(self.absent)
     }
 
     /// The next byte without consuming it — the peek-byte variant dispatch
@@ -686,6 +709,44 @@ impl<'a> SpanCursor<'a> {
         })
     }
 
+    /// Read `n` bytes of what the message carries for the application.
+    ///
+    /// The one read that a run held by its front ([`Self::over`]) can end in:
+    /// where the field runs past the bytes at hand, the span covers all `n` and
+    /// the value is the first `keep` of them, so a value shorter than its span
+    /// says it was not read whole. `NeedMoreBytes` where the front does not
+    /// reach that far.
+    pub fn content(&mut self, name: &'static str, n: usize) -> Result<Field, CodecError> {
+        let start = self.offset();
+        let kept = if n <= self.cur.remaining() {
+            n
+        } else {
+            n.min(self.keep)
+        };
+        let raw = self.cur.peek_slice(kept)?.to_vec();
+        self.skip(n)?;
+        Ok(Field {
+            name: name.into(),
+            span: Span {
+                start,
+                end: self.offset(),
+            },
+            value: FieldValue::Bytes(raw),
+        })
+    }
+
+    /// Step over `n` bytes, absent ones included.
+    fn skip(&mut self, n: usize) -> Result<(), CodecError> {
+        let here = n.min(self.cur.remaining());
+        let absent = self
+            .absent
+            .checked_sub(n.saturating_sub(here))
+            .ok_or(CodecError::NeedMoreBytes)?;
+        self.cur.advance(here)?;
+        self.absent = absent;
+        Ok(())
+    }
+
     /// The next `N` bytes without consuming them, as an array: a peek of a length the
     /// compiler knows.
     fn peek_array<const N: usize>(&self) -> Result<&'a [u8; N], CodecError> {
@@ -724,10 +785,10 @@ impl<'a> SpanCursor<'a> {
 
     /// Read every remaining byte.
     pub fn tail(&mut self, name: &'static str) -> Result<Field, CodecError> {
-        self.bytes(name, self.cur.remaining())
+        self.bytes(name, self.remaining())
     }
 
-    /// The bytes left, WITHOUT consuming them.
+    /// The bytes left that are at hand, WITHOUT consuming them.
     ///
     /// What a walker needs when the SHAPE of a body is decided by counting its
     /// records before naming them — [`walk_pubkey_challenge_body`] reads one,
@@ -871,7 +932,7 @@ fn payload_or_shm_descriptor(
         })?;
         Ok(field)
     } else {
-        c.bytes("payload", n)
+        c.content("payload", n)
     }
 }
 
@@ -2294,7 +2355,7 @@ pub fn walk_msg_put(c: &mut SpanCursor<'_>) -> Result<Vec<Field>, CodecError> {
     } else {
         let (n, len) = c.vle_u64("payload_len")?;
         out.push(len);
-        out.push(c.bytes("payload", n as usize)?);
+        out.push(c.content("payload", n as usize)?);
     }
     Ok(out)
 }
@@ -3761,32 +3822,31 @@ fn head_keyexpr(payload: &[u8], with_request_id: bool) -> Result<HeadKeyexpr, Co
 /// build cannot read does not invalidate the ones before it. Never returns
 /// `Err`; an empty payload is an empty, complete dissection.
 pub fn dissect_batch(payload: &[u8], base: usize) -> BatchDissection {
-    dissect_records(payload, base, false).0
+    dissect_records(SpanCursor::with_base(payload, base), false).0
 }
 
-/// The records of a `Frame`'s payload read as the tail of its unit, and how
-/// many bytes of the payload they take: all of it, or the bytes before the
-/// batch's next transport message. A sender puts a message of the other
-/// reliability into an open batch behind a second `Frame` header; that header
-/// ends this `Frame`, and is no record of it nor a remainder, as
+/// [`dissect_batch`] of a payload held by its front. It halts where the front
+/// ends unless what runs past it is the last record's payload, and says of a
+/// halt what the whole payload might not: a caller whose answer has one reads
+/// the whole.
+pub fn dissect_batch_front(payload: crate::unit_front::Front<'_>, base: usize) -> BatchDissection {
+    dissect_records(SpanCursor::over(payload, base), false).0
+}
+
+/// The records from `c` on, and how many bytes they and a halted remainder
+/// take: all that is left, or, with `ends_at_transport`, the bytes before the
+/// batch's next transport message.
+///
+/// A `Frame`'s payload is read as the tail of its unit. A sender puts a message
+/// of the other reliability into an open batch behind a second `Frame` header;
+/// that header ends this `Frame`, and is no record of it nor a remainder, as
 /// [`crate::network_message::BatchParse::next_message_at`] says for the decoder.
-fn dissect_frame_records(payload: &[u8], base: usize) -> (BatchDissection, usize) {
-    dissect_records(payload, base, true)
-}
-
-/// The walk of [`dissect_batch`] and [`dissect_frame_records`]: the second
-/// answer is how many bytes of `payload` the walk covered, records and halted
-/// remainder, which is less than all of it only when `ends_at_transport` and a
-/// transport message ended the records.
-fn dissect_records(
-    payload: &[u8],
-    base: usize,
-    ends_at_transport: bool,
-) -> (BatchDissection, usize) {
-    let mut c = SpanCursor::with_base(payload, base);
+fn dissect_records(mut c: SpanCursor<'_>, ends_at_transport: bool) -> (BatchDissection, usize) {
+    let base = c.offset();
+    let whole = c.remaining();
     let mut records = Vec::new();
     let mut halt = None;
-    let mut covered = payload.len();
+    let mut covered = whole;
     while c.remaining() > 0 {
         let offset = c.offset();
         if ends_at_transport
@@ -3817,7 +3877,7 @@ fn dissect_records(
     }
     let unparsed_bytes = match halt {
         Some(DissectHalt::UnknownMid { offset, .. }) | Some(DissectHalt::Error { offset, .. }) => {
-            base.saturating_add(payload.len()).saturating_sub(offset)
+            base.saturating_add(whole).saturating_sub(offset)
         }
         None => 0,
     };
@@ -3934,8 +3994,22 @@ fn sn_res_and_batch(c: &mut SpanCursor<'_>) -> Result<alloc::vec::Vec<Field>, Co
 }
 
 pub fn dissect_transport_message(bytes: &[u8], base: usize) -> Result<Field, CodecError> {
+    walk_transport_message(SpanCursor::with_base(bytes, base))
+}
+
+/// [`dissect_transport_message`] of a message held by its front. A tree it
+/// answers is the whole message's, but for the bytes of one payload that ends
+/// it ([`SpanCursor::content`]). Refused where anything else runs past the
+/// front, and the caller then reads the whole.
+pub fn dissect_transport_front(
+    message: crate::unit_front::Front<'_>,
+    base: usize,
+) -> Result<Field, CodecError> {
+    walk_transport_message(SpanCursor::over(message, base))
+}
+
+fn walk_transport_message(mut c: SpanCursor<'_>) -> Result<Field, CodecError> {
     use wz_codecs::wire_const;
-    let mut c = SpanCursor::with_base(bytes, base);
     let start = c.offset();
     let (header, header_field) = c.u8("header")?;
     let carrier = header_field.span;
@@ -4095,30 +4169,19 @@ pub fn dissect_transport_message(bytes: &[u8], base: usize) -> Result<Field, Cod
                 let payload_start = c.offset();
                 // The payload is the tail of the unit up to the batch's next
                 // transport message, which is not this Frame's to dissect.
-                let (batch, rem) = dissect_frame_records(c.peek_rest()?, payload_start);
-                let raw = c.bytes("payload", rem)?;
-                let bytes = match &raw.value {
-                    FieldValue::Bytes(b) => b.clone(),
-                    _ => Vec::new(),
-                };
+                let (batch, covered) = dissect_records(c.clone(), true);
                 // A batch that halted keeps its walked records AND the raw
                 // remainder, so no capture byte goes unaccounted for.
                 let mut children = batch.records;
+                c.skip(covered.saturating_sub(batch.unparsed_bytes))?;
                 if batch.unparsed_bytes > 0 {
-                    // What was not parsed is the tail of the `rem` bytes the batch was read from.
-                    let parsed = rem.saturating_sub(batch.unparsed_bytes);
-                    children.push(Field {
-                        name: crate::dissect_schema::BATCH_REMAINDER.into(),
-                        span: Span {
-                            start: payload_start.saturating_add(parsed),
-                            end: payload_start.saturating_add(rem),
-                        },
-                        value: FieldValue::Bytes(bytes.get(parsed..).unwrap_or_default().to_vec()),
-                    });
+                    children.push(
+                        c.bytes(crate::dissect_schema::BATCH_REMAINDER, batch.unparsed_bytes)?,
+                    );
                 }
                 out.push(group("payload", payload_start, c.offset(), children));
             } else {
-                out.push(c.tail("payload")?);
+                out.push(c.content("payload", c.remaining())?);
             }
             if mid == wire_const::T_MID_FRAME {
                 MessageName::Frame.name()
@@ -4169,7 +4232,19 @@ pub fn dissect_network_message(
     bytes: &[u8],
     base: usize,
 ) -> Result<Option<Field>, MessageReadError> {
-    let mut cursor = SpanCursor::with_base(bytes, base);
+    walk_network_message(SpanCursor::with_base(bytes, base))
+}
+
+/// [`dissect_network_message`] of a message held by its front, as
+/// [`dissect_transport_front`] reads one.
+pub fn dissect_network_front(
+    message: crate::unit_front::Front<'_>,
+    base: usize,
+) -> Result<Option<Field>, MessageReadError> {
+    walk_network_message(SpanCursor::over(message, base))
+}
+
+fn walk_network_message(mut cursor: SpanCursor<'_>) -> Result<Option<Field>, MessageReadError> {
     let field = walk_network_record(&mut cursor).map_err(MessageReadError::Codec)?;
     if field.is_some() && cursor.remaining() != 0 {
         return Err(MessageReadError::TrailingBytes {

@@ -135,6 +135,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("message-payload", &["core", "pico"]),
     ("proto-text", &["core", "pico"]),
     ("app-transport", &["core", "pico", "c"]),
+    ("app-transport-lend", &["core", "pico"]),
     ("time-base", &["core", "pico", "c"]),
     ("entropy-source", &["core", "pico"]),
     ("object-pool", &["core", "pico"]),

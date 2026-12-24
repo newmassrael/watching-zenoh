@@ -121,13 +121,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut known: Vec<(u64, String)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let mut cursor = HistoryCursor::default();
-        while let Some((next, token, key)) =
-            registry::next_known_token(&self.app, &self.faces, reads, cursor)
+        let mut cursor = registry::HistoryCursor::default();
+        while let Some(key) = registry::next_known_token(&self.app, &self.faces, reads, &mut cursor)
         {
-            cursor = next;
             if seen.insert(key) {
-                known.push((token, key.to_owned()));
+                known.push((cursor.token_id(), key.to_owned()));
             }
         }
         Some(known.into_iter())
@@ -263,38 +261,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(row) = tables.liveliness_subscribers().get(history.handle) else {
             return true;
         };
-        #[cfg(feature = "liveliness-to-self")]
-        let known = history.known.as_mut().map(|known| {
-            // A key let go of since it was read was told gone already.
-            known
-                .by_ref()
-                .find(|(_, key)| core.key_holders(key, None).reach(RowLinks::ANY))
-        });
+        let step = |walk: &mut registry::KnownWalk| {
+            let reads = KnownTokens::of_faces(row.key().as_str(), row.links());
+            walk.step(&core.app, &core.faces, reads)
+        };
         #[cfg(not(feature = "liveliness-to-self"))]
-        let known: Option<Option<(u64, &str)>> = None;
-        match &known {
-            Some(None) => return true,
-            Some(Some((token_id, key))) => {
-                history.key.clear();
-                if history.key.push_str(key).is_err() {
-                    return true;
-                }
-                history.token_id = *token_id;
-            }
-            None => {
-                let known = KnownTokens::of_faces(row.key().as_str(), row.links());
-                let next =
-                    registry::next_known_token(&core.app, &core.faces, known, history.cursor);
-                let Some((at, token_id, text)) = next else {
-                    return true;
-                };
-                history.key.clear();
-                if history.key.push_str(text).is_err() {
-                    return true;
-                }
-                history.cursor = at;
-                history.token_id = token_id;
-            }
+        let read = step(&mut history.walk);
+        #[cfg(feature = "liveliness-to-self")]
+        let read = match history.known.as_mut() {
+            // A key let go of since it was read was told gone already.
+            Some(known) => known
+                .find(|(_, key)| core.key_holders(key, None).reach(RowLinks::ANY))
+                .is_some_and(|(token_id, key)| history.walk.take(token_id, &key)),
+            None => step(&mut history.walk),
+        };
+        if !read {
+            return true;
         }
         let Some(call) = tables.begin_entity(wz_session_core::session_tables::DeclaredRow::of(
             history.handle,
@@ -747,16 +729,12 @@ pub(super) enum GetHand<'w, 'r, Abi: EngineCallbacks> {
 }
 
 /// What a history's walk ([`Walk::History`]) carries from one pin to the next: the subscriber it
-/// is owed to, where it stands among the tokens the session knows, and the token its last pin
-/// took, whose key is copied here so the call is made with no lock held.
+/// is owed to, and its walk of the tokens the session knows, which holds the token its last pin
+/// took.
 #[cfg(feature = "liveliness")]
 pub(super) struct HistoryWalk {
     handle: LivelinessSubscriberHandle,
-    cursor: HistoryCursor,
-    // Written only as far as each key's bytes, and bounded by a room read as data: no copy of a
-    // key is compiled to the build's longest.
-    key: wz_session_core::bounded::PlacedText<{ caps::MAX_KEYEXPR_BYTES }>,
-    token_id: u64,
+    walk: registry::KnownWalk,
     /// The keys a session told of keys owes its subscriber, those not handed yet.
     #[cfg(feature = "liveliness-to-self")]
     known: Option<KnownKeys>,
@@ -768,9 +746,7 @@ impl HistoryWalk {
     fn new(handle: LivelinessSubscriberHandle) -> Self {
         Self {
             handle,
-            cursor: HistoryCursor::default(),
-            key: wz_session_core::bounded::PlacedText::new(),
-            token_id: 0,
+            walk: registry::KnownWalk::new(),
             #[cfg(feature = "liveliness-to-self")]
             known: None,
         }
@@ -780,8 +756,8 @@ impl HistoryWalk {
     fn sample(&self) -> LivelinessSample<'_> {
         LivelinessSample {
             kind: LivelinessSampleKind::Put,
-            keyexpr: self.key.as_str(),
-            token_id: self.token_id,
+            keyexpr: self.walk.key(),
+            token_id: self.walk.at().token_id(),
         }
     }
 }
