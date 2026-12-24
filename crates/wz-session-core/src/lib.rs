@@ -736,11 +736,8 @@ mod feature_bits_generated {
 
 // A struct written field by field where it is kept, so no frame holds a copy of the whole value:
 // the session's kernel and a transport table's rows are made so. Named by its textual scope
-// (`#[macro_use]`, declared before the modules that expand it), as the macro above is.
-#[cfg(any(
-    all(feature = "storage-profile", feature = "session-unicast"),
-    feature = "app-link"
-))]
+// (`#[macro_use]`, declared before the modules that expand it), as the macro above is, and by its
+// path where an engine makes a value in a place of this crate's (`placed::ValuePlace::write_with`).
 #[macro_use]
 mod write_fields;
 

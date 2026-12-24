@@ -260,7 +260,14 @@ mod tests {
         let Err(refused) = crate::open(peer(&[&group()], &[])).wait() else {
             panic!("a build without udp opened a session listening on a group");
         };
-        assert!(refused.to_string().contains("GroupsNotBuilt"), "{refused}");
+        // The engine this crate asks for joins groups in every build; without the UDP link it has
+        // no socket of the host's to join one by, and says so of the group's row.
+        assert!(
+            refused
+                .to_string()
+                .contains("endpoint: Group(0), why: Link(Unsupported)"),
+            "{refused}"
+        );
     }
 
     /// The transports of a session that has joined a group, a door of `unstable`.

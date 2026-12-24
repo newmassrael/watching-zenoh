@@ -145,6 +145,15 @@ mod tests {
         (listener, bound.port)
     }
 
+    /// The socket of a connection to `at` once the kernel has answered it.
+    fn connected(at: VsockLocator) -> Result<PosixFamilySocket, LinkOpenError> {
+        let socket = PosixVsockOpen.connect(at)?;
+        while !socket.connected()? {
+            assert!(socket.wait_writable(10_000_000).0, "the kernel answers");
+        }
+        Ok(socket)
+    }
+
     /// A dial to a listener on this machine reaches it: the dialled socket's peer is the
     /// listener's address, the accepted one's peer is this machine at the dialled socket's own
     /// port, and the two carry bytes both ways. Turned red by addresses read off the wrong end, or
@@ -157,7 +166,7 @@ mod tests {
             cid: VMADDR_CID_LOCAL,
             port,
         };
-        let dialled = open.connect(at).expect("the listener takes it");
+        let dialled = connected(at).expect("the listener takes it");
         let accepted = loop {
             if let Some(accepted) = listener.accept().expect("a sound listener") {
                 break accepted;
@@ -198,6 +207,6 @@ mod tests {
         };
         assert!(matches!(open.listen(at), Err(LinkOpenError::AddressInUse)));
         drop(listener);
-        assert!(matches!(open.connect(at), Err(LinkOpenError::Refused)));
+        assert!(matches!(connected(at), Err(LinkOpenError::Refused)));
     }
 }

@@ -54,7 +54,7 @@ use crate::abi::{
 use crate::bytes::take_payload;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
-use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
 use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::stated_on;
@@ -148,11 +148,11 @@ pub unsafe extern "C" fn z_publisher_delete_options_default(
     this_: *mut z_publisher_delete_options_t,
 ) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &PUBLISHER_DELETE_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), PUBLISHER_DELETE_DEFAULTS) };
 }
 
 /// The defaults [`z_publisher_delete_options_default`] writes: a null timestamp.
-static PUBLISHER_DELETE_DEFAULTS: Defaults = Defaults::of::<z_publisher_delete_options_t>(&[]);
+const PUBLISHER_DELETE_DEFAULTS: Defaults = defaults!(z_publisher_delete_options_t);
 
 // The four constant getters. Each returns a value this file already names as a
 // constant, so the getter is a one-line read rather than a second transcription
@@ -793,7 +793,7 @@ pub(crate) unsafe fn publisher_handle<'a>(
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_options_default(this_: *mut z_publisher_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &PUBLISHER_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), PUBLISHER_DEFAULTS) };
 }
 
 /// The levels [`z_publisher_options_default`] writes, a null encoding and no express beside
@@ -811,7 +811,7 @@ pub(crate) const PUBLISHER_SET: &[Preset] = &[
 ];
 
 /// The defaults [`z_publisher_options_default`] writes ([`PUBLISHER_SET`]).
-static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(image!(PUBLISHER_SET));
+const PUBLISHER_DEFAULTS: Defaults = defaults!(z_publisher_options_t, PUBLISHER_SET);
 
 /// Fill in the default publisher-put options (zenoh-c
 /// `z_publisher_put_options_default`).
@@ -821,11 +821,11 @@ static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(imag
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_put_options_default(this_: *mut z_publisher_put_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &PUBLISHER_PUT_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), PUBLISHER_PUT_DEFAULTS) };
 }
 
 /// The defaults [`z_publisher_put_options_default`] writes: every field null.
-static PUBLISHER_PUT_DEFAULTS: Defaults = Defaults::of::<z_publisher_put_options_t>(&[]);
+const PUBLISHER_PUT_DEFAULTS: Defaults = defaults!(z_publisher_put_options_t);
 
 /// Declare a publisher (zenoh-c `z_declare_publisher`).
 ///

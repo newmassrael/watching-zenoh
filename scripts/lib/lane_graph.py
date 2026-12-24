@@ -630,10 +630,12 @@ def read_toml(text: str) -> dict:
     trailing comma, inline tables and booleans. Anything else raises `TomlError`."""
     root: dict = {}
     cur = root
+    #: the tables a `[header]` opened, by identity: a second header of one is no TOML
+    opened: set[int] = set()
     i, n = 0, len(text)
 
     def fail(what: str):
-        raise TomlError(f"{what} at offset {i}")
+        raise TomlError(f"line {text.count(chr(10), 0, i) + 1}: {what}")
 
     def skip(newlines: bool) -> None:
         nonlocal i
@@ -799,6 +801,9 @@ def read_toml(text: str) -> dict:
                 nxt = table.setdefault(parts[-1], {})
                 if not isinstance(nxt, dict):
                     fail(f"header {parts[-1]!r} is not a table")
+                if id(nxt) in opened:
+                    fail(f"the table {'.'.join(parts)!r} given twice")
+                opened.add(id(nxt))
                 cur = nxt
         else:
             parts = key()
@@ -2873,9 +2878,11 @@ def selftest() -> int:
     for text, want in (('a = "x"\nb.c = [\n  "1", # c\n  "2",\n]\n[t]\nd = { e = true, f = [\'g\'] }\n',
                         {"a": "x", "b": {"c": ["1", "2"]}, "t": {"d": {"e": True, "f": ["g"]}}}),
                        ("[[bin]]\nname = 'a'\n[[bin]]\nname = 'b'\n", {"bin": [{"name": "a"}, {"name": "b"}]}),
+                       ("[a.b]\nc = 1\n[a]\nd = 2\n", {"a": {"b": {"c": "1"}, "d": "2"}}),
+                       ("[[t]]\n[t.u]\nc = 1\n[[t]]\n[t.u]\nc = 2\n", {"t": [{"u": {"c": "1"}}, {"u": {"c": "2"}}]}),
                        ('s = """\nl1\nl2"""\nn = 1979-05-27\n', {"s": "l1\nl2", "n": "1979-05-27"})):
         expect(f"read_toml reads {text!r}", read_toml(text) == want, read_toml(text))
-    for text in ('a = { b = 1\n', 'a = "x\n', "a = 1 2\n", 'a = "\\q"\n', "a = 1\na = 2\n"):
+    for text in ('a = { b = 1\n', 'a = "x\n', "a = 1 2\n", 'a = "\\q"\n', "a = 1\na = 2\n", "[a]\nb = 1\n[c]\n[a]\nd = 1\n"):
         try:
             read_toml(text)
         except TomlError:
