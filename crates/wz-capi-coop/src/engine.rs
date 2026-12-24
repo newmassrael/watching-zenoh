@@ -15298,8 +15298,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-settings")]
             link_settings,
             judged,
+            ahead,
         } = &mut *input;
-        let (limits, judged) = (*limits, *judged);
+        let (limits, judged, ahead) = (*limits, *judged, *ahead);
+        let config: &mut CoopConfig = config;
         // Read where the input holds them: a copy is their three lists on the assembly's frame.
         let endpoints: &OpenEndpoints<'_> = endpoints;
         // A link's end tells its peer with a Close where the session's dialect does: its builder
@@ -15543,6 +15545,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 tables,
                 clock: &clock,
                 handles,
+                ahead,
             },
             #[cfg(feature = "link-admission")]
             admit,
@@ -15868,12 +15871,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.group_redial_ms)
                 .write(NonZeroU64::new(limits.multicast_reopen_interval_ms() as u64));
-            // The config leaves the caller's place here, for good: nothing drops the input after.
-            addr_of_mut!((*at).engine.config).write(core::ptr::read(config));
+            // The config leaves the caller's place here, for good, or lies in the engine's already
+            // (`crate::open_ahead`): nothing drops the input after.
+            let config_at = addr_of_mut!((*at).engine.config);
+            if !cfg!(wz_open_ahead) || !core::ptr::eq(config, config_at) {
+                config_at.write(core::ptr::read(config));
+            }
             input.keep();
             #[cfg(feature = "time-base")]
             drop((*at).engine.config.clock_moves.take());
-            addr_of_mut!((*at).engine.limits).write(*limits);
+            let limits_at = addr_of_mut!((*at).engine.limits);
+            if !cfg!(wz_open_ahead) || !core::ptr::eq(limits, limits_at) {
+                limits_at.write(*limits);
+            }
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).engine.namespace).write(namespace);
             #[cfg(feature = "router")]

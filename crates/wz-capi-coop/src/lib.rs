@@ -396,6 +396,8 @@ pub mod open_plan;
 // What an IP endpoint's `#` config states for the links of a session opened from a plan.
 #[cfg(feature = "open-plan")]
 pub mod endpoint_tails;
+// Where an open reads its config to: the session's block, taken first where its memory allows it.
+pub mod open_ahead;
 // What a session's `tls/` and `quic/` links are made of, read where each is made.
 pub mod open_source;
 // What the ports of a session's listen list share their budget of handshakes with.

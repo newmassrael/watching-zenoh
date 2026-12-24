@@ -246,6 +246,7 @@ fuzz_target!(|data: &[u8]| {
         Counting(0),
         OpenInput::of(
             config(),
+            &mut core::mem::MaybeUninit::uninit(),
             &SessionLimits::defaults(),
             &[RowText::of(FAR_END)],
             &[],

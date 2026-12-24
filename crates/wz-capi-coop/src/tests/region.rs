@@ -105,6 +105,156 @@ fn opened_in(sim: &Sim, memory: &'static dyn ArenaMemory) -> EngineHold<IpEngine
     .expect("the session opens in its region")
 }
 
+/// The allocator as a memory of pages, which gives its blocks zero and is asked for one ahead of an
+/// open's config.
+#[cfg(wz_open_ahead)]
+struct Paged(Counted);
+
+#[cfg(wz_open_ahead)]
+impl ArenaMemory for Paged {
+    fn reserve(&self, layout: core::alloc::Layout) -> Option<core::ptr::NonNull<u8>> {
+        let base = self.0.reserve(layout)?;
+        // SAFETY: the allocator gave `layout.size()` bytes at `base` to this call alone.
+        unsafe { base.as_ptr().write_bytes(0, layout.size()) };
+        Some(base)
+    }
+
+    fn reserves_zeroed(&self) -> bool {
+        true
+    }
+
+    fn takes_ahead(&self) -> bool {
+        true
+    }
+
+    unsafe fn release(&self, base: core::ptr::NonNull<u8>, layout: core::alloc::Layout) {
+        // SAFETY: the caller's contract, handed on.
+        unsafe { self.0.release(base, layout) }
+    }
+}
+
+/// A session of `sim`'s network assembled of `config` read into a block of `memory` taken first for a
+/// session of `guessed`, that block let go of by its open, and its links then opened.
+#[cfg(wz_open_ahead)]
+fn opened_ahead(
+    sim: &Sim,
+    config: crate::tests::Stated,
+    guessed: &crate::tests::Stated,
+    memory: &'static dyn ArenaMemory,
+) -> Result<EngineHold<IpEngine>, crate::OpenError> {
+    let region = |of: &crate::tests::Stated| -> &'static ShapeRegion {
+        Box::leak(Box::new(
+            IpEngine::open_region(region_of(of), HeldPlaces::NONE)
+                .expect("the engine's places lay out"),
+        ))
+    };
+    let over = |regions| OpenStorage {
+        memory,
+        plan: PlanFrom::Regions { regions, at: 0 },
+    };
+    let rows = IpEngine::ahead_rows(&guessed.limits).expect("a build that takes blocks ahead");
+    let storage = over(region(&config));
+    let engine = {
+        let mut ahead = IpEngine::take_ahead(&over(region(guessed)), rows)
+            .expect("a memory of pages gives one");
+        config.open_read_to(ahead.places(), |input| {
+            IpEngine::assemble(
+                sim.ip_links(SESSION_HOST),
+                sim.clock(),
+                sim.entropy(),
+                input,
+                wz_session_core::policy::SessionPolicy::defaults(),
+                crate::OpenKeyIds::none(),
+                storage,
+            )
+        })?
+    };
+    IpEngine::open_assembled(engine)
+}
+
+/// A session whose config was read into the block its open took ahead lies in that block, and opens
+/// and closes over it as one read apart does. Turned red by an open that asks its memory for another
+/// block, or by an engine that reads its config or its limits from anywhere but where they were read
+/// to.
+#[cfg(wz_open_ahead)]
+#[test]
+fn a_session_lies_in_the_block_its_config_was_read_into() {
+    use super::CatchAll;
+
+    static PAGES: Paged = Paged(Counted::new());
+    let sim = Sim::new(0x5eed_9e64);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine =
+        opened_ahead(&sim, sim.config(), &sim.config(), &PAGES).expect("the session opens");
+    assert_eq!(
+        PAGES.0.counts(),
+        (1, 0),
+        "one block, taken before the config"
+    );
+    drop(engine);
+    assert_eq!(PAGES.0.counts(), (1, 1));
+}
+
+/// A session of another size than the block its open took ahead opens in a block of its own, its
+/// config moved there, and the first goes back as it is assembled. Turned red by an open that holds a
+/// wrong guess to the session, that refuses the config for it, or that keeps the block.
+#[cfg(wz_open_ahead)]
+#[test]
+fn a_session_of_another_size_takes_its_own_block() {
+    use super::CatchAll;
+
+    static PAGES: Paged = Paged(Counted::new());
+    let sim = Sim::new(0x5eed_9e65);
+    let _router = sim.stand_in(CatchAll::None);
+    let mut guessed = sim.config();
+    let limits = guessed.limits;
+    guessed.set_dial((0..3).map(|n| alloc::format!("udp/10.0.0.{n}:7447")));
+    guessed.limits = limits;
+    let engine = opened_ahead(&sim, sim.config(), &guessed, &PAGES).expect("the session opens");
+    assert_eq!(
+        PAGES.0.counts(),
+        (2, 1),
+        "its own, and the first given back"
+    );
+    drop(engine);
+    assert_eq!(PAGES.0.counts(), (2, 2));
+}
+
+/// An open its assembly refuses, and one whose links do not open, answer as one read apart does and
+/// give back the block taken ahead. Turned red by a refusal that leaves the block out, or that is
+/// another where the config was read into it.
+#[cfg(wz_open_ahead)]
+#[test]
+fn an_open_refused_gives_back_the_block_it_took_ahead() {
+    static PAGES: Paged = Paged(Counted::new());
+    // No stand-in: nothing answers the dial of the second.
+    let sim = Sim::new(0x5eed_9e66);
+    let nowhere = || {
+        let limits = sim.config().limits;
+        client_config().under(limits)
+    };
+    for config in [&nowhere as &dyn Fn() -> crate::tests::Stated, &|| {
+        sim.config()
+    }] {
+        let before = PAGES.0.counts();
+        let apart = IpEngine::open_stated_under(
+            sim.ip_links(SESSION_HOST),
+            sim.clock(),
+            sim.entropy(),
+            config(),
+            wz_session_core::policy::SessionPolicy::defaults(),
+        );
+        let ahead = opened_ahead(&sim, config(), &sim.config(), &PAGES);
+        let (Err(apart), Err(ahead)) = (apart, ahead) else {
+            panic!("both opens are refused");
+        };
+        assert_eq!(alloc::format!("{apart:?}"), alloc::format!("{ahead:?}"));
+        let after = PAGES.0.counts();
+        assert!(after.0 > before.0, "CONTROL: a block was taken ahead");
+        assert_eq!(after.0, after.1, "each given back");
+    }
+}
+
 /// The region a client of `config`'s own shape and limits lays out.
 fn region_of(config: &crate::tests::Stated) -> ArenaRegion {
     ArenaRegion::of(config.shape(), config.limits).expect("the client's limits lay a region out")
@@ -135,6 +285,7 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
             bytes,
             #[cfg(wz_rows_late)]
             false,
+            None,
             &OPENED,
         )
         .expect("the host has it");
@@ -189,6 +340,7 @@ fn a_state_its_memory_refuses_is_refused_by_the_bytes_of_its_whole_block() {
             bytes,
             #[cfg(wz_rows_late)]
             false,
+            None,
             &NoMemory
         )
         .err(),
