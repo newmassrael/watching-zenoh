@@ -47,7 +47,7 @@ pub fn open_object(lex: &mut Lexer<'_>) -> Result<(), Refused> {
 
 /// The name of the next member of an open object, past its `:`, or `None` past the object's `}`.
 pub fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refused> {
-    lex.to_token()?;
+    lex.next_token()?;
     match lex.peek() {
         Some(b'}') => {
             lex.bump();
@@ -58,7 +58,7 @@ pub fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refu
     }
     let name = lex.member_name()?;
     lex.consume_next(b':', ": after a member name")?;
-    lex.to_token()?;
+    lex.next_token()?;
     Ok(Some(name))
 }
 
@@ -78,7 +78,7 @@ pub fn open_list(lex: &mut Lexer<'_>, depth: usize) -> Result<(), Refused> {
 
 /// Whether an open list has another element, `false` past its `]`.
 pub fn next_element(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
-    lex.to_token()?;
+    lex.next_token()?;
     match lex.peek() {
         Some(b']') => {
             lex.bump();
@@ -95,7 +95,7 @@ pub fn after_element(lex: &mut Lexer<'_>) -> Result<(), Refused> {
 }
 
 fn after(lex: &mut Lexer<'_>, close: u8) -> Result<(), Refused> {
-    lex.to_token()?;
+    lex.next_token()?;
     match lex.peek() {
         Some(b',') => {
             lex.bump();

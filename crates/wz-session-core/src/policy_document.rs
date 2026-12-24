@@ -303,15 +303,22 @@ impl PolicySet {
         const WORD: usize = size_of::<usize>();
         let mut at = from;
         loop {
+            // `None` past the last policy, and the bytes short of a word are one with zeros.
             let rest = self.values.get(at..)?;
-            if rest.first_chunk() == Some(&[0; WORD]) {
-                at = at.saturating_add(WORD);
-                continue;
+            let word = match rest.first_chunk() {
+                Some(whole) => usize::from_le_bytes(*whole),
+                None => rest
+                    .iter()
+                    .rev()
+                    .fold(0, |word, byte| (word << 8) | usize::from(*byte)),
+            };
+            if word != 0 {
+                // The first byte that is not zero is the lowest such of the word.
+                let place = word.trailing_zeros() >> 3;
+                let byte = word.checked_shr(place << 3)?.to_le_bytes()[0];
+                return Some((at.checked_add(place as usize)?, byte));
             }
-            match rest.first() {
-                Some(0) => at = at.saturating_add(1),
-                held => return held.map(|held| (at, *held)),
-            }
+            at = at.saturating_add(WORD);
         }
     }
 
@@ -2983,6 +2990,12 @@ mod tests {
                 assert_eq!(walked, stated);
                 assert_eq!(set.iter().count(), stated.len());
                 assert!(!set.is_empty());
+                // The byte handed is the policy's own, not a neighbour's of its word.
+                set.values[second] = 0x82;
+                set.values[first] = 0x81;
+                assert_eq!(set.next_stated(0), Some((first, 0x81)));
+                let after = (second != first).then_some((second, 0x82));
+                assert_eq!(set.next_stated(first + 1), after);
             }
         }
     }

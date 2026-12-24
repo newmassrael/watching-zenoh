@@ -289,7 +289,7 @@ impl<'a> Lexer<'a> {
     /// [`Self::skip_trivia`] where the next byte may begin some, and nothing done where it begins a
     /// token: what a walk asks for between two tokens, most of which touch.
     #[inline]
-    pub(crate) fn to_token(&mut self) -> Result<(), Json5Error> {
+    pub(crate) fn next_token(&mut self) -> Result<(), Json5Error> {
         match self.peek() {
             Some(b' ' | b'\t' | b'\r' | b'\n' | b'/') => self.skip_trivia(),
             _ => Ok(()),
