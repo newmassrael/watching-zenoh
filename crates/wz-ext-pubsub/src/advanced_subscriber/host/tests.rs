@@ -5115,17 +5115,19 @@ mod link_gates {
         assert_eq!(*delivered.lock().unwrap(), [16]);
     }
 
-    /// Turned red by a gate with no deadline (`until` of `links::close` past the get's timeout).
+    /// Turned red by a gate with no deadline (`until` of `links::close` well past the get's timeout),
+    /// or one counted from the reading itself, which opens inside the timeout.
     #[test]
     fn a_gate_opens_at_its_gets_timeout() {
         let script = Script::new(1);
         let (_subscriber, delivered, _misses) = gating(&script);
         script.face(FaceEventKind::Up, node(0x0B), false);
         let mut live = script.callback(0);
-        script.now.store(9_999, Ordering::SeqCst);
+        // The link came up somewhere in the millisecond 0, so ten seconds may not have passed yet.
+        script.now.store(10_000, Ordering::SeqCst);
         over(&mut live, &sample(5, 15), node(0x0B));
         assert!(delivered.lock().unwrap().is_empty());
-        script.now.store(10_000, Ordering::SeqCst);
+        script.now.store(10_001, Ordering::SeqCst);
         over(&mut live, &sample(6, 16), node(0x0B));
         assert_eq!(
             *delivered.lock().unwrap(),

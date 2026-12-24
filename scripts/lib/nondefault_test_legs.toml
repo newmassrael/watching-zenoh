@@ -1579,9 +1579,12 @@
 "wz-capi-coop:listener_heap:::9e662599 publish-targets" = ""
 
 # A session's lookup as the first dial of its walk (`lookup-walk`): the look over a platform's
-# sockets in their arena place, opened as it begins and let go of as it ends (`look_up::tests`).
+# sockets in their arena place, opened as it begins and let go of as it ends, and each window
+# after its first run its whole period where the look asks again (`scout-survey`)
+# (`look_up::tests`).
 "wz-capi-coop:look_up::tests:::f7c60ffa" = "wz-capi-coop|hook|look_up::tests::|"
 "wz-capi-coop:look_up::tests:::f7c60ffa lookup-walk" = ""
+"wz-capi-coop:look_up::tests:::f7c60ffa scout-survey" = ""
 
 # The open plan a zenoh document makes (`open-plan`, which takes `retry-schedule` and
 # `transport-qos`): its retry schedules, transport, handshake bounds and endpoints, with the
