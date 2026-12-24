@@ -92,8 +92,6 @@ crates/wz-conformance-lt/src/stream_link.rs::tests	1
 crates/wz-dgram-dest/src/lib.rs::tests	1
 crates/wz-dgram-dest/src/windows.rs::tests	2
 crates/wz-driver-tokio/src/lib.rs::tests	3
-crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs	2
-crates/wz-ext-pubsub/src/group/aggregate.rs::tests	2
 crates/wz-host-net/src/multicast/tests.rs	3
 crates/wz-host-sync/src/lib.rs::host_tests	8
 crates/wz-host-sync/src/windows.rs::tests	2
