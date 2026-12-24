@@ -51,7 +51,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import tool_memory  # noqa: E402  (a sibling: the budgets, and what holds a tool to one)
 from tool_memory import (  # noqa: E402
     _HELD, _descendants, _group_kb, _group_parts, _named, _read, _started, _status_kb, GRANT_ENV, HELD_ENV,
-    KILLED, LEDGER_ENV, OVER_BUDGET, SHARE_ENV, SITES_ENV, Budget, Malformed, budget_of, ceiling_mb, death_signal,
+    KILLED, LEDGER_ENV, LOOKED, OVER_BUDGET, SHARE_ENV, SITES_ENV, Budget, Malformed, budget_of, ceiling_mb, death_signal,
     die_with_parent, held_room_mb, limit_mb, parse, pool_size, read_table, render, room_for,
 )
 
@@ -508,7 +508,7 @@ def selftest() -> int:
             ("holds.py --big", 400, "local"), ("holds.py --selftest", 100, "local"),
             ("late.py", 100, "local"), ("lingers.py", 64, "local"), ("missing.py", 10, "local"), ("nester.py", 100, "local"), ("nohold.py", 100, "local"),
             ("nohold.py --check", 10, "local"), ("orphans.py", 100, "local"), ("pathed.py", 100, "local"), ("quiet.py", 100, "local"), ("shares.py", 100, "local"), ("spawns.py", 400, "local"), ("stampede.py", 150, "local"), ("swallows.py", 48, "local"),
-            ("terminated.py", 400, "local"), ("until.py", 100, "local"), ("waits.py", 64, "local")))
+            ("terminated.py", 400, "local"), ("unheard.py", 400, "local"), ("until.py", 100, "local"), ("waits.py", 64, "local")))
         # A tool that holds N MB of its own (--big: 72, else 8) until it ends (sys.kept), for S seconds
         # or until a file is there.
         (lib / "holds.py").write_text(tool(
@@ -566,6 +566,14 @@ def selftest() -> int:
             "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
             "child = subprocess.Popen([sys.executable, str(here / 'holds.py'), '8', '900'])\n"
             "(here / 'terminated.pid').write_text(str(child.pid))\nchild.wait()"))
+        # A tool whose SIGTERM comes between the interpreter's last look at its signals and the wait on a
+        # program for 900 s: C code calls both, so no look is between them.
+        (lib / "unheard.py").write_text(tool(
+            "import ctypes, functools, operator, os, pathlib, signal, subprocess\nhere = pathlib.Path(__file__).parent\n"
+            "child = subprocess.Popen([sys.executable, str(here / 'holds.py'), '8', '900'])\n"
+            "(here / 'unheard.pid').write_text(str(child.pid))\n"
+            "end = functools.partial(getattr(ctypes.CDLL(None), 'raise'), signal.SIGTERM)\n"
+            "list(map(operator.methodcaller('__call__'), [end, functools.partial(os.waitpid, child.pid, 0)]))"))
         # A tool that says whether it has a timer, a thread of its own or a child it did not start.
         (lib / "quiet.py").write_text(tool(
             "import os, signal, threading\nprint(signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0),"
@@ -813,12 +821,27 @@ def selftest() -> int:
         expect("a held tool's fork ends when the tool is killed", gone("orphans.pid"))
         # Red if SIGTERM ended the tool without its finally blocks: its program would run on.
         ended = subprocess.Popen([sys.executable, "-I", str(lib / "terminated.py")])
-        while ended.poll() is None and not (lib / "terminated.pid").exists():
+        told_pid = lib / "terminated.pid"
+        while ended.poll() is None and not (told_pid.exists() and told_pid.read_text()):
             time.sleep(0.02)
         ended.send_signal(signal.SIGTERM)
         ended_rc = ended.wait(timeout=hang)
         expect("a held tool ended by SIGTERM ends the program it waits on", ended_rc == 128 + signal.SIGTERM
                and gone("terminated.pid"), ended_rc)
+        # Red if a tool that has heard were sent more: its finally blocks would be cut at what they are in.
+        term, look = bytes([signal.SIGTERM]), bytes([tool_memory.LOOK_SIGNAL])
+        heard = [tool_memory._unheard(*was) for was in (
+            (False, term), (True, look), (False, look), (True, look + LOOKED), (False, term + LOOKED),
+            (True, LOOKED + look), (False, LOOKED + term))]
+        expect("a signal is unheard from when it comes until the tool says it has looked",
+               heard == [True, True, False, False, False, False, True], heard)
+        # Red if a signal that comes as the tool enters a wait were seen only once the wait is over.
+        try:
+            unheard: object = subprocess.run([sys.executable, "-I", str(lib / "unheard.py")], timeout=hang).returncode
+        except subprocess.TimeoutExpired:
+            unheard = "waited on"
+        expect("a held tool told SIGTERM as it enters a wait hears it", gone("unheard.pid")
+               and unheard == 128 + signal.SIGTERM, unheard)
         # Red if a stopped tool's forks ran on while its finally blocks waited for them: they grow
         # past its limit until the hard end, and past a grant before it.
         stampede = subprocess.run([sys.executable, "-I", str(lib / "stampede.py")], timeout=hang, capture_output=True)

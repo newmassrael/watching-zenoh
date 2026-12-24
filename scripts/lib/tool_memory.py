@@ -85,6 +85,11 @@ CGROUP_ROOT = pathlib.Path("/sys/fs/cgroup")
 CEILING_SHARE = 15 / 16
 #: What tells a held tool it is stopped (none off POSIX, where none is held).
 STOP_SIGNAL = getattr(signal, "SIGUSR2", 0)
+#: What the watcher sends until the tool has looked at the signals it was sent. A signal that comes as the
+#: tool enters a wait sets its mark after the interpreter's last look and before the wait, which then runs
+#: to its own end. Of no meaning of its own, and ignored by a program the tool starts.
+LOOK_SIGNAL = getattr(signal, "SIGURG", 0)
+LOOKED = b"\0"
 #: Of the machine's memory, the share the held tools running on it may reserve between them
 #: (`reserve`), and the variables that name another share (in MB) and another ledger directory.
 MACHINE_SHARE = 0.5
@@ -405,6 +410,7 @@ def hold(script: str, argv: list[str] | None = None) -> int:
     def stop(signum: int, _frame: object) -> None:
         # Once: the watcher goes on telling it, which from here on interrupts nothing.
         signal.signal(signum, signal.SIG_IGN)
+        _looked()
         state["over"] = True
         raise OverBudget(OVER_BUDGET)
 
@@ -413,6 +419,12 @@ def hold(script: str, argv: list[str] | None = None) -> int:
     if not (sites.isdigit() and int(sites)):
         # A traced run holds its traces too: what ends it is the measuring run's cap.
         _HELD["watched"] = _start_watcher(owner, mb, budget.name)
+
+    if isinstance(fd := _HELD.get("watched"), int):
+        # Called after the handlers of the signals before it.
+        signal.signal(LOOK_SIGNAL, lambda _signum, _frame: _looked())
+        os.set_blocking(fd, False)
+        signal.set_wakeup_fd(fd, warn_on_full_buffer=False)
 
     def forking() -> None:
         state["parent"] = os.getpid()
@@ -427,6 +439,7 @@ def hold(script: str, argv: list[str] | None = None) -> int:
     def terminated(signum: int, _frame: object) -> None:
         # Ended from outside: what it runs is told to end too, not left running under init, and
         # its own finally blocks run.
+        _looked()
         for pid in _descendants(os.getpid()):
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGTERM)
@@ -500,16 +513,33 @@ def _start_watcher(owner: int, mb: int, name: str) -> int:
     return held
 
 
+def _unheard(before: bool, said: bytes) -> bool:
+    """Whether a signal the tool was sent is not heard yet, `said` read of it since `before`."""
+    _, looked, since = said.rpartition(LOOKED)
+    return (before and not looked) or since.strip(bytes([LOOK_SIGNAL])) != b""
+
+
 def _watch(ended: int, owner: int, mb: int, name: str) -> None:
     """Until the pipe `ended` ends with the tool `owner`: read what it and its forks hold every
     `HOLD_SECONDS` (less often where the reading itself takes long, as the proportional sum of
     gigabytes does). The first time they hold more than `mb`, tell the tool (`STOP_SIGNAL`), which it
-    heeds once, and end what it runs; a tool that grows by `HARD_SHARE` of `mb` after that is ended."""
-    told = False
+    heeds once, and end what it runs; a tool that grows by `HARD_SHARE` of `mb` after that is ended.
+    The pipe says the number of each signal the tool is sent as it comes (its wakeup descriptor): from
+    then on the tool is sent `LOOK_SIGNAL` until it says it has looked at them (`LOOKED`)."""
+    told = unheard = False
     line_kb = mb * 1024
     killed: set[int] = set()
     took = 0.0
-    while not select.select([ended], [], [], max(HOLD_SECONDS, min(took, 1.0)))[0]:
+    while True:
+        if select.select([ended], [], [], max(HOLD_SECONDS, min(took, 1.0)))[0]:
+            said = os.read(ended, 4096)
+            if not said:
+                return
+            unheard = _unheard(unheard, said)
+            continue
+        if unheard:
+            with contextlib.suppress(OSError):
+                os.kill(owner, LOOK_SIGNAL)
         start = time.monotonic()
         pids = [owner, *(p for p in _forks(owner) if p not in killed)]
         held = sum(_status_kb(p)[1] for p in pids)
@@ -681,10 +711,19 @@ def unreserve() -> None:
         pass
 
 
+def _looked() -> None:
+    """Say to the watcher that the signals sent to this process are heard."""
+    fd = _HELD.get("watched")
+    if isinstance(fd, int):
+        with contextlib.suppress(OSError):
+            os.write(fd, LOOKED)
+
+
 def release() -> None:
     """End the watching of this process: at its exit."""
     fd = _HELD.pop("watched", None)
     if isinstance(fd, int):
+        signal.set_wakeup_fd(-1)
         with contextlib.suppress(OSError):
             os.close(fd)
 
