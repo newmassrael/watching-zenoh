@@ -6769,6 +6769,14 @@ layer_c1mq_model_checked_doors() {
         _runci_guarded_test "C1mq app-transport-group-declarations" \
         timeout --kill-after=10 300 cargo test -p wz-capi-pico --features "$features,multicast-declarations" \
         --test wz_capi_pico_it -- files::app_transport_doors::a_two_member_group_carries_a_put_and_a_get --test-threads=1
+    # Every door again where a stream's bytes lie in the two places a program's stack may receive
+    # into (`app-transport-lend`), and the sessions whose streams are received so.
+    _runci_leg build-lent-doors -- _c1mq_cargo test -p wz-capi-pico \
+        --features "$features,app-transport-lend" --test wz_capi_pico_it --no-run --quiet
+    _runci_leg app-transport-lent-doors --after build-lent-doors -- \
+        _runci_guarded_test "C1mq app-transport-lent-doors" \
+        timeout --kill-after=10 300 cargo test -p wz-capi-pico --features "$features,app-transport-lend" \
+        --test wz_capi_pico_it -- files::app_transport_doors:: --test-threads=1
     _runci_legs_close
 }
 

@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A program's stack may receive a stream's bytes where the session reads them. Two functions, zext_transport_receive_lend and zext_transport_receive_commit, lend the place and take the count of the bytes that came, under a new capability app-transport-lend, off by default. A place is held until its commit and by nothing else: past the link's close, the session's drop and the program's last reference of the transport. Step 3 of 5 of the structural replacement app-transport-lend; the model of a loan and the ABI record follow.
+'''
+changes = '''
+- crates/wz-capi-pico/src/receive_place.rs: the two functions and zext_receive_place_t; one hold of the transport in each place, passed on by each commit and let go of as the last act of the one that hands back none
+- crates/wz-capi-core/include/zext/transport.h, zext/memory.h: the section RECEIVING INTO THE SESSION'S PLACE, the two functions' types, and THREADS for a library built for one thread
+- crates/wz-session-core/src/app_link_table.rs, app_transport.rs: a commit of no bytes is answered whatever became of the link; a commit performs the wakes it owes and calls none of open, send, close and drained
+- deploy/wz-config.toml and the files made of it, docs/abi/pending/app-transport-lend.toml: the capability and its ABI record, unnumbered
+- scripts/run-ci.sh, scripts/lib/nondefault_test_legs.toml, nondefault-tests-gate.sh, feature_surface_rows.toml, docs/zenoh-logic-as-sce-kinds: the model checker's lane over lent places, the legs of the three crates and the census rows
+- docs/size/steps/link-reads-into-the-place.md and rows app-transport-lend-3 of the size register
+'''
+verification = '''
+- At b3f39b5dd2f, by name: wz-session-core app_ with app-link-lend 148 passed; wz-runtime-coop link:: with app-link-lend and session-unicast-accept 283; wz-capi-coop tests::app_step:: with app-transport-lend and listen 10; wz-capi-pico receive_place::tests:: 6, files::app_transport_doors:: under the model checker 14, receive_place_memory_door 1
+- At b3f39b5dd2f, clippy of all targets with warnings denied, exit 0: wz-session-core and wz-runtime-coop in their default form and with all features, wz-capi-coop in its default form and with app-transport-lend and listen, wz-capi-pico in its default form and in the form of its tests with memory-provider and four more
+- At b3f39b5dd2f against its merge base with main, 377c806f10f: nostd, pdef and api +0 bytes of flash and of static RAM; ship not measured
+- The two commits after it, to the tip f0580217e23, change a comment of the header, the note, and one line of the metadata of wz-capi-coop's manifest (the basis of app-transport-lend); nothing was compiled or measured again there. 18 static gates exit 0 at f0580217e23; neutral_basis_gate, which refused 4ef87204dcf for that line, was not run by this lane
+- The entity holders are red, 5 of 10 in one place, for types of other lanes; the report names none of this step's
+- Not run: a mutation, the new legs of the model checker's lane through run-ci.sh, wz-capi-c, a build of one thread with the capability, and the stack's writes under an address checker
+'''
+carry = '''
+- Steps 4 and 5 of app-transport-lend: the model of a loan, no drained lost first, then a close with a loan out and overlapping asks; and the ABI record.
+- Defect, older than this step: the header said the program's calls into its transport may come from any thread, which is false in a host library built for one thread (single-thread). The host's lock is a flag there, so such a call races with the session on the table of links. This step corrects the header, which now allows those calls only while no other thread is in the library; the race itself stands until the LC steps give the table a lock that keeps threads out there, and the sentence widens with them.
+- What a build with the capability costs in flash and saves in instructions is not measured; the replacement is judged with the functions in.
+- A loan never committed keeps the transport and the session's block for good, as the header says.
+- A datagram link, a listener and a group lend no place.
+'''
