@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::hash::{BuildHasher, Hash};
 
-use crate::key_tree::{HeldKey, KeyTree, Store};
+use crate::key_tree::{KeyTree, Store, TreeKey};
 use crate::rows::{Chained, Chains, Place, Rows};
 
 /// Members of type `M` on keys, with a `V` each. See the module documentation.
@@ -194,7 +194,7 @@ impl<M: Hash + Eq + Clone, V: Clone> MemberRows<M, V> {
     }
 
     /// Take `member` off every key it stands on, returning them. Every member is tried.
-    pub(crate) fn remove_member(&mut self, keys: &mut KeyTree, member: &M) -> Vec<HeldKey> {
+    pub(crate) fn remove_member(&mut self, keys: &mut KeyTree, member: &M) -> Vec<TreeKey> {
         let held: Vec<Place> = self
             .members
             .iter()

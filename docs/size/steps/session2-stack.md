@@ -941,7 +941,7 @@ Read from the source **R**; no value's size was read on that target.
 | --- | --- | --- | --- |
 | `RequestRead::view`, the envelope | `read_request`, into `lend_view`'s frame | the id, the target and the QoS, read before the first queryable is called (`read_envelope_extensions`) | by value |
 | the key's view | the same | the key, resolved before the first call | the frame, the peer's table, or `KeyexprBuf` |
-| the Query's view with its kept entries | the same | parameters, attachment, source info, value (`AskedQuery::of`) | slices of the frame |
+| the Query's view with its kept entries | the same | parameters, attachment, source info, value (`LentQueryParts::of`) | slices of the frame |
 | `RequestRead::wire` | the same | nothing: a reader that keeps the Request reads it | the frame |
 | `KeyexprBuf` | `dispatch_lent` | a key joined of an alias and a suffix | the room |
 

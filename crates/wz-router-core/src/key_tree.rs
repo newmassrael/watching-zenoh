@@ -58,7 +58,7 @@ pub struct TreeKey {
     chunk: u32,
 }
 
-impl HeldKey {
+impl TreeKey {
     fn chunk(&self) -> &str {
         &self[self.chunk as usize..]
     }
@@ -115,7 +115,7 @@ impl KeySet {
         }
     }
 
-    pub(crate) fn iter(self, keys: &KeyTree) -> impl Iterator<Item = &HeldKey> + '_ {
+    pub(crate) fn iter(self, keys: &KeyTree) -> impl Iterator<Item = &TreeKey> + '_ {
         keys.heads(self.0).into_iter().map(|node| keys.key(node))
     }
 }

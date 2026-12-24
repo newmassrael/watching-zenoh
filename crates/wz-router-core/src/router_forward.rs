@@ -432,7 +432,7 @@ use crate::interceptor::{
 };
 use crate::key_tree::KeyTree;
 #[cfg(feature = "routing-token-tables")]
-use crate::key_tree::{HeldKey, KeySet};
+use crate::key_tree::{KeySet, TreeKey};
 use crate::linkstate_routes::{
     absorb_keyexpr_into, all_query_directions, bring_client_routes, bring_mesh_routes,
     build_declare_queryable_with_info, client_inputs, client_query_route, client_route,
@@ -12423,7 +12423,7 @@ impl<
             // Read whole before the loops below, which record what is sent now.
             let keys = &self.tables.keys;
             let sent = self.tables.mesh(target).advertised_tokens;
-            let stale: Vec<HeldKey> = sent
+            let stale: Vec<TreeKey> = sent
                 .iter(keys)
                 .filter(|keyexpr| !desired.contains(&***keyexpr))
                 .cloned()
