@@ -27,6 +27,8 @@
 //! that is no checkout's top level, such as an unpacked archive of a commit, is read from the disk
 //! (`Context::corpus`).
 
+#[cfg(test)]
+mod apart;
 mod base_tree;
 mod change;
 mod counts;
