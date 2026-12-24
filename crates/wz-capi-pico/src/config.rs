@@ -1125,6 +1125,14 @@ impl<'a> KeyValues<'a> {
         self.entries.get(self.key)
     }
 
+    /// How many values [`Self::iter`] walks.
+    // Out of line: the open counts the locators of two keys.
+    #[cfg(feature = "peer")]
+    #[inline(never)]
+    pub(crate) fn count(self) -> usize {
+        self.iter().count()
+    }
+
     /// Whether the key holds no value.
     pub(crate) fn is_empty(self) -> bool {
         self.first().is_none()

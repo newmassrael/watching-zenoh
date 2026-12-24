@@ -796,7 +796,7 @@ mod tests {
     use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
     use crate::config_limits::Stated;
     use crate::result::Z_EINVAL;
-    use crate::session::{open_config, read_open, OpenRefused};
+    use crate::session::{open_config, read_open, OpenRefused, ReadEndpoints};
     use wz_session_core::policy::SessionPolicy;
 
     /// The endpoints the tests' configs dial and listen on. Synthetic.
@@ -862,7 +862,13 @@ mod tests {
     /// What `z_open`'s reading of `cfg` answers.
     fn read(cfg: &ConfigState) -> Result<(), OpenRefused> {
         let mut stated = Stated::OPENING;
-        read_open(cfg, &open_config(cfg), stated.at()).map(|_| ())
+        read_open(
+            cfg,
+            &open_config(cfg),
+            &mut ReadEndpoints::unread(),
+            stated.at(),
+        )
+        .map(|_| ())
     }
 
     /// The default fills every member with the session's own, no further than the program's

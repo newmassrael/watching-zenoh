@@ -768,7 +768,10 @@ pub(crate) mod tests {
             );
             let mut stated = crate::config_limits::Stated::OPENING;
             let open = crate::session::open_config(config.state());
-            let read = crate::session::read_open(config.state(), &open, stated.at()).map(|_| ());
+            let mut endpoints = crate::session::ReadEndpoints::unread();
+            let read =
+                crate::session::read_open(config.state(), &open, &mut endpoints, stated.at())
+                    .map(|_| ());
             if refused {
                 assert_eq!(read, Err(OpenRefused::LinkSets), "{id}");
             } else {

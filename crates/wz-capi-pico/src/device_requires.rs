@@ -180,7 +180,8 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // refuses it, is refused here with its code, and what it admitted is described.
     let mut stated = crate::config_limits::Stated::OPENING;
     let open = open_config(cfg);
-    let reading = read_open(cfg, &open, stated.at()).map_err(refused)?;
+    let mut endpoints = ReadEndpoints::unread();
+    let reading = read_open(cfg, &open, &mut endpoints, stated.at()).map_err(refused)?;
     // The material is of every endpoint the open reads, those a group leaves unopened among them.
     let read_first = ReadEndpoints::of(reading.open, reading.policy.listen_port_zero());
     let reads_files = !tls_files_named(cfg, reading.open, &read_first).is_empty();
@@ -201,7 +202,7 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
         Scouting::Off
     };
     // Beside a group the open binds nothing else and dials nothing: the reading left neither.
-    let (listens, dials) = (reading.listens, reading.dials.0);
+    let (listens, dials) = (&reading.endpoints.listens, &reading.endpoints.dials);
     // Whether the open fails on a dial that reaches nothing, or a listener or a group it cannot
     // open, as the config tells pico's open; the tokio engine's runtime fails on either.
     let (dial_must_succeed, bind_must_succeed) = reading
