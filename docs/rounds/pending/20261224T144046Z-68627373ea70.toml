@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two forms of the session engine did not compile on main: the ones that answer a peer's Interest and hold no queryable, and the one with none of the push, the query and the queryable. Each is repaired where it is written, under one condition, before what waits in the queue is judged again.
+'''
+changes = '''
+- `crates/wz-capi-coop/src/engine/direct.rs`: the face an owed answer is written for is named under the condition of the sink that takes it, at the call, in the signature and in the body.
+- `crates/wz-capi-coop/src/engine/direct.rs`: a build without the push lets go of the session it took for a peer's Push, so the form that hands no record reads its hold.
+'''
+verification = '''
+- cargo clippy of wz-capi-coop with warnings denied: interest-answer with router, and interest-answer with keyexpr-declare-on-interest and listen, exit 0 at the first commit; no default features with std, and the default form, exit 0 at the tip. The first and the third failed on main.
+- Not run: the tests of the crate; no line that runs in a form that built before is changed.
+'''
+carry = '''
+- The leg table asks for these forms at night; a form a landing breaks is still found by the landings after it until the check after a landing compiles every form.
+'''
