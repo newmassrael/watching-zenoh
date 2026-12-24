@@ -1,7 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
-
-"C1ai effective_history :: wz-runtime-tokio|src/lib.rs|session::liveliness::effective_history_tests::effective_history_honors_the_feature_gate" = ""

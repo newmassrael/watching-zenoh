@@ -1,8 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
-
-"E6e plugins :: wz-integration-tests|tests/it/main.rs|files::wz_peer_adminspace_plugins::wz_peer_admin_plugins_introspection_over_the_wire" = ""
-"E6e plugins-to-pico-zget :: wz-integration-tests|tests/it/main.rs|files::wz_peer_adminspace_plugins_to_pico_zget::wz_peer_admin_plugins_decoded_by_pico_z_get" = ""
