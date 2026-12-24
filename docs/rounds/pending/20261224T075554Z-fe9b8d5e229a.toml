@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests that run a program as a process of its own, and the ones that read the kernel's account of a socket, stand in one target of their crate apart from its unit tests, and none of them reads a clock. A test of the oracle store aged an entry by the host's clock; it ages it to the epoch. A relay between sockets that no test starts any more is deleted.
+'''
+changes = '''
+- crates/wz-analyze, crates/wz-replay, crates/wz-codegen-build and crates/wz-host-test-support each have a target tests/system, named after the crate, for the tests whose subject is the host
+- crates/wz-replay: its target wz_replay_binary is wz_replay_system now, and the tests of a file are files::<name>::<test>
+- crates/wz-codegen-build: an unused entry of the store is aged to the epoch, where a month was taken from the host's clock
+- crates/wz-host-test-support: the stream relay is deleted, and the buffers of a socket the caller holds are read by of_socket
+- crates/wz-session-mcu: the node's tests over a network in memory lose their row; a binding's name had been read as a socket
+- docs/deterministic-tests/system-layer.tsv: seven rows waited on a move; two of them are gone, four are of kind system now, and the port pickers' is left
+'''
+verification = '''
+- the tip is fe9b8d5e229, over main cbb475cae40; the runs below were made on it or on the commits of it they name
+- on the tip: the socket buffers' three tests passed, the five of crates/wz-session-mcu's admin_node::tests passed with dial and both admin space features, clippy of crates/wz-host-test-support, all targets, exit 0
+- cargo test of the three moved targets on 41a8ccf6213: crates/wz-analyze 74 passed, crates/wz-replay 13, crates/wz-codegen-build 16, each exit 0
+- cargo test of crates/wz-host-test-support, target wz_host_test_support_system, on d9006732db0: exit 0, 3 passed
+- cargo test of the three gates of tools/wz-verify that name the moved files, on 41a8ccf6213: exit 0, 25 passed, 3 ignored
+- clippy with warnings denied, all targets, on d9006732db0, exit 0: crates/wz-host-test-support by default and with all features, crates/wz-session-mcu with both admin space features, crates/wz-analyze, crates/wz-replay, crates/wz-codegen-build, tools/wz-verify
+- the static gates on the tip: exit 0, neutral_basis_gate not among them
+- not run: neutral_basis_gate, Layers C1bw and C1by, whose listings name the targets anew, Windows, macOS; no image links what changed
+'''
+carry = '''
+- the tests of the port pickers in crates/wz-host-test-support keep their pending row: the pickers go when the last test that asks them for a port does
+'''
