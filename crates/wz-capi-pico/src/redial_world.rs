@@ -709,7 +709,7 @@ unsafe extern "C" fn keep_write(
 /// put with NULL options and one with an attachment carry the publisher's encoding, one that brings
 /// an encoding carries its own, and a delete goes too.
 /// Turned red by a plan that a put bringing nothing is sent from without the encoding
-/// (`HeldPuts::read`), by a publisher whose puts find none (`WriteFilter::bare_write`), or by an
+/// (`HeldPuts::read`), by a publisher whose puts find none (`WriteFilter::publish_stated`), or by an
 /// encoding laid over the put's own (`WriteFilter::fill`).
 #[test]
 fn every_put_of_a_publisher_declared_with_an_encoding_carries_it_from_its_plan() {

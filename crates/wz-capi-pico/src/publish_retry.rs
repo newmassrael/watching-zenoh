@@ -658,7 +658,7 @@ mod tests {
         /// and a retried delete, each answering `Z_OK`, where its engine carries a retry out
         /// (`wz_capi_coop::CARRIES_ADMISSION_RETRY`); an engine that does not answers
         /// `ZEXT_ERR_UNSUPPORTED` once the link is up, and sends nothing. Turned red by a retry
-        /// that does not ride on the publisher's options (`send_on_publisher`), or a publisher
+        /// that does not ride on the publisher's options (`publisher_write`), or a publisher
         /// that keeps its session's policy as off.
         #[test]
         fn a_publishers_retried_put_reaches_the_peer_where_the_engine_carries_it_out() {
