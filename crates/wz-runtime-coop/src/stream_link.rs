@@ -3820,17 +3820,33 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     let body = start.wrapping_add(at);
                     let end = body.wrapping_add(len);
                     self.rx.asked.set(Asked::Nothing);
+                    let next = start.wrapping_add(used);
+                    // The link says where its buffer stands while the batch is lent, and the receive
+                    // reads it back: every callback of the session stands on this frame, which then
+                    // holds neither. The bytes of a stream's place are no bytes of the buffer, so of
+                    // them the link says nothing.
+                    let in_buffer = !(PLACED_READS && in_place);
+                    if in_buffer {
+                        self.rx.spent.set(start);
+                        self.rx.held.set(held);
+                    }
                     // A batch lies in the link's own receive buffer until the link moves what
                     // follows it to the front: one kept is left where it lies, costs no copy, and is
                     // lent again by the next receive.
                     let after = f.call(bytes.get(body..end).unwrap_or_default(), true);
+                    if in_buffer {
+                        held = self.rx.held.get();
+                    }
                     if after == AfterUnit::Keep {
                         self.rx.asked.set(Asked::Keep);
+                        if in_buffer {
+                            start = self.rx.spent.get();
+                        }
                     } else {
                         if after == AfterUnit::ReadOn {
                             self.rx.asked.set(Asked::ReadOn);
                         }
-                        start = start.wrapping_add(used);
+                        start = next;
                         self.framing().passed();
                         #[cfg(feature = "handshake-sieve")]
                         if let Some(through) = self.through() {
@@ -8991,6 +9007,29 @@ mod tests {
             }));
             assert_eq!(lies, Some(told));
         }
+    }
+
+    /// A batch kept behind one read on from is the one lent again, whole and before the batch behind
+    /// it: the link stands where that batch starts, and not where the receive began or where the
+    /// batch ends. Turned red by a receive that keeps from either.
+    #[test]
+    fn a_batch_kept_behind_another_is_lent_again_from_where_it_starts() {
+        let link = link();
+        let wire = [batch(b"first"), batch(b"kept"), batch(b"last")].concat();
+        queue(&link, &wire);
+        let mut got = Vec::new();
+        assert!(link.lend(OnUnit::new(&mut |bytes: &[u8], _: bool| {
+            got.push(bytes.to_vec());
+            if bytes == b"first" {
+                AfterUnit::ReadOn
+            } else {
+                AfterUnit::Keep
+            }
+        })));
+        assert_eq!(got, [b"first".to_vec(), b"kept".to_vec()]);
+        assert_eq!(received(&link).as_deref(), Some(&b"kept"[..]));
+        assert_eq!(received(&link).as_deref(), Some(&b"last"[..]));
+        assert_eq!(received(&link), None);
     }
 
     /// A batch the session answers to be read on from is followed in the same receive by the next one the buffer holds whole, an empty batch passed over between,
