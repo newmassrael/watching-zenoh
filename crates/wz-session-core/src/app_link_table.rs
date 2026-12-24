@@ -5333,23 +5333,33 @@ mod tests {
         assert_eq!(table.queued_bytes(handle), 2, "the stream's bytes stay");
     }
 
+    /// A task due to be woken is due once: its second waker is let go of where it is kept. Where a
+    /// thread of the program's may be the one that keeps it ([`WAKES_IN_PLACE`]) nothing is let go
+    /// of there, and both are the host's to.
     #[test]
     fn a_task_due_to_be_woken_is_woken_once_however_many_wait() {
+        let times = 2 - HANDED;
         let mut wakes = Wakes::default();
         let counters: Vec<_> = (0..5).map(|_| counter()).collect();
-        for (_, waker) in &counters {
+        for (count, waker) in &counters {
             wakes.push(waker.clone());
-            // The same task again is the one kept.
+            // The same task again.
             wakes.push(waker.clone());
+            assert_eq!(Arc::strong_count(count), 2 + times);
         }
         let mut woken = 0;
         while let Some(waker) = wakes.pop() {
             waker.wake();
             woken += 1;
         }
-        assert_eq!(woken, 5, "past one link's three the rest are kept too");
+        assert_eq!(
+            woken,
+            5 * times,
+            "past one link's three the rest are kept too"
+        );
         for (count, _) in &counters {
-            assert_eq!(count.0.load(Ordering::SeqCst), 1);
+            assert_eq!(count.0.load(Ordering::SeqCst), times);
+            assert_eq!(Arc::strong_count(count), 2, "none is left");
         }
     }
 
