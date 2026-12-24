@@ -810,12 +810,13 @@ def pending_arms(expect: Callable[..., None]) -> None:
     def gen(count: int, first: str, last: str) -> str:
         return f"{count}\n{first}\n{last}\n"
 
-    driver = ('c=$(env | sed -n "s/^GITHEAD_\\([0-9a-f]*\\)=.*/\\1/p")\n[ -n "$c" ] || exit 1\n'
-              '[ -z "$FX_NESTED" ] || exit 0\n'
-              't=$(FX_NESTED=1 git merge-tree --write-tree --name-only HEAD "$c" | head -n 1)\n'
-              'git cat-file blob "$t:in.txt" | awk \'NR == 1 { first = $0 } { last = $0 } END { print NR; print first; print last }\' > "$2"\n')
     with Fixture() as fx:
         root = fx.root
+        # Its nested merge writes to the fixture's store, which goes with it.
+        driver = ('c=$(env | sed -n "s/^GITHEAD_\\([0-9a-f]*\\)=.*/\\1/p")\n[ -n "$c" ] || exit 1\n'
+                  '[ -z "$FX_NESTED" ] || exit 0\n'
+                  't=$(FX_NESTED=1 git merge-tree --write-tree --name-only HEAD "$c" | head -n 1)\n'
+                  'git cat-file blob "$t:in.txt" | awk \'NR == 1 { first = $0 } { last = $0 } END { print NR; print first; print last }\' > "$2"\n')
         env = {**repo_env(root), **FIXTURE_COMMIT_ENV}
 
         def run(*args: str) -> tuple[int, str]:
