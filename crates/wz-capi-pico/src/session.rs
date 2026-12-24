@@ -183,8 +183,8 @@ pub(crate) struct ReadEndpoints<'cfg> {
     listen_rows: ListenRows,
     /// The code of the first address to listen on the reading refuses.
     listen_refused: Option<ZResult>,
-    /// The connect locators the reading takes, as many as the region holds a row for
-    /// (`REGION_DIALS`), in the order they are dialled.
+    /// The connect locators the reading takes, as many as a session holds a row for
+    /// (`OPEN_DIALS`), in the order they are dialled.
     pub(crate) dials: DialViews<'cfg>,
     /// The count of every one it takes, those past the region's rows among them, which
     /// [`judged_endpoints`] refuses the open for.
@@ -2473,7 +2473,7 @@ fn judged_endpoints(
             return Err(last);
         }
     }
-    if endpoints.dialled.count > REGION_DIALS {
+    if endpoints.dialled.count > OPEN_DIALS {
         return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
     if open.listen.is_some() && !listening && open.connect.is_empty() {
@@ -2552,7 +2552,7 @@ mod open_persistence_tests {
     // The locators' tests read `tcp/` locators, which only a build with the link takes.
     #[cfg(feature = "link-tcp")]
     use super::{
-        judged_endpoints, open_config, opened_group, ReadEndpoints, ZResult, REGION_DIALS,
+        judged_endpoints, open_config, opened_group, ReadEndpoints, ZResult, OPEN_DIALS,
         Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
     };
     #[cfg(feature = "link-tcp")]
@@ -2700,7 +2700,7 @@ mod open_persistence_tests {
     #[test]
     #[cfg(feature = "link-tcp")]
     fn the_open_views_the_locators_it_dials_and_refuses_one_past_the_rows() {
-        let texts: Vec<String> = (0..=REGION_DIALS)
+        let texts: Vec<String> = (0..=OPEN_DIALS)
             .map(|at| format!("tcp/10.0.0.{at}:7447"))
             .collect();
         // A refused locator stands between each two the open takes.
@@ -2713,15 +2713,15 @@ mod open_persistence_tests {
                 ]
             })
             .collect();
-        let cfg = config(&entries[..2 * REGION_DIALS]);
+        let cfg = config(&entries[..2 * OPEN_DIALS]);
         let (views, dials) = left_to_dial(&cfg).expect("a row for each");
-        let dialled: Vec<&str> = texts[..REGION_DIALS]
+        let dialled: Vec<&str> = texts[..OPEN_DIALS]
             .iter()
             .rev()
             .map(String::as_str)
             .collect();
         assert_eq!(views, dialled);
-        assert_eq!((dials.count, dials.udp), (REGION_DIALS, 0));
+        assert_eq!((dials.count, dials.udp), (OPEN_DIALS, 0));
         assert_eq!(
             left_to_dial(&config(&entries)),
             Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
@@ -2895,7 +2895,7 @@ mod open_persistence_tests {
             (Z_CONFIG_CONNECT_KEY, ALSO_GOOD),
             (Z_CONFIG_CONNECT_KEY, UNREAD),
         ]);
-        assert_eq!(dialled(&cfg), &[ALSO_GOOD, GOOD][..REGION_DIALS.min(2)]);
+        assert_eq!(dialled(&cfg), &[ALSO_GOOD, GOOD][..OPEN_DIALS.min(2)]);
     }
 
     /// Beside a listener a connect locator is dialled only where pico's socket path takes it, a
@@ -3957,15 +3957,15 @@ fn dial_set(whatami: WhatAmI, stated: bool) -> wz_capi_coop::DialSet {
 }
 
 /// The faces a peer that listens on nothing holds besides its dial role's when it dials several
-/// endpoints, each a peer of its own ([`dial_set`]): one for each endpoint its region dials besides
-/// the first, within the faces its limits admit (`MAX_FACES`). pico bounds the peers it dials by
-/// nothing but its config; a region here holds at most `MAX_STATIC_CONNECT` endpoints to dial, and
-/// the open refuses more.
+/// endpoints, each a peer of its own ([`dial_set`]): one for each endpoint a session dials at most
+/// ([`OPEN_DIALS`]) besides the first, within the faces its limits admit (`MAX_FACES`). pico bounds
+/// the peers it dials by nothing but its config; a session here holds at most `MAX_STATIC_CONNECT`
+/// endpoints to dial, and the open refuses more.
 #[cfg(feature = "peer")]
 const fn dialled_peer_faces(
     limits: &SessionLimits,
 ) -> Result<usize, wz_capi_coop::arena::ArenaRefused> {
-    let besides = REGION_DIALS.saturating_sub(1);
+    let besides = OPEN_DIALS.saturating_sub(1);
     match wz_capi_coop::arena::admitted_faces(limits) {
         Ok(admitted) if admitted < besides => Ok(admitted),
         Ok(_) => Ok(besides),
@@ -4062,7 +4062,7 @@ mod dial_set_tests {
     fn a_peer_that_dials_several_holds_a_face_for_each_besides_the_first() {
         let limits = SessionLimits::defaults();
         let admitted = wz_capi_coop::arena::admitted_faces(&limits).expect("the build's limits");
-        let besides = super::REGION_DIALS.saturating_sub(1).min(admitted);
+        let besides = super::OPEN_DIALS.saturating_sub(1).min(admitted);
         assert_eq!(
             faces_beside_dial_role(0, 2, DialSet::Every, &limits),
             Ok(besides)
@@ -4181,20 +4181,31 @@ mod unicast_endpoint_tests {
     }
 }
 
-/// The endpoints a session of the build dials at most (`MAX_STATIC_CONNECT`), each of which a
-/// region the build lays out when it is compiled holds a text row for, so a session of the
-/// region's shape that dials fewer leaves rows unwritten and one that dials more is refused at its
-/// open by that limit.
-const REGION_DIALS: usize = wz_session_core::caps::MAX_STATIC_CONNECT;
+/// The endpoints a session of the build dials at most (`MAX_STATIC_CONNECT`); one that states more
+/// is refused at its open by that limit.
+const OPEN_DIALS: usize = wz_session_core::caps::MAX_STATIC_CONNECT;
+
+/// The endpoints a region the build lays out when it is compiled holds a text row for. Where every
+/// session opens by a region ([`EVERY_OPEN_BY_REGION`]), each a session dials at most, so one that
+/// dials fewer leaves rows unwritten; where a session of another shape walks its config, the one
+/// endpoint a session of the build is stated to dial.
+#[cfg(any(wz_preset_regions, test))]
+const REGION_DIALS: usize = if EVERY_OPEN_BY_REGION { OPEN_DIALS } else { 1 };
+
+/// Whether every session of the build opens by a region laid out when it is compiled: no config of
+/// it lays a session out (`build.rs`, `wz_config_lays_out`). A region is then laid out to hold
+/// every session of its kind, whatever its config states of what the kind leaves open (how many
+/// endpoints it dials, whether they are streams, whether it gossips). Where a config may, a region
+/// is taken by a session its own config would lay out the same (`wz_capi_coop::arena::PlanFrom`),
+/// so it is laid out as the config of its kind that states nothing more.
+#[cfg(any(wz_preset_regions, test))]
+const EVERY_OPEN_BY_REGION: bool = cfg!(not(wz_config_lays_out));
 
 /// The views of the endpoints a session dials, as the open reads them: room for each endpoint the
 /// build dials at most, and only the rows read written, as a table of views made whole is a store
 /// a row in the open.
-type DialViews<'a> = wz_session_core::bounded::BoundedVec<
-    RowText<'a>,
-    REGION_DIALS,
-    wz_session_core::bounded::Static,
->;
+type DialViews<'a> =
+    wz_session_core::bounded::BoundedVec<RowText<'a>, OPEN_DIALS, wz_session_core::bounded::Static>;
 
 /// The addresses a session of the build listens on at most: the build's `MAX_LISTENS` with
 /// `listen-set`, and pico's one without it.
@@ -4225,18 +4236,18 @@ const fn dial_role_shape(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
-    Ok(as_built(wz_capi_coop::arena::PlanShape::dial_only(
+    Ok(wz_capi_coop::arena::PlanShape::dial_only(
         REGION_DIALS,
         pico_unicast_batch(limits),
         policy,
-    )))
+    ))
 }
 
 /// The shape of the dial role's session whose config names no link and whose walk looks its node
 /// up (`crate::scout::look_ask`), where the build scouts: the dial role's (`dial_role_shape`) with
 /// room for the place of the lookup's sockets, which its region alone holds where a transmit slot
 /// is too short for it, so a session that dials the endpoints its config lists reserves none of
-/// it.
+/// it, and with rows for the endpoints a look dials ([`LOOKED_UP_DIALS`]).
 #[cfg(all(
     any(wz_preset_regions, test),
     any(feature = "scout", feature = "scout-mcu")
@@ -4246,10 +4257,22 @@ const fn looked_up_shape(
     policy: &SessionPolicy,
 ) -> Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>> {
     Some(match dial_role_shape(limits, policy) {
-        Ok(shape) => Ok(shape.looking_up()),
+        Ok(shape) => Ok(wz_capi_coop::arena::PlanShape {
+            dials: LOOKED_UP_DIALS,
+            ..shape.looking_up()
+        }),
         Err(refused) => Err(refused),
     })
 }
+/// The endpoints of the node it finds that a session of the build dials at most, as its open asks
+/// (`crate::scout::look_ask`).
+#[cfg(all(
+    any(wz_preset_regions, test),
+    any(feature = "scout", feature = "scout-mcu")
+))]
+const LOOKED_UP_DIALS: usize = wz_capi_coop::look_up::LookAsk::dials_under(
+    &wz_session_core::limits::RuntimeLimits::defaults(),
+);
 /// None where the build does not scout: see the shape of a build that does.
 #[cfg(all(
     any(wz_preset_regions, test),
@@ -4262,17 +4285,33 @@ const fn looked_up_shape(
     None
 }
 
-/// `shape` as this build lays a region out by it: over the links the build opens
-/// (`PlanShape::over`), so a build whose links open no stream holds each link's transmit slots
-/// within UDP's link MTU, as an open over those links reads its config's shape; and one that may
-/// gossip where the build gossips (`gossip`): a peer's config states the policy its gossip runs
-/// under, whose rows a region of the shape then holds (`PlanShape::gossiping`), and a session
-/// that does not gossip, a client's among them, opens in it too.
+/// `shape` as this build lays the region of a session of `kind` out by it: over the links the
+/// build opens (`PlanShape::over`), so a build whose links open no stream holds each link's
+/// transmit slots within UDP's link MTU, as an open over those links reads its config's shape; and
+/// one that may gossip where the build gossips (`gossip`): a peer's config states the policy its
+/// gossip runs under, whose rows a region of the shape then holds (`PlanShape::gossiping`), and a
+/// session that does not gossip, a client's among them, opens in it too.
+///
+/// Where a session may walk its config ([`EVERY_OPEN_BY_REGION`]), it is what the config of that
+/// kind that states nothing more lays out: the dial role's is a client's, which does not gossip,
+/// and a session that binds udp ports alone, or joins a group alone, opens no stream unless its
+/// gossip names it one.
 #[cfg(any(wz_preset_regions, test))]
-const fn as_built(shape: wz_capi_coop::arena::PlanShape) -> wz_capi_coop::arena::PlanShape {
+const fn as_built(
+    kind: RegionKind,
+    shape: wz_capi_coop::arena::PlanShape,
+) -> wz_capi_coop::arena::PlanShape {
     let shape = shape.over::<PicoLinks>();
-    if cfg!(feature = "gossip") {
-        shape.gossiping()
+    let dial_role = matches!(kind, RegionKind::DialRole | RegionKind::LookedUp);
+    if cfg!(feature = "gossip") && (EVERY_OPEN_BY_REGION || !dial_role) {
+        return shape.gossiping();
+    }
+    let datagrams = matches!(
+        kind,
+        RegionKind::UdpListener | RegionKind::Group | RegionKind::OtherGroup
+    );
+    if !EVERY_OPEN_BY_REGION && datagrams {
+        shape.datagrams_only()
     } else {
         shape
     }
@@ -4308,12 +4347,12 @@ const fn dialled_peer_shape(
         Ok(faces) => faces,
         Err(refused) => return Some(Err(refused)),
     };
-    Some(Ok(as_built(wz_capi_coop::arena::PlanShape::dialling(
+    Some(Ok(wz_capi_coop::arena::PlanShape::dialling(
         REGION_DIALS,
         faces,
         pico_unicast_batch(limits),
         policy,
-    ))))
+    )))
 }
 
 /// The shape of a session that listens on one stream endpoint and, where `dials`, dials as well,
@@ -4334,13 +4373,13 @@ const fn listener_shape(
         Ok(handshakes) => handshakes,
         Err(refused) => return Err(refused),
     };
-    Ok(as_built(wz_capi_coop::arena::PlanShape::listening(
+    Ok(wz_capi_coop::arena::PlanShape::listening(
         if dials { REGION_DIALS } else { 0 },
         faces_besides_dial(Some(faces), dials),
         handshakes,
         pico_unicast_batch(limits),
         policy,
-    )))
+    ))
 }
 
 /// [`listener_shape`] on a `udp/` endpoint (`udp-listen`).
@@ -4366,12 +4405,12 @@ const fn group_shape(
     declarations: wz_capi_port::group::GroupDeclarations,
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
-    Ok(as_built(wz_capi_coop::arena::PlanShape::joining(
+    Ok(wz_capi_coop::arena::PlanShape::joining(
         pico_unicast_batch(limits),
         pico_multicast_batch(limits) as usize,
         declarations,
         policy,
-    )))
+    ))
 }
 
 /// How many shapes the build holds besides for a group's member whose config selects the other
@@ -4381,6 +4420,7 @@ const fn group_shape(
 #[cfg(all(any(wz_preset_regions, test), feature = "multicast-transport"))]
 const OTHER_GROUP_SHAPES: usize = if cfg!(all(
     wz_preset_regions,
+    not(wz_config_lays_out),
     feature = "config-policy",
     feature = "multicast-declarations"
 )) && <wz_session_core::policy::MulticastDeclarations as wz_session_core::policy_binding::PolicyValue>::DOMAIN.len() > 1
@@ -4469,15 +4509,16 @@ const _: () = {
     }
 };
 
-/// The shape of a session of `kind` under `limits` and `policy`; `None` where the build holds no
-/// such kind of session, the kind's feature off or its shape another kind's.
+/// The shape of a session of `kind` under `limits` and `policy` as the build lays its region out
+/// ([`as_built`]); `None` where the build holds no such kind of session, the kind's feature off or
+/// its shape another kind's.
 #[cfg(any(wz_preset_regions, test))]
 const fn kind_shape(
     kind: RegionKind,
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>> {
-    match kind {
+    let shape = match kind {
         RegionKind::DialRole => Some(dial_role_shape(limits, policy)),
         RegionKind::LookedUp => looked_up_shape(limits, policy),
         #[cfg(feature = "peer")]
@@ -4500,6 +4541,10 @@ const fn kind_shape(
         RegionKind::OtherGroup => other_group_shape(limits, policy),
         #[cfg(not(feature = "multicast-transport"))]
         RegionKind::Group | RegionKind::OtherGroup => None,
+    };
+    match shape {
+        Some(Ok(shape)) => Some(Ok(as_built(kind, shape))),
+        refused => refused,
     }
 }
 
@@ -4619,10 +4664,31 @@ fn region_kind(
     }
 }
 
+/// The kind of session `config` was made in, which joins the group its listen key names where
+/// `joins_a_group` ([`region_kind`]).
+#[cfg(wz_preset_regions)]
+#[inline(always)]
+fn config_kind(
+    joins_a_group: bool,
+    config: &wz_capi_coop::CoopConfig,
+    policy: &SessionPolicy,
+) -> RegionKind {
+    region_kind(
+        joins_a_group,
+        config.listen.count,
+        config.listen.udp,
+        config.endpoints.count,
+        config.dial_set,
+        config.dial_from.looks_up(),
+        policy,
+    )
+}
+
 /// The place among the build's regions of the region a session of `kind` under `policy` opens
 /// by: the kind's place among the build's shapes ([`KIND_PLACES`]) in the layout of the policy's
 /// `held-publish-drop` (`preset_layouts`). A kind or a value the build lays no region out for
-/// names the place past them, where the open is refused as of a shape the build does not hold.
+/// names the place past them, where the open walks its config in a build that may lay one out, and
+/// is refused as of a shape the build does not hold in any other.
 #[cfg(wz_preset_regions)]
 fn region_place(kind: RegionKind, policy: &SessionPolicy) -> usize {
     const LAID_UNDER: wz_session_core::policy::HeldPublishDrop =
@@ -4639,15 +4705,20 @@ fn region_place(kind: RegionKind, policy: &SessionPolicy) -> usize {
 
 /// How many layouts of each shape the build's regions hold: one for each value of
 /// `held-publish-drop`, the one policy a session's shape reads, the build allows, where a config
-/// may select it and no config states a limit, so every session opens by a region
+/// may select it and every session opens by a region
 /// (`wz_capi_coop::arena::HELD_PUBLISH_DROP_LAYOUTS`); one, the opening policy's, where none
 /// may, or where a config that selects another value is laid out at its open.
-#[cfg(all(wz_preset_regions, feature = "config-policy"))]
+#[cfg(all(wz_preset_regions, not(wz_config_lays_out), feature = "config-policy"))]
 const PRESET_LAYOUTS: usize = wz_capi_coop::arena::HELD_PUBLISH_DROP_LAYOUTS;
-/// See the twin of a build whose config may select a policy and states no limit.
+/// See the twin of a build whose config may select a policy and whose every session opens by a
+/// region.
 #[cfg(all(
     any(wz_preset_regions, test),
-    any(not(feature = "config-policy"), not(wz_preset_regions))
+    any(
+        not(feature = "config-policy"),
+        not(wz_preset_regions),
+        wz_config_lays_out
+    )
 ))]
 const PRESET_LAYOUTS: usize = 1;
 
@@ -4681,9 +4752,10 @@ type PresetRegions = wz_capi_coop::arena::OpenRegions<
 
 /// The regions of the build's shapes over the links of `S`: after each one's tables, the places
 /// its engine keeps beside them (`crate::session_places::engine_places`) and this ABI's places, so
-/// an open by one lays out no row. A build whose config
-/// states no limit opens every session by them; one whose config may lays every session out from
-/// its config at the open (`preset_plan`), and its tests hold that walk to them.
+/// an open by one lays out no row. A build whose config lays no session out opens every one by
+/// them; one whose config may opens by them each session its config would lay out the same, and
+/// walks the config of any other (`wz_capi_coop::arena::PlanFrom`), and the tests of a build that
+/// holds none hold its walk to them.
 #[cfg(any(wz_preset_regions, test))]
 const fn preset_over<S: wz_capi_coop::CoopLinks>() -> PresetRegions {
     let limits = opening_limits();
@@ -4704,9 +4776,11 @@ const PRESET: PresetRegions = preset_over::<HostLinks>();
 const PRESET_APP: PresetRegions = preset_over::<AppLinks>();
 
 /// The build's regions over both stacks at once, the host's links beside the program's
-/// transport (`link-settings`): a region of their own, whose cells hold a link of either.
+/// transport (`link-settings`): a region of their own, whose cells hold a link of either. A build
+/// whose config may lay a session out holds none, and walks the config of a session that takes both.
 #[cfg(all(
     wz_preset_regions,
+    not(wz_config_lays_out),
     feature = "app-transport",
     feature = "link-settings"
 ))]
@@ -4714,7 +4788,12 @@ const PRESET_BOTH: PresetRegions = preset_over::<PicoLinks>();
 
 /// The build's regions over each stack of links it opens on, as the plan it states of itself
 /// numbers the stacks: the host's, the program's transport, both.
-#[cfg(all(wz_preset_regions, feature = "config-plan", any(wz_plan_record, test)))]
+#[cfg(all(
+    wz_preset_regions,
+    not(wz_config_lays_out),
+    feature = "config-plan",
+    any(wz_plan_record, test)
+))]
 pub(crate) const PLANNED_STACKS: &[&wz_capi_coop::arena::OpenRegions] = &[
     &PRESET,
     #[cfg(feature = "app-transport")]
@@ -4728,6 +4807,7 @@ pub(crate) const PLANNED_STACKS: &[&wz_capi_coop::arena::OpenRegions] = &[
 /// shapes is another policy's where it holds one ([`OTHER_GROUP_SHAPES`]).
 #[cfg(all(
     wz_preset_regions,
+    not(wz_config_lays_out),
     feature = "config-plan",
     feature = "multicast-transport",
     any(wz_plan_record, test)
@@ -4736,14 +4816,15 @@ pub(crate) const PLANNED_SHAPES: usize = BUILD_SHAPES.saturating_sub(OTHER_GROUP
 /// See the twin of a build that joins groups.
 #[cfg(all(
     wz_preset_regions,
+    not(wz_config_lays_out),
     feature = "config-plan",
     not(feature = "multicast-transport"),
     any(wz_plan_record, test)
 ))]
 pub(crate) const PLANNED_SHAPES: usize = BUILD_SHAPES;
 
-// A build that opens by its regions alone and whose limits lay a shape out no arena is refused
-// when it is compiled, not at every open of that shape.
+// A build whose limits lay a shape of its regions out no arena is refused when it is compiled, not
+// at every open of that shape.
 #[cfg(wz_preset_regions)]
 const _: () = assert!(
     PRESET.refused().is_none(),
@@ -4756,6 +4837,7 @@ const _: () = assert!(
 );
 #[cfg(all(
     wz_preset_regions,
+    not(wz_config_lays_out),
     feature = "app-transport",
     feature = "link-settings",
     not(feature = "config-policy")
@@ -4773,23 +4855,23 @@ static PRESET_REGIONS: PresetRegions = PRESET;
 #[cfg(all(wz_preset_regions, feature = "app-transport"))]
 static PRESET_APP_REGIONS: PresetRegions = PRESET_APP;
 
-/// The regions an open of the build takes its rows from: those laid out when it is compiled
-/// where its config states no limit; none where it may, every open laying its rows out from its
-/// config, so its library holds no region. A build that opens on one stack names them by the type
-/// of its open, so an open reads the region's counts as the constants they are; one that opens on
-/// more hands each open its stack's.
+/// The regions an open of the build takes its rows from: those laid out when it is compiled; none
+/// in an image whose config may lay a session out, whose every open walks its config. A build that
+/// opens on one stack names them by the type of its open, so an open reads the region's counts as
+/// the constants they are; one that opens on more hands each open its stack's.
 #[cfg(all(wz_preset_regions, not(feature = "app-transport")))]
 type OpenBy = PresetOpen;
 /// See the regions of a build that opens on one stack.
 #[cfg(all(wz_preset_regions, feature = "app-transport"))]
 type OpenBy = PresetRegions;
-/// See the regions of a build whose config states no limit.
+/// See the regions of a build that lays them out.
 #[cfg(not(wz_preset_regions))]
 type OpenBy = wz_capi_coop::arena::NoRegions;
 
 /// The build's regions over both stacks where an open refers to them.
 #[cfg(all(
     wz_preset_regions,
+    not(wz_config_lays_out),
     feature = "app-transport",
     feature = "link-settings"
 ))]
@@ -4865,16 +4947,17 @@ static PRESET_OPEN: PresetOpen = PresetOpen {
     app: preset_plan(),
     #[cfg(all(
         wz_preset_regions,
+        not(wz_config_lays_out),
         feature = "app-transport",
         feature = "link-settings"
     ))]
     both: preset_plan(&PRESET_BOTH_REGIONS),
     #[cfg(all(
-        not(wz_preset_regions),
+        wz_config_lays_out,
         feature = "app-transport",
         feature = "link-settings"
     ))]
-    both: preset_plan(),
+    both: wz_capi_coop::arena::PlanFrom::Config,
 };
 
 /// The memory of a session's arena: the build's, unless a program provides another
@@ -4967,7 +5050,11 @@ const SESSION_IMAGE: Option<usize> = {
     let most = largest_image(&PRESET);
     #[cfg(feature = "app-transport")]
     let most = larger_of(most, largest_image(&PRESET_APP));
-    #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+    #[cfg(all(
+        not(wz_config_lays_out),
+        feature = "app-transport",
+        feature = "link-settings"
+    ))]
     let most = larger_of(most, largest_image(&PRESET_BOTH));
     most
 };
@@ -5026,7 +5113,7 @@ const fn largest_image(regions: &PresetRegions) -> Option<usize> {
 }
 
 /// An image's session arena is its heap's, written where a row must read empty, where the build
-/// lays no region out when it is compiled (its config may state its limits) or its tables take
+/// lays no region out when it is compiled (its config may lay a session out) or its tables take
 /// their memory at their first row (`tables-on-use`).
 #[cfg(all(
     not(all(wz_preset_regions, not(feature = "tables-on-use"))),
@@ -5035,20 +5122,21 @@ const fn largest_image(regions: &PresetRegions) -> Option<usize> {
 pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
     &wz_capi_coop::arena::AllocatorMemory;
 
-/// Where the rows of an open over `regions` come from in a build whose config states no limit:
-/// the region of its shape, a policy it may select among the regions' layouts (`preset_layouts`),
-/// and its image carries no walk of the rows. The place of the region is each open's, named where
-/// it makes its config (`region_place`).
+/// Where the rows of an open over `regions` come from: the region of its kind, a policy it may
+/// select among the regions' layouts (`preset_layouts`). The place of the region is each open's,
+/// named where it makes its config (`region_place`). A build no config lays a session out in
+/// carries no walk of the rows; one a config may takes the region for a session its config lays out
+/// the same, and walks the config of any other.
 #[cfg(wz_preset_regions)]
 const fn preset_plan(regions: &'static OpenBy) -> wz_capi_coop::arena::PlanFrom<OpenBy> {
     wz_capi_coop::arena::PlanFrom::Regions { regions, at: 0 }
 }
 
-/// Where the rows of every open come from in a build whose config may state a limit: its config,
-/// laid out at the open, and after its rows the engine's places and this ABI's, over whichever links the config
-/// chose, whose cells the open reads off them. A config makes one plan, by one path, whatever it
-/// states: a limit stated lower lays out a smaller arena, and the preset's config the region the
-/// build would have laid out for it (`preset_region_tests`).
+/// Where the rows of every open come from in an image whose config may lay a session out: its
+/// config, laid out at the open, and after its rows the engine's places and this ABI's, over
+/// whichever links the config chose, whose cells the open reads off them. A limit stated lower lays
+/// out a smaller arena, and the preset's config the region the build would have laid out for it
+/// (`preset_region_tests`).
 #[cfg(not(wz_preset_regions))]
 const fn preset_plan() -> wz_capi_coop::arena::PlanFrom<OpenBy> {
     wz_capi_coop::arena::PlanFrom::config()
@@ -5061,8 +5149,7 @@ mod preset_open_tests {
     #[cfg(wz_preset_regions)]
     use wz_capi_coop::arena::RegionSet;
 
-    /// Whether `plan` is the build's: by the regions `laid` holds, where its config states no
-    /// limit.
+    /// Whether `plan` is the build's by the regions `laid` holds.
     #[cfg(wz_preset_regions)]
     fn opens_by(plan: PlanFrom<OpenBy>, laid: &super::PresetRegions) -> bool {
         matches!(plan, PlanFrom::Regions { regions, .. } if regions
@@ -5070,18 +5157,24 @@ mod preset_open_tests {
             .is_ok_and(|read| laid.region_at(0).is_ok_and(|laid| core::ptr::eq(read, laid))))
     }
 
-    /// Whether `plan` is the build's where its config may state a limit: the config's rows, after
-    /// which this ABI's places lie.
-    #[cfg(not(wz_preset_regions))]
+    /// Whether `plan` is the build's by its config's rows, after which this ABI's places lie.
+    #[cfg(any(
+        not(wz_preset_regions),
+        all(
+            wz_config_lays_out,
+            feature = "app-transport",
+            feature = "link-settings"
+        )
+    ))]
     fn walks_its_config(plan: PlanFrom<OpenBy>) -> bool {
         matches!(plan, PlanFrom::Config)
     }
 
     /// An open over the host's links reads the build's memory and plan: the host's fresh pages
     /// on a host, the allocator elsewhere; the regions laid out over the host's links where the
-    /// build's config states no limit, and the config's own rows where it may. Turned red by
+    /// build lays them out, and the config's own rows where it does not. Turned red by
     /// `PRESET_MEMORY` naming the allocator on a host or the pages off one, by `preset_plan`
-    /// choosing another plan than the build's config admits, or by `PRESET_OPEN` naming other
+    /// choosing another plan than the build holds, or by `PRESET_OPEN` naming other
     /// regions for the host's links.
     #[test]
     fn an_open_over_the_hosts_links_reads_the_builds_memory_and_regions() {
@@ -5129,8 +5222,8 @@ mod preset_open_tests {
     }
 
     /// An open over the program's transport reads the same memory, and the regions laid out over
-    /// its links, whose cells are its own, or where the build's config may state a limit the
-    /// config's own rows, the cells read off the links it opens on. Turned red by `PRESET_OPEN`
+    /// its links, whose cells are its own, or where the build lays none out the config's own rows,
+    /// the cells read off the links it opens on. Turned red by `PRESET_OPEN`
     /// naming the host's regions for the program's transport.
     #[cfg(feature = "app-transport")]
     #[test]
@@ -5151,8 +5244,8 @@ mod preset_open_tests {
 
     /// An open over both stacks, the host's links beside the program's transport, reads a region
     /// of its own, in the same memory, which reserves for every shape no less than an open over
-    /// either stack alone: its cells hold a link of either; where the build's config may state a
-    /// limit, it walks the config, the cells read off the links it opens on. Turned red by
+    /// either stack alone: its cells hold a link of either; where the build's config may lay a
+    /// session out, it walks the config, the cells read off the links it opens on. Turned red by
     /// `PRESET_OPEN` naming one stack's regions for both, or by regions over both laid out for
     /// one stack's cells.
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
@@ -5163,9 +5256,9 @@ mod preset_open_tests {
             storage.memory.reserves_zeroed(),
             PRESET_OPEN.over_host().memory.reserves_zeroed()
         );
-        #[cfg(not(wz_preset_regions))]
+        #[cfg(wz_config_lays_out)]
         assert!(walks_its_config(storage.plan));
-        #[cfg(wz_preset_regions)]
+        #[cfg(not(wz_config_lays_out))]
         {
             use super::{PRESET_APP_REGIONS, PRESET_BOTH_REGIONS, PRESET_REGIONS};
             assert!(opens_by(storage.plan, &PRESET_BOTH_REGIONS));
@@ -5199,7 +5292,8 @@ mod preset_open_tests {
 #[cfg(test)]
 mod preset_region_tests {
     use super::{
-        opening_limits, opening_policy, preset_layouts, preset_shapes, PRESET, PRESET_LAYOUTS,
+        opening_limits, opening_policy, preset_layouts, preset_shapes, RegionKind, PRESET,
+        PRESET_LAYOUTS,
     };
     use wz_capi_coop::arena::{ArenaRefused, ArenaRegion, PlanShape, ShapeRegion};
 
@@ -5216,8 +5310,10 @@ mod preset_region_tests {
     /// links the build opens a session over open one: a build of datagram links alone (no
     /// `link-tcp` and no other stream link) holds each link's transmit slots within UDP's link MTU,
     /// as an open over those links reads its config's shape, and a build with one keeps the whole
-    /// batch. Turned red by a region shape not read over the build's links (`as_built`), or by a
-    /// stream link of the build its links do not count.
+    /// batch, but for a session that opens no stream over them where a config may lay the session
+    /// out: one that binds udp ports or joins a group and does neither dial nor gossip. Turned red
+    /// by a region shape not read over the build's links (`as_built`), or by a stream link of the
+    /// build its links do not count.
     #[test]
     fn the_regions_hold_stream_slots_exactly_where_the_builds_links_open_a_stream() {
         let streams = cfg!(any(
@@ -5229,16 +5325,24 @@ mod preset_region_tests {
             feature = "app-transport",
         ));
         assert_eq!(super::LINKS_OPEN_STREAMS, streams);
-        for shape in preset_shapes(&opening_limits(), &opening_policy()) {
+        for kind in super::REGION_KINDS {
+            let Some(shape) = super::kind_shape(kind, &opening_limits(), &opening_policy()) else {
+                continue;
+            };
             let shape = shape.expect("the build's limits admit each shape");
-            assert_eq!(shape.streams, streams, "{shape:?}");
+            let datagrams = matches!(
+                kind,
+                RegionKind::UdpListener | RegionKind::Group | RegionKind::OtherGroup
+            );
+            let opens_none = cfg!(all(wz_config_lays_out, not(feature = "gossip"))) && datagrams;
+            assert_eq!(shape.streams, streams && !opens_none, "{kind:?}: {shape:?}");
         }
     }
 
     /// Every shape of session the build opens has its region, laid out under the limits a session
     /// opens under when its config states none, in each layout the build holds, the opening
-    /// policy's first: a build whose config states no limit opens every session by them, and one
-    /// that may lays every session out from its config and is held to them
+    /// policy's first: a build whose config lays no session out opens every one by them, and one
+    /// that may opens by its config the same
     /// (`a_listener_of_the_preset_reserves_the_arena_of_its_region`). Turned red by a shape the
     /// build's limits refuse, by regions laid out under other limits than the opening's, or by a
     /// layout missing or laid out twice.
@@ -5262,8 +5366,8 @@ mod preset_region_tests {
     }
 
     /// A listener whose config selects each value of `held-publish-drop` the build allows opens:
-    /// by a region laid out for that value where no config states a limit, and by its own rows
-    /// where one may. Turned red by regions laid out under the opening policy alone
+    /// by a region laid out for that value, or by its own rows where a config may lay its session
+    /// out. Turned red by regions laid out under the opening policy alone
     /// in a build whose opens walk no plan, which refuse a session that selects another value.
     #[cfg(all(feature = "peer", feature = "config-policy"))]
     #[test]
@@ -5402,10 +5506,12 @@ mod preset_region_tests {
 
     /// Where the build scouts, the dial role's shape is listed twice, the one that dials the
     /// endpoints its config lists first and the one whose walk looks its node up after it, and no
-    /// other shape looks up: the second region takes no byte more than the first, its looks taking
-    /// a transmit slot, or holds the lookup's place whole where a slot is too short for it. Turned
-    /// red by the looked-up shape asked first, which a session that lists its endpoints would open
-    /// by, or by a lookup's place laid out in every region.
+    /// other shape looks up: it dials the endpoints a look takes of the node it finds, and takes no
+    /// byte more than the region of one that lists as many, its looks taking a transmit slot, or
+    /// holds the lookup's place whole where a slot is too short for it. Turned red by the
+    /// looked-up shape asked first, which a session that lists its endpoints would open by, by one
+    /// of another number of endpoints than the open's look states (`crate::scout::look_ask`), or
+    /// by a lookup's place laid out in every region.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     #[test]
     fn the_dial_roles_shape_that_looks_up_follows_the_one_that_lists() {
@@ -5420,17 +5526,22 @@ mod preset_region_tests {
             !listed.looks_up,
             "CONTROL: the dial role's first shape lists its endpoints"
         );
+        let listed = PlanShape {
+            dials: super::LOOKED_UP_DIALS,
+            ..listed
+        };
         assert_eq!(looked, listed.looking_up());
         assert_eq!(shapes.iter().filter(|shape| shape.looks_up).count(), 1);
         // Where the tables take their memory on use no region reserves an arena.
         #[cfg(not(feature = "tables-on-use"))]
         {
-            let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
-            let [Ok(listed), Ok(looked), ..] = regions.regions() else {
-                panic!("both shapes of the dial role lay out");
+            let bytes = |shape| {
+                region_of(shape)
+                    .expect("both shapes of the dial role lay out")
+                    .reserved_bytes()
+                    .expect("the region's bytes")
             };
-            let listed = listed.reserved_bytes().expect("the region's bytes");
-            let looked = looked.reserved_bytes().expect("the region's bytes");
+            let (listed, looked) = (bytes(listed), bytes(looked));
             assert!(
                 looked == listed || looked >= listed + crate::scout::LOOKUP_PLACE.size(),
                 "{looked} B for the looked-up dial role, {listed} B for the listed one"
@@ -5440,8 +5551,8 @@ mod preset_region_tests {
 
     /// A session of the preset's config that listens on a stream endpoint, under the opening
     /// limits and policy, reserves the bytes the build's region of its shape holds: by that region
-    /// where the build's config states no limit, and where it may by the walk of its config, which
-    /// lays the region's plan out (`wz-capi-coop`'s
+    /// where the build lays one out, and where it does not by the walk of its config, which lays the
+    /// region's plan out (`wz-capi-coop`'s
     /// `the_walk_of_a_config_lays_out_the_region_of_its_shape`). Turned red by a walk that lays
     /// out a row, a cell or a place of this ABI's the region does not, or by an open whose config
     /// differs from the region's shape in a number the plan reads.
@@ -5455,12 +5566,13 @@ mod preset_region_tests {
     #[cfg(feature = "link-tcp")]
     fn a_listener_of_the_preset_reserves_the_arena_of_its_region() {
         use super::{
-            engine_ref, listener_shape, listening_on_loopback, session_handle, z_session_drop,
+            engine_ref, kind_shape, listening_on_loopback, session_handle, z_session_drop,
             z_session_loan, z_session_move,
         };
         use wz_capi_coop::arena::RegionSet;
 
-        let listener = listener_shape(&opening_limits(), false, &opening_policy());
+        let listener = kind_shape(RegionKind::Listener, &opening_limits(), &opening_policy())
+            .expect("a peer build listens");
         let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
         let at = super::KIND_PLACES[super::RegionKind::Listener as usize]
             .map(usize::from)
@@ -5652,12 +5764,153 @@ mod preset_region_tests {
     }
 }
 
+/// What the regions of a build whose config may lay a session out are held to: a session takes one
+/// where its config lays out what the build laid the region out from.
+#[cfg(all(test, wz_preset_regions, wz_config_lays_out))]
+mod config_region_tests {
+    use super::*;
+    use crate::config::Z_CONFIG_CONNECT_KEY;
+    use wz_capi_coop::arena::PlanShape;
+
+    /// The kind of session a config of `entries` opens, and what the engine lays it out from over
+    /// the host's links, as the open makes its input.
+    fn laid_out_by(entries: &[(u8, &str)]) -> (RegionKind, PlanShape) {
+        let mut cfg = ConfigState::default();
+        for (key, value) in entries {
+            assert_eq!(cfg.insert(*key, value), Z_OK, "{value}");
+        }
+        let mut stated = crate::config_limits::Stated::OPENING;
+        let mut answer = read_open(&cfg, &mut stated);
+        let reading = match &mut answer {
+            Ok(reading) => reading,
+            Err(refused) => panic!("{entries:?}: refused with {}", refused.code()),
+        };
+        #[cfg(feature = "link-settings")]
+        let link_settings = core::mem::take(&mut reading.link_settings);
+        let reading: &OpenReading<'_> = reading;
+        assert!(
+            stated.limits == opening_limits(),
+            "CONTROL: a config that states no limit"
+        );
+        let mut beside = OpenBeside::none();
+        #[cfg(feature = "session-groups")]
+        let mut listed = Vec::new();
+        let mut input = core::mem::MaybeUninit::uninit();
+        let input = match state_input(
+            InputAsk {
+                cfg: &cfg,
+                purpose: crate::open_purpose::OpenPurpose::SESSION,
+                reading,
+                snapshots: OpenSnapshots::resolved(&reading.policy, &stated.limits),
+                #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+                app_driven: false,
+            },
+            #[cfg(feature = "link-settings")]
+            link_settings,
+            &mut beside,
+            #[cfg(feature = "session-groups")]
+            &mut listed,
+            ValuePlace::new(&mut input),
+        ) {
+            Ok(input) => input,
+            Err(code) => panic!("{entries:?}: refused with {code}"),
+        };
+        let kind = config_kind(reading.group.is_some(), &input.config, &reading.policy);
+        let shape = PlanShape::of(&input.config, input.endpoints.groups)
+            .under_held_publish_drop(reading.policy.held_publish_drop())
+            .over::<PicoLinks>();
+        (kind, shape)
+    }
+
+    /// Whether the build's region of the kind `entries` open is laid out from what their config
+    /// lays the session out from, which names the kind too.
+    fn takes_its_region(entries: &[(u8, &str)]) -> (RegionKind, bool) {
+        let (kind, shape) = laid_out_by(entries);
+        let laid = kind_shape(kind, &opening_limits(), &opening_policy());
+        (kind, laid == Some(Ok(shape)))
+    }
+
+    /// A config of each kind that states nothing more than its endpoint is laid out from what the
+    /// build laid its region out from, so its open takes that and walks no config: a client that
+    /// dials, a session that listens and dials or not, on a stream or `udp/`, and a group's member.
+    /// Turned red by a number of the config a kind's shape states another of (`kind_shape`), which
+    /// leaves every session of the kind to the walk with nothing refused.
+    #[cfg(feature = "link-tcp")]
+    #[test]
+    fn a_config_of_each_kind_is_laid_out_as_the_region_of_its_kind() {
+        const PEER: (u8, &str) = (Z_CONFIG_MODE_KEY, "peer");
+        const DIALS: (u8, &str) = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
+        assert_eq!(
+            takes_its_region(&[(Z_CONFIG_MODE_KEY, "client"), DIALS]),
+            (RegionKind::DialRole, true)
+        );
+        #[cfg(feature = "peer")]
+        {
+            const LISTENS: (u8, &str) = (Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7448");
+            assert_eq!(
+                takes_its_region(&[PEER, LISTENS]),
+                (RegionKind::Listener, true)
+            );
+            assert_eq!(
+                takes_its_region(&[PEER, LISTENS, DIALS]),
+                (RegionKind::DiallingListener, true)
+            );
+        }
+        #[cfg(feature = "udp-listen")]
+        {
+            const LISTENS: (u8, &str) = (Z_CONFIG_LISTEN_KEY, "udp/127.0.0.1:7448");
+            assert_eq!(
+                takes_its_region(&[PEER, LISTENS]),
+                (RegionKind::UdpListener, true)
+            );
+            assert_eq!(
+                takes_its_region(&[PEER, LISTENS, DIALS]),
+                (RegionKind::DiallingUdpListener, true)
+            );
+        }
+        #[cfg(feature = "multicast-transport")]
+        assert_eq!(
+            takes_its_region(&[PEER, (Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=lo")]),
+            (RegionKind::Group, true)
+        );
+    }
+
+    /// A config that names no link is laid out from what the region of a session that looks its
+    /// node up was: with rows for the endpoints of the node its look takes. Turned red by a region
+    /// of another number of endpoints than `crate::scout::look_ask` states.
+    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+    #[test]
+    fn a_config_that_names_no_link_is_laid_out_as_the_region_that_looks_up() {
+        assert_eq!(
+            takes_its_region(&[(Z_CONFIG_MODE_KEY, "client")]),
+            (RegionKind::LookedUp, true)
+        );
+    }
+
+    /// A session of more endpoints than its kind's region dials is laid out from another shape, so
+    /// its open walks its config: the region is no session's but one laid out as it was. Turned red
+    /// by a comparison that leaves the endpoints out.
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
+    #[test]
+    fn a_config_of_two_endpoints_is_laid_out_by_no_region() {
+        if OPEN_DIALS < 2 {
+            return;
+        }
+        let (_, taken) = takes_its_region(&[
+            (Z_CONFIG_MODE_KEY, "peer"),
+            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
+            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7448"),
+        ]);
+        assert!(!taken);
+    }
+}
+
 #[cfg(all(test, wz_preset_regions))]
 mod region_kind_tests {
     use super::preset_region_tests::region_of;
     use super::{
-        dial_role_shape, kind_shape, opening_limits, opening_policy, region_kind, region_place,
-        RegionKind, PRESET, PRESET_LAYOUTS, REGION_KINDS,
+        kind_shape, opening_limits, opening_policy, region_kind, region_place, RegionKind, PRESET,
+        PRESET_LAYOUTS, REGION_KINDS,
     };
     use wz_capi_coop::DialSet;
     use wz_session_core::policy::HeldPublishDrop;
@@ -5754,7 +6007,7 @@ mod region_kind_tests {
     }
 
     /// Each kind of session the build holds names the region laid out for its shape, and one it
-    /// holds none of names the place past the build's regions, where the open is refused. Turned
+    /// holds none of names the place past the build's regions, where no region is taken. Turned
     /// red by a kind whose place is another kind's, or by a kind the build lacks that names a
     /// region.
     #[test]
@@ -5792,7 +6045,9 @@ mod region_kind_tests {
     fn each_held_publish_drop_names_the_region_laid_out_under_it() {
         let limits = opening_limits();
         let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
-        let laid = dial_role_shape(&limits, &opening_policy()).expect("the dial role's shape");
+        let laid = kind_shape(RegionKind::DialRole, &limits, &opening_policy())
+            .expect("a build dials")
+            .expect("the dial role's shape");
         let mut named = 0;
         for value in <HeldPublishDrop as PolicyValue>::ALL {
             let mut policy = opening_policy();
@@ -6406,20 +6661,13 @@ unsafe fn place_session(
     #[cfg(not(feature = "app-transport"))]
     let storage = PRESET_OPEN.over_host();
     // The region the build laid out for the session's kind, named here, where its config is made,
-    // and taken by the open at that name: no region is searched for and no shape counted again.
+    // and taken by the open at that name: no region is searched for. Where a config may lay its
+    // session out, the open holds the region to what the config lays out and walks it otherwise.
     #[cfg(wz_preset_regions)]
     let storage = wz_capi_coop::arena::OpenStorage {
         memory: storage.memory,
         plan: storage.plan.at(region_place(
-            region_kind(
-                reading.group.is_some(),
-                input.config.listen.count,
-                input.config.listen.udp,
-                input.config.endpoints.count,
-                input.config.dial_set,
-                input.config.dial_from.looks_up(),
-                policy,
-            ),
+            config_kind(reading.group.is_some(), &input.config, policy),
             policy,
         )),
     };
@@ -8997,7 +9245,8 @@ mod build_numbers {
         let (limits, policy) = (opening_limits(), opening_policy());
         let shapes = preset_shapes(&limits, &policy);
         let held = |told| {
-            let shape = group_shape(&limits, told, &policy);
+            let shape =
+                group_shape(&limits, told, &policy).map(|shape| as_built(RegionKind::Group, shape));
             shapes.iter().filter(|held| **held == shape).count()
         };
         let opening = group_declarations(&policy);
@@ -9012,8 +9261,11 @@ mod build_numbers {
                 GroupDeclarations::Mapped => GroupDeclarations::Entities,
                 _ => GroupDeclarations::Mapped,
             };
-            let selectable = cfg!(all(wz_preset_regions, feature = "config-policy"))
-                && <MulticastDeclarations as PolicyValue>::DOMAIN.len() > 1;
+            let selectable = cfg!(all(
+                wz_preset_regions,
+                not(wz_config_lays_out),
+                feature = "config-policy"
+            )) && <MulticastDeclarations as PolicyValue>::DOMAIN.len() > 1;
             assert_eq!(held(other), usize::from(selectable), "the other value's");
         }
     }
@@ -9708,7 +9960,7 @@ mod endpoint_refusal_order_tests {
     )]
     fn more_endpoints_than_the_build_dials_are_refused() {
         let mut dials = vec![UNKNOWN];
-        dials.extend([TAKEN; REGION_DIALS + 1]);
+        dials.extend([TAKEN; OPEN_DIALS + 1]);
         assert_eq!(dialling(&dials), crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
 

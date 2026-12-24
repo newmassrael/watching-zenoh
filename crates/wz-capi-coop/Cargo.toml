@@ -1881,7 +1881,9 @@ open-plan = [
 ]
 # The plan of a session's arena laid out at the open from the config it is handed
 # (`arena::PlanFrom::Config`, `Session::open` and the opens beside it), and kept row by row
-# (`ArenaPlan::rows`). Off, every open is by a region the build laid out when it was compiled
+# (`ArenaPlan::rows`). An open handed a region takes it where the config lays out what the build
+# laid the region out from, and lays its own plan out where it does not
+# (`arena::PlanFrom::region_from`). Off, every open is by a region the build laid out when it was compiled
 # (`arena::ArenaRegion`): the image carries neither the walk of the rows nor a table of them, a
 # plan keeping the bytes its rows take and the rows each layer lends from; the session's registry
 # and its key arena are fields of a region the build lays out (`region::StateRegion`), reserved
