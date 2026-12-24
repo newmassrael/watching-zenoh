@@ -7503,6 +7503,37 @@ mod link_congestion_tests {
         assert!(!actions.take_congestion_close(), "and taken once");
     }
 
+    /// A blocking message's wait inside its call is `wait_before_close` where the lease leaves that
+    /// much, and what the lease leaves the KeepAlive held up behind it where it leaves less. Turned
+    /// red by a wait that reads one of the two alone.
+    #[test]
+    fn a_blocking_message_waits_the_shorter_of_the_close_wait_and_what_the_lease_leaves() {
+        for (lease_ms, wait_us) in [
+            (10_000, BLOCKING_WAIT_US),
+            (
+                60_000,
+                wz_session_core::session_actions::WAIT_BEFORE_CLOSE_US,
+            ),
+        ] {
+            let link = CongestibleLink::new();
+            let mut params = wz_runtime_tokio_test_support::fixture_session_init_params();
+            params.lease_ms = lease_ms;
+            let actions = super::new_session_actions(
+                link.clone(),
+                params,
+                crate::runtime_impl::TokioTime::new(),
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            actions.send_declare_keyexpr(1, "home/k").expect("declare");
+            assert_eq!(
+                link.last_asked(),
+                Some(RoomWait::Block { wait_us }),
+                "a lease of {lease_ms} ms"
+            );
+        }
+    }
+
     /// A deferral the test turns on and off, counting the sends it was told were deferred.
     struct TestDeferral {
         defers: Arc<std::sync::atomic::AtomicBool>,

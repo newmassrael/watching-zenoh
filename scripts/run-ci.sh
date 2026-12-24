@@ -3948,6 +3948,11 @@ layer_c0_test_discipline() {
     _runci_leg tool_install_inputs_gate.selftest -- bash scripts/wz-verify.sh tool_install_inputs_gate --selftest
     _runci_leg tool_install_inputs_gate --after tool_install_inputs_gate.selftest -- \
         bash scripts/wz-verify.sh tool_install_inputs_gate
+    # A BUILD SCRIPT TELLS CARGO WHAT IT READS, ON EVERY WAY THROUGH. One that prints no rerun-if is taken to
+    # have read every file of its package, so an edit of a test builds the crate and its dependents again.
+    _runci_leg build_script_rerun_gate.selftest -- bash scripts/wz-verify.sh build_script_rerun_gate --selftest
+    _runci_leg build_script_rerun_gate --after build_script_rerun_gate.selftest -- \
+        bash scripts/wz-verify.sh build_script_rerun_gate
     # A FUNCTION A SCRIPT CALLS IS DEFINED WHERE IT IS CALLED FROM. Bash looks a command up when it
     # reaches it, so a definition deleted with its calls left ends with 127 in whichever lane runs
     # one of them first. The commit hook and the check before a landing ask the same gate.
@@ -5737,6 +5742,9 @@ layer_c0_test_discipline() {
     # The rule of a row of the pico ceiling that the gate above and the Windows package job share:
     # a lock is held by the compiler that judges it.
     _runci_leg pico_host_ceiling.selftest -- python3 scripts/lib/pico_host_ceiling.py --selftest
+    # What that job reads of an earlier commit when the runner's compiler is new to a row: the
+    # commit's own lane, driven here on one that stands in for it.
+    _runci_leg pico_windows_recorded.selftest -- python3 scripts/lib/pico_windows_recorded.py --selftest
     # The size ledger (docs/c-abi-architecture.md P9), which reads one case of the gate above by
     # area: its symbol readers, its classification rules and its ratchet on synthetic input, and the
     # committed ledger held to its own rules.
@@ -9958,6 +9966,11 @@ layer_c1ay_cargo_test_router_hat() {
     # dropped `#[test]` reddens.
     wz_test_args wz-runtime-tokio router_hot_path_cost
     _runci_leg hot-path-allocations -- _runci_guarded_test "C1AY hot path allocations" \
+        cargo test -p wz-runtime-tokio --features routing-router-hat "${WZ_TEST_ARGS[@]}" --quiet
+    # The same figures of the congested path, whose record differs with the timestamp stack: Layer
+    # C1's union of features holds the stack on, so this leg is what runs the record without it.
+    wz_test_args wz-runtime-tokio router_congested_fanout_cost
+    _runci_leg congested-fanout-allocations -- _runci_guarded_test "C1AY congested fan-out allocations" \
         cargo test -p wz-runtime-tokio --features routing-router-hat "${WZ_TEST_ARGS[@]}" --quiet
     # R2734 — THE EIGHTH ARM, and it exists because the seven above cannot see
     # this round's third test. `a_group_query_reaches_a_client_hosted_queryable`

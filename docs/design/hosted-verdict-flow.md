@@ -569,6 +569,8 @@ is the plan (its outputs) or an artifact a job reads:
 | ci.yml | zephyr-admin | interop | the zenohd oracle artifact (Layer Qza) | `!cancelled()` | the same, by the guard |
 | nightly.yml | nondefault-census-join | nondefault | every census shard's units | `always()` | the same, and the guard |
 | nightly.yml | reduced-docs-settle | reduced-docs | every shard's findings | `always()` | the same, and the guard |
+| platform.yml | pico-size-recorded | pico-size-libraries | every part's texts at its width | (a job of 2026-12-24) | `!cancelled()`, by the guard |
+| platform.yml | pico-size-join | pico-size-libraries, pico-size-recorded | every part's texts at its width | (a job of 2026-12-24) | `!cancelled()`, by the guard |
 | platform.yml | pico-upstream-windows | package-windows | the package | `!cancelled()` | the same, by the guard |
 | platform.yml | pico-upstream-windows-single-thread | package-windows-single-thread | the single-threaded package | implicit `success()`: skipped | runs, and its download names the missing package |
 
