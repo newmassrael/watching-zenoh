@@ -967,13 +967,24 @@ fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
 ))]
 #[test]
 fn a_step_that_sits_after_another_read_turns_no_row_by_its_old_marks() {
+    // A step bounded at nothing whose seat is taken only after `between` ran, its door having
+    // looked before: what another thread's step does beside it.
+    fn steps_after(engine: &Engine, between: impl FnOnce()) {
+        let mut at = Default::default();
+        let quiet = engine.stands_quiet(&mut at);
+        between();
+        if !quiet {
+            let _ = engine.read_direct(0, &mut at);
+        }
+    }
+
     let mut world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
     let heard = world.subscribed();
     let _ = short(&world.subject, 2);
     let engine = &world.subject.engine;
     world.peers[0].put(&[1]);
     let before = turned_or_asked(&world.subject);
-    engine.steps_after(|| {});
+    steps_after(engine, || {});
     assert_eq!(*heard.lock().unwrap(), [1], "CONTROL: its own turn");
     assert_eq!(
         turned_or_asked(&world.subject),
@@ -983,7 +994,7 @@ fn a_step_that_sits_after_another_read_turns_no_row_by_its_old_marks() {
     drop(world.peers.pop());
     let turned = turned_or_asked(&world.subject)[0];
     let engine = &world.subject.engine;
-    engine.steps_after(|| {
+    steps_after(engine, || {
         for _ in 0..STEPS {
             let _ = engine.step_reported(0);
             if engine.faces_up() == 0 {

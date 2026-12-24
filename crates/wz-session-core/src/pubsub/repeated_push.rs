@@ -233,11 +233,23 @@ impl<'k> FrameRepeat<'k> {
         self.parts == 0
     }
 
+    /// Whether the record at the front of `rest` is the Push kept, whatever it says of its own.
+    #[inline]
+    pub fn begins(&self, rest: &[u8]) -> bool {
+        rest.starts_with(self.front)
+    }
+
     /// What the record at the front of `rest` says of its own, where it begins as the Push kept,
     /// and the bytes of `rest` after the record.
     #[inline]
     pub fn read<'f>(&self, rest: &'f [u8]) -> Option<(Repeat<'f>, &'f [u8])> {
-        let after = rest.strip_prefix(self.front)?;
+        self.begins(rest).then(|| self.behind(rest)).flatten()
+    }
+
+    /// [`Self::read`] of a record that [begins](Self::begins) as the Push kept.
+    #[inline]
+    pub fn behind<'f>(&self, rest: &'f [u8]) -> Option<(Repeat<'f>, &'f [u8])> {
+        let after = rest.get(self.front.len()..)?;
         if self.says_payload_alone() {
             let (payload, behind) = payload_at(after)?;
             let read = Repeat {

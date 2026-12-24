@@ -75,9 +75,9 @@ use wz_session_core::json5_rows::{read_rows, RowMember, RowValue};
 use wz_session_core::limit_binding::{LimitValue, UNBOUNDED};
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "config-document")]
-use wz_session_core::limits::{RuntimeLimits, RUNTIME_LIMITS, RUNTIME_LIMIT_COUNT, SESSION_LIMITS};
+use wz_session_core::limits::{RuntimeLimits, RUNTIME_LIMITS, RUNTIME_LIMIT_COUNT};
 use wz_session_core::policy::SessionPolicy;
-#[cfg(any(feature = "config-document", all(test, feature = "config-policy")))]
+#[cfg(all(test, feature = "config-policy"))]
 use wz_session_core::policy::POLICIES;
 #[cfg(all(feature = "config-policy", any(test, feature = "config-document")))]
 use wz_session_core::policy_document::Overrides;
@@ -88,7 +88,9 @@ use wz_session_core::policy_document::Stated;
 #[cfg(feature = "config-policy")]
 use wz_session_core::policy_document::{self, PlacedLayers, PolicySet, Profile, Statement};
 #[cfg(feature = "config-document")]
-use wz_session_core::policy_document::{DocumentLayers, LimitSet, LimitStatement, StatedLimits};
+use wz_session_core::policy_document::{
+    DocumentLayers, LimitSet, LimitStatement, Reason, StatedLimits,
+};
 #[cfg(feature = "config-document")]
 use wz_session_core::policy_document::{DocumentTransport, DOCUMENT_VERSION};
 
@@ -97,7 +99,7 @@ use crate::abi::z_loaned_config_t;
 #[cfg(feature = "config-policy")]
 use crate::config::ConfigState;
 #[cfg(feature = "config-document")]
-use crate::config_members::{DocumentKeys, KnownText, ReadsRows, RowsForm};
+use crate::config_members::{DocumentKeys, KnownRoom, ReadsRows, RowsForm};
 #[cfg(feature = "config-policy")]
 use crate::ffi::guarded;
 use crate::result::ZResult;
@@ -628,10 +630,11 @@ fn read_roles(
         if !lex.at_string() {
             return Err(Refused);
         }
-        let text = KnownText::of(&lex.string()?).ok_or(Refused)?;
+        let mut room = KnownRoom::new();
+        let text = lex.string()?.text_in(&mut room).ok_or(Refused)?;
         roles = match [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client]
             .into_iter()
-            .find(|mode| text.is(mode.to_str()))
+            .find(|mode| text == mode.to_str())
             .ok_or(Refused)?
         {
             WhatAmI::Router => roles.router(),
@@ -704,11 +707,12 @@ fn read_strategy(
     if !lex.at_string() {
         return Err(Refused);
     }
-    let text = KnownText::of(&lex.string()?).ok_or(Refused)?;
+    let mut room = KnownRoom::new();
+    let text = lex.string()?.text_in(&mut room).ok_or(Refused)?;
     AutoConnectStrategy::ALL
         .iter()
         .copied()
-        .find(|strategy| text.is(strategy.to_config_str()))
+        .find(|strategy| text == strategy.to_config_str())
         .ok_or(Refused)
 }
 
@@ -804,25 +808,25 @@ impl DocumentRows {
         let (mut enabled, mut multihop, mut target, mut autoconnect, mut strategy) =
             (false, false, false, false, false);
         while let Some(name) = next_member(lex)? {
-            let name = KnownText::of(&name).ok_or(Refused)?;
-            match name.as_bytes() {
-                b"enabled" => {
+            let mut room = KnownRoom::new();
+            match name.text_in(&mut room).ok_or(Refused)? {
+                "enabled" => {
                     first(&mut enabled)?;
                     self.gossip.enabled = read_flag(lex)?;
                 }
-                b"multihop" => {
+                "multihop" => {
                     first(&mut multihop)?;
                     self.gossip.multihop = read_flag(lex)?;
                 }
-                b"target" => {
+                "target" => {
                     first(&mut target)?;
                     self.gossip.target = read_roles_by_mode(lex, Self::GOSSIP_KEY_DEPTH)?;
                 }
-                b"autoconnect" => {
+                "autoconnect" => {
                     first(&mut autoconnect)?;
                     self.gossip.autoconnect = read_roles_by_mode(lex, Self::GOSSIP_KEY_DEPTH)?;
                 }
-                b"autoconnect_strategy" => {
+                "autoconnect_strategy" => {
                     first(&mut strategy)?;
                     self.gossip.autoconnect_strategy =
                         read_strategies_by_mode(lex, Self::GOSSIP_KEY_DEPTH)?;
@@ -1173,10 +1177,12 @@ impl DocumentRows {
             return Err(Refused);
         }
         // Text longer than any address is written in names none.
-        let text = KnownText::of(&lex.string()?)
+        let mut room = KnownRoom::new();
+        let text = lex
+            .string()?
+            .text_in(&mut room)
             .filter(|text| text.len() <= IPV4_TEXT_MAX)
             .ok_or(Refused)?;
-        let text = core::str::from_utf8(text.as_bytes()).map_err(|_| Refused)?;
         let address =
             wz_session_core::zid_derivation::parse_owned_address(text).map_err(|_| Refused)?;
         self.owned_address = Some(address);
@@ -1190,13 +1196,9 @@ impl DocumentRows {
         if !lex.at_string() {
             return Err(Refused);
         }
-        let id = KnownText::of(&lex.string()?).ok_or(Refused)?;
-        let transport = DocumentTransport::IDS
-            .iter()
-            .copied()
-            .find(|known| id.is(known))
-            .and_then(DocumentTransport::from_id)
-            .ok_or(Refused)?;
+        let mut room = KnownRoom::new();
+        let id = lex.string()?.text_in(&mut room).ok_or(Refused)?;
+        let transport = DocumentTransport::from_id(id).ok_or(Refused)?;
         #[cfg(not(feature = "app-transport"))]
         if transport == DocumentTransport::Application {
             return Err(Refused);
@@ -1210,8 +1212,8 @@ impl DocumentRows {
         if !lex.at_string() {
             return Err(Refused);
         }
-        let id = KnownText::of(&lex.string()?).ok_or(Refused)?;
-        let id = id.as_str().ok_or(Refused)?;
+        let mut room = KnownRoom::new();
+        let id = lex.string()?.text_in(&mut room).ok_or(Refused)?;
         self.profile = Some(Profile::find(id).ok_or(Refused)?);
         Ok(())
     }
@@ -1224,23 +1226,12 @@ impl DocumentRows {
             if !lex.at_string() {
                 return Err(Refused);
             }
-            let policy = KnownText::of(&policy).ok_or(Refused)?;
-            let value = KnownText::of(&lex.string()?).ok_or(Refused)?;
-            let entry = POLICIES
-                .iter()
-                .find(|entry| policy.is(entry.id()))
-                .ok_or(Refused)?;
-            let value = entry
-                .values()
-                .iter()
-                .find(|known| value.is(known))
-                .ok_or(Refused)?;
-            if self.statements.holds(entry.id()) {
+            let (mut policy_room, mut value_room) = (KnownRoom::new(), KnownRoom::new());
+            let policy = policy.text_in(&mut policy_room).ok_or(Refused)?;
+            let value = lex.string()?.text_in(&mut value_room).ok_or(Refused)?;
+            if !self.statements.state_once(policy, value) {
                 return Err(Refused);
             }
-            self.statements
-                .state(Statement::new(entry.id(), value))
-                .map_err(|_| Refused)?;
             after_member(lex)?;
         }
         Ok(())
@@ -1256,30 +1247,30 @@ impl DocumentRows {
     ) -> Result<(), Refused> {
         open_object(lex)?;
         while let Some(limit) = next_member(lex)? {
-            let limit = KnownText::of(&limit).ok_or(Refused)?;
+            let mut room = KnownRoom::new();
+            let limit = limit.text_in(&mut room).ok_or(Refused)?;
             let value = if lex.at_number() {
                 number_as_u64(lex.number()?)
                     .and_then(|number| usize::try_from(number).ok())
                     .map(LimitValue::Integer)
                     .ok_or(Refused)?
-            } else if lex.at_string()
-                && KnownText::of(&lex.string()?).is_some_and(|text| text.is(UNBOUNDED))
-            {
+            } else if lex.at_string() && lex.string()?.eq_str(UNBOUNDED) {
                 LimitValue::Unbounded
             } else {
                 return Err(Refused);
             };
-            if let Some(entry) = SESSION_LIMITS.iter().find(|entry| limit.is(entry.id())) {
-                self.limits
-                    .state(LimitStatement::new(entry.id(), value))
-                    .map_err(|_| Refused)?;
-            } else {
-                let rows = runtime.as_deref_mut().ok_or(Refused)?;
-                let entry = RUNTIME_LIMITS
-                    .iter()
-                    .find(|entry| limit.is(entry.id()))
-                    .ok_or(Refused)?;
-                rows.state(entry.id(), value)?;
+            match self.limits.state(LimitStatement::new(limit, value)) {
+                Ok(()) => {}
+                // No limit of a session: a runtime's, where the document is one's.
+                Err(Reason::UnknownLimit { .. }) => {
+                    let rows = runtime.as_deref_mut().ok_or(Refused)?;
+                    let entry = RUNTIME_LIMITS
+                        .iter()
+                        .find(|entry| limit == entry.id())
+                        .ok_or(Refused)?;
+                    rows.state(entry.id(), value)?;
+                }
+                Err(_) => return Err(Refused),
             }
             after_member(lex)?;
         }
@@ -1717,6 +1708,8 @@ mod tests {
     use alloc::ffi::CString;
     #[cfg(feature = "config-document")]
     use wz_session_core::json5::{self, Json5Value};
+    #[cfg(feature = "config-document")]
+    use wz_session_core::limits::SESSION_LIMITS;
     use wz_session_core::policy_binding::{Binding, PolicyEntry};
     use wz_session_core::policy_document::Origin;
     #[cfg(feature = "config-document")]
