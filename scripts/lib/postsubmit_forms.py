@@ -62,6 +62,10 @@ of every file it reads (`leg_forms.read_key`, a lane's own digest), which its li
 of the whole tree (its run read past its inputs) is of no stamp. One that runs in another turn at the same stamp is left
 to it. The first two parts are never cut: a change none of whose units is judged is what this tier exists against.
 
+The hook before a landing derives the same change's forms within a budget of memory and refuses the landing past it. So
+a turn whose derivation held `tool_memory.NEAR_SHARE` of that budget or more has a unit `MEMORY_UNIT` that fails and says
+both numbers, and the next derivation under it has one that passes.
+
 ## A red form
 
 It is charged to the landing it starts failing at: the landings between the last commit it compiled at, or the
@@ -87,6 +91,7 @@ import contextlib
 import datetime as dt
 import io
 import json
+import math
 import os
 import re
 import subprocess
@@ -106,6 +111,7 @@ import queue_forms  # noqa: E402
 import red_lanes  # noqa: E402
 import row_table  # noqa: E402
 import runci_plan  # noqa: E402
+import tool_memory  # noqa: E402
 from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, GitTree, git  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -131,6 +137,8 @@ FILL = 40
 NAMED_AT_ONCE = 1000
 #: What bx hands the plan of its after-landing set: the commit the turn before asked at, main's new tip, what is known.
 BASE_ENV, TIP_ENV, KNOWN_ENV = "BX_LAND_BASE", "BX_LAND_TIP", "BX_LAND_KNOWN"
+#: The unit that says a change's derivation came near the budget of the tool that derives it before a landing.
+MEMORY_UNIT, MEMORY_TOOL = "postsubmit-forms:memory", "nondefault_legs.py"
 #: How long a landing of main may be without a turn at it or after it.
 GRACE_SECS = 3600
 #: How many tips' results are kept, and how far back on main's first parents they are looked for.
@@ -344,22 +352,51 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
             for u, stamp in to_judge(known, packages, called, stamps, most)]
 
 
+def memory_budget() -> int:
+    """The MB the tool that derives a change's forms before a landing holds itself to."""
+    return tool_memory.read_table(Path(__file__).with_name(tool_memory.TABLE))[MEMORY_TOOL].mem_mb
+
+
+def memory_unit(known: dict[str, Last], span: str, most: int, budget: int) -> list[dict]:
+    """The unit that says `most` MB is near `budget`, or that it no longer is; none where it never was, or is answered."""
+    near = tool_memory.is_near(most, budget)
+    if not near and MEMORY_UNIT not in known:
+        return []
+    said = (f"the forms of {span} took {most} MB to derive, {'near' if near else 'not near'} the {budget} MB past which "
+            f"{MEMORY_TOOL} refuses a landing")
+    return [{"name": MEMORY_UNIT, "argv": ["sh", "-c", 'echo "$1"; exit "$2"', "sh", said, str(int(near))],
+             "inputs": [f"scripts/lib/{tool_memory.TABLE}"], "stamp": stamp}
+            for _, stamp in to_judge(known, {MEMORY_UNIT: MEMORY_UNIT}, [MEMORY_UNIT],
+                                     lambda units: dict.fromkeys(units, "near" if near else "under"), 0)]
+
+
 def print_plan(root: Path, env: dict[str, str], lanes: Callable[[list[str]], list[dict]] | None = None,
-               parts: Callable[[str], list[str]] = parts_here) -> int:
+               parts: Callable[[str], list[str]] = parts_here,
+               derive: Callable[[Path, str], leg_forms.Report] | None = None,
+               peak: Callable[[], int | None] = tool_memory.most_held_mb) -> int:
     """The plan as bx reads it. No line and exit 0 is the answer that nothing is to be judged: bx takes the landing as read
     and the next turn's change starts at it. A turn that could not say what to judge ends otherwise and prints no line, so its
     change is the next turn's."""
     def report_of(span: str) -> leg_forms.Report:
-        tree, base, changed = leg_forms.of_range(root, span)
-        return leg_forms.forms(tree, base, changed, tree.text(row_table.LEGS_TABLE) or "")
+        if derive is not None:
+            report = derive(root, span)
+        else:
+            tree, base, changed = leg_forms.of_range(root, span)
+            report = leg_forms.forms(tree, base, changed, tree.text(row_table.LEGS_TABLE) or "")
+        # Read here: what the plan holds after it is not the derivation's.
+        most = peak()
+        if most is not None:
+            memory.extend(memory_unit(known, span, most, memory_budget()))
+        return report
 
+    memory: list[dict] = []
     tip, named = env.get(TIP_ENV, ""), env.get(KNOWN_ENV, "")
     if not tip or not named:
         print(f"postsubmit-forms: --plan is of a turn bx takes, which names {TIP_ENV} and {KNOWN_ENV}", file=sys.stderr)
         return EXIT_USAGE
     try:
-        units = plan(root, env.get(BASE_ENV, ""), tip, known_units(Path(named).read_text(encoding="utf-8")),
-                     lanes or lanes_at(root, tip), parts, report_of)
+        known = known_units(Path(named).read_text(encoding="utf-8"))
+        units = plan(root, env.get(BASE_ENV, ""), tip, known, lanes or lanes_at(root, tip), parts, report_of) + memory
     except (GitError, OSError, ValueError, KeyError, leg_forms.Unread, ledger.LedgerError) as err:
         print(f"postsubmit-forms: what the landing asks for could not be planned: {err!r}", file=sys.stderr)
         return EXIT_USAGE
@@ -1050,6 +1087,30 @@ def selftest() -> int:
         expect("with nothing known every unit is a line, and the answer is one", said("")[:2] == (EXIT_OK, len(whole)) and whole, said(""))
         expect("with every unit answered no line is the answer", said(answered) == (EXIT_OK, 0, ""), said(answered))
 
+        # Red if a derivation near the hook's budget is not named, stays named after one that is not near, or is named
+        # again at each turn between; or if the turn that never came near pays for the unit.
+        budget = memory_budget()
+        line_mb = math.ceil(budget * tool_memory.NEAR_SHARE)
+
+        def named_at(known_text: str, most: int | None) -> list[dict]:
+            (root / "known").write_text(known_text, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = print_plan(root, {BASE_ENV: based, TIP_ENV: tip, KNOWN_ENV: str(root / "known")}, lane_rows, parts_of,
+                                  lambda _root, span: called_by([])(span), lambda: most)
+            assert code == EXIT_OK, code
+            return [u for u in map(json.loads, out.getvalue().splitlines()) if u["name"] == MEMORY_UNIT]
+
+        near_red = line(MEMORY_UNIT, last={"verdict": "fail", "commit": "c", "at": 5, "stamp": "near"}, red_since="x")
+        for what, known_text, most, want in (("near and new", "", line_mb, ["1"]), ("under and new", "", line_mb - 1, []),
+                                             ("not held", "", None, []), ("near and red", near_red, budget, []),
+                                             ("under and red", near_red, line_mb - 1, ["0"]),
+                                             ("under and passed", line(MEMORY_UNIT, **pass_at(6, "under")), 1, [])):
+            got_named = named_at(known_text, most)
+            expect(f"a derivation {what} asks for the unit that says so: {want}", [u["argv"][-1] for u in got_named] == want, got_named)
+        ran = [subprocess.run(u["argv"], capture_output=True, text=True, check=False) for u in named_at("", line_mb)]
+        expect("the unit fails and says both numbers", [r.returncode for r in ran] == [1]
+               and f"took {line_mb} MB" in ran[0].stdout and f"near the {budget} MB" in ran[0].stdout, ran)
+
         def broken(_ids: list[str]) -> list[dict]:
             raise ledger.LedgerError("the reader ended 1")
 
@@ -1094,7 +1155,5 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    import tool_memory
-
     tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

@@ -742,17 +742,26 @@ def _most_kb(now: int) -> int:
     return most
 
 
+def most_held_mb() -> int | None:
+    """What this tool held at most so far; None where it is not held."""
+    if not isinstance(_HELD.get("limit_mb"), int):
+        return None
+    return _most_kb(_status_kb(os.getpid())[1]) // 1024
+
+
 def most_held() -> str | None:
     """What this tool held at most so far of what it holds itself to, and whether that is near it; None
     where it is not held."""
-    mb = _HELD.get("limit_mb")
-    if not isinstance(mb, int):
-        return None
-    return said_most(_most_kb(_status_kb(os.getpid())[1]) // 1024, mb)
+    most, mb = most_held_mb(), _HELD.get("limit_mb")
+    return said_most(most, mb) if most is not None and isinstance(mb, int) else None
+
+
+def is_near(most: int, mb: int) -> bool:
+    return most >= mb * NEAR_SHARE
 
 
 def said_most(most: int, mb: int) -> str:
-    near = f"; NEAR it, past {NEAR_SHARE:.0%}" if most >= mb * NEAR_SHARE else ""
+    near = f"; NEAR it, past {NEAR_SHARE:.0%}" if is_near(most, mb) else ""
     return f"held {most} MB at most of the {mb} MB it holds itself to{near}"
 
 
