@@ -1,0 +1,37 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A QUIC link reads the handshake on its bidirectional stream alone until the session is established, on both engines, as upstream does (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `associated_link.start_rx(transport, other_lease);`). The datagrams of a mixed-reliability companion and the streams of the other priorities were read from the start, so a message the peer sent right after its OpenAck could reach a dialler that still waited for the OpenAck, and end the open. What arrives beside the handshake is left unread: a stream is held by QUIC's flow control, a datagram by the connection's receive buffer.
+
+The same step found that the cooperative engine wrote its handshake on the wrong stream. A link of that engine did not carry the priority of a message handed over as bytes, so each left at the default priority, and on a connection of one stream per priority the Init and the Open went out on the data stream. A peer that reads the control stream alone until the session is established, upstream among them, never read them. The link now sends such a message at the priority the session gave it.
+
+Eleven groups of tests that failed on hosted main asked rules the product had moved under them, or held the answer of one build form in every form. Each now states the rule its code follows, and where two build forms answer differently the test holds both answers.
+'''
+changes = '''
+- runtime-tokio: the reader of a QUIC link with a companion or priority streams holds those sources until the link's queue takes the established session's shape
+- coop: a link sends a message handed over as bytes at its priority, where it sent each at the default one
+- coop, link-quic: a stream socket is told that its session is established, and a QUIC connection reads its other streams and its companion's datagrams from then on; a connection of datagrams alone reads them from the start
+- runtime-tokio: the mixed-reliability link test sends its best-effort frame first and establishes the reading end before it reads it
+- coop: a stream is told its session is established through the reader its table is lent by, as main now reads it
+- The two ends of the handshake tests take a zid each, since an acceptor refuses its own (1aac4eb70a3), and a test holds that refusal.
+- A blocking wait inside a call ends with the lease (97528377a00), and a test holds the shorter of the two waits.
+- A chain's admission is the view's to judge (aba3fa6fe38), so the refusal of a mandatory entry is asked of the view.
+- The group, close-scope and keep-alive tests ask the core which form it was built in (b55f78097f3, 21230dfbe29, 89020bcca39) through constants stated once in close_reason and stats_registry.
+- The cooperative engine's tests follow the key-wire forms, the kept batch, the table records and the look's place (1670c590747, c31c154973c, aa1c02391a3, 85809bbed80).
+- The congested fan-out records both forms of its Puts (31dd63a3bc9), and a Layer C1ay leg runs the form without the timestamp stack, which Layer C1 never builds.
+- The control of a given-up chunk reads the chunk's own header, since a put may take the chunk out of its Arc (ae669b21c6b).
+- runtime-tokio: session_fsm_driver_loop reaches no thread any more, and its row leaves system-layer.tsv
+'''
+verification = '''
+- Tests on the tip with main merged, run by name: wz-codecs transport_messages 9, wz-link-quic wire 21, wz-capi-core shm_owner_release 2, wz-conformance-build 1, wz-runtime-coop quic_link, link_body and erased_socket under quic 42
+- wz-capi-coop: 5 of the 6 plan, queryable and look tests this changes, over two forms; wz-runtime-tokio under transport-link-quic and routing-router-hat 175, the QUIC, session, keep-alive, close, stats-filter and congested tests; the user-password challenge under its own feature 1; the link-scoped close, QoS band and mixed-reliability QUIC tests under transport-multilink and session-extqos 5
+- Clippy with warnings denied, all targets, on the tip before the last merge of main: wz-runtime-tokio and wz-runtime-coop with quic, wz-link-quic, wz-session-core, wz-session-mcu, wz-capi-coop with quic
+- Size against the merge base: nostd, pdef, api and ship each +0 in flash and RAM
+- The 18 static gates pass; the entity holders verdict is red on types this does not change
+- Not run: a_reporting_open_s_plan_keeps_the_rows_its_bytes_are_the_sum_of (runtime-plan with memory-rows), the union form, the board images, the hosted legs
+'''
+carry = '''
+- A session without QoS of the cooperative engine still writes its data on the default priority's stream, where upstream writes it on the control stream; a peer reads every stream once established, so it is heard, and it is a difference and not a loss
+- The mutation reds and the union form of this step are measured after the landing queue has moved
+- two_sessions_that_stop_each_others_read in the cooperative engine still fails in the union of features, where the batch is 65535 bytes: both sessions go down at the fourth turn, cause unmeasured.
+- Run the changed tests once in the union form.
+'''
