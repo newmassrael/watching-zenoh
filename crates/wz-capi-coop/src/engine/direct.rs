@@ -66,6 +66,7 @@ use wz_capi_port::EngineCallbacks;
 use crate::atomic::AtomicBool;
 #[cfg(wz_face_joins)]
 use crate::atomic::{AtomicPtr, AtomicUsize};
+use core::hint::cold_path;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
@@ -6075,6 +6076,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         // (`Session::buffer_back`).
         let waits_for_chain = read.rx().waits_for_chain_buffer();
         if waits_for_chain {
+            cold_path();
             told.holds_input = false;
             told.waits_for_buffer = true;
         }
@@ -6090,6 +6092,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             );
             return ReadTurn::default();
         }
+        cold_path();
         // The node a refused handshake's admission was asked about counts as the node its link
         // reached, as the record's own read of it does (`LinkSession::node`). Told before the
         // session's state: a reader that finds the handshake over (another thread's look at the
@@ -10032,9 +10035,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_runtime_coop::session_drive::LinkWaits;
         // Read anew in the seat, where no other read moves it: one that sat since the door let the
         // look go, or left a later one whose marks are these.
+        // The arms said cold here and in the row's step and walk lie behind their bodies
+        // (`StreamFlow::receive` says why).
         let kept = if seat.waits.any(SessionWaits::MARKED) {
             self.quiet.kept()
         } else {
+            cold_path();
             None
         };
         let (kept_us, marks) = kept.unwrap_or((u64::MAX, 0));
@@ -10042,6 +10048,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let bits = waits.marks() & marks;
         // Anything but a face's input is a port's or a dial's, told by a gathered wait alone.
         if bits == 0 || bits & seat.others != 0 {
+            cold_path();
             return self.read_unmarked(seat, most_us, at);
         }
         let own: &mut ReaderOwn = &mut seat;
@@ -10060,6 +10067,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         own.waits.set(SessionWaits::SCOUTS, false);
         own.waits.set(SessionWaits::DIALS_NAMED, false);
         let Some(mut reading) = self.pass_reading(false, at.now_us) else {
+            cold_path();
             #[cfg(all(test, feature = "threads"))]
             drop(inside);
             return self.stand_up(seat, Err(SessionClosed));
@@ -10089,6 +10097,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             match self.row_turn(face, &mut self.seat_slot(face).0, &mut walk, &pass) {
                 Some(FaceStep::Quiet) => read_us = Some(pass.now_us),
                 Some(FaceStep::Looked(Looked::At { now_us })) => {
+                    cold_path();
                     read_us = Some(now_us);
                     leaves = false;
                 }
@@ -10096,6 +10105,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(all(wz_owners, feature = "group"))]
                 Some(FaceStep::Given) => leaves = false,
                 Some(FaceStep::Looked(Looked::Ended)) | None => {
+                    cold_path();
                     read = Err(SessionClosed);
                     break;
                 }
@@ -10118,6 +10128,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "threads", feature = "udp-listen"))]
         let came = came || self.direct.dial().words.read.marks.sort_told();
         if read.is_ok() && came {
+            cold_path();
             leaves = false;
             read = self
                 .end_pass(
@@ -14261,6 +14272,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             || pass.now_us >= face.words.read.due.life_us()
             || !self.dial_opened.load(Ordering::Relaxed);
         if looks {
+            cold_path();
             #[cfg(test)]
             {
                 if moved {
@@ -15408,6 +15420,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "router", wz_runtime_link_owes))]
         let owed_write = face.site.facts().owes_write();
         if pump_of(slot).is_none() {
+            cold_path();
             return Self::look_unwaited(face);
         }
         // A word to be read anew reads as due at once (`wait_due_ms`), which this step reads.
@@ -15425,6 +15438,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "a row's word says whether its read owes the rest of an Interest's answer"
         );
         let served = if debts.serves() {
+            cold_path();
             self.serve_debts(face, slot, pass, debts)
         } else {
             DebtsServed::NONE
@@ -15449,8 +15463,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // is polled by the link's own wait for room alone (`StreamFlow::service_within`).
         let input = match (gated, served.stopped, input) {
             (false, false, input) => ThroughInput::Walk(input),
-            (true, _, ReadInput::Due) | (false, true, _) => ThroughInput::Serve,
-            (true, _, _) => return Self::look_unwaited(face),
+            (true, _, ReadInput::Due) | (false, true, _) => {
+                cold_path();
+                ThroughInput::Serve
+            }
+            (true, _, _) => {
+                cold_path();
+                return Self::look_unwaited(face);
+            }
         };
         // A step that reads none of the link's input says nothing of what the link holds, and one
         // that is not due reads none of its deadlines, so a move of its session stands in the due
@@ -15460,6 +15480,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The Requests kept while the link owed go before any its input holds, once it owes none.
         #[cfg(wz_owes_answers)]
         if served.hands_kept {
+            cold_path();
             self.hand_kept_of(face, slot);
         }
         // Taken before the link is read, so what is sorted for it from here on is told anew. A face
@@ -15502,6 +15523,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "router")]
             router,
         ) else {
+            cold_path();
             return Self::look_unwaited(face);
         };
         // What the step wrote of what its links owed may have freed the room a Final left in its
@@ -15539,6 +15561,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let own_ms = if in_word && !anew {
             None
         } else {
+            cold_path();
             pump.due_ms(now_ms)
         };
         let due_ms = own_ms
@@ -15573,6 +15596,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // What the face owes still says what its link is waited on for, and by when.
         let left = if debts.serves() {
+            cold_path();
             self.debts_left(face, read, pass, debts)
         } else {
             DebtsLeft::NONE
@@ -15602,6 +15626,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             any(feature = "listen", feature = "group")
         ))]
         if read.rx().chain_room() > room {
+            cold_path();
             self.buffer_back();
         }
         // A step that took a new source off a socket its link shares with a port leaves the port
@@ -15626,6 +15651,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let ended = walked == Walked::Ended;
         if ended {
+            cold_path();
             face.words.owes.end_link();
         }
         self.arm_pump(face, due_us);

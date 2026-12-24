@@ -65,6 +65,7 @@
 use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
 use core::fmt::Debug;
+use core::hint::cold_path;
 use core::mem::MaybeUninit;
 use core::net::{IpAddr, SocketAddr};
 use core::ptr::NonNull;
@@ -2181,10 +2182,12 @@ fn front_lean(held: &[u8], capacity: usize) -> Front {
     let len = lean_length(prefix);
     let whole = len.saturating_add(LEAN_LENGTH_BYTES);
     if whole > capacity {
+        cold_path();
         Front::TooLong
     } else if held.len() < whole {
         Front::Partial { need: whole }
     } else if len == 0 {
+        cold_path();
         Front::Skip(whole)
     } else {
         Front::Batch {
@@ -2284,10 +2287,12 @@ fn front(held: &[u8], capacity: usize) -> Front {
     let len = usize::from(u16::from_le_bytes(prefix));
     let whole = len.saturating_add(STREAM_BATCH_LENGTH_BYTES);
     if whole > capacity {
+        cold_path();
         Front::TooLong
     } else if held.len() < whole {
         Front::Partial { need: whole }
     } else if len == 0 {
+        cold_path();
         Front::Skip(whole)
     } else {
         Front::Batch {
@@ -3695,6 +3700,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // The receive moved the unit to the front of the buffer before it reads for the rest.
         #[cfg(feature = "handshake-sieve")]
         if self.reading_through() {
+            cold_path();
             return self.room_through(bytes, held);
         }
         // Only the batch the front answered lies in no place whole: what follows it is read where
@@ -3731,6 +3737,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // the client, size ledger, about 700 B each).
     #[inline(never)]
     fn receive(&self, mut f: OnUnit<'_>) -> bool {
+        // The arms said cold (`cold_path`) lie behind the body, so that the lines a common turn
+        // passes hold the code it runs: an arm's place in the text costs the turn that does not
+        // take it a line or a part of one.
+        //
         // A socket that lends each datagram where it queued it is read there, with no buffer.
         if let Some(peer) = self.datagram() {
             if self.datagram_socket().lends_in_place() {
@@ -3738,10 +3748,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
         }
         if self.gone() {
+            cold_path();
             return false;
         }
         // A receive from inside `f` finds the buffer lent and reads nothing.
         let Ok(mut buf) = self.rx.buf.try_borrow_mut() else {
+            cold_path();
             return false;
         };
         // A link of a pool that holds no buffer and finds none free reads nothing: what its peer
@@ -3762,6 +3774,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             buf.bytes_watched()
         };
         let Some((mut bytes, mut holders)) = view else {
+            cold_path();
             return false;
         };
         let mut pooled = holders.is_some();
@@ -3834,6 +3847,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         && in_place
                         && self.stream().is_some_and(|state| state.reads_through) =>
                 {
+                    cold_path();
                     unit = Front::Partial {
                         need: STREAM_BATCH_LENGTH_BYTES,
                     };
@@ -3844,6 +3858,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 // unit it cannot read.
                 #[cfg(feature = "handshake-sieve")]
                 Front::TooLong if self.stream().is_some_and(|state| state.reads_through) => {
+                    cold_path();
                     match self.through_from(bytes, start, held) {
                         Ok(now) => held = now,
                         Err(answer) => {
@@ -3858,6 +3873,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 // (`vendor/zenoh-pico/src/transport/common/rx.c` @
                 // `return _Z_ERR_TRANSPORT_NO_SPACE;`), or the line's bytes are passed over.
                 Front::TooLong => {
+                    cold_path();
                     unit = self.framing().unreadable(held.wrapping_sub(start));
                     continue;
                 }
@@ -3865,6 +3881,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 // what the link owes written first, and the link ends.
                 // A send that holds the send half now writes what is owed itself.
                 Front::Closed => {
+                    cold_path();
                     wz_session_core::diag_debug!(
                         target: wz_session_core::diag::LINK_TARGET,
                         "closed-by-peer decided at the framing: its peer's end among {held} bytes"
@@ -3877,6 +3894,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 // link owes written first as for the peer's end: the link still carries bytes, so
                 // the session's `loss-close` policy may have a Close tell the peer why.
                 Front::Refused => {
+                    cold_path();
                     self.write_rest_last();
                     self.end(LostCause::Unreadable);
                     break None;
@@ -3911,6 +3929,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                             count.get(core::sync::atomic::Ordering::Acquire) > 1
                         });
                         if shared {
+                            cold_path();
                             (bytes, holders) = match buf.leave(start, held) {
                                 Some(view) => view,
                                 None => break None,
@@ -3922,6 +3941,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         // starts over at its front with no move: what a stream that cuts its
                         // batches where they end finds at every read.
                         if !shared && start < held {
+                            cold_path();
                             // `start < part.len()` is the one check `copy_within` makes of a
                             // range from `start` to a front it moves to, so it is decided here.
                             if let Some(part) = bytes.get_mut(..held) {
@@ -3965,6 +3985,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     };
                     match read {
                         Ok(Some(0)) => {
+                            cold_path();
                             // With the room the read was asked for: a read of no room reads no
                             // bytes whatever its peer did.
                             wz_session_core::diag_debug!(
@@ -3982,6 +4003,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                             more = n == asked;
                             #[cfg(feature = "handshake-sieve")]
                             if self.reading_through() {
+                                cold_path();
                                 unit = self.read_through(
                                     bytes,
                                     start,
@@ -3997,11 +4019,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         read => {
                             more = false;
                             if let Err(e) = read {
+                                cold_path();
                                 self.error.set(e);
                             }
                             let Some(first) = self.error.get() else {
                                 break Some(unit);
                             };
+                            cold_path();
                             self.end(first.cause());
                             break None;
                         }
@@ -4300,6 +4324,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let held = bytes.get_mut(start..held).unwrap_or_default();
         #[cfg(feature = "handshake-sieve")]
         if self.reading_through() {
+            cold_path();
             return self.front_through(held);
         }
         #[cfg(feature = "transport-lowlatency")]
