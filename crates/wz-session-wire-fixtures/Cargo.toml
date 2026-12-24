@@ -7,9 +7,9 @@
 # production decoder).
 #
 # Before Stage 5 these craft_*_wire helpers + their transport-header
-# constants were copy-pasted across wz-runtime-tokio/tests/{session_fsm_
-# accepting_path, session_fsm_driver_loop, session_fsm_inbound_dispatch}.rs
-# AND re-rolled a third time inside wz-mcu-session-acceptor. The bytes are
+# constants were copy-pasted across the session_fsm_accepting_path,
+# session_fsm_driver_loop and session_fsm_inbound_dispatch tests (now
+# wz-session-core/tests/it/files/handshake) AND re-rolled a third time inside wz-mcu-session-acceptor. The bytes are
 # byte-identical (verified against zenoh-pico by the wz-integration-tests
 # layer3_* codec tests), so the duplication was pure SSOT debt. This crate
 # hosts them once.

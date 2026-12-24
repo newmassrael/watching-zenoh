@@ -2034,7 +2034,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":104,"key":"kind","values":[...],
+ *     {"name":"fields","revision":105,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -2477,7 +2477,7 @@ extern "C" {
  * define, calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
-#define WZ_DISSECT_ABI_REVISION 73
+#define WZ_DISSECT_ABI_REVISION 74
 
 /* Symbol/memory-contract revision. Not a JSON-shape revision. This is the
  * revision the LOADED library reports; the block above says why it exists
@@ -7652,7 +7652,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * The document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":104,"key":"state",
+ *     "value_families":[{"name":"fields","revision":105,"key":"state",
  *                        "values":["decoded","encoding_mismatch",...]}, ...]
  *
  * every key in every document whose VALUE this build draws from a closed set,
@@ -9852,7 +9852,7 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  * writes them (`1`, `4.1`, `$.x`), at most 64. `after_seq` is the cursor, as
  * for wz_dissect_live_fields_since.
  *
- *     {"document":{"name":"field_values","revision":7},
+ *     {"document":{"name":"field_values","revision":8},
  *      "window":{"after_seq":0,"through_seq":2},"paths":["1"],
  *      "records":[{"seq":1,"record":0,"time_ns":1000000,"keyexpr":"demo/pose",
  *                  "keyexpr_source":"wire","segment":null,
@@ -10056,6 +10056,82 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
                                               const char *paths,
                                               uint64_t after_seq,
                                               uint64_t max_rows, char **out);
+
+/* One question of wz_dissect_live_field_values_asked: a payload field path, and
+ * the key it is asked about. Two pointers, laid down for good, and like
+ * wz_dissect_proto_file it is raw memory a consumer fills by OFFSET. */
+typedef struct wz_dissect_value_question {
+    /* NUL-terminated UTF-8: the path, as a decoded field's `path` writes it. */
+    const char *path;
+    /* NUL-terminated UTF-8: the key expression whose messages it is asked of,
+     * or NULL for every message the selector picks. */
+    const char *keyexpr;
+} wz_dissect_value_question;
+
+/* (ABI 74) -- wz_dissect_live_field_values_since_window ASKED BY QUESTIONS THAT
+ * NAME THEIR KEYS, and with at most `max_value_bytes` bytes of each value.
+ *
+ * WHAT IT IS FOR. A message can carry one byte string of two megabytes beside a
+ * few numbers, and a cell that shows the start of it does not need the rest. And
+ * a consumer that draws path `1` of one key and path `1` of another wants each
+ * from its own key's messages, in one call.
+ *
+ *     static const wz_dissect_value_question ask[2] = {
+ *         {"1", "demo/pose"}, {"4.1", "demo/image/front"}};
+ *     wz_dissect_live_field_values_asked(h, decls, "", ask, 2, 256, cursor, 0,
+ *                                        &doc);
+ *
+ * THE QUESTIONS. A value is written when its path was asked of the key its
+ * message is read under: the record's `keyexpr`, and for a message a transfer
+ * moved the key it was announced by. So a message that came in pieces is asked
+ * about by its own key. A message no question is of is not decoded and has no
+ * record. Two records are written whatever was asked, because their key is not
+ * known to be another: one whose key id no declaration resolves
+ * (`keyexpr_unresolved`), and a piece of a transfer that did not complete its
+ * message. At most 64 questions; one asked twice is written once, and `paths`
+ * lists each path once, in the order first asked.
+ *
+ * THE LIMIT. At most `max_value_bytes` bytes of a string or a byte string are
+ * written into `typed_value`, and 0 is no limit. Under a limit every entry of
+ * `values` ends with two more keys, at values-document revision 8:
+ *
+ *     {"path":"4.1","type":"bytes","typed_value":"AAEC...","enum_number":null,
+ *      "whole_bytes":2000000,"cut":true}
+ *
+ * `whole_bytes` is the size of the whole value, a string's in UTF-8, and `null`
+ * for a value that is neither a string nor a byte string; `cut` is whether what
+ * is written is less than that. The bytes counted are the value's own, not the
+ * base64 or the escapes that spell it. A cut string ends at a character, so it
+ * can be up to three bytes shorter than the limit. With 0 the two keys are not
+ * written and the document is the older function's.
+ *
+ * WHAT THE LIMIT SAVES, AND WHAT IT DOES NOT. The decoder is given the limit: it
+ * keeps the first bytes of a value and steps over the rest by the length its
+ * format wrote before it, so what follows the limit is neither copied, escaped,
+ * spelled in base64 nor, in a string, checked for being UTF-8 -- a protobuf, CBOR
+ * or CDR string that stops being UTF-8 past the limit is read and not refused.
+ * Three values are read to their end and not copied, because nothing states
+ * where or how long that is: a JSON string, a CDR `wstring`, and the text of a
+ * protobuf field no schema names. A message that arrived in fragments is put
+ * together once to be read, and a payload whose declared encoding is a text, a
+ * JSON or a CBOR one is checked against it whole.
+ *
+ * @bound max_value_bytes work-ceiling -- a value is read and copied no further
+ * than it but for the three above, and one it cuts says so (`cut`) beside its
+ * whole size (`whole_bytes`).
+ *
+ * @bound max_rows work-ceiling -- as for
+ * wz_dissect_live_field_values_since_window.
+ *
+ * WZ_DISSECT_ERR_INVALID_ARG for a NULL pointer (`keyexpr` alone may be NULL),
+ * text that is not UTF-8, no question or more than 64, a path that is empty or
+ * holds a control character or edge whitespace, and a `keyexpr` that is not a key
+ * expression. Otherwise refused as wz_dissect_live_field_values_since is. `h` is
+ * not const, for wz_dissect_live_fields_since's reason. */
+int wz_dissect_live_field_values_asked(
+    wz_dissect_live *h, const char *declarations, const char *selector,
+    const wz_dissect_value_question *questions, size_t question_count,
+    uint64_t max_value_bytes, uint64_t after_seq, uint64_t max_rows, char **out);
 
 /* (ABI 55) -- THE ROWS AFTER A CURSOR WITHOUT THEIR FIELD TREES, in CBOR: the
  * `row_facts` document, into a buffer YOU own.
@@ -10385,6 +10461,43 @@ int wz_dissect_live_row_facts_since_flagged(
     wz_dissect_live *h, const unsigned char *bytes, size_t len,
     const char *declarations, uint64_t after_seq, uint64_t max_rows,
     uint32_t flags, unsigned char *out, size_t cap, size_t *needed);
+
+/* (ABI 74) -- wz_dissect_live_row_facts_since_flagged WITH AT MOST
+ * `max_value_bytes` BYTES OF EACH VALUE: with `max_value_bytes` 0 it is that
+ * function, byte for byte.
+ *
+ * WHAT IT IS FOR. A row's `payload_decode` writes every field of its payload, so
+ * a row whose message carries one byte string of two megabytes was an answer of
+ * more than that, spelled twice, for a list that shows one line of it.
+ *
+ * Under a limit a string's or byte string's `value` and `typed_value` hold at
+ * most that many of its bytes, and every entry of every `fields` list of a
+ * `payload_decode` ends with `whole_bytes` and `cut` (row-facts revision 46), by
+ * the rules of wz_dissect_live_field_values_asked: what is counted, where a
+ * string is cut, what is not checked and what is still read to its end are the
+ * same there and here. A `value` that states a count of bytes states the whole
+ * value's. A field walked without its type has a null `typed_value`, and its two
+ * keys are said of `value`.
+ *
+ * The digests `revised` is found by are of the rows as written, so the handle's
+ * memory holds one limit: a call under another begins the memory again, as
+ * another declaration text does, and that document writes every head.
+ *
+ * @bound max_value_bytes work-ceiling -- as for
+ * wz_dissect_live_field_values_asked.
+ *
+ * @bound max_rows work-ceiling -- as for wz_dissect_live_row_facts_since.
+ *
+ * @bound cap buffer-capacity -- the size of YOUR buffer, as for
+ * wz_dissect_live_row_facts_since: below the length nothing is written.
+ *
+ * Refused as wz_dissect_live_row_facts_since_flagged is. `h` is not const, for
+ * wz_dissect_live_fields_since's reason. */
+int wz_dissect_live_row_facts_limited(
+    wz_dissect_live *h, const unsigned char *bytes, size_t len,
+    const char *declarations, uint64_t after_seq, uint64_t max_rows,
+    uint32_t flags, uint64_t max_value_bytes, unsigned char *out, size_t cap,
+    size_t *needed);
 
 /* (ABI 42) -- THE CALLBACK A LONG CALL ASKS HOW IT IS GOING, and that can stop it.
  *

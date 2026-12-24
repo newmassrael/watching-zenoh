@@ -43,8 +43,8 @@
 //! cookie, and echoes THAT cookie in its `OpenSyn`. So the
 //! `cookie_valid()` admission guard (drive.rs §2.7) passes against a real
 //! round-tripped cookie — not a value the test pre-computed and fed to both
-//! sides. The crafted-wire shape itself is borrowed verbatim from the AP
-//! `session_fsm_accepting_path::r78` fixture so the two profiles inspect the
+//! sides. The crafted-wire shape itself is the one the session core's
+//! `session_fsm_accepting_path::r78` tests feed so the two profiles inspect the
 //! same handshake bytes.
 //!
 //! The peer reacts after EVERY drive iteration, not only when the loop raises

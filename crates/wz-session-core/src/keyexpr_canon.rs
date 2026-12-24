@@ -2383,10 +2383,10 @@ mod tests {
     // ── Wild-run reorder (R311y564) ──
 
     /// A `*` inside a wild run is REORDERED before the `**`, never
-    /// dropped. Every expectation here was read off the real
-    /// `libzenohpico.so` by a C probe, not derived from this
-    /// implementation — the rule this replaced was self-consistent
-    /// and wrong, so a hand-written expectation is what let it live.
+    /// dropped. Each input here is put to zenoh-pico's own `_z_keyexpr_canonize` beside this
+    /// one, and the two answers held equal, by `canon_agrees_with_pico_on_a_star_after_a_double_star`
+    /// (`crates/wz-integration-tests/tests/it_zenoh_pico_sys/files/layer3_keyexpr_canon.rs`): the
+    /// expectation stated here is the same answer, kept so a run of this crate alone reads it.
     #[test]
     fn canon_reorders_a_single_star_ahead_of_a_double_star() {
         assert_eq!(
@@ -2398,14 +2398,16 @@ mod tests {
     }
 
     /// The ONE case the two references split on: pico ENDS the wild
-    /// run at a `$*` chunk, so the `**` stays in front.
+    /// run at a `$*` chunk, so the `**` stays in front. Held to zenoh-pico's own answer by
+    /// `canon_agrees_with_pico_on_a_star_after_a_double_star`.
     #[test]
     fn the_pico_dialect_does_not_fold_a_dollar_star_into_the_run() {
         assert_eq!(canonize_keyexpr("**/$*/temp").unwrap(), "**/*/temp");
         assert_eq!(canonize_keyexpr("**/$*$*/temp").unwrap(), "**/*/temp");
     }
 
-    /// …and zenoh-c folds it, so the `*` comes out in front.
+    /// …and zenoh-c folds it, so the `*` comes out in front. Held to the real `libzenohc`'s
+    /// answer by the `canonize[**/$*/temp]` line of `zenoh_c_pure_function_oracle.rs`.
     #[test]
     fn the_zenoh_c_dialect_folds_a_dollar_star_into_the_run() {
         assert_eq!(
@@ -2756,13 +2758,11 @@ mod tests {
     /// disagreement on any text means the move changed what the drop-in accepts.
     ///
     /// ⚠ The number of texts accepted, 239, is not this test's own: the same
-    /// texts were put once to a real `libzenohc` built from zenoh-c 1.10.1
-    /// (`z_view_keyexpr_from_str`, the constructor the drop-in stands in for) and
-    /// it accepted 239 and the SAME 239, none more and none fewer. That run
-    /// cannot be repeated from this tree, since the oracle is machine-local, so
-    /// it is recorded here as the number the assertion below holds this
-    /// validator to. A change that moves it has moved away from upstream, or
-    /// upstream moved and the pin with it.
+    /// texts are put to the real `libzenohc` of the pin (`z_view_keyexpr_from_str`, the
+    /// constructor the drop-in stands in for) and to the drop-in by the `view_walk` lines of
+    /// `zenoh_c_pure_function_oracle.rs`, which hold the two to the same count and the same
+    /// texts. The number is kept here so a run of this crate alone reads it; a change that moves
+    /// it has moved away from upstream, which that oracle names.
     #[test]
     fn the_validator_accepts_exactly_the_texts_that_are_their_own_zenoh_c_canonical_form() {
         const ALPHABET: [u8; 6] = *b"a*$/#?";

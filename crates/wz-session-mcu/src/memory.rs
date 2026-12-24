@@ -149,6 +149,25 @@ impl MemoryNetwork {
         None
     }
 
+    /// Put `bytes` at the end bound on `to` as a datagram `from` sent it: what a peer writes that
+    /// no session of this build does.
+    #[cfg(all(
+        test,
+        feature = "dial",
+        feature = "held-sessions",
+        not(feature = "session-slot")
+    ))]
+    pub(crate) fn put_at(&self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) {
+        self.queues
+            .borrow_mut()
+            .get_mut(&to)
+            .expect("an end is bound there")
+            .push_back(Waiting {
+                from,
+                bytes: bytes.to_vec(),
+            });
+    }
+
     /// How many datagrams are waiting at `at`, for a test that asserts a send
     /// reached an end nobody has read yet.
     pub fn waiting_at(&self, at: SocketAddr) -> usize {

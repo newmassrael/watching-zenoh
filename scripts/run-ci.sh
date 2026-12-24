@@ -3941,6 +3941,11 @@ layer_c0_test_discipline() {
     _runci_leg tool_install_inputs_gate.selftest -- bash scripts/wz-verify.sh tool_install_inputs_gate --selftest
     _runci_leg tool_install_inputs_gate --after tool_install_inputs_gate.selftest -- \
         bash scripts/wz-verify.sh tool_install_inputs_gate
+    # A BUILD SCRIPT TELLS CARGO WHAT IT READS, ON EVERY WAY THROUGH. One that prints no rerun-if is taken to
+    # have read every file of its package, so an edit of a test builds the crate and its dependents again.
+    _runci_leg build_script_rerun_gate.selftest -- bash scripts/wz-verify.sh build_script_rerun_gate --selftest
+    _runci_leg build_script_rerun_gate --after build_script_rerun_gate.selftest -- \
+        bash scripts/wz-verify.sh build_script_rerun_gate
     # A FUNCTION A SCRIPT CALLS IS DEFINED WHERE IT IS CALLED FROM. Bash looks a command up when it
     # reaches it, so a definition deleted with its calls left ends with 127 in whichever lane runs
     # one of them first. The commit hook and the check before a landing ask the same gate.
@@ -5730,6 +5735,9 @@ layer_c0_test_discipline() {
     # The rule of a row of the pico ceiling that the gate above and the Windows package job share:
     # a lock is held by the compiler that judges it.
     _runci_leg pico_host_ceiling.selftest -- python3 scripts/lib/pico_host_ceiling.py --selftest
+    # What that job reads of an earlier commit when the runner's compiler is new to a row: the
+    # commit's own lane, driven here on one that stands in for it.
+    _runci_leg pico_windows_recorded.selftest -- python3 scripts/lib/pico_windows_recorded.py --selftest
     # The size ledger (docs/c-abi-architecture.md P9), which reads one case of the gate above by
     # area: its symbol readers, its classification rules and its ratchet on synthetic input, and the
     # committed ledger held to its own rules.
@@ -9546,18 +9554,6 @@ layer_c1bb_cargo_test_qos() {
     # negotiated metadata onto the link's egress-selection inputs (zenoh's
     # `link.reconfigure` at the end of establishment) compile only with it.
     _runci_leg multilink -- _runci_guarded_test "C1bb multilink::" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast --lib multilink:: --quiet
-    # The `QoSLink` arm of the establishment-extension rejects: the Close reason
-    # an acceptor sends for a body it cannot read, and the control that a readable
-    # one is answered. The file is gated on `session-extqos`, which no default run
-    # builds.
-    wz_test_args wz-runtime-tokio init_qos_link_reject
-    _runci_leg init-qos-link-reject -- _runci_guarded_test "C1bb init_qos_link_reject" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast "${WZ_TEST_ARGS[@]}" --quiet
-    # The multilink arm of the same rejects, on the same build: the Close reason an
-    # acceptor sends for an initiator key it cannot read, and the control that the
-    # key a wz initiator offers is answered. Gated on `transport-multilink`, which no
-    # default run builds.
-    wz_test_args wz-runtime-tokio init_multilink_reject
-    _runci_leg init-multilink-reject -- _runci_guarded_test "C1bb init_multilink_reject" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast "${WZ_TEST_ARGS[@]}" --quiet
     # R311y835 — the per-priority TX staging + strict-priority drain. `batch_tx_tests`
     # otherwise rides the DEFAULT Layer C1 workspace run, and `transport-qos` is not a
     # default feature of wz-runtime-tokio: its `cfg(transport-qos)` cases would be
@@ -9970,6 +9966,11 @@ layer_c1ay_cargo_test_router_hat() {
     # dropped `#[test]` reddens.
     wz_test_args wz-runtime-tokio router_hot_path_cost
     _runci_leg hot-path-allocations -- _runci_guarded_test "C1AY hot path allocations" \
+        cargo test -p wz-runtime-tokio --features routing-router-hat "${WZ_TEST_ARGS[@]}" --quiet
+    # The same figures of the congested path, whose record differs with the timestamp stack: Layer
+    # C1's union of features holds the stack on, so this leg is what runs the record without it.
+    wz_test_args wz-runtime-tokio router_congested_fanout_cost
+    _runci_leg congested-fanout-allocations -- _runci_guarded_test "C1AY congested fan-out allocations" \
         cargo test -p wz-runtime-tokio --features routing-router-hat "${WZ_TEST_ARGS[@]}" --quiet
     # R2734 — THE EIGHTH ARM, and it exists because the seven above cannot see
     # this round's third test. `a_group_query_reaches_a_client_hosted_queryable`
@@ -10440,11 +10441,6 @@ layer_c1af_cargo_test_shm() {
     _runci_leg shm-relay -- _runci_guarded_test "C1af shm_relay" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp,codec-request,codec-response,routing-router-hat --lib shm_relay --quiet
     wz_test_args wz-runtime-tokio shm_e2e
     _runci_leg shm-e2e -- _runci_guarded_test "C1af shm_e2e" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
-    # The shared-memory arm of the establishment-extension rejects, on the same build:
-    # the Close reason an initiator sends for an OpenAck commitment it cannot honour,
-    # and the control that the same OpenAck with no offer behind it is ignored.
-    wz_test_args wz-runtime-tokio open_shm_reject
-    _runci_leg open-shm-reject -- _runci_guarded_test "C1af open_shm_reject" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     # R3122 -- the last two clippy runs are builds the lines before them do not reach: the runtime
     # with multilink, where the three tests of the leg above compile, and the core with the
     # extension and a codec that carries no buffer, where R3111's wrapper once named a function
@@ -10487,18 +10483,7 @@ layer_c1af_cargo_test_shm() {
 #      is the bare lean Push and `compresses_batches()` is false while
 #      `is_compression()` stays true; WITHOUT it the BatchHeader is present, which
 #      is what catches an over-broad suppression;
-#   4. runs transport_mode_pairs_e2e -- R311y435's two option-atom PAIRS for the
-#      mode pairs R311y434's carry named as unread and untested: qos x
-#      compression (the wrap is OUTSIDE the ext_qos-bearing Frame, as upstream,
-#      where every per-priority queue shares one BatchConfig --
-#      common/pipeline.rs:719) and batching x lowlatency (an ACTIVE batching
-#      window accumulates NOTHING on a lean session, because upstream's lean
-#      transport has no pipeline at all -- lowlatency/tx.rs:30-51 -- and wz
-#      reproduces that by ORDERING the lean early-return ahead of the batching
-#      arm). All four REDs were measured separately,
-#      including provoking each byte assertion on its own because the invariant
-#      assertion panics first (the R311y434 discipline);
-#   5. clippy-gates the combined cfg --all-targets (the only build where all the
+#   4. clippy-gates the combined cfg --all-targets (the only build where all the
 #      composed data paths + the shared establish_capability_pair helper compile
 #      together).
 layer_c1ag_cargo_test_transport_compose() {
@@ -10510,8 +10495,6 @@ layer_c1ag_cargo_test_transport_compose() {
     _runci_leg shm-put-with-no-resolver -- _runci_guarded_test "C1ag shm_put_with_no_resolver" cargo test -p wz-session-core --features transport-shm,codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp --lib shm_put_with_no_resolver --quiet
     wz_test_args wz-runtime-tokio transport_compose_e2e
     _runci_leg transport-compose-e2e -- _runci_guarded_test "C1ag transport_compose_e2e" cargo test -p wz-runtime-tokio --features transport-lowlatency,session-extcompression,session-extshm,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio transport_mode_pairs_e2e
-    _runci_leg transport-mode-pairs-e2e -- _runci_guarded_test "C1ag transport_mode_pairs_e2e" cargo test -p wz-runtime-tokio --features transport-qos,transport-lowlatency,session-extcompression,transport-batching,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-lowlatency.session-extcompression..transport-unicast.transport-link-tcp -- \
         _c1ag_cargo clippy -p wz-runtime-tokio --all-targets --features transport-lowlatency,session-extcompression,session-extshm,transport-unicast,transport-link-tcp --quiet -- -D warnings
     _runci_leg clippy-runtime-tokio-alltargets.transport-qos.transport-lowlatency..transport-unicast.transport-link-tcp -- \
@@ -13580,21 +13563,13 @@ layer_c1ca_cargo_test_derived_initial_sn() {
 # R311kc and, until R311y817, silently `min()`ed the fourth down and
 # completed the handshake.
 #
-# Its own leg because no other leg selects `--test
-# session_fsm_driver_loop` — the file rides Layer C1's unfiltered
-# `--workspace` run, where a target that stopped being compiled, or a
-# `#[cfg]` that stopped matching, would only make a summary number
-# smaller. That is the R311y807 / R311y814 / R311y816 class: a run that
-# selects zero tests still exits 0.
-#
-# The leg runs the WHOLE target, at the default feature set, rather than a
-# name filter: this is the file where the initiator's rejection rules live.
-# Two arms are `codec-push`-gated, so the lane deliberately passes no
-# `--features` and runs the default union.
+# A layer of its own, so a target that stopped being compiled, or a `#[cfg]` that stopped
+# matching, is a layer that ran no test and not a smaller number in the summary of a wide
+# run. It runs the file's tests over the core alone, in the one form their module asks for
+# (`crates/wz-session-core/tests/it/files/handshake/mod.rs`).
 layer_c1cb_cargo_test_init_ack_admission() {
-    wz_test_args wz-runtime-tokio session_fsm_driver_loop
     _runci_guarded_test C1cb \
-        cargo test -p wz-runtime-tokio "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        cargo test -p wz-session-core --features accept-cookie,codec-close,codec-declare,codec-frame,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,session-extcompression,session-extqos,session-extshm,session-unicast,session-unicast-accept,session-unicast-open,south-subregions,transport-batching,transport-fragmentation,transport-keepalive,transport-lowlatency,transport-multilink,transport-qos --test wz_session_core_it files::handshake::session_fsm_driver_loop:: --quiet || return 1
 }
 
 # ─── Layer C1cg — subsystem runtime partitioning (R311y825) ──
@@ -16695,7 +16670,7 @@ layer_c1bw_analyze_cli() {
     }
     _c1bw_binary_set() {
         local listing
-        listing="$(_c1bw_cargo test -p wz-analyze --test binary -- --list 2>/dev/null)" \
+        listing="$(_c1bw_cargo test -p wz-analyze --test wz_analyze_system -- --list 2>/dev/null)" \
             || { echo "  C1bw FAIL: the binary-level tests did not list"; return 1; }
         _c1bw_pinned "$listing" "from the binary test target" \
             the_binary_decrypts_a_capture_given_a_key_log_on_the_command_line \
@@ -16894,7 +16869,7 @@ layer_c1by_replay_engine() {
     }
     _c1by_binary_set() {
         local listing
-        listing="$(_c1by_cargo test -p wz-replay --test wz_replay_binary -- --list 2>/dev/null)" \
+        listing="$(_c1by_cargo test -p wz-replay --test wz_replay_system -- --list 2>/dev/null)" \
             || { echo "  C1by FAIL: the binary tests did not list"; return 1; }
         _c1by_pinned "$listing" "from the wz-replay binary target" \
             a_capture_yields_a_plan_naming_its_keyexpr_and_its_payload_length \

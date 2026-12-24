@@ -924,6 +924,20 @@ pub trait LinkWaits: Send + Sync {
         LinkHolds::Untold
     }
 
+    /// The bits of [`Self::marks`] that say `on` holds something ([`Self::holds`]), for as long as
+    /// `on` stands; `None` for an entry this stack marks in no word, the provided form's answer.
+    fn mark_of(&self, on: WaitOn) -> Option<u32> {
+        let _ = on;
+        None
+    }
+
+    /// What every link of this stack's holds, one word read once: a link whose bits
+    /// ([`Self::mark_of`]) are clear holds nothing, as [`Self::holds`] tells it. A bit may be shared,
+    /// so one that is set has its link asked. The provided form marks none.
+    fn marks(&self) -> u32 {
+        0
+    }
+
     /// A readiness set of this stack's, made for one thread that owns some of a session's links
     /// and waits on them alone ([`ReadySet`]): each link registered once, for as long as the
     /// thread owns it, rather than gathered into a wait at every pass. `None` for a stack that

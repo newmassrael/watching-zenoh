@@ -265,6 +265,54 @@ fn question_everything(
         string_door("live_field_values_since_window", |o| {
             wz_dissect_live_field_values_since_window(handle, dec, sel, paths, 1, 3, o)
         });
+        // The same paths, one of them asked of some keys only, and two bytes of
+        // each value: the cut a decoder makes inside a value.
+        let questions = [
+            WzDissectValueQuestion {
+                path: c"1".as_ptr(),
+                keyexpr: core::ptr::null(),
+            },
+            WzDissectValueQuestion {
+                path: c"$.x".as_ptr(),
+                keyexpr: c"demo/**".as_ptr(),
+            },
+        ];
+        string_door("live_field_values_asked", |o| {
+            wz_dissect_live_field_values_asked(
+                handle,
+                dec,
+                sel,
+                questions.as_ptr(),
+                questions.len(),
+                2,
+                0,
+                0,
+                o,
+            )
+        });
+        let mut needed = 0usize;
+        let rc = wz_dissect_live_row_facts_limited(
+            handle,
+            b,
+            n,
+            dec,
+            0,
+            0,
+            0,
+            2,
+            core::ptr::null_mut(),
+            0,
+            &mut needed,
+        );
+        assert!(
+            is_dissect_code(rc),
+            "live_row_facts_limited: answered {rc}, a code the crate does not define"
+        );
+        assert_eq!(
+            rc == WZ_DISSECT_OK,
+            needed > 0,
+            "live_row_facts_limited: answered {rc} and stated {needed}"
+        );
         row_facts_since_flagged(handle, (b, n), dec);
         string_door("live_retention", |o| wz_dissect_live_retention(handle, o));
         string_door("live_memory", |o| wz_dissect_live_memory(handle, o));

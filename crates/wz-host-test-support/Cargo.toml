@@ -46,5 +46,12 @@ libc = "0.2"
 # The certificate and rustls config fixtures of the TLS tests.
 tls-fixtures = ["dep:rcgen", "dep:rustls"]
 
+# The tests whose subject is the host itself, the kernel's account of its sockets, as one
+# executable named after the crate: a run of several packages prints a test by its executable's name
+# alone (`scripts/lib/test_sets.py`).
+[[test]]
+name = "wz_host_test_support_system"
+path = "tests/system/main.rs"
+
 [lints]
 workspace = true

@@ -281,6 +281,19 @@ pub fn text(run: &[u8], from: usize) -> Result<&str, WireError> {
     core::str::from_utf8(run).map_err(|e| refuse(from + e.valid_up_to(), Fault::Text))
 }
 
+/// [`text`]'s first `limit` bytes, cut at a character
+/// ([`wz_session_core::utf8_prefix::utf8_prefix`]).
+///
+/// # Errors
+///
+/// The bytes read are not UTF-8, refused at the first that is not. The bytes
+/// past the limit are not read.
+#[inline]
+pub fn text_within(run: &[u8], from: usize, limit: usize) -> Result<&str, WireError> {
+    wz_session_core::utf8_prefix::utf8_prefix(run, limit)
+        .map_err(|at| refuse(from + at, Fault::Text))
+}
+
 /// How deep a message is that starts at `from` inside one `depth` deep.
 ///
 /// # Errors

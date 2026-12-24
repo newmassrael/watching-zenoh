@@ -1076,6 +1076,8 @@ sha256-compact = ["sha2/force-soft-compact"]
 # `Display` does.
 # `libc` names a POSIX host's family numbers, which differ by host.
 host-address-text = ["dep:libc"]
+# The reader of a peer's KeepAlive. `session-unicast` and `transport-keepalive` bring it, so it is
+# a choice only of a build with neither, which reads a capture or a group.
 codec-keep-alive = ["wz-codecs/codec-keep-alive"]
 codec-close = ["wz-codecs/codec-close"]
 # R311kt — codec-join forwards the wz-codecs JOIN body codec. Gates the
@@ -1260,7 +1262,10 @@ scout-rx-verdicts = []
 # unblocks (the IScriptEngine trait the no_std runtime elides is what Lua
 # needed). The wz-runtime-tokio `transport-unicast` foundational feature
 # forwards here.
-session-unicast = ["dep:sce-rust-runtime", "link-dial-walk"]
+#
+# A session reads its peer's KeepAlive whatever the build: every zenoh peer sends them, and a
+# message a session cannot read ends its link.
+session-unicast = ["dep:sce-rust-runtime", "link-dial-walk", "codec-keep-alive"]
 
 # `retry-schedule`: the waits between the tries of a link's open, and between the rounds of a
 # session that dials its endpoints again, grow by a rule its owner states (`link_life::PaceRule`,
@@ -1744,10 +1749,9 @@ paced-window = ["transport-batching", "session-unicast", "alloc"]
 # the migrated `start_keepalive_worker` / `stop_keepalive_worker` action
 # bodies (the Established-side keepalive cadence). A sender writes the
 # message through its document (`sources/codecs/transport_keep_alive.scxml`),
-# so it takes the KeepAlive codecs of wz-codecs; the receive arm that parses
-# a peer's KeepAlive stays the separate codec-keep-alive axis of this crate.
+# and one that sends a KeepAlive reads its peers' too (`codec-keep-alive`).
 # The wz-runtime-tokio side forwards here.
-transport-keepalive = ["wz-codecs/codec-keep-alive"]
+transport-keepalive = ["codec-keep-alive"]
 
 # A4 — session-reconnect gates the declaration-cache STORAGE on the
 # actions bundle (`declaration_cache` field + the append/prune hooks in
@@ -2392,6 +2396,9 @@ wz-keyexpr-match = { path = "../wz-keyexpr-match", default-features = false, fea
 # path-dep boundary keeps zero test-only code in the production
 # artifact regardless of workspace-level Cargo feature unification.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }
+# The Init and Open a peer sends, as bytes written by hand: what the handshake tests
+# (`tests/it/files/handshake`) feed a session and hold its answer to.
+wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
 # The files of the checkout the tests read at run time, each named by its tree path.
 wz-codegen-build = { path = "../wz-codegen-build" }
 # R311fu — owned->wire `TestWire` projection SSOT for the request/

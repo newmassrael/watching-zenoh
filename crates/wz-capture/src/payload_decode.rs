@@ -1608,6 +1608,11 @@ pub enum PayloadDecoding {
         /// by. `None` when the sample declared no schema, or one that is not
         /// UTF-8 (the row's carried entry spells that one in hex).
         encoding_schema: Option<String>,
+        /// Whether the payload was read under a limit
+        /// ([`crate::payload::formats::FormatMap::limit_values`]), and so
+        /// whether each field is written with its size
+        /// ([`PayloadField::size`]).
+        sized: bool,
     },
     /// R311y873 — the sample's OWN declared encoding contradicts the rule, so
     /// the format was never applied.
@@ -1841,6 +1846,7 @@ impl PayloadDecoding {
                 type_hash: None,
                 chosen_by: ChosenBy::Rule,
                 encoding_schema: None,
+                sized: false,
             },
             // R2170 (open-debt item 546) — the chain grew by one, and it had
             // to: the walk's length is compared against `STATES`, so an eighth
@@ -3069,7 +3075,8 @@ pub fn decode_payload_parts(parts: PayloadParts<'_>, map: &Declarations<'_>) -> 
     // keyexpr, so a format that cannot tell a message from a string by its bytes
     // is told by the declarations instead.
     let holds_a_message = |path: &str| map.declares_under(&keyexpr, path);
-    match format.decode_declared(bytes, &MessagePaths::new(&holds_a_message)) {
+    let limit = map.map.value_limit();
+    match format.decode_within(bytes, &MessagePaths::new(&holds_a_message), limit) {
         Ok(mut fields) => {
             // The spans arrive PAYLOAD-relative and every other span in this
             // listing is MESSAGE-relative (R311y677). Rebasing here is the only
@@ -3105,6 +3112,7 @@ pub fn decode_payload_parts(parts: PayloadParts<'_>, map: &Declarations<'_>) -> 
                 type_hash: format.type_hash().map(String::from),
                 chosen_by,
                 encoding_schema,
+                sized: limit.is_set(),
             }
         }
         Err(why) => {
@@ -3248,6 +3256,7 @@ pub fn write_decoding<W: DocOut>(decoding: &PayloadDecoding, out: &mut W) {
             type_hash,
             chosen_by,
             encoding_schema,
+            sized,
         } => {
             out.key("keyexpr");
             out.text(keyexpr);
@@ -3319,6 +3328,18 @@ pub fn write_decoding<W: DocOut>(decoding: &PayloadDecoding, out: &mut W) {
                 match typed.and_then(|t| t.enum_number) {
                     Some(number) => out.int(i64::from(number)),
                     None => out.null(),
+                }
+                // How much of the value is here, in a document asked for under a
+                // limit and in no other, so a document without one keeps its
+                // text. Written of every field there, on `name`'s rule.
+                if *sized {
+                    out.key("whole_bytes");
+                    match f.size {
+                        Some(size) => out.uint(size.whole_bytes),
+                        None => out.null(),
+                    }
+                    out.key("cut");
+                    out.bool(f.size.is_some_and(|size| size.cut));
                 }
                 out.close_map();
             }
@@ -3701,7 +3722,9 @@ mod tests {
                 type_hash,
                 chosen_by,
                 encoding_schema,
+                sized,
             } => {
+                assert!(!sized, "no limit was asked for");
                 assert_eq!(keyexpr, "demo/a");
                 assert_eq!(type_hash, None, "JSON has no type hash");
                 assert_eq!(rule, demo_rule(), "the one rule declared won");
@@ -4234,6 +4257,7 @@ mod tests {
                 start: 0,
                 end: payload.len(),
                 typed: None,
+                size: None,
             }])
         }
         // `encodings()` NOT overridden — see the struct doc.
