@@ -3531,6 +3531,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             Ok(false) => Err(ReplyError::NoRoom),
             Err(NotWritten) => {
                 self.note_unwritable_reply(parts.rid);
+                // A build that never answers so links no send of the Err.
+                if !crate::policy::ErrForm::of(&self.params.policy).answers_unwritable() {
+                    return Err(ReplyError::Unwritable);
+                }
                 // The Err is read off the same parts, so nothing of it lies under its send.
                 match self.dispatch_reply_parts(parts, SentReply::ErrInPlace) {
                     Ok(true) => Ok(SentReply::ErrInPlace),

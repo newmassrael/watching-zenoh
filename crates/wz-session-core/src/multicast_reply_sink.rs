@@ -304,7 +304,7 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
             if core::mem::take(&mut own) {
                 self.queue.count_unwritable_reply();
             }
-            let Some(err) = parts.err_in_place(self.err_form.unwritable) else {
+            let Some(err) = parts.err_in_place(self.err_form) else {
                 return;
             };
             parts = err;

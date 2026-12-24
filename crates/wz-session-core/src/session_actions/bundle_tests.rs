@@ -7362,7 +7362,7 @@ mod staged_replies {
         let schema = [b's'; 300];
         let refused = past_its_schema(&schema);
         let (control, control_link) = established_bundle();
-        control.send_reply_parts(err_of(refused));
+        control.send_reply_parts(&err_of(refused));
         assert_eq!(
             control.unwritable_replies(),
             0,
@@ -7375,7 +7375,7 @@ mod staged_replies {
             .clone();
         assert_eq!(err.len(), 1, "CONTROL: the Err is one frame");
         for (unwritable, actions, link) in under_each_value() {
-            actions.send_reply_parts(refused);
+            actions.send_reply_parts(&refused);
             assert_eq!(
                 actions.unwritable_replies(),
                 1,
