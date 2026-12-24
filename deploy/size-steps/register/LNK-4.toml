@@ -1,7 +1,7 @@
 title = "a link opened in its call at the resolver's own address"
 design = "docs/size/steps/links-pico.md"
 section = "7"
-status = "not-started"
+status = "withdrawn"
 families = ["links"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-owner-1218"
@@ -9,3 +9,4 @@ owner = "one-owner-1218"
 estimate = [1500, 3300]
 deletes = ["dial::dial_step", "dial::held", "HostWalk", "LinkShape::claim", "PosixTcpSocket::connect_started_with", "PosixTcpSocket::learn_ends", "RawAddr::of", "PosixUdpSocket::bind_on_interface"]
 after = ["LNK-1"]
+reason = "it opens a link over a connect that blocks in its call, so a step of the engine that dials again would wait for a silent peer; the first open and a redial are one dial that begins, is moved by the steps and ends in one place (docs/size/steps/open-engine-driven.md section 4.4)"

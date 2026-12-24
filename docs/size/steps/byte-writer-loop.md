@@ -202,3 +202,26 @@ So the path is a performance cost of the piece limit, recorded in BW-2's row: it
 past `MOST_PIECES` pieces with a last piece cut short, and from a piece of one byte to the largest
 room it copies fewer than twice the largest room in all and takes one block per doubling, which
 `a_last_piece_widened_past_the_most_pieces_copies_less_than_twice_the_largest_room` holds.
+
+### 6.2 LC-8P: a payload no deleter releases, made in one short body
+
+A program that keeps its bytes makes a payload of them for every put, so what `z_bytes_from_static_buf`
+runs is part of the put's cost (replacement LC-8, `docs/design/put-link-choice.md`). It ran
+`slice_from`, the body of every constructor, whose modes, release and refusal for want of room say
+nothing of such a payload. The bodies an 8 B payload passes in a put with no options, instructions and
+stores (a push and a call are stores), x86_64:
+
+| place | zenoh-pico 1.10.2 | instr / stores | wz | before | after, expected |
+|---|---|---:|---|---:|---:|
+| made | `z_bytes_from_static_buf`, `z_bytes_from_slice`, `_z_slice_steal`, `_z_arc_slice_wrap`, `_z_svec_append`; two allocations | 359 / 89 | `slice_from`, `store_bytes` | 77 / 13 | 12 / 3 |
+| handed down | `_z_publisher_put_impl`, `_z_write`, `_z_n_msg_make_push_put`: the payload's share | 16 / 5 | `z_publisher_put`, `publish_kept`, `send_kept`: the payload's share | 18 / 6 | the same |
+| written | `_z_bytes_encode`: the payload alone | 216 / 38 | `PushWire::write_wire`: the message's head and key too | 60 / 9 | the same |
+| let go | `z_bytes_drop`; two frees, two locked operations | 285 / 54 | `z_bytes_drop` in the put's door | 10 / 2 | the same |
+
+zenoh-pico's making, writing and letting go were counted by stepping those functions of its release
+library alone, on the third call; the rest is read from assembly, wz's from more than one image, so
+the sums are not a measurement of a put. No processor count is claimed here.
+
+The step: `bytes_from_static_buf` writes the value's words itself, and `slice_from` calls it for a
+payload no deleter releases, so one body makes every such payload. The other form, `slice_from`'s body
+compiled again for the constant mode, took 144 B more in nostd and pdef and is not taken.

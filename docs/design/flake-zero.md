@@ -175,7 +175,8 @@ no second run that would find it made.
 The environment, the working directory and mutable statics are process-wide, and libtest runs a
 binary's tests on threads of one process: a write there is read by whichever test the schedule
 puts after it. A test takes its state by value (a config, a value of its own); a test whose
-subject is the environment runs it in a child process (as `open_refuses_a_refused_clock` does).
+subject is the environment runs it in a child process (as
+`open_takes_no_clock_bound_from_the_environment` does).
 Files live in a directory the test creates and owns. The order of tests is part of the seed
 (section 5.2), so an order dependence is found and is not luck.
 

@@ -64,7 +64,8 @@ fn ask_until_answered<S: StreamSocket>(
 /// A peer that takes the connection and never answers the handshake: twenty asks each answer that
 /// the stream is not made and none of them waits on the stream below, and the peer has the
 /// client's first handshake record. The CONTROL: the dial that waits spends its budget of waits
-/// on the same silence and is refused, so a wait is counted. Turned red by a turn of the handshake
+/// on the same silence and is refused, so a wait is counted, one more for the connection, which
+/// this network makes in no time. Turned red by a turn of the handshake
 /// that waits for the peer (`TlsStream::connected` calling `wait_readable`).
 #[test]
 fn a_begun_dial_waits_for_nothing_while_the_peer_says_nothing() {
@@ -98,7 +99,11 @@ fn a_begun_dial_waits_for_nothing_while_the_peer_says_nothing() {
         })
         .dial(at(port));
     assert!(matches!(waited, Err(LinkOpenError::Refused)));
-    assert_eq!(network.waits(), 7, "the waiting dial's budget");
+    assert_eq!(
+        network.waits(),
+        8,
+        "one for the connection and the waiting dial's budget"
+    );
 }
 
 /// A peer that answers: the handshake completes over more than one ask, as the peer's records
