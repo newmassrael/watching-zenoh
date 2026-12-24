@@ -594,10 +594,13 @@ pub fn lane_file(scratch: &Path, name: &str, text: &str) -> String {
 /// every run, and the selftest alone is held to `SELFTEST_READS` too ([`declared_reads`]). A run
 /// that exits other than 0 fails, as does a read a declaration does not cover, and a port that
 /// declares no `READS`, each with the declaration that covers what the runs read ([`covering`]),
-/// of every run and of the selftest alone.
+/// of every run and of the selftest alone. A run whose pass is kept is made again over a tree that
+/// holds nothing else as it is ([`crate::apart`]), and says the same there.
 #[cfg(test)]
 pub fn hold_over_this_repository(gate: &'static dyn Gate) {
-    hold_within(gate, HOLD_RUN_LIMIT);
+    // Beside the build's products, on the disk of the checkout where it holds them, so a tree is
+    // links and no copy.
+    hold_within(gate, HOLD_RUN_LIMIT, Some(Path::new(env!("OUT_DIR"))));
 }
 
 /// How much time of its own (`wz_corpus::own_time`) one run of a hold over this repository may take
@@ -637,9 +640,10 @@ const FAILED_LINES: usize = 40;
 /// are, the number of its runs and its longest, so the limit can be held to what runs take, and
 /// each run's exit code. A run that exits other than 0 is a finding too, with what it printed: it
 /// is what the gate judged of this repository, which a lane running that form fails on, so a hold
-/// that passed while a run did not would be a green the gate never gave.
+/// that passed while a run did not would be a green the gate never gave. Where
+/// `apart` names a directory, each run handed no input is made again over a tree made there.
 #[cfg(test)]
-fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
+fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Option<&Path>) {
     for fixture in gate.fixtures() {
         if let Err(why) = ensure_fixture(fixture) {
             wz_corpus::hold::failed(
@@ -677,14 +681,16 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
     let mut count = 0;
     let mut exits = Vec::new();
     let mut red = Vec::new();
+    let mut said = Vec::new();
     for run in runs {
         let argv = run.argv.clone();
+        let fed = !run.stdin.is_empty();
         let traced = wz_corpus::hold::within(limit, move || {
             let cx = Context::new(this_repository()).fed(run.stdin);
             let (report, reads) = traced_main(gate, &cx, &run.argv);
-            (report.code, reads, failed_lines(&report))
+            (report, reads)
         });
-        let ((code, reads, failed), took) = match traced {
+        let ((report, reads), took) = match traced {
             Ok(done) => done,
             Err(took) => wz_corpus::hold::failed(
                 HOLD,
@@ -698,6 +704,7 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
                 ),
             ),
         };
+        let (code, failed) = (report.code, failed_lines(&report));
         count += 1;
         exits.push(format!("`{}` {code}", argv.join(" ")));
         if code != 0 {
@@ -722,6 +729,9 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
             selftest.extend(reads.iter().cloned());
         }
         every.extend(reads);
+        if !fed {
+            said.push(crate::apart::Said { argv, report });
+        }
     }
     uncovered.sort();
     uncovered.dedup();
@@ -770,6 +780,16 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
             uncovered.join("\n"),
             covering(&every),
             covering(&selftest).replacen("const READS", "const SELFTEST_READS", 1)
+        ));
+    }
+    let strays = apart.map_or_else(Vec::new, |scratch| {
+        crate::apart::strays(gate, &this_repository(), &said, scratch, limit)
+    });
+    if !strays.is_empty() {
+        found.push(format!(
+            "reads what its port does not declare, so a pass of it would be kept over a tree that \
+             moved:\n{}",
+            strays.join("\n")
         ));
     }
     if !found.is_empty() {
@@ -1195,7 +1215,7 @@ mod tests {
         gate: &'static G,
         limit: std::time::Duration,
     ) -> String {
-        std::panic::catch_unwind(|| hold_within(gate, limit))
+        std::panic::catch_unwind(|| hold_within(gate, limit, None))
             .expect_err("the hold fails")
             .downcast::<String>()
             .map(|text| *text)
@@ -1278,7 +1298,7 @@ mod tests {
         static REFUSES: Wordless = Wordless { refuses: true };
         static TAKES: Wordless = Wordless { refuses: false };
         // Red when the hold runs a selftest form no lane runs and fails on the refusal.
-        hold_within(&REFUSES, Duration::from_secs(60));
+        hold_within(&REFUSES, Duration::from_secs(60), None);
         // Red when a gate that says it takes no selftest, and runs one, is held without it.
         let finding = hold_finding(&TAKES, Duration::from_secs(60));
         assert!(
@@ -1387,7 +1407,7 @@ mod tests {
             "{finding}"
         );
         // Red when a run within its limit fails the hold.
-        hold_within(&QUICK, Duration::from_secs(60));
+        hold_within(&QUICK, Duration::from_secs(60), None);
     }
 
     #[test]

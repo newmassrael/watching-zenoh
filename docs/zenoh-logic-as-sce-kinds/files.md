@@ -722,6 +722,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/revision_generated.rs` | excluded: generated | The ABI major, released majors and revision, written by `scripts/lib/abi_register.py` from `docs/abi/capi-pico/register.toml`; read with `revision.rs`, which includes it. |
 | `crates/wz-capi-pico/src/sample_miss.rs` | S7 | |
 | `crates/wz-capi-pico/src/scout.rs` | S7 | |
+| `crates/wz-capi-pico/src/scout_world.rs` | excluded: test | The scouting group a unit test stands up for a scout's window and an open's lookup, and the tests over it; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/segment_sender.rs` | S7 | |
 | `crates/wz-capi-pico/src/send_failure_world.rs` | excluded: test | Tests of a client of the simulated world whose link fails a write's send, holds no transport, or whose session is closed; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/serde.rs` | S7 | |
@@ -763,6 +764,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/vacated_entities.rs` | excluded: test | test-only by its declaration in `lib.rs`: what the doors that take a loaned entity answer once it is let go of |
 | `crates/wz-capi-pico/src/version_info.rs` | S7 | |
 | `crates/wz-capi-pico/src/whatami.rs` | S7 | |
+| `crates/wz-capi-pico/src/world_time.rs` | excluded: test | The time base a unit test's sessions and scouts run on; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/write_filter.rs` | S7 | |
 | `crates/wz-capi-pico/src/zid.rs` | S7 | |
 | `crates/wz-capi-port/src/abi_places.rs` | S7 | |
@@ -1029,6 +1031,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/linkstate_pending.rs` | S4 | |
 | `crates/wz-router-core/src/linkstate_routes.rs` | S4 | |
 | `crates/wz-router-core/src/local_face.rs` | S4 | |
+| `crates/wz-router-core/src/member_rows.rs` | S4 | |
 | `crates/wz-router-core/src/net_handle.rs` | S4 | |
 | `crates/wz-router-core/src/persistent_map.rs` | S5 | |
 | `crates/wz-router-core/src/route_cache.rs` | S4 | |
@@ -1047,6 +1050,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/router_forward/face_table.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/face_watch_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/held_route.rs` | S10 | |
+| `crates/wz-router-core/src/router_forward/kept_offloads.rs` | excluded: test | The offloaded sends a test keeps, compiled only under `#[cfg(all(test, ...))]`. |
 | `crates/wz-router-core/src/router_forward/local_publish.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/peer_differential_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/peer_network_tests.rs` | excluded: test | Test-only file by its name. |
@@ -1330,7 +1334,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/uring_reactor.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/vsock_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/writer_queue.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/writer_queue/router_egress_tests.rs` | excluded: test | The router's egress over the engine's real write queue, compiled only under `#[cfg(all(test, ...))]` (`writer_queue.rs:6923-6924`). |
 | `crates/wz-runtime-tokio/src/ws_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/zenoh_config_runtime_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/zero_copy.rs` | S5 | |

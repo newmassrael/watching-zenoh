@@ -547,8 +547,9 @@ fn a_locator_s_streams_reach_the_host_as_written() {
     };
     let listener = links.open_listener(quic(asked)).expect("a listener");
     assert_eq!(listener.local(), quic(asked));
-    let _dial = HeldDial::begin(&links.link_cells(), |place| {
-        links.begin_initiator_for(quic(asked), DialPeer::of("quic/host.example:7447"), place)
+    let _dial = HeldDial::begin(&links.link_cells(), |keep, place| {
+        let peer = DialPeer::of("quic/host.example:7447");
+        links.begin_initiator_for(quic(asked), peer, keep, place)
     })
     .expect("a dial");
     let required = QuicStreams {

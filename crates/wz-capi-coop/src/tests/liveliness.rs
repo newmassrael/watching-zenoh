@@ -867,10 +867,7 @@ fn a_token_answering_a_snapshot_is_the_snapshots_and_an_announced_one_the_subscr
             &wz_capi_port::GetOrder::plain(
                 "demo/ls/**",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Tokens {
-                    timeout_ms: 0,
-                    told: DeadlineTold::Reply,
-                },
+                wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
             ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
@@ -957,10 +954,7 @@ fn a_pico_peers_initial_tokens_reach_every_subscriber_before_a_get_asks_it() {
             &wz_capi_port::GetOrder::plain(
                 "demo/liveliness/alive",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Tokens {
-                    timeout_ms: 0,
-                    told: DeadlineTold::Reply,
-                },
+                wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
             ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {

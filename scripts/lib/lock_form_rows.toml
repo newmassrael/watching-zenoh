@@ -149,6 +149,7 @@
 "class reconnect-pace" = "none"
 "class region-name" = "wire"
 "class remote-declaration-watch" = "none"
+"class replay-cache" = "none"
 "class request-put-del" = "none"
 "class resource-snapshot" = "none"
 "class retry-schedule" = "none"

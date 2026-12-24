@@ -410,14 +410,15 @@ macro_rules! route_event {
     }};
 }
 
+#[cfg(all(test, feature = "transport-fragmentation"))]
+mod kept_offloads;
 #[cfg(test)]
 mod test_engine;
 #[cfg(test)]
 mod test_session;
-use crate::client_store;
 #[cfg(feature = "routing-token-tables")]
 use crate::client_store::ClientTokenStore;
-use crate::declared_rows::DeclaredRows;
+use crate::declared_rows::{self, DeclaredRows};
 use crate::face::{FaceId, ReservedFace};
 use crate::future_interest::{FutureQablStore, FutureSubStore, InterestOrigin};
 use crate::hash::RemoteKeyHasher;
@@ -431,8 +432,9 @@ use crate::interceptor::{
     InterceptorChain, InterceptorConfig, InterceptorContext, InterceptorFlow, InterceptorVerdict,
     JudgedFacts,
 };
+use crate::key_tree::KeyTree;
 #[cfg(feature = "routing-token-tables")]
-use crate::keyexpr_index::KeyexprIndex;
+use crate::key_tree::{HeldKey, KeySet};
 use crate::linkstate_routes::{
     absorb_keyexpr_into, all_query_directions, bring_client_routes, bring_mesh_routes,
     build_declare_queryable_with_info, client_inputs, client_query_route, client_route,
@@ -449,6 +451,7 @@ use crate::routing_region::{
     hat_kind, regions_of, GatewayView, HatKind, InterRegionFilter, RegionMap,
 };
 use crate::routing_spans;
+use crate::rows::Place;
 use crate::tick::{RouterClock, Tick};
 #[cfg(test)]
 use test_engine::SessionFaces;
@@ -754,6 +757,16 @@ struct MeshHat<L: RouterLocks> {
     /// derived.
     #[cfg(feature = "routing-token-tables")]
     tokens: Arc<LinkstatepeerInterest<()>>,
+    /// The token keys this node has advertised into the region, which is what a retraction
+    /// withdraws. The token plane is the one that is filtered by the pin's inter-region filter,
+    /// whose answer moves with things no declaration changes (which neighbours are gateways of a
+    /// region, and the tree that routes a declaration): a node that advertised a token when it
+    /// was the only gateway it knew of, and then learned of a gateway with a larger zid, would
+    /// find "advertised before" false on the withdrawal if it recomputed it, and would leave its
+    /// copy alive in every node it told. Upstream keeps what it propagated (`local_tokens`) and
+    /// withdraws that; this is the same.
+    #[cfg(feature = "routing-token-tables")]
+    advertised_tokens: KeySet,
     /// Whether a write that moves what a memo is read from first gives its draft a memo of its own,
     /// so that the writer keeps what it routes through its draft (the tables' `keeps_draft_routes`).
     keeps_draft_routes: bool,
@@ -818,13 +831,14 @@ impl<L: RouterLocks> MeshHat<L> {
     /// seeds each hat's net from that hat's region
     /// (`zenoh/src/net/routing/hat/router/mod.rs` @ `self.region().bound(),`).
     ///
-    /// `keeps_draft_routes` as the tables' field of that name says, and `keys` the router's.
+    /// `keeps_draft_routes` as the tables' field of that name says, and `keys` is the
+    /// router's tree.
     fn new(
         region: Region,
         self_zid: Zid,
         node_mode: WhatAmI,
         keeps_draft_routes: bool,
-        keys: RemoteKeyHasher,
+        keys: &mut KeyTree,
     ) -> Self {
         // R2893 (751 rule 8d) — the pin builds the south peer region's net with
         // `full_linkstate` off (`zenoh/src/net/routing/hat/peer/mod.rs` @ `Bound::South => {`);
@@ -859,15 +873,18 @@ impl<L: RouterLocks> MeshHat<L> {
             LinkstateNetwork::new_in_region(self_zid, node_mode, region.bound().is_south())
         };
         net.set_full_linkstate(!face_hat);
+        let hasher = keys.hasher();
         Self {
             net: Arc::new(net),
             trees_dirty: false,
             subs: Arc::new(LinkstatepeerInterest::new(keys)),
-            data_routes: DataRoutes::new(keys),
+            data_routes: DataRoutes::new(hasher),
             qabls: Arc::new(LinkstatepeerInterest::new(keys)),
-            query_routes: QueryRoutes::new(keys),
+            query_routes: QueryRoutes::new(hasher),
             #[cfg(feature = "routing-token-tables")]
             tokens: Arc::new(LinkstatepeerInterest::new(keys)),
+            #[cfg(feature = "routing-token-tables")]
+            advertised_tokens: KeySet::new(keys),
             keeps_draft_routes,
         }
     }
@@ -940,6 +957,7 @@ type ClientQabls = ClientQablStore;
 /// querier that asks for complete queryables would read it as one.
 fn merged_qabl_info_in<F: FaceIo, L: RouterEngine>(
     hats: &RegionMap<Hat<F, L>>,
+    keys: &KeyTree,
     ke: &str,
     self_zid: &Zid,
     exclude_face: FaceId,
@@ -954,7 +972,7 @@ fn merged_qabl_info_in<F: FaceIo, L: RouterEngine>(
     };
     let admitted = |declared: &str| aggregate || declared == ke;
     for hat in hats.values().filter_map(Hat::mesh) {
-        for (declared, _zid, info) in hat.qabls.matching_entries(ke, Some(self_zid)) {
+        for (declared, _zid, info) in hat.qabls.on(keys).matching_entries(ke, Some(self_zid)) {
             if admitted(declared) {
                 fold(*info);
             }
@@ -963,7 +981,7 @@ fn merged_qabl_info_in<F: FaceIo, L: RouterEngine>(
     // The client keys that back `ke`, read from each store's index by key; the destination
     // querier's own queryables are not folded.
     for hat in hats.values().filter_map(Hat::broker) {
-        for (_, holders) in hat.qabls.keys_backing(ke, aggregate) {
+        for (_, holders) in hat.qabls.on(keys).keys_backing(ke, aggregate) {
             if let Some(info) = holders.value(Some(exclude_face)) {
                 fold(info);
             }
@@ -985,20 +1003,17 @@ fn merged_qabl_info_in<F: FaceIo, L: RouterEngine>(
 /// on that very key (zenoh unpropagates a resource when nothing is declared on it).
 fn any_sub_matches_in<F: FaceIo, L: RouterEngine>(
     hats: &RegionMap<Hat<F, L>>,
+    keys: &KeyTree,
     ke: &str,
     aggregate: bool,
 ) -> bool {
-    if hats.values().filter_map(Hat::mesh).any(|hat| {
-        hat.subs
-            .matching_entries(ke, None)
-            .iter()
-            .any(|(declared, ..)| aggregate || *declared == ke)
-    }) {
+    let mut meshes = hats.values().filter_map(Hat::mesh);
+    if meshes.any(|hat| hat.subs.on(keys).backs(ke, aggregate)) {
         return true;
     }
     hats.values()
         .filter_map(Hat::broker)
-        .any(|hat| hat.subs.backs(ke, aggregate))
+        .any(|hat| hat.subs.on(keys).backs(ke, aggregate))
 }
 
 /// The liveliness-token twin of [`any_sub_matches_in`] (see `OnTables::any_token_matches`): the
@@ -1006,20 +1021,17 @@ fn any_sub_matches_in<F: FaceIo, L: RouterEngine>(
 #[cfg(feature = "routing-token-tables")]
 fn any_token_matches_in<F: FaceIo, L: RouterEngine>(
     hats: &RegionMap<Hat<F, L>>,
+    keys: &KeyTree,
     ke: &str,
     aggregate: bool,
 ) -> bool {
-    if hats.values().filter_map(Hat::mesh).any(|hat| {
-        hat.tokens
-            .matching_entries(ke, None)
-            .iter()
-            .any(|(declared, ..)| aggregate || *declared == ke)
-    }) {
+    let mut meshes = hats.values().filter_map(Hat::mesh);
+    if meshes.any(|hat| hat.tokens.on(keys).backs(ke, aggregate)) {
         return true;
     }
     hats.values()
         .filter_map(Hat::broker)
-        .any(|hat| hat.tokens.backs(ke, aggregate))
+        .any(|hat| hat.tokens.on(keys).backs(ke, aggregate))
 }
 
 /// The queryable twin of [`any_sub_matches_in`]. An EXISTENCE check, NOT
@@ -1027,28 +1039,25 @@ fn any_token_matches_in<F: FaceIo, L: RouterEngine>(
 /// read would report "backed" even when no queryable exists and suppress every undeclare).
 fn any_qabl_matches_in<F: FaceIo, L: RouterEngine>(
     hats: &RegionMap<Hat<F, L>>,
+    keys: &KeyTree,
     ke: &str,
     aggregate: bool,
 ) -> bool {
-    if hats.values().filter_map(Hat::mesh).any(|hat| {
-        hat.qabls
-            .matching_entries(ke, None)
-            .iter()
-            .any(|(declared, ..)| aggregate || *declared == ke)
-    }) {
+    let mut meshes = hats.values().filter_map(Hat::mesh);
+    if meshes.any(|hat| hat.qabls.on(keys).backs(ke, aggregate)) {
         return true;
     }
     hats.values()
         .filter_map(Hat::broker)
-        .any(|hat| hat.qabls.backs(ke, aggregate))
+        .any(|hat| hat.qabls.on(keys).backs(ke, aggregate))
 }
 
 /// R2906 — what a reader of one client face's declarations on a plane sees:
 /// each keyexpr once, however many ids name it. Every reader goes through this
 /// rather than the face's declarations, so a face with two subscribers on one key
 /// is never delivered to, advertised or counted twice.
-fn face_keyexprs<V>(store: &client_store::ClientStore<V>, face: FaceId) -> HashSet<&str> {
-    store.keys_of(face).map(|key| &**key).collect()
+fn face_keyexprs<V>(declared: declared_rows::Declared<'_, V>, face: FaceId) -> HashSet<&str> {
+    declared.keys_of(face).map(|key| &**key).collect()
 }
 
 /// A client face's liveliness tokens, decl id -> keyexpr (an `UndeclareToken`
@@ -1126,12 +1135,12 @@ struct BrokerHat<F: FaceIo, L: RouterEngine> {
 impl<F: FaceIo, L: RouterEngine> BrokerHat<F, L> {
     /// The client legs' memos are indexed: their writer leaves out only the routes a changed key
     /// reaches, and finds those by the index (`docs/router-table-snapshots.md`, section 6.9).
-    fn new(keeps_draft_routes: bool, keys: RemoteKeyHasher) -> Self {
+    fn new(keeps_draft_routes: bool, keys: &mut KeyTree) -> Self {
         Self {
             subs: Arc::new(ClientSubStore::new(keys)),
-            client_routes: HeldClientRoutes::indexed(keys),
+            client_routes: HeldClientRoutes::indexed(keys.hasher()),
             qabls: Arc::new(ClientQablStore::new(keys)),
-            client_query_routes: ClientQueryRoutes::indexed(keys),
+            client_query_routes: ClientQueryRoutes::indexed(keys.hasher()),
             #[cfg(feature = "routing-token-tables")]
             tokens: Arc::new(ClientTokenStore::new(keys)),
             keeps_draft_routes,
@@ -1169,27 +1178,35 @@ impl<F: FaceIo, L: RouterEngine> BrokerHat<F, L> {
     }
 }
 
-/// R2910 — whether a mesh hat's TOKEN table declares `keyexpr` exactly; the
+/// R2910 — whether a mesh hat's TOKEN table declares the key of `node`; the
 /// token plane of [`FaceRouter::names_a_resource`], split out because the
 /// table exists only under `routing-token-tables`.
 #[cfg(feature = "routing-token-tables")]
-fn mesh_tokens_name<L: RouterLocks>(hat: &MeshHat<L>, keyexpr: &str) -> bool {
-    hat.tokens.source_count(keyexpr) > 0
+fn mesh_tokens_name<L: RouterLocks>(hat: &MeshHat<L>, keys: &KeyTree, node: Place) -> bool {
+    hat.tokens.on(keys).names_node(node)
 }
 
 #[cfg(not(feature = "routing-token-tables"))]
-fn mesh_tokens_name<L: RouterLocks>(_hat: &MeshHat<L>, _keyexpr: &str) -> bool {
+fn mesh_tokens_name<L: RouterLocks>(_hat: &MeshHat<L>, _keys: &KeyTree, _node: Place) -> bool {
     false
 }
 
 /// R2910 — the broker-hat twin of [`mesh_tokens_name`].
 #[cfg(feature = "routing-token-tables")]
-fn client_tokens_name<F: FaceIo, L: RouterEngine>(hat: &BrokerHat<F, L>, keyexpr: &str) -> bool {
-    hat.tokens.names_key(keyexpr)
+fn client_tokens_name<F: FaceIo, L: RouterEngine>(
+    hat: &BrokerHat<F, L>,
+    keys: &KeyTree,
+    node: Place,
+) -> bool {
+    hat.tokens.on(keys).names_node(node)
 }
 
 #[cfg(not(feature = "routing-token-tables"))]
-fn client_tokens_name<F: FaceIo, L: RouterEngine>(_hat: &BrokerHat<F, L>, _keyexpr: &str) -> bool {
+fn client_tokens_name<F: FaceIo, L: RouterEngine>(
+    _hat: &BrokerHat<F, L>,
+    _keys: &KeyTree,
+    _node: Place,
+) -> bool {
     false
 }
 
@@ -1212,7 +1229,7 @@ impl<F: FaceIo, L: RouterEngine> Hat<F, L> {
         self_zid: Zid,
         node_mode: WhatAmI,
         keeps_draft_routes: bool,
-        keys: RemoteKeyHasher,
+        keys: &mut KeyTree,
     ) -> Self {
         if is_leaf(region, node_mode) {
             Hat::Broker(BrokerHat::new(keeps_draft_routes, keys))
@@ -1512,7 +1529,7 @@ struct MeshDeclaredIds {
 }
 
 impl MeshDeclaredIds {
-    fn new(keys: RemoteKeyHasher) -> Self {
+    fn new(keys: &mut KeyTree) -> Self {
         Self {
             subscribers: DeclaredRows::new(keys),
             queryables: DeclaredRows::new(keys),
@@ -1539,11 +1556,11 @@ impl MeshDeclaredIds {
         }
     }
 
-    fn forget_face(&mut self, face: FaceId) {
-        self.subscribers.remove_face(face, |_| ());
-        self.queryables.remove_face(face, |_| ());
+    fn forget_face(&mut self, keys: &mut KeyTree, face: FaceId) {
+        self.subscribers.remove_face(keys, face, |_| ());
+        self.queryables.remove_face(keys, face, |_| ());
         #[cfg(feature = "routing-token-tables")]
-        self.tokens.remove_face(face, |_| ());
+        self.tokens.remove_face(keys, face, |_| ());
     }
 }
 
@@ -1939,7 +1956,11 @@ impl DeclPlane for TokenPlane {
         keyexpr: &str,
         derived: Option<()>,
     ) -> Option<()> {
-        let sent = fwd.tables.advertised_tokens.contains(keyexpr, &target);
+        let tables = &fwd.tables;
+        let sent = tables
+            .mesh(target)
+            .advertised_tokens
+            .contains(&tables.keys, keyexpr);
         (sent || derived.is_some()).then_some(())
     }
     fn remember<
@@ -1953,17 +1974,17 @@ impl DeclPlane for TokenPlane {
         keyexpr: &str,
         value: Option<()>,
     ) {
-        // Read before writing: a write copies the index where a version shares it even when it
+        // Read before writing: a write copies the tree where a version shares it even when it
         // changes nothing, and most declarations leave the record as it was.
-        let all = &mut fwd.tables.advertised_tokens;
-        if all.contains(keyexpr, &target) == value.is_some() {
+        let told = fwd.tables.mesh(target).advertised_tokens;
+        if told.contains(&fwd.tables.keys, keyexpr) == value.is_some() {
             return;
         }
-        let all = Arc::make_mut(all);
+        let keys = Arc::make_mut(&mut fwd.tables.keys);
         match value {
-            Some(()) => all.insert(keyexpr, target),
-            None => all.remove(keyexpr, &target),
-        };
+            Some(()) => told.insert(keys, keyexpr),
+            None => told.remove(keys, keyexpr),
+        }
     }
 }
 
@@ -2067,14 +2088,15 @@ type FaceKeyexprs<'a> = HashMap<FaceId, HashSet<&'a str>>;
 /// face-keyed map, each keyexpr once however many ids name it. A face is owned
 /// by exactly one hat, so no two regions contribute the same face.
 #[cfg(feature = "adminspace-introspection-handlers")]
-fn client_keyexprs<'a, V: client_store::Held + 'a>(
-    stores: impl Iterator<Item = &'a client_store::ClientStore<V>>,
+fn client_keyexprs<'a, V: crate::client_store::Held + 'a>(
+    stores: impl Iterator<Item = &'a crate::client_store::ClientStore<V>>,
+    keys: &'a KeyTree,
 ) -> FaceKeyexprs<'a> {
     stores
         .flat_map(|store| {
             store
                 .faces()
-                .map(move |face| (face, face_keyexprs(store, face)))
+                .map(move |face| (face, face_keyexprs(store.on(keys), face)))
         })
         .collect()
 }
@@ -2826,7 +2848,7 @@ where
     /// answers these legs with its own admin queryable and nothing else.
     pub fn subscribers(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)> {
         let tables = self.tables.read();
-        let clients = client_keyexprs(tables.broker_hats().map(|hat| &*hat.subs));
+        let clients = client_keyexprs(tables.broker_hats().map(|hat| &*hat.subs), &tables.keys);
         Self::bucket_by_tier(
             &tables,
             &tables
@@ -2847,7 +2869,7 @@ where
     /// reduced to its keyexpr set here.
     pub fn queryables(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)> {
         let tables = self.tables.read();
-        let clients = client_keyexprs(tables.broker_hats().map(|hat| &*hat.qabls));
+        let clients = client_keyexprs(tables.broker_hats().map(|hat| &*hat.qabls), &tables.keys);
         Self::bucket_by_tier(
             &tables,
             &tables
@@ -2888,7 +2910,7 @@ where
     #[cfg(feature = "routing-token-tables")]
     pub fn tokens(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)> {
         let tables = self.tables.read();
-        let clients = client_keyexprs(tables.broker_hats().map(|hat| &*hat.tokens));
+        let clients = client_keyexprs(tables.broker_hats().map(|hat| &*hat.tokens), &tables.keys);
         Self::bucket_by_tier(
             &tables,
             &tables
@@ -2964,7 +2986,7 @@ where
         use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
         let mut by_key: HashMap<String, AdminSources> = HashMap::new();
-        for (face, target, _) in store.iter_interests() {
+        for (face, target, _) in store.iter_interests(&tables.keys) {
             // The node's own face is a client of the `Local` region and is held in no face
             // table: its zid is the node's.
             if face == LOCAL_FACE {
@@ -3046,12 +3068,12 @@ where
         // Every router hat's table fills the one `routers` bucket: `North`, and on
         // a custom partition each subregion's router region.
         for (region, table) in routers {
-            for (keyexpr, zid, _) in table.entries() {
+            for (keyexpr, zid, _) in table.on(&tables.keys).entries() {
                 if region.bound().is_south() {
-                    sourced_from_the_south.insert(keyexpr.clone());
+                    sourced_from_the_south.insert(keyexpr.to_string());
                 }
                 by_key
-                    .entry(keyexpr)
+                    .entry(keyexpr.to_string())
                     .or_insert_with(empty)
                     .routers
                     .push(zid_to_zenoh_hex(zid.as_slice()));
@@ -3060,12 +3082,12 @@ where
         // Every peer region's table fills the one `peers` bucket, as the pin's
         // peer hats each fill theirs and the dispatcher merges them per resource.
         for (region, table) in peers {
-            for (keyexpr, zid, _) in table.entries() {
+            for (keyexpr, zid, _) in table.on(&tables.keys).entries() {
                 if region.bound().is_south() {
-                    sourced_from_the_south.insert(keyexpr.clone());
+                    sourced_from_the_south.insert(keyexpr.to_string());
                 }
                 by_key
-                    .entry(keyexpr)
+                    .entry(keyexpr.to_string())
                     .or_insert_with(empty)
                     .peers
                     .push(zid_to_zenoh_hex(zid.as_slice()));
@@ -4121,26 +4143,39 @@ impl<F: FaceIo, L: RouterEngine> Tables<F, L> {
         self.faces.get_mut(&id)
     }
 
-    /// The FUTURE subscriber-interest store, for writing (see [`face_mut`](Self::face_mut)).
-    fn future_subs_mut(&mut self) -> &mut FutureSubStore {
-        Arc::make_mut(&mut self.future_subs)
+    /// The FUTURE subscriber-interest store, for writing (see [`face_mut`](Self::face_mut)), with
+    /// the tree its keys lie on, which each of its writes takes.
+    fn future_subs_mut(&mut self) -> (&mut FutureSubStore, &mut KeyTree) {
+        (
+            Arc::make_mut(&mut self.future_subs),
+            Arc::make_mut(&mut self.keys),
+        )
     }
 
     /// The FUTURE queryable-interest store, for writing (see [`face_mut`](Self::face_mut)).
-    fn future_qabls_mut(&mut self) -> &mut FutureQablStore {
-        Arc::make_mut(&mut self.future_qabls)
+    fn future_qabls_mut(&mut self) -> (&mut FutureQablStore, &mut KeyTree) {
+        (
+            Arc::make_mut(&mut self.future_qabls),
+            Arc::make_mut(&mut self.keys),
+        )
     }
 
     /// The FUTURE token-interest store, for writing (see [`face_mut`](Self::face_mut)).
     #[cfg(feature = "routing-token-tables")]
-    fn future_tokens_mut(&mut self) -> &mut FutureSubStore {
-        Arc::make_mut(&mut self.future_tokens)
+    fn future_tokens_mut(&mut self) -> (&mut FutureSubStore, &mut KeyTree) {
+        (
+            Arc::make_mut(&mut self.future_tokens),
+            Arc::make_mut(&mut self.keys),
+        )
     }
 
     /// The keys the faces of mesh regions declared by id, for writing (see
     /// [`face_mut`](Self::face_mut)).
-    fn mesh_ids_mut(&mut self) -> &mut MeshDeclaredIds {
-        Arc::make_mut(&mut self.mesh_ids)
+    fn mesh_ids_mut(&mut self) -> (&mut MeshDeclaredIds, &mut KeyTree) {
+        (
+            Arc::make_mut(&mut self.mesh_ids),
+            Arc::make_mut(&mut self.keys),
+        )
     }
 
     /// The joined links, for writing (see [`face_mut`](Self::face_mut)).
@@ -4178,6 +4213,16 @@ impl<F: FaceIo, L: RouterEngine> Tables<F, L> {
             .get_mut(&region)
             .and_then(Hat::mesh_mut)
             .unwrap_or_else(|| unreachable!("{region} is not a mesh region of a router"))
+    }
+
+    /// The hat of the mesh `region` with the tree its tables stand on, for a write of its tables.
+    fn mesh_rows_mut(&mut self, region: Region) -> (&mut MeshHat<L>, &mut KeyTree) {
+        let hat = self
+            .hats
+            .get_mut(&region)
+            .and_then(Hat::mesh_mut)
+            .unwrap_or_else(|| unreachable!("{region} is not a mesh region of a router"));
+        (hat, Arc::make_mut(&mut self.keys))
     }
 
     /// R2873 (step 3d) — the hat of `region` when it is a MESH hat, `None` for a
@@ -4319,12 +4364,15 @@ impl<F: FaceIo, L: RouterEngine> Tables<F, L> {
             .unwrap_or_else(|| unreachable!("{region} is not a leaf region of a router"))
     }
 
-    /// [`owner_broker`](Self::owner_broker) for writing.
-    fn owner_broker_mut(&mut self, region: Region) -> &mut BrokerHat<F, L> {
-        self.hats
+    /// [`owner_broker`](Self::owner_broker) for writing, with the tree its stores' keys lie on,
+    /// which each of their writes takes.
+    fn owner_broker_mut(&mut self, region: Region) -> (&mut BrokerHat<F, L>, &mut KeyTree) {
+        let hat = self
+            .hats
             .get_mut(&region)
             .and_then(Hat::broker_mut)
-            .unwrap_or_else(|| unreachable!("{region} is not a leaf region of a router"))
+            .unwrap_or_else(|| unreachable!("{region} is not a leaf region of a router"));
+        (hat, Arc::make_mut(&mut self.keys))
     }
 
     /// The north region's graph: zenoh's router-hat `routers_net` on a router
@@ -5857,8 +5905,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             let self_zid = *on.north_net().self_zid();
             let node_mode = on.tables.node_mode;
             let keeps_draft_routes = on.tables.keeps_draft_routes;
-            let keys = on.tables.keys;
-            on.tables.hats = regions_of(node_mode, &partition)
+            let tables: &mut Tables<F, L> = &mut on.tables;
+            let keys = Arc::make_mut(&mut tables.keys);
+            tables.hats = regions_of(node_mode, &partition)
                 .into_iter()
                 .map(|region| {
                     let hat =
@@ -5866,7 +5915,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                     (region, hat)
                 })
                 .collect();
-            on.tables.partition = partition;
+            tables.partition = partition;
         }
         self
     }
@@ -6066,6 +6115,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         keys: RemoteKeyHasher,
     ) -> Self {
         let epoch_us = clock();
+        let mut tree = KeyTree::new(keys);
         Self {
             // Shared as the snapshot's `routing-table-sharing` value says; a test names the other
             // value with [`Self::with_table_sharing`].
@@ -6074,12 +6124,12 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                     hats: regions_of(node_mode, &SouthPartition::Auto)
                         .into_iter()
                         .map(|region| {
-                            let hat = Hat::for_region(region, self_zid, node_mode, false, keys);
+                            let hat =
+                                Hat::for_region(region, self_zid, node_mode, false, &mut tree);
                             (region, hat)
                         })
                         .collect(),
                     node_mode,
-                    keys,
                     partition: SouthPartition::Auto,
                     keeps_draft_routes: false,
                     faces: FaceTable::new(),
@@ -6088,14 +6138,13 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                     joined_links: Arc::new(HashMap::new()),
                     local_queryables: Arc::new(Vec::new()),
                     local_subscribers: Arc::new(Vec::new()),
-                    #[cfg(feature = "routing-token-tables")]
-                    advertised_tokens: Arc::new(KeyexprIndex::new(keys)),
-                    future_subs: Arc::new(FutureSubStore::new(keys)),
+                    future_subs: Arc::new(FutureSubStore::new(&mut tree)),
                     own_interests: Arc::new(Vec::new()),
-                    future_qabls: Arc::new(FutureQablStore::new(keys)),
+                    future_qabls: Arc::new(FutureQablStore::new(&mut tree)),
                     #[cfg(feature = "routing-token-tables")]
-                    future_tokens: Arc::new(FutureSubStore::new(keys)),
-                    mesh_ids: Arc::new(MeshDeclaredIds::new(keys)),
+                    future_tokens: Arc::new(FutureSubStore::new(&mut tree)),
+                    mesh_ids: Arc::new(MeshDeclaredIds::new(&mut tree)),
+                    keys: Arc::new(tree),
                     local_face_sink: None,
                 },
                 policy.routing_table_sharing(),
@@ -6951,15 +7000,25 @@ impl<
             return true;
         };
         let tables = &self.tables;
+        let keys = &tables.keys;
         let adds = usize::from(
-            kept.subscribers && !tables.future_subs.holds_interest(inbound, interest_id),
+            kept.subscribers
+                && !tables
+                    .future_subs
+                    .holds_interest(keys, inbound, interest_id),
         ) + usize::from(
-            kept.queryables && !tables.future_qabls.holds_interest(inbound, interest_id),
+            kept.queryables
+                && !tables
+                    .future_qabls
+                    .holds_interest(keys, inbound, interest_id),
         );
         #[cfg(feature = "routing-token-tables")]
         let adds = adds
             + usize::from(
-                kept.tokens && !tables.future_tokens.holds_interest(inbound, interest_id),
+                kept.tokens
+                    && !tables
+                        .future_tokens
+                        .holds_interest(keys, inbound, interest_id),
             );
         if adds == 0 {
             return true;
@@ -7000,21 +7059,23 @@ impl<
         match declared {
             Declared::Face(_) => {
                 let hat = self.tables.owner_broker(region);
+                let keys = &self.tables.keys;
                 !match plane {
-                    DeclKind::Subscriber => hat.subs.holds(inbound, decl_id),
-                    DeclKind::Queryable => hat.qabls.holds(inbound, decl_id),
+                    DeclKind::Subscriber => hat.subs.on(keys).holds(inbound, decl_id),
+                    DeclKind::Queryable => hat.qabls.on(keys).holds(inbound, decl_id),
                     #[cfg(feature = "routing-token-tables")]
-                    DeclKind::Token => hat.tokens.holds(inbound, decl_id),
+                    DeclKind::Token => hat.tokens.on(keys).holds(inbound, decl_id),
                 }
             }
             Declared::Sourced(sourced) => {
                 let hat = self.tables.mesh(region);
+                let keys = &self.tables.keys;
                 let (keyexpr, source) = (&sourced.keyexpr, &sourced.source_zid);
                 !match plane {
-                    DeclKind::Subscriber => hat.subs.holds(keyexpr, source),
-                    DeclKind::Queryable => hat.qabls.holds(keyexpr, source),
+                    DeclKind::Subscriber => hat.subs.on(keys).holds(keyexpr, source),
+                    DeclKind::Queryable => hat.qabls.on(keys).holds(keyexpr, source),
                     #[cfg(feature = "routing-token-tables")]
-                    DeclKind::Token => hat.tokens.holds(keyexpr, source),
+                    DeclKind::Token => hat.tokens.on(keys).holds(keyexpr, source),
                 }
             }
         }
@@ -7043,7 +7104,12 @@ impl<
         // limit bounds: one key declared under ever new ids adds no row and an id each time.
         let adds_id = matches!(declared, Declared::Sourced(_))
             && self.numbers_declarations(region)
-            && !self.tables.mesh_ids.of(plane).holds(inbound, decl_id);
+            && !self
+                .tables
+                .mesh_ids
+                .of(plane)
+                .on(&self.tables.keys)
+                .holds(inbound, decl_id);
         let row_fits =
             !adds_row || limit.admits(self.tables.declarations_held(plane).saturating_add(1));
         let id_fits = !adds_id
@@ -7078,7 +7144,8 @@ impl<
     /// routers on a router. It is the subscription filter the data route reads, exposed for the
     /// demo's shutdown summary.
     pub fn north_interested(&self, keyexpr: &str) -> Vec<Zid> {
-        self.tables.mesh(NORTH_REGION).subs.interested(keyexpr)
+        let subs = &self.tables.mesh(NORTH_REGION).subs;
+        subs.on(&self.tables.keys).interested(keyexpr)
     }
 
     /// Total mesh-native subscriptions this router currently holds
@@ -7541,15 +7608,20 @@ impl<
     /// through ([`Cached`]), as the pin's hats all hang their routes off one
     /// resource tree. An exact match, as a `Resource` is one keyexpr.
     fn names_a_resource(&self, keyexpr: &str) -> bool {
+        // One key of the one tree, looked up once for every table that may declare it.
+        let keys = &self.tables.keys;
+        let Some(node) = keys.find(keyexpr) else {
+            return false;
+        };
         let in_mesh = self.mesh_hats().any(|hat| {
-            hat.subs.source_count(keyexpr) > 0
-                || hat.qabls.source_count(keyexpr) > 0
-                || mesh_tokens_name(hat, keyexpr)
+            hat.subs.on(keys).names_node(node)
+                || hat.qabls.on(keys).names_node(node)
+                || mesh_tokens_name(hat, keys, node)
         });
         let in_clients = self.broker_hats().any(|hat| {
-            hat.subs.names_key(keyexpr)
-                || hat.qabls.names_key(keyexpr)
-                || client_tokens_name(hat, keyexpr)
+            hat.subs.on(keys).names_node(node)
+                || hat.qabls.on(keys).names_node(node)
+                || client_tokens_name(hat, keys, node)
         });
         // The node's own declarations are the `Local` hat's, and `in_clients` folds it.
         in_mesh || in_clients
@@ -7723,6 +7795,7 @@ impl<
         let faces = &self.tables.faces;
         client_route(
             &hat.subs,
+            &self.tables.keys,
             Cached {
                 routes: &hat.client_routes,
                 names_a_resource: &names,
@@ -8456,23 +8529,26 @@ impl<
         // (R2876, see `Snapshot`), so the departed natives' keyexprs are read
         // and snapshotted first, while they still count; the borrows drop
         // before the propagate, which re-reads the tables.
+        let keys = &self.tables.keys;
         let sub_snapshots: Vec<Snapshot<SubPlane>> = hat
             .subs
+            .on(keys)
             .keys_held_by(removed)
             .iter()
             .map(|keyexpr| self.snapshot(keyexpr))
             .collect();
         let qabl_snapshots: Vec<Snapshot<QablPlane>> = hat
             .qabls
+            .on(keys)
             .keys_held_by(removed)
             .iter()
             .map(|keyexpr| self.snapshot(keyexpr))
             .collect();
         self.moving_queryables(|this| {
-            let hat = this.tables.mesh_mut(tier);
+            let (hat, keys) = this.tables.mesh_rows_mut(tier);
             for zid in removed {
-                hat.subs_mut().remove_peer_keys(zid);
-                hat.qabls_mut().remove_peer_keys(zid);
+                hat.subs_mut().remove_peer_keys(keys, zid);
+                hat.qabls_mut().remove_peer_keys(keys, zid);
             }
         });
         // §5.21 routing-token-tables — drain the departed natives' token entries,
@@ -8486,14 +8562,16 @@ impl<
         #[cfg(feature = "routing-token-tables")]
         if let Some(tokens) = self.tokens_table(tier) {
             let token_snapshots: Vec<Snapshot<TokenPlane>> = tokens
+                .on(&self.tables.keys)
                 .keys_held_by(removed)
                 .iter()
                 .map(|keyexpr| self.snapshot(keyexpr))
                 .collect();
             {
-                let tokens = self.tables.mesh_mut(tier).tokens_mut();
+                let (hat, keys) = self.tables.mesh_rows_mut(tier);
+                let tokens = hat.tokens_mut();
                 for zid in removed {
-                    tokens.remove_peer_keys(zid);
+                    tokens.remove_peer_keys(keys, zid);
                 }
             }
             for snapshot in token_snapshots {
@@ -8655,12 +8733,9 @@ impl<
         // (`zenoh/src/net/routing/hat/client/pubsub.rs` @ `.remote_subs.remove(&id)`).
         if let Declared::Sourced(sourced) = declared {
             if self.numbers_declarations(region) {
-                self.tables.mesh_ids_mut().of_mut(kind).insert(
-                    inbound,
-                    decl_id,
-                    &sourced.keyexpr,
-                    (),
-                );
+                let (ids, keys) = self.tables.mesh_ids_mut();
+                ids.of_mut(kind)
+                    .insert(keys, inbound, decl_id, &sourced.keyexpr, ());
             }
         }
     }
@@ -8682,7 +8757,7 @@ impl<
         exts: Option<&[wz_codecs::ext_entry::ExtEntryOwned]>,
         plane: DeclKind,
         decl_id: u64,
-        stored: impl FnOnce(&BrokerHat<F, L>) -> Option<String>,
+        stored: impl FnOnce(&BrokerHat<F, L>, &KeyTree) -> Option<String>,
     ) -> Option<Declared> {
         match self.tables.hats.get(&region)? {
             // A peer of the pin names a retraction by its id and sends the extension with the null
@@ -8694,11 +8769,16 @@ impl<
                     resolve_ext_keyexpr(exts, t).filter(|keyexpr| !keyexpr.is_empty())
                 })
                 .or_else(|| {
-                    let keyexpr = self.tables.mesh_ids.of(plane).key_of(inbound, decl_id)?;
+                    let keyexpr = self
+                        .tables
+                        .mesh_ids
+                        .of(plane)
+                        .on(&self.tables.keys)
+                        .key_of(inbound, decl_id)?;
                     self.resolve_sourced(inbound, region, declare, |_| Some(keyexpr.to_string()))
                 })
                 .map(Declared::Sourced),
-            Hat::Broker(hat) => stored(hat).map(Declared::Face),
+            Hat::Broker(hat) => stored(hat, &self.tables.keys).map(Declared::Face),
         }
     }
 
@@ -8769,7 +8849,7 @@ impl<
     /// only on a real change (a new peer OR a changed value), re-flood it
     /// within `tier`. Returns whether it changed anything.
     #[allow(clippy::too_many_arguments)]
-    fn commit_register<V: PartialEq>(
+    fn commit_register<V: Clone + PartialEq>(
         &mut self,
         inbound: FaceId,
         tier: Region,
@@ -8782,8 +8862,8 @@ impl<
     where
         T: std::ops::DerefMut,
     {
-        if !table(self.tables.mesh_mut(tier)).register(&sourced.keyexpr, sourced.source_zid, value)
-        {
+        let (hat, keys) = self.tables.mesh_rows_mut(tier);
+        if !table(hat).register(keys, &sourced.keyexpr, sourced.source_zid, value) {
             return false;
         }
         self.reflood_sourced(inbound, tier, reliable, sourced, build);
@@ -8793,7 +8873,7 @@ impl<
     /// Withdraw a resolved source's interest from `table` and, only on a real
     /// removal, re-flood the retraction within `tier`. Returns whether it
     /// removed anything.
-    fn commit_withdraw<V>(
+    fn commit_withdraw<V: Clone>(
         &mut self,
         inbound: FaceId,
         tier: Region,
@@ -8805,7 +8885,8 @@ impl<
     where
         T: std::ops::DerefMut,
     {
-        if !table(self.tables.mesh_mut(tier)).withdraw(&sourced.keyexpr, &sourced.source_zid) {
+        let (hat, keys) = self.tables.mesh_rows_mut(tier);
+        if !table(hat).withdraw(keys, &sourced.keyexpr, &sourced.source_zid) {
             return false;
         }
         self.reflood_sourced(inbound, tier, reliable, sourced, build);
@@ -8958,9 +9039,10 @@ impl<
                 },
             ),
             Declared::Face(keyexpr) => {
-                let store = self.tables.owner_broker_mut(region).subs_mut();
-                let already = store.face_names(inbound, keyexpr);
-                store.insert(inbound, decl_id, keyexpr, ());
+                let (hat, keys) = self.tables.owner_broker_mut(region);
+                let store = hat.subs_mut();
+                let already = store.on(keys).face_names(inbound, keyexpr);
+                store.insert(keys, inbound, decl_id, keyexpr, ());
                 !already
             }
         };
@@ -8996,14 +9078,16 @@ impl<
             exts,
             DeclKind::Subscriber,
             decl_id,
-            |hat| hat.subs.key_of(inbound, decl_id).map(|key| key.to_string()),
+            |hat, keys| {
+                let key = hat.subs.on(keys).key_of(inbound, decl_id)?;
+                Some(key.to_string())
+            },
         ) else {
             return;
         };
-        self.tables
-            .mesh_ids_mut()
-            .of_mut(DeclKind::Subscriber)
-            .remove_id(inbound, decl_id);
+        let (ids, keys) = self.tables.mesh_ids_mut();
+        ids.of_mut(DeclKind::Subscriber)
+            .remove_id(keys, inbound, decl_id);
         let snapshot = self.snapshot_owned::<SubPlane>(declared.keyexpr(), region);
         if self.unregister_subscriber(inbound, region, reliable, &declared, decl_id) {
             self.repropagate_owned(snapshot);
@@ -9044,11 +9128,10 @@ impl<
                     .read_back()
                 },
             ),
-            Declared::Face(_) => self
-                .tables
-                .owner_broker_mut(region)
-                .subs_mut()
-                .remove_id_leaving_key(inbound, decl_id),
+            Declared::Face(_) => {
+                let (hat, keys) = self.tables.owner_broker_mut(region);
+                hat.subs_mut().remove_id_leaving_key(keys, inbound, decl_id)
+            }
         }
     }
 
@@ -9105,7 +9188,7 @@ impl<
     /// `region`, whether it changed anything (a new holder or a changed info).
     /// A broker hat keys it by the client's `decl_id`; what a reader sees for
     /// the face is the merge of every id naming the keyexpr
-    /// ([`ClientStore::face_value`](client_store::ClientStore::face_value)), so the
+    /// ([`ClientStore::face_value`](crate::client_store::ClientStore::face_value)), so the
     /// change is judged on that merge.
     fn register_queryable(
         &mut self,
@@ -9133,10 +9216,11 @@ impl<
                 move |ke| build_declare_queryable_with_info(form, ke, info),
             ),
             Declared::Face(keyexpr) => {
-                let store = this.tables.owner_broker_mut(region).qabls_mut();
-                let before = store.face_value(inbound, keyexpr);
-                store.insert(inbound, decl_id, keyexpr, info);
-                store.face_value(inbound, keyexpr) != before
+                let (hat, keys) = this.tables.owner_broker_mut(region);
+                let store = hat.qabls_mut();
+                let before = store.on(keys).face_value(inbound, keyexpr);
+                store.insert(keys, inbound, decl_id, keyexpr, info);
+                store.on(keys).face_value(inbound, keyexpr) != before
             }
         });
         span.returned(registered);
@@ -9173,18 +9257,16 @@ impl<
             exts,
             DeclKind::Queryable,
             decl_id,
-            |hat| {
-                hat.qabls
-                    .key_of(inbound, decl_id)
-                    .map(|key| key.to_string())
+            |hat, keys| {
+                let key = hat.qabls.on(keys).key_of(inbound, decl_id)?;
+                Some(key.to_string())
             },
         ) else {
             return;
         };
-        self.tables
-            .mesh_ids_mut()
-            .of_mut(DeclKind::Queryable)
-            .remove_id(inbound, decl_id);
+        let (ids, keys) = self.tables.mesh_ids_mut();
+        ids.of_mut(DeclKind::Queryable)
+            .remove_id(keys, inbound, decl_id);
         let snapshot = self.snapshot_owned::<QablPlane>(declared.keyexpr(), region);
         if self.unregister_queryable(inbound, region, reliable, &declared, decl_id) {
             self.repropagate_owned(snapshot);
@@ -9223,10 +9305,11 @@ impl<
                 },
             ),
             Declared::Face(keyexpr) => {
-                let store = this.tables.owner_broker_mut(region).qabls_mut();
-                let before = store.face_value(inbound, keyexpr);
-                store.remove_id(inbound, decl_id).is_some()
-                    && store.face_value(inbound, keyexpr) != before
+                let (hat, keys) = this.tables.owner_broker_mut(region);
+                let store = hat.qabls_mut();
+                let before = store.on(keys).face_value(inbound, keyexpr);
+                store.remove_id(keys, inbound, decl_id).is_some()
+                    && store.on(keys).face_value(inbound, keyexpr) != before
             }
         })
     }
@@ -9272,6 +9355,7 @@ impl<
                 .tables
                 .owner_broker(region)
                 .tokens
+                .on(&self.tables.keys)
                 .key_of(inbound, decl_id)
                 .filter(|old| ***old != **keyexpr)
                 .map(|old| old.to_string()),
@@ -9375,17 +9459,14 @@ impl<
                     .tables
                     .owner_broker(region)
                     .tokens
+                    .on(&self.tables.keys)
                     .key_of(inbound, decl_id)
                     .is_some_and(|held| **held == **keyexpr);
                 if held {
                     return false;
                 }
-                self.tables.owner_broker_mut(region).tokens_mut().insert(
-                    inbound,
-                    decl_id,
-                    keyexpr,
-                    (),
-                );
+                let (hat, keys) = self.tables.owner_broker_mut(region);
+                hat.tokens_mut().insert(keys, inbound, decl_id, keyexpr, ());
                 true
             }
         }
@@ -9430,18 +9511,16 @@ impl<
             exts,
             DeclKind::Token,
             decl_id,
-            |hat| {
-                hat.tokens
-                    .key_of(inbound, decl_id)
-                    .map(|key| key.to_string())
+            |hat, keys| {
+                let key = hat.tokens.on(keys).key_of(inbound, decl_id)?;
+                Some(key.to_string())
             },
         ) else {
             return;
         };
-        self.tables
-            .mesh_ids_mut()
-            .of_mut(DeclKind::Token)
-            .remove_id(inbound, decl_id);
+        let (ids, keys) = self.tables.mesh_ids_mut();
+        ids.of_mut(DeclKind::Token)
+            .remove_id(keys, inbound, decl_id);
         let snapshot = self.snapshot::<TokenPlane>(declared.keyexpr());
         if self.unregister_token(inbound, region, reliable, &declared, decl_id) {
             self.repropagate(snapshot);
@@ -9490,12 +9569,10 @@ impl<
                     .read_back()
                 },
             ),
-            Declared::Face(_) => self
-                .tables
-                .owner_broker_mut(region)
-                .tokens_mut()
-                .remove_id(inbound, decl_id)
-                .is_some(),
+            Declared::Face(_) => {
+                let (hat, keys) = self.tables.owner_broker_mut(region);
+                hat.tokens_mut().remove_id(keys, inbound, decl_id).is_some()
+            }
         }
     }
 
@@ -9531,16 +9608,15 @@ impl<
             // The interest_id lives in ONE plane's store per option bit set (su() /
             // qu() / to() — a single interest MAY set several); removing from all is
             // safe (a plane that never stored this id no-ops).
-            self.tables
-                .future_subs_mut()
-                .remove_interest(inbound, interest.interest_id);
-            self.tables
-                .future_qabls_mut()
-                .remove_interest(inbound, interest.interest_id);
+            let (store, keys) = self.tables.future_subs_mut();
+            store.remove_interest(keys, inbound, interest.interest_id);
+            let (store, keys) = self.tables.future_qabls_mut();
+            store.remove_interest(keys, inbound, interest.interest_id);
             #[cfg(feature = "routing-token-tables")]
-            self.tables
-                .future_tokens_mut()
-                .remove_interest(inbound, interest.interest_id);
+            {
+                let (store, keys) = self.tables.future_tokens_mut();
+                store.remove_interest(keys, inbound, interest.interest_id);
+            }
             // R2903 — and a copy of it a gateway still holds is ended there.
             #[cfg(feature = "routing-interest-pending-gc")]
             self.finalize_brokered_future(inbound, Some(interest.interest_id));
@@ -9621,12 +9697,8 @@ impl<
         let store_future = future && body.su() && client;
         if store_future {
             if let Some(t) = target.as_deref() {
-                self.tables.future_subs_mut().store_interest(
-                    inbound,
-                    interest_id,
-                    t.to_owned(),
-                    aggregate,
-                );
+                let (store, keys) = self.tables.future_subs_mut();
+                store.store_interest(keys, inbound, interest_id, t.to_owned(), aggregate);
             }
         }
         // A face of a south region the peer hat serves is told a declaration of another region
@@ -9634,12 +9706,8 @@ impl<
         // ([`asks_for_declarations`](Self::asks_for_declarations)).
         if future && body.su() && peer_hat_face {
             if let Some(t) = target.as_deref() {
-                self.tables.future_subs_mut().store_peer_hat_interest(
-                    inbound,
-                    interest_id,
-                    t.to_owned(),
-                    aggregate,
-                );
+                let (store, keys) = self.tables.future_subs_mut();
+                store.store_peer_hat_interest(keys, inbound, interest_id, t.to_owned(), aggregate);
             }
         }
         // The QUERYABLE-plane twin (R311y150): store a FUTURE queryable interest so a
@@ -9649,22 +9717,14 @@ impl<
         let store_future_qabl = future && body.qu() && client;
         if store_future_qabl {
             if let Some(t) = target.as_deref() {
-                self.tables.future_qabls_mut().store_interest(
-                    inbound,
-                    interest_id,
-                    t.to_owned(),
-                    aggregate,
-                );
+                let (store, keys) = self.tables.future_qabls_mut();
+                store.store_interest(keys, inbound, interest_id, t.to_owned(), aggregate);
             }
         }
         if future && body.qu() && peer_hat_face {
             if let Some(t) = target.as_deref() {
-                self.tables.future_qabls_mut().store_peer_hat_interest(
-                    inbound,
-                    interest_id,
-                    t.to_owned(),
-                    aggregate,
-                );
+                let (store, keys) = self.tables.future_qabls_mut();
+                store.store_peer_hat_interest(keys, inbound, interest_id, t.to_owned(), aggregate);
             }
         }
         // Item 751, step 6 — a MESH face's FUTURE subscriber or queryable interest, kept for
@@ -9678,7 +9738,9 @@ impl<
         if future && !client && !peer_hat_face {
             if let Some(t) = target.as_deref() {
                 if body.su() {
-                    self.tables.future_subs_mut().store_reporting_only_interest(
+                    let (store, keys) = self.tables.future_subs_mut();
+                    store.store_reporting_only_interest(
+                        keys,
                         inbound,
                         interest_id,
                         t.to_owned(),
@@ -9686,14 +9748,14 @@ impl<
                     );
                 }
                 if body.qu() {
-                    self.tables
-                        .future_qabls_mut()
-                        .store_reporting_only_interest(
-                            inbound,
-                            interest_id,
-                            t.to_owned(),
-                            aggregate,
-                        );
+                    let (store, keys) = self.tables.future_qabls_mut();
+                    store.store_reporting_only_interest(
+                        keys,
+                        inbound,
+                        interest_id,
+                        t.to_owned(),
+                        aggregate,
+                    );
                 }
             }
         }
@@ -9706,12 +9768,8 @@ impl<
         #[cfg(feature = "routing-token-tables")]
         if store_future_token {
             if let Some(t) = target.as_deref() {
-                self.tables.future_tokens_mut().store_interest(
-                    inbound,
-                    interest_id,
-                    t.to_owned(),
-                    aggregate,
-                );
+                let (store, keys) = self.tables.future_tokens_mut();
+                store.store_interest(keys, inbound, interest_id, t.to_owned(), aggregate);
             }
         }
         // A face of a south region the peer hat serves is told a token of another region only
@@ -9721,12 +9779,8 @@ impl<
         #[cfg(feature = "routing-token-tables")]
         if future && body.to() && peer_hat_face {
             if let Some(t) = target.as_deref() {
-                self.tables.future_tokens_mut().store_peer_hat_interest(
-                    inbound,
-                    interest_id,
-                    t.to_owned(),
-                    aggregate,
-                );
+                let (store, keys) = self.tables.future_tokens_mut();
+                store.store_peer_hat_interest(keys, inbound, interest_id, t.to_owned(), aggregate);
             }
         }
         // CURRENT (`c()`) half: dump the matching declarations wz holds + the single
@@ -9988,7 +10042,10 @@ impl<
         // matcher admits every subscriber for an absent resource
         // (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `res.is_none_or`).
         let mut per_ke: HashMap<String, ()> = HashMap::new();
-        for table in self.mesh_hats_answering(inbound).map(|hat| &hat.subs) {
+        for table in self
+            .mesh_hats_answering(inbound)
+            .map(|hat| hat.subs.on(&self.tables.keys))
+        {
             let hits = match target {
                 Some(target) => table.matching_entries(target, Some(self_zid)),
                 None => table.unrestricted_entries(Some(self_zid)),
@@ -9999,10 +10056,11 @@ impl<
         }
         // The client subscriptions are read from the store's index by key, which finds the keys the
         // target can meet without trying every face's (`ClientSubStore::keys_intersecting`).
+        let tree = &self.tables.keys;
         for hat in self.broker_hats() {
             let keys = match target {
-                Some(target) => hat.subs.keys_intersecting(target),
-                None => hat.subs.every_key(),
+                Some(target) => hat.subs.on(tree).keys_intersecting(target),
+                None => hat.subs.on(tree).every_key(),
             };
             for (k, holders) in keys {
                 // Never advertise a face its own subscription.
@@ -10054,10 +10112,8 @@ impl<
             // CURRENT-only interest keeps id 0 (`make_sub_id` = 0 for non-future).
             |id, ke, ()| {
                 if future {
-                    let sub_id =
-                        self.tables
-                            .future_subs_mut()
-                            .intern_current_reply(inbound, ke, ());
+                    let (store, keys) = self.tables.future_subs_mut();
+                    let sub_id = store.intern_current_reply(keys, inbound, ke, ());
                     LentDeclaration::Subscriber {
                         id: sub_id,
                         mapping_id: 0,
@@ -10109,7 +10165,10 @@ impl<
         // matcher admits every queryable for an absent resource
         // (`zenoh/src/net/routing/hat/peer/queries.rs` @ `res.is_none_or`).
         let mut per_ke: HashMap<String, QueryableInfo> = HashMap::new();
-        for table in self.mesh_hats_answering(inbound).map(|hat| &hat.qabls) {
+        for table in self
+            .mesh_hats_answering(inbound)
+            .map(|hat| hat.qabls.on(&self.tables.keys))
+        {
             let hits = match target {
                 Some(target) => table.matching_entries(target, Some(self_zid)),
                 None => table.unrestricted_entries(Some(self_zid)),
@@ -10123,10 +10182,11 @@ impl<
         }
         // The client queryables are read from the store's index by key, as the subscribers are
         // (`dump_interest_subs`); a face is never told of its own.
+        let tree = &self.tables.keys;
         for hat in self.broker_hats() {
             let keys = match target {
-                Some(target) => hat.qabls.keys_intersecting(target),
-                None => hat.qabls.every_key(),
+                Some(target) => hat.qabls.on(tree).keys_intersecting(target),
+                None => hat.qabls.on(tree).every_key(),
             };
             for (k, holders) in keys {
                 if let Some(info) = holders.value(Some(inbound)) {
@@ -10153,10 +10213,8 @@ impl<
             // CURRENT-only interest keeps id 0.
             |id, ke, info| {
                 if future {
-                    let qabl_id = self
-                        .tables
-                        .future_qabls_mut()
-                        .intern_current_reply(inbound, ke, info);
+                    let (store, keys) = self.tables.future_qabls_mut();
+                    let qabl_id = store.intern_current_reply(keys, inbound, ke, info);
                     LentDeclaration::Queryable {
                         id: qabl_id,
                         mapping_id: 0,
@@ -10230,10 +10288,8 @@ impl<
             // (mirror of the sub future branch); a CURRENT-only interest keeps id 0.
             |id, ke, ()| {
                 if future {
-                    let token_id =
-                        self.tables
-                            .future_tokens_mut()
-                            .intern_current_reply(inbound, ke, ());
+                    let (store, keys) = self.tables.future_tokens_mut();
+                    let token_id = store.intern_current_reply(keys, inbound, ke, ());
                     LentDeclaration::Token {
                         id: token_id,
                         mapping_id: 0,
@@ -10284,7 +10340,10 @@ impl<
     ) -> HashMap<String, ()> {
         let inbound_zid = self.tables.faces.get(&inbound).and_then(|s| s.peer_zid);
         let mut per_ke: HashMap<String, ()> = HashMap::new();
-        for table in self.mesh_hats_answering(inbound).map(|hat| &hat.tokens) {
+        for table in self
+            .mesh_hats_answering(inbound)
+            .map(|hat| hat.tokens.on(&self.tables.keys))
+        {
             let hits = match target {
                 Some(target) => table.matching_entries(target, Some(self_zid)),
                 None => table.unrestricted_entries(Some(self_zid)),
@@ -10299,10 +10358,11 @@ impl<
             }
         }
         // The client tokens are read from the store's index by key, as the subscribers are.
+        let tree = &self.tables.keys;
         for hat in self.broker_hats() {
             let keys = match target {
-                Some(target) => hat.tokens.keys_intersecting(target),
-                None => hat.tokens.every_key(),
+                Some(target) => hat.tokens.on(tree).keys_intersecting(target),
+                None => hat.tokens.on(tree).every_key(),
             };
             for (k, holders) in keys {
                 // Never replay a face its own token.
@@ -11125,6 +11185,7 @@ impl<
         let Some((carrier, children)) = compute_push_forward(
             &hat.net,
             &hat.subs,
+            &self.tables.keys,
             Cached {
                 routes: &hat.data_routes,
                 names_a_resource: &names,
@@ -11373,6 +11434,7 @@ impl<
         let carrier_children = compute_self_publish_forward(
             &hat.net,
             &hat.subs,
+            &self.tables.keys,
             Cached {
                 routes: &hat.data_routes,
                 names_a_resource: &names,
@@ -11469,7 +11531,7 @@ impl<
         };
         re_advertise_interest_into(
             psid_of,
-            hat.subs.entries(),
+            hat.subs.on(&self.tables.keys).entries(),
             new_children,
             |ke, _: &()| {
                 LentDeclaration::Subscriber {
@@ -11484,7 +11546,7 @@ impl<
         );
         re_advertise_interest_into(
             psid_of,
-            hat.qabls.entries(),
+            hat.qabls.on(&self.tables.keys).entries(),
             new_children,
             |ke, info: &QueryableInfo| build_declare_queryable_with_info(form, ke, *info),
             |children, declare| self.flood_delta_tier(tier, children, declare),
@@ -11497,7 +11559,7 @@ impl<
         {
             re_advertise_interest_into(
                 psid_of,
-                hat.tokens.entries(),
+                hat.tokens.on(&self.tables.keys).entries(),
                 new_children,
                 |ke, _: &()| {
                     LentDeclaration::Token {
@@ -11540,12 +11602,13 @@ impl<
         let origin_tier = tables.faces.get(&origin).map(|s| s.tier);
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_subs).pushes_for_new_in(
+            Arc::make_mut(&mut tables.keys),
             new_ke,
             Some(origin),
             |face, role| {
                 role != InterestOrigin::PeerHat || faces.get(&face).map(|s| s.tier) != origin_tier
             },
-            |_, _, _| (),
+            |_, _, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
             match (LentDeclaration::Subscriber {
@@ -11609,13 +11672,14 @@ impl<
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_tokens).pushes_for_new_in(
+            Arc::make_mut(&mut tables.keys),
             new_ke,
             Some(origin),
             |face, role| {
                 role != InterestOrigin::PeerHat
                     || faces.get(&face).is_some_and(|s| admitted.contains(&s.tier))
             },
-            |_, _, _| (),
+            |_, _, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
             match (LentDeclaration::Token {
@@ -11656,13 +11720,14 @@ impl<
         let faces = &tables.faces;
         let hats = &tables.hats;
         let pushes = Arc::make_mut(&mut tables.future_qabls).pushes_for_new_in(
+            Arc::make_mut(&mut tables.keys),
             new_ke,
             Some(origin),
             |face, role| {
                 role != InterestOrigin::PeerHat || faces.get(&face).map(|s| s.tier) != origin_tier
             },
-            |reply_ke, dest, aggregate| {
-                merged_qabl_info_in(hats, reply_ke, &self_zid, dest, aggregate)
+            |keys, reply_ke, dest, aggregate| {
+                merged_qabl_info_in(hats, keys, reply_ke, &self_zid, dest, aggregate)
             },
         );
         for (face, reply_ke, id, info) in pushes {
@@ -11703,8 +11768,9 @@ impl<
         let tables: &mut Tables<F, L> = &mut self.tables;
         let hats = &tables.hats;
         let forgets = Arc::make_mut(&mut tables.future_subs).forgets_for_withdrawn(
+            Arc::make_mut(&mut tables.keys),
             withdrawn_ke,
-            |rk, aggregate| {
+            |keys, rk, aggregate| {
                 // The router's multicast group holds its subscribers apart from every hat.
                 #[cfg(feature = "router-multicast-faces")]
                 if L::read(group_subs, |group_subs| {
@@ -11718,7 +11784,7 @@ impl<
                 }) {
                     return true;
                 }
-                any_sub_matches_in(hats, rk, aggregate)
+                any_sub_matches_in(hats, keys, rk, aggregate)
             },
         );
         for (face, reply_ke, id) in forgets {
@@ -11762,12 +11828,14 @@ impl<
             let tables: &mut Tables<F, L> = &mut self.tables;
             let hats = &tables.hats;
             let store = Arc::make_mut(&mut tables.future_qabls);
-            let forgets = store.forgets_for_withdrawn(withdrawn_ke, |rk, aggregate| {
-                any_qabl_matches_in(hats, rk, aggregate)
+            let keys = Arc::make_mut(&mut tables.keys);
+            let forgets = store.forgets_for_withdrawn(keys, withdrawn_ke, |keys, rk, aggregate| {
+                any_qabl_matches_in(hats, keys, rk, aggregate)
             });
-            let re_pushes = store.re_pushes_for_withdrawn(withdrawn_ke, |rk, dest, aggregate| {
-                merged_qabl_info_in(hats, rk, &self_zid, dest, aggregate)
-            });
+            let re_pushes =
+                store.re_pushes_for_withdrawn(keys, withdrawn_ke, |keys, rk, dest, aggregate| {
+                    merged_qabl_info_in(hats, keys, rk, &self_zid, dest, aggregate)
+                });
             (forgets, re_pushes)
         };
         for (face, reply_ke, id) in forgets {
@@ -11841,8 +11909,8 @@ impl<
     fn sub_contributions(&self, holder: Holder, keyexpr: &str) -> usize {
         match holder {
             Holder::Hat(region) => match self.tables.hats.get(&region) {
-                Some(Hat::Mesh(hat)) => hat.subs.source_count(keyexpr),
-                Some(Hat::Broker(hat)) => hat.subs.faces_naming(keyexpr),
+                Some(Hat::Mesh(hat)) => hat.subs.on(&self.tables.keys).source_count(keyexpr),
+                Some(Hat::Broker(hat)) => hat.subs.on(&self.tables.keys).faces_naming(keyexpr),
                 None => 0,
             },
             Holder::Group => usize::from(self.group_subscribes(keyexpr)),
@@ -12123,10 +12191,11 @@ impl<
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_subs).pushes_for_new_in(
+            Arc::make_mut(&mut tables.keys),
             keyexpr,
             None,
             |face, _| faces.get(&face).is_some_and(|s| s.tier == target),
-            |_, _, _| (),
+            |_, _, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
             match (LentDeclaration::Subscriber {
@@ -12161,12 +12230,13 @@ impl<
         let faces = &tables.faces;
         let hats = &tables.hats;
         let pushes = Arc::make_mut(&mut tables.future_qabls).pushes_for_new_in(
+            Arc::make_mut(&mut tables.keys),
             keyexpr,
             None,
             |face, _| faces.get(&face).is_some_and(|s| s.tier == target),
-            |reply_ke, dest, aggregate| {
+            |keys, reply_ke, dest, aggregate| {
                 if aggregate {
-                    merged_qabl_info_in(hats, reply_ke, &self_zid, dest, aggregate)
+                    merged_qabl_info_in(hats, keys, reply_ke, &self_zid, dest, aggregate)
                 } else {
                     info
                 }
@@ -12205,9 +12275,10 @@ impl<
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_subs).forgets_for_withdrawn_in(
+            Arc::make_mut(&mut tables.keys),
             keyexpr,
             |face| faces.get(&face).is_some_and(|s| s.tier == target),
-            |reply_ke, aggregate| aggregate || reply_ke != keyexpr,
+            |_, reply_ke, aggregate| aggregate || reply_ke != keyexpr,
         );
         for (face, reply_ke, id) in forgets {
             if let Some(message) = keyless_declaration(
@@ -12229,9 +12300,10 @@ impl<
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_qabls).forgets_for_withdrawn_in(
+            Arc::make_mut(&mut tables.keys),
             keyexpr,
             |face| faces.get(&face).is_some_and(|s| s.tier == target),
-            |reply_ke, aggregate| aggregate || reply_ke != keyexpr,
+            |_, reply_ke, aggregate| aggregate || reply_ke != keyexpr,
         );
         for (face, reply_ke, id) in forgets {
             if let Some(message) =
@@ -12255,10 +12327,11 @@ impl<
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_tokens).pushes_for_new_in(
+            Arc::make_mut(&mut tables.keys),
             keyexpr,
             None,
             |face, _| faces.get(&face).is_some_and(|s| s.tier == target),
-            |_, _, _| (),
+            |_, _, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
             match (LentDeclaration::Token {
@@ -12294,12 +12367,14 @@ impl<
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_tokens).forgets_for_withdrawn_in(
+            Arc::make_mut(&mut tables.keys),
             keyexpr,
             |face| faces.get(&face).is_some_and(|s| s.tier == target),
-            |reply_ke, aggregate| aggregate || reply_ke != keyexpr,
+            |_, reply_ke, aggregate| aggregate || reply_ke != keyexpr,
         );
         let announced: Vec<FaceId> = forgets.iter().map(|(face, _, _)| *face).collect();
         let told = self.tables.future_tokens.unannounced_withdrawals_in(
+            &self.tables.keys,
             keyexpr,
             &announced,
             |face, origin| {
@@ -12347,20 +12422,23 @@ impl<
                 .derived_cross_tier_tokens_into(target)
                 .into_iter()
                 .collect();
-            // A copy of the pointer keeps what was sent while the loops below record what is sent
-            // now.
-            let sent = Arc::clone(&self.tables.advertised_tokens);
-            for keyexpr in desired
-                .iter()
-                .filter(|keyexpr| !sent.contains(keyexpr, &target))
-            {
+            // Read whole before the loops below, which record what is sent now.
+            let keys = &self.tables.keys;
+            let sent = self.tables.mesh(target).advertised_tokens;
+            let stale: Vec<HeldKey> = sent
+                .iter(keys)
+                .filter(|keyexpr| !desired.contains(&***keyexpr))
+                .cloned()
+                .collect();
+            let owed: Vec<String> = desired
+                .into_iter()
+                .filter(|keyexpr| !sent.contains(keys, keyexpr))
+                .collect();
+            for keyexpr in &owed {
                 TokenPlane::remember(self, target, keyexpr, Some(()));
                 self.advertise_change::<TokenPlane>(target, keyexpr, Some(()));
             }
-            for keyexpr in sent
-                .keyexprs_of(&target)
-                .filter(|keyexpr| !desired.contains(&***keyexpr))
-            {
+            for keyexpr in &stale {
                 TokenPlane::remember(self, target, keyexpr, None);
                 self.advertise_change::<TokenPlane>(target, keyexpr, None);
             }
@@ -12417,12 +12495,14 @@ impl<
             Holder::Hat(region) => match self.tables.hats.get(&region) {
                 Some(Hat::Mesh(hat)) => hat
                     .subs
+                    .on(&self.tables.keys)
                     .entries()
                     .into_iter()
-                    .map(|(keyexpr, _peer, ())| keyexpr)
+                    .map(|(keyexpr, _peer, ())| keyexpr.to_string())
                     .collect(),
                 Some(Hat::Broker(hat)) => hat
                     .subs
+                    .on(&self.tables.keys)
                     .every_key()
                     .into_iter()
                     .map(|(keyexpr, _)| keyexpr.to_string())
@@ -12505,8 +12585,8 @@ impl<
             .any(|holder| match holder {
                 Holder::Hat(region) => match self.tables.hats.get(&region) {
                     Some(Hat::Mesh(hat)) => {
-                        let sources = hat.tokens.sources_of(keyexpr);
-                        sources.iter().any(|source| {
+                        let mut sources = hat.tokens.on(&self.tables.keys).sources_of(keyexpr);
+                        sources.any(|source| {
                             let forwarder = self.token_forwarder(region, source);
                             self.crosses(
                                 Crossing::Token(keyexpr),
@@ -12548,12 +12628,14 @@ impl<
             Holder::Hat(region) => match self.tables.hats.get(&region) {
                 Some(Hat::Mesh(hat)) => hat
                     .tokens
+                    .on(&self.tables.keys)
                     .entries()
                     .into_iter()
-                    .map(|(keyexpr, _peer, ())| keyexpr)
+                    .map(|(keyexpr, _peer, ())| keyexpr.to_string())
                     .collect(),
                 Some(Hat::Broker(hat)) => hat
                     .tokens
+                    .on(&self.tables.keys)
                     .every_key()
                     .into_iter()
                     .map(|(keyexpr, _)| keyexpr.to_string())
@@ -12576,8 +12658,8 @@ impl<
     fn token_contributions(&self, holder: Holder, keyexpr: &str) -> usize {
         match holder {
             Holder::Hat(region) => match self.tables.hats.get(&region) {
-                Some(Hat::Mesh(hat)) => hat.tokens.source_count(keyexpr),
-                Some(Hat::Broker(hat)) => hat.tokens.ids_naming(keyexpr),
+                Some(Hat::Mesh(hat)) => hat.tokens.on(&self.tables.keys).source_count(keyexpr),
+                Some(Hat::Broker(hat)) => hat.tokens.on(&self.tables.keys).ids_naming(keyexpr),
                 None => 0,
             },
             Holder::Group => 0,
@@ -12596,7 +12678,7 @@ impl<
     /// never in the mesh tables, so `None` (no self-zid filter) is correct.
     #[cfg(feature = "routing-token-tables")]
     fn any_token_matches(&self, ke: &str) -> bool {
-        any_token_matches_in(&self.tables.hats, ke, true)
+        any_token_matches_in(&self.tables.hats, &self.tables.keys, ke, true)
     }
 
     /// Emit the withdraw->reader UNDECLARE pushes a withdrawn TOKEN `withdrawn_ke`
@@ -12635,9 +12717,10 @@ impl<
         let hats = &tables.hats;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_tokens).forgets_for_withdrawn_in(
+            Arc::make_mut(&mut tables.keys),
             withdrawn_ke,
             |face| !faces.get(&face).is_some_and(|s| asking.contains(&s.tier)),
-            |rk, aggregate| any_token_matches_in(hats, rk, aggregate),
+            |keys, rk, aggregate| any_token_matches_in(hats, keys, rk, aggregate),
         );
         let announced: Vec<FaceId> = forgets.iter().map(|(face, _, _)| *face).collect();
         for (face, reply_ke, id) in forgets {
@@ -12655,10 +12738,11 @@ impl<
         if self.any_token_matches(withdrawn_ke) {
             return;
         }
-        let told = self
-            .tables
-            .future_tokens
-            .unannounced_withdrawals(withdrawn_ke, &announced);
+        let told = self.tables.future_tokens.unannounced_withdrawals(
+            &self.tables.keys,
+            withdrawn_ke,
+            &announced,
+        );
         for face in told {
             if let Ok(undeclare) = (LentDeclaration::UndeclareToken {
                 id: 0,
@@ -12706,10 +12790,11 @@ impl<
             Holder::Hat(region) => match self.tables.hats.get(&region)? {
                 Hat::Mesh(hat) => hat
                     .qabls
+                    .on(&self.tables.keys)
                     .values_for(keyexpr)
-                    .into_iter()
+                    .copied()
                     .reduce(QueryableInfo::merge),
-                Hat::Broker(hat) => hat.qabls.key_value(keyexpr),
+                Hat::Broker(hat) => hat.qabls.on(&self.tables.keys).key_value(keyexpr),
             },
             Holder::Group => None,
         }
@@ -12722,12 +12807,14 @@ impl<
             Holder::Hat(region) => match self.tables.hats.get(&region) {
                 Some(Hat::Mesh(hat)) => hat
                     .qabls
+                    .on(&self.tables.keys)
                     .entries()
                     .into_iter()
-                    .map(|(keyexpr, _peer, _info)| keyexpr)
+                    .map(|(keyexpr, _peer, _info)| keyexpr.to_string())
                     .collect(),
                 Some(Hat::Broker(hat)) => hat
                     .qabls
+                    .on(&self.tables.keys)
                     .every_key()
                     .into_iter()
                     .map(|(keyexpr, _)| keyexpr.to_string())
@@ -12947,15 +13034,14 @@ impl<
         let snapshot = self.snapshot::<QablPlane>(keyexpr);
         // The declaration is the node's own face's, in the `Local` hat, as a client's is in its
         // region's (item 751, step 6e); the callback is the session's.
-        self.tables
-            .owner_broker_mut(Region::Local)
-            .qabls_mut()
-            .insert(
-                LOCAL_FACE,
-                u64::from(id),
-                keyexpr,
-                QueryableInfo::local(complete),
-            );
+        let (hat, keys) = self.tables.owner_broker_mut(Region::Local);
+        hat.qabls_mut().insert(
+            keys,
+            LOCAL_FACE,
+            u64::from(id),
+            keyexpr,
+            QueryableInfo::local(complete),
+        );
         self.tables.local_queryables_mut().push(HostedQueryable {
             id,
             keyexpr: keyexpr.to_string(),
@@ -13043,16 +13129,11 @@ impl<
         self.hold_own_interest(id, &keyexpr, OwnInterestPlane::of_matching(queryables));
         #[cfg(feature = "adminspace-introspection-handlers")]
         if queryables {
-            self.tables
-                .future_qabls_mut()
-                .store_reporting_only_interest(LOCAL_FACE, id, keyexpr.to_string(), false);
+            let (store, keys) = self.tables.future_qabls_mut();
+            store.store_reporting_only_interest(keys, LOCAL_FACE, id, keyexpr.to_string(), false);
         } else {
-            self.tables.future_subs_mut().store_reporting_only_interest(
-                LOCAL_FACE,
-                id,
-                keyexpr.to_string(),
-                false,
-            );
+            let (store, keys) = self.tables.future_subs_mut();
+            store.store_reporting_only_interest(keys, LOCAL_FACE, id, keyexpr.to_string(), false);
         }
         #[cfg(not(feature = "adminspace-introspection-handlers"))]
         let _ = (id, keyexpr, queryables);
@@ -13069,13 +13150,11 @@ impl<
         });
         #[cfg(feature = "adminspace-introspection-handlers")]
         if queryables {
-            self.tables
-                .future_qabls_mut()
-                .remove_interest(LOCAL_FACE, id);
+            let (store, keys) = self.tables.future_qabls_mut();
+            store.remove_interest(keys, LOCAL_FACE, id);
         } else {
-            self.tables
-                .future_subs_mut()
-                .remove_interest(LOCAL_FACE, id);
+            let (store, keys) = self.tables.future_subs_mut();
+            store.remove_interest(keys, LOCAL_FACE, id);
         }
         #[cfg(not(feature = "adminspace-introspection-handlers"))]
         let _ = (id, queryables);
@@ -13169,10 +13248,9 @@ impl<
         T: std::ops::DerefMut,
     {
         let snapshot = self.snapshot::<SubPlane>(keyexpr);
-        self.tables
-            .owner_broker_mut(Region::Local)
-            .subs_mut()
-            .insert(LOCAL_FACE, u64::from(id), keyexpr, ());
+        let (hat, keys) = self.tables.owner_broker_mut(Region::Local);
+        hat.subs_mut()
+            .insert(keys, LOCAL_FACE, u64::from(id), keyexpr, ());
         self.tables.local_subscribers_mut().push(HostedSubscriber {
             id,
             keyexpr: keyexpr.to_string(),
@@ -13204,10 +13282,8 @@ impl<
         let snapshot = self.snapshot::<SubPlane>(&keyexpr);
         let sub = self.tables.local_subscribers_mut().remove(position);
         sub.handler.retract();
-        self.tables
-            .owner_broker_mut(Region::Local)
-            .subs_mut()
-            .remove_id(LOCAL_FACE, u64::from(id));
+        let (hat, keys) = self.tables.owner_broker_mut(Region::Local);
+        hat.subs_mut().remove_id(keys, LOCAL_FACE, u64::from(id));
         self.repropagate(snapshot);
         // And the faces that were told of it are told it is gone, unless another holds the key.
         self.undeclare_push_subs(&keyexpr);
@@ -13231,10 +13307,8 @@ impl<
         let keyexpr = self.tables.local_queryables[position].keyexpr.clone();
         let snapshot = self.snapshot::<QablPlane>(&keyexpr);
         self.tables.local_queryables_mut().remove(position);
-        self.tables
-            .owner_broker_mut(Region::Local)
-            .qabls_mut()
-            .remove_id(LOCAL_FACE, u64::from(id));
+        let (hat, keys) = self.tables.owner_broker_mut(Region::Local);
+        hat.qabls_mut().remove_id(keys, LOCAL_FACE, u64::from(id));
         self.repropagate(snapshot);
         // And the faces that were told of it are told it is gone, unless another holds the key.
         self.undeclare_push_qabls(&keyexpr);
@@ -13260,9 +13334,9 @@ impl<
             withdrawn.push(sub.id);
             false
         });
-        let hat = self.tables.owner_broker_mut(Region::Local);
+        let (hat, keys) = self.tables.owner_broker_mut(Region::Local);
         for id in &withdrawn {
-            hat.subs_mut().remove_id(LOCAL_FACE, u64::from(*id));
+            hat.subs_mut().remove_id(keys, LOCAL_FACE, u64::from(*id));
         }
         self.repropagate(snapshot);
         self.undeclare_push_subs(keyexpr);
@@ -13287,9 +13361,10 @@ impl<
             withdrawn.push(qabl.id);
             false
         });
-        let store = self.tables.owner_broker_mut(Region::Local).qabls_mut();
+        let (hat, keys) = self.tables.owner_broker_mut(Region::Local);
+        let store = hat.qabls_mut();
         for id in &withdrawn {
-            store.remove_id(LOCAL_FACE, u64::from(*id));
+            store.remove_id(keys, LOCAL_FACE, u64::from(*id));
         }
         self.repropagate(snapshot);
         self.undeclare_push_qabls(keyexpr);
@@ -13339,12 +13414,8 @@ impl<
         if self.tables.routes_interest_north() {
             self.hold_own_interest(interest_id, &target, OwnInterestPlane::Tokens { history });
         }
-        self.tables.future_tokens_mut().store_interest(
-            LOCAL_FACE,
-            interest_id,
-            target.clone(),
-            false,
-        );
+        let (store, keys) = self.tables.future_tokens_mut();
+        store.store_interest(keys, LOCAL_FACE, interest_id, target.clone(), false);
         if current {
             self.dump_interest_tokens(
                 LOCAL_FACE,
@@ -13369,9 +13440,8 @@ impl<
         self.drop_own_interest(interest_id, |plane| {
             matches!(plane, OwnInterestPlane::Tokens { .. })
         });
-        self.tables
-            .future_tokens_mut()
-            .remove_interest(LOCAL_FACE, interest_id)
+        let (store, keys) = self.tables.future_tokens_mut();
+        store.remove_interest(keys, LOCAL_FACE, interest_id)
     }
 
     /// Declare a liveliness token of the router itself under `id`, the host's number for it, as
@@ -13385,10 +13455,9 @@ impl<
         let wire = self.fwd.wire_key(keyexpr);
         let keyexpr = &*wire;
         let snapshot = self.snapshot::<TokenPlane>(keyexpr);
-        self.tables
-            .owner_broker_mut(Region::Local)
-            .tokens_mut()
-            .insert(LOCAL_FACE, u64::from(id), keyexpr, ());
+        let (hat, keys) = self.tables.owner_broker_mut(Region::Local);
+        hat.tokens_mut()
+            .insert(keys, LOCAL_FACE, u64::from(id), keyexpr, ());
         self.repropagate(snapshot);
         self.push_future_token(keyexpr, LOCAL_FACE);
     }
@@ -13404,16 +13473,15 @@ impl<
             .tables
             .owner_broker(Region::Local)
             .tokens
+            .on(&self.tables.keys)
             .key_of(LOCAL_FACE, id)
             .cloned()
         else {
             return false;
         };
         let snapshot = self.snapshot::<TokenPlane>(&keyexpr);
-        self.tables
-            .owner_broker_mut(Region::Local)
-            .tokens_mut()
-            .remove_id(LOCAL_FACE, id);
+        let (hat, keys) = self.tables.owner_broker_mut(Region::Local);
+        hat.tokens_mut().remove_id(keys, LOCAL_FACE, id);
         self.repropagate(snapshot);
         self.undeclare_push_token(&keyexpr);
         true
@@ -14118,11 +14186,13 @@ impl<
                 && match (hat, plane) {
                     (Hat::Mesh(hat), MatchPlane::Subscribers) => hat
                         .subs
+                        .on(&self.tables.keys)
                         .matching_entries(keyexpr, None)
                         .iter()
                         .any(|(_, by, _)| declared_by(by)),
                     (Hat::Mesh(hat), MatchPlane::Queryables { complete_required }) => {
-                        hat.qabls.matching_entries(keyexpr, None).iter().any(
+                        let declared = hat.qabls.on(&self.tables.keys);
+                        declared.matching_entries(keyexpr, None).iter().any(
                             |(declared, by, info)| {
                                 declared_by(by)
                                     && queryable_meets(
@@ -14137,11 +14207,13 @@ impl<
                     }
                     (Hat::Broker(hat), MatchPlane::Subscribers) => hat
                         .subs
+                        .on(&self.tables.keys)
                         .keys_intersecting(keyexpr)
                         .into_iter()
                         .any(|(_, holders)| holders.faces().any(|holder| holder == face)),
                     (Hat::Broker(hat), MatchPlane::Queryables { complete_required }) => {
-                        hat.qabls.keys_intersecting(keyexpr).into_iter().any(
+                        let declared = hat.qabls.on(&self.tables.keys);
+                        declared.keys_intersecting(keyexpr).into_iter().any(
                             |(declared, holders)| {
                                 holders.declarations().any(|(holder, info)| {
                                     holder == face
@@ -14481,20 +14553,24 @@ impl<
             admitted
                 && match (hat, plane) {
                     (Hat::Mesh(hat), MatchPlane::Subscribers) => {
-                        !hat.subs.matching_entries(keyexpr, None).is_empty()
+                        hat.subs.on(&self.tables.keys).backs(keyexpr, true)
                     }
                     (Hat::Mesh(hat), MatchPlane::Queryables { complete_required }) => {
-                        hat.qabls.matching_entries(keyexpr, None).iter().any(
+                        let declared = hat.qabls.on(&self.tables.keys);
+                        declared.matching_entries(keyexpr, None).iter().any(
                             |(declared, _, info)| {
                                 meets(region, declared, info.complete, complete_required)
                             },
                         )
                     }
-                    (Hat::Broker(hat), MatchPlane::Subscribers) => hat.subs.backs(keyexpr, true),
+                    (Hat::Broker(hat), MatchPlane::Subscribers) => {
+                        hat.subs.on(&self.tables.keys).backs(keyexpr, true)
+                    }
                     // A key that includes the querier's intersects it, so the keys the index
                     // finds intersecting are every key either rule can count.
                     (Hat::Broker(hat), MatchPlane::Queryables { complete_required }) => {
-                        hat.qabls.keys_intersecting(keyexpr).into_iter().any(
+                        let declared = hat.qabls.on(&self.tables.keys);
+                        declared.keys_intersecting(keyexpr).into_iter().any(
                             |(declared, holders)| {
                                 holders.declarations().any(|(_, info)| {
                                     meets(region, declared, info.complete, complete_required)
@@ -15055,6 +15131,7 @@ impl<
             Some(hat) => query_candidates(
                 &hat.net,
                 &hat.qabls,
+                &self.tables.keys,
                 Cached {
                     routes: &hat.query_routes,
                     names_a_resource: &names,
@@ -15203,6 +15280,7 @@ impl<
             .map(|(_, hat)| {
                 client_query_route(
                     &hat.qabls,
+                    &self.tables.keys,
                     Cached {
                         routes: &hat.client_query_routes,
                         names_a_resource: &names,
@@ -16745,7 +16823,8 @@ impl<
             state.runtime.actions.release_link_admission();
         }
         self.shed_registry.remove(id);
-        self.tables.mesh_ids_mut().forget_face(id);
+        let (ids, keys) = self.tables.mesh_ids_mut();
+        ids.forget_face(keys, id);
         // OBLIGATION-1: purge ALL FaceId-keyed leaf state BEFORE the linkless
         // early-return below (a Client face is `link == None`, so it never reaches
         // the graph teardown). (a) the pending-query return table entries keyed by
@@ -16803,10 +16882,13 @@ impl<
         // flooding before its `faces` entry is dropped is harmless.
         let qabl_snapshots: Vec<Snapshot<QablPlane>> = owner_region
             .map(|region| {
-                face_keyexprs(&self.tables.owner_broker(region).qabls, id)
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
+                face_keyexprs(
+                    self.tables.owner_broker(region).qabls.on(&self.tables.keys),
+                    id,
+                )
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
             })
             .unwrap_or_default()
             .iter()
@@ -16814,10 +16896,8 @@ impl<
             .collect();
         if let Some(region) = owner_region {
             self.moving_queryables(|this| {
-                this.tables
-                    .owner_broker_mut(region)
-                    .qabls_mut()
-                    .remove_face(id);
+                let (hat, keys) = this.tables.owner_broker_mut(region);
+                hat.qabls_mut().remove_face(keys, id);
             });
         }
         for snapshot in qabl_snapshots {
@@ -16825,20 +16905,21 @@ impl<
         }
         let sub_snapshots: Vec<Snapshot<SubPlane>> = owner_region
             .map(|region| {
-                face_keyexprs(&self.tables.owner_broker(region).subs, id)
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
+                face_keyexprs(
+                    self.tables.owner_broker(region).subs.on(&self.tables.keys),
+                    id,
+                )
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
             })
             .unwrap_or_default()
             .iter()
             .map(|keyexpr| self.snapshot(keyexpr))
             .collect();
         if let Some(region) = owner_region {
-            self.tables
-                .owner_broker_mut(region)
-                .subs_mut()
-                .remove_face(id);
+            let (hat, keys) = self.tables.owner_broker_mut(region);
+            hat.subs_mut().remove_face(keys, id);
         }
         for snapshot in sub_snapshots {
             self.repropagate(snapshot);
@@ -16857,10 +16938,16 @@ impl<
         let departed_token_keys: Vec<String> = {
             let keyexprs: HashSet<String> = owner_region
                 .map(|region| {
-                    face_keyexprs(&self.tables.owner_broker(region).tokens, id)
-                        .into_iter()
-                        .map(str::to_string)
-                        .collect()
+                    face_keyexprs(
+                        self.tables
+                            .owner_broker(region)
+                            .tokens
+                            .on(&self.tables.keys),
+                        id,
+                    )
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
                 })
                 .unwrap_or_default();
             let snapshots: Vec<Snapshot<TokenPlane>> = keyexprs
@@ -16868,10 +16955,8 @@ impl<
                 .map(|keyexpr| self.snapshot(keyexpr))
                 .collect();
             if let Some(region) = owner_region {
-                self.tables
-                    .owner_broker_mut(region)
-                    .tokens_mut()
-                    .remove_face(id);
+                let (hat, keys) = self.tables.owner_broker_mut(region);
+                hat.tokens_mut().remove_face(keys, id);
             }
             for snapshot in snapshots {
                 self.repropagate(snapshot);
@@ -16887,12 +16972,17 @@ impl<
         // benign over-deliver gap; a liveliness token's stale-live is not benign, so
         // tokens close it — zenoh close_face retracts on face-down for BOTH planes,
         // mod.rs:498/541).
-        self.tables.future_subs_mut().purge_face(id);
-        self.tables.future_qabls_mut().purge_face(id);
+        let (store, keys) = self.tables.future_subs_mut();
+        store.purge_face(keys, id);
+        let (store, keys) = self.tables.future_qabls_mut();
+        store.purge_face(keys, id);
         // §5.21 routing-token-tables (slice-4): the token FUTURE store is client leaf
         // state too — purge it alongside future_subs/future_qabls (OBLIGATION 1).
         #[cfg(feature = "routing-token-tables")]
-        self.tables.future_tokens_mut().purge_face(id);
+        {
+            let (store, keys) = self.tables.future_tokens_mut();
+            store.purge_face(keys, id);
+        }
         // §5.21 slice-5: NOW notify the surviving future-push readers (future_tokens no
         // longer holds the departed face). Runs before the `link == None` early-return
         // so a Client face is covered.
@@ -18274,11 +18364,9 @@ mod tests {
             "a clone shares a table nothing has written"
         );
 
+        let (hat, keys) = draft.mesh_rows_mut(NORTH_REGION);
         assert!(
-            draft
-                .mesh_mut(NORTH_REGION)
-                .subs_mut()
-                .register("demo/draft", zid(0xDD), ()),
+            hat.subs_mut().register(keys, "demo/draft", zid(0xDD), ()),
             "the draft takes a source the original does not hold"
         );
         let previous = draft
@@ -18290,9 +18378,11 @@ mod tests {
 
         let original = on.tables.mesh(NORTH_REGION);
         let copy = draft.mesh(NORTH_REGION);
-        assert_eq!(original.subs.interested("demo/mesh"), vec![zid(0xAA)]);
+        let of_original = original.subs.on(&on.tables.keys);
+        let of_copy = copy.subs.on(&draft.keys);
+        assert_eq!(of_original.interested("demo/mesh"), vec![zid(0xAA)]);
         assert!(
-            original.subs.interested("demo/draft").is_empty(),
+            of_original.interested("demo/draft").is_empty(),
             "the write to the draft did not reach the original"
         );
         assert_eq!(original.subs.count(), 1);
@@ -18301,8 +18391,8 @@ mod tests {
             version,
             "nothing wrote the original"
         );
-        assert_eq!(copy.subs.interested("demo/draft"), vec![zid(0xDD)]);
-        assert_eq!(copy.subs.interested("demo/mesh"), vec![zid(0xAA)]);
+        assert_eq!(of_copy.interested("demo/draft"), vec![zid(0xDD)]);
+        assert_eq!(of_copy.interested("demo/mesh"), vec![zid(0xAA)]);
         assert!(
             !Arc::ptr_eq(&original.subs, &copy.subs),
             "the written table was copied"
@@ -18668,6 +18758,23 @@ mod tests {
             face,
             token_interest_msg(9003, "**", false, true, false),
         );
+    }
+
+    /// The nodes of the mesh of `region` that declared something of `plane` that meets `keyexpr`.
+    fn mesh_sources(
+        fwd: &RouterForwarder,
+        region: Region,
+        plane: DeclKind,
+        keyexpr: &str,
+    ) -> Vec<Zid> {
+        let on = fwd.on_tables();
+        let (hat, keys) = (on.tables.mesh(region), &on.tables.keys);
+        match plane {
+            DeclKind::Subscriber => hat.subs.on(keys).interested(keyexpr),
+            DeclKind::Queryable => hat.qabls.on(keys).interested(keyexpr),
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token => hat.tokens.on(keys).interested(keyexpr),
+        }
     }
 
     /// A literal `DeclareSubscriber` for `keyexpr` (id 0, no ext_nodeid — the
@@ -22050,6 +22157,86 @@ mod tests {
         );
     }
 
+    /// A gateway that comes up is asked each interest a client holds once and whole: one that
+    /// asks for two planes under one id, one for tokens, one that names no key, and one asked
+    /// again for another key, in place of what it asked first. Turned red by a gateway asked once
+    /// for each plane, by one not asked what names no key, and by one still asked for that after
+    /// its id asks for a key.
+    #[cfg(feature = "routing-interest-pending-gc")]
+    #[test]
+    fn a_gateway_that_comes_up_later_is_asked_each_interest_once_and_whole() {
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::interest_build::{
+            build_interest_propagated, interest_body, InterestKinds,
+        };
+        use wz_session_core::network_message::parse_frame_payload;
+
+        let fwd = RouterForwarder::peer(zid(0x05));
+        let (client, _sink_client) = face(zid(0xCC), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        let ask = |id, kinds, aggregate, target: Option<&str>| {
+            let target = target.map(|target| (0, Some(target)));
+            let interest = build_interest_propagated(id, kinds, aggregate, true, target)
+                .expect("build a client's interest");
+            forward_one(&fwd, FaceId(0), NetworkMessage::Interest(interest));
+        };
+        // What a gateway that comes up as `id` is asked: the kinds, the aggregate option and the
+        // key of each interest, in order.
+        let asked_of = |id: u64, zid: Zid| -> Vec<(u8, bool, Option<String>)> {
+            let (gateway, sink) = face(zid, WIRE_ROUTER);
+            fwd.register(FaceId(id), &gateway);
+            (0..sink.frame_count())
+                .filter_map(|i| match parse_inbound(&sink.frame_bytes(i)) {
+                    Ok(InboundFrame::Frame { payload, .. }) => parse_frame_payload(&payload).ok(),
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(|message| match message {
+                    NetworkMessage::Interest(interest) => Some(interest),
+                    _ => None,
+                })
+                .map(|interest| {
+                    let body = interest_body(&interest.header_c_or_f).expect("it asks");
+                    let kinds = [
+                        (body.su(), InterestKinds::SUBSCRIBERS),
+                        (body.qu(), InterestKinds::QUERYABLES),
+                        (body.to(), InterestKinds::TOKENS),
+                    ];
+                    let kinds = kinds.iter().filter(|(asked, _)| *asked);
+                    let key = body
+                        .keyexpr
+                        .as_option()
+                        .and_then(|key| resolve_wireexpr(&key.body, &hashbrown::HashMap::new()));
+                    (
+                        kinds.fold(0, |all, (_, kind)| all | kind.bits()),
+                        body.ag(),
+                        key,
+                    )
+                })
+                .collect()
+        };
+        let both = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+        ask(4, both, true, Some("demo/**"));
+        ask(6, InterestKinds::TOKENS, false, Some("live/**"));
+        ask(7, InterestKinds::SUBSCRIBERS, false, None);
+        let four = (both.bits(), true, Some("demo/**".to_owned()));
+        let six = (
+            InterestKinds::TOKENS.bits(),
+            false,
+            Some("live/**".to_owned()),
+        );
+        let any = (InterestKinds::SUBSCRIBERS.bits(), false, None);
+        assert_eq!(asked_of(1, zid(0xAA)), [four.clone(), six.clone(), any]);
+
+        ask(7, InterestKinds::QUERYABLES, false, Some("other"));
+        let seven = (
+            InterestKinds::QUERYABLES.bits(),
+            false,
+            Some("other".to_owned()),
+        );
+        assert_eq!(asked_of(2, zid(0xAB)), [four, six, seven]);
+    }
+
     /// A `Current` interest is brokered to ONE gateway, so that a stateless answer is not
     /// duplicated; a `CurrentFuture` one to ALL of them. A peer beside the gateways is the
     /// control: it floods its declarations to this node already, so the pin does not ask it and
@@ -22545,10 +22732,7 @@ mod tests {
         fwd.tick();
         forward_one(&fwd, FaceId(0), declare_sub("demo/late")); // A subscribes; no C yet
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/late"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/late"),
             vec![zid(0xAA)],
             "self learned A's interest before C joined"
         );
@@ -22579,10 +22763,7 @@ mod tests {
         fwd.tick();
         forward_one(&fwd, FaceId(0), declare_sub("demo/late"));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(PEERS_REGION)
-                .subs
-                .interested("demo/late"),
+            mesh_sources(&fwd, PEERS_REGION, DeclKind::Subscriber, "demo/late"),
             vec![zid(0xAA)],
             "the router registers A's subscription"
         );
@@ -22613,10 +22794,7 @@ mod tests {
         fwd.tick();
         forward_one(&fwd, FaceId(0), declare_qabl("demo/q", true)); // A declares; no C
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .qabls
-                .interested("demo/q"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Queryable, "demo/q"),
             vec![zid(0xAA)],
             "self learned A's queryable before C joined"
         );
@@ -24754,10 +24932,7 @@ mod tests {
         // declare (zenohd, the direct neighbour, IS the source).
         forward_one(&fwd, FaceId(0), declare_sub("demo/data"));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/data"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/data"),
             vec![zid(0xAA)],
             "the foreign router's client sub registers the peer in router_subs"
         );
@@ -24823,10 +24998,7 @@ mod tests {
             )),
         );
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/**"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/**"),
             vec![zid(0xAA)],
             "the compound aliased (prefix 'demo' + suffix '/**') sub registers 'demo/**'"
         );
@@ -25085,7 +25257,7 @@ mod tests {
             };
             forward_one(&fwd, FaceId(0), NetworkMessage::Declare(Box::new(declare)));
             let on = fwd.on_tables();
-            let tokens = &on.mesh(region).tokens;
+            let tokens = on.mesh(region).tokens.on(&on.tables.keys);
             !tokens.interested("live/k").is_empty()
         };
         assert!(
@@ -25115,10 +25287,7 @@ mod tests {
         fwd.register(FaceId(1), &client);
         forward_one(&fwd, FaceId(0), declare_sub("demo/**")); // zenohd's sub -> router_subs
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/**"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/**"),
             vec![zid(0xAA)]
         );
         sink_c.reset();
@@ -27332,11 +27501,7 @@ mod tests {
             "self advertised its cross-tier interest to the peer child P"
         );
         assert!(
-            fwd.on_tables()
-                .mesh(PEERS_REGION)
-                .subs
-                .interested("demo/data")
-                .is_empty(),
+            mesh_sources(&fwd, PEERS_REGION, DeclKind::Subscriber, "demo/data").is_empty(),
             "derive-not-store: self is NOT registered in the peer subs table"
         );
     }
@@ -27483,12 +27648,7 @@ mod tests {
             "the client face-down withdrew its advertisement"
         );
         assert!(
-            fwd.on_tables()
-                .owner_broker(CLIENTS_REGION)
-                .subs
-                .keys_of(FaceId(0))
-                .next()
-                .is_none(),
+            fwd.on_tables().owner_broker(CLIENTS_REGION).subs.is_empty(),
             "the client sub store was purged"
         );
     }
@@ -28856,10 +29016,7 @@ mod tests {
         set_declare_source(&mut decl, 7).expect("within the bound");
         forward_one(&fwd, FaceId(1), NetworkMessage::Declare(Box::new(decl)));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/data"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/data"),
             vec![zid(0xDD)],
             "the distant node 0xDD's interest is registered (2 hops away)"
         );
@@ -29062,19 +29219,12 @@ mod tests {
         fwd.register(FaceId(0), &a);
         forward_one(&fwd, FaceId(0), declare_sub("demo/data"));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/data"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/data"),
             vec![zid(0xAA)],
             "the router-face source is registered in router_subs"
         );
         assert!(
-            fwd.on_tables()
-                .mesh(PEERS_REGION)
-                .subs
-                .interested("demo/data")
-                .is_empty(),
+            mesh_sources(&fwd, PEERS_REGION, DeclKind::Subscriber, "demo/data").is_empty(),
             "no native peer entry, and the cross-tier bubble is NOT stored"
         );
     }
@@ -29086,18 +29236,10 @@ mod tests {
         fwd.register(FaceId(0), &b);
         forward_one(&fwd, FaceId(0), declare_sub("demo/data"));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(PEERS_REGION)
-                .subs
-                .interested("demo/data"),
+            mesh_sources(&fwd, PEERS_REGION, DeclKind::Subscriber, "demo/data"),
             vec![zid(0xBB)],
         );
-        assert!(fwd
-            .on_tables()
-            .mesh(NORTH_REGION)
-            .subs
-            .interested("demo/data")
-            .is_empty());
+        assert!(mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/data").is_empty());
     }
 
     #[test]
@@ -29123,11 +29265,7 @@ mod tests {
             "a router-native sub advertised self's cross-tier interest to the peer mesh"
         );
         assert!(
-            fwd.on_tables()
-                .mesh(PEERS_REGION)
-                .subs
-                .interested("demo/data")
-                .is_empty(),
+            mesh_sources(&fwd, PEERS_REGION, DeclKind::Subscriber, "demo/data").is_empty(),
             "derive-not-store: self is NOT stored in the peer subs table"
         );
     }
@@ -29228,10 +29366,7 @@ mod tests {
         set_declare_source(&mut decl, 7).expect("within the bound");
         forward_one(&fwd, FaceId(0), NetworkMessage::Declare(Box::new(decl)));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/data"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/data"),
             vec![zid(0xBB)],
             "the router-native is sourced from the distant router Rd"
         );
@@ -29284,18 +29419,8 @@ mod tests {
         let (c, _sink) = face(zid(0xCC), WIRE_CLIENT);
         fwd.register(FaceId(0), &c);
         forward_one(&fwd, FaceId(0), declare_sub("demo/data"));
-        assert!(fwd
-            .on_tables()
-            .mesh(NORTH_REGION)
-            .subs
-            .interested("demo/data")
-            .is_empty());
-        assert!(fwd
-            .on_tables()
-            .mesh(PEERS_REGION)
-            .subs
-            .interested("demo/data")
-            .is_empty());
+        assert!(mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/data").is_empty());
+        assert!(mesh_sources(&fwd, PEERS_REGION, DeclKind::Subscriber, "demo/data").is_empty());
     }
 
     #[test]
@@ -29305,10 +29430,7 @@ mod tests {
         fwd.register(FaceId(0), &a);
         forward_one(&fwd, FaceId(0), declare_sub("demo/data"));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/data"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/data"),
             vec![zid(0xAA)]
         );
         let undecl = NetworkMessage::Declare(Box::new(
@@ -29322,11 +29444,7 @@ mod tests {
         ));
         forward_one(&fwd, FaceId(0), undecl);
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/data")
-                .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/data").is_empty(),
             "the source's interest is withdrawn"
         );
     }
@@ -29338,19 +29456,12 @@ mod tests {
         fwd.register(FaceId(0), &a);
         forward_one(&fwd, FaceId(0), declare_sub("demo/data"));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/data"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/data"),
             vec![zid(0xAA)]
         );
         fwd.deregister(FaceId(0));
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/data")
-                .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/data").is_empty(),
             "the departed source's interest is purged (no bubble to leak)"
         );
     }
@@ -29381,19 +29492,12 @@ mod tests {
         fwd.register(FaceId(0), &a);
         forward_one(&fwd, FaceId(0), declare_token_msg("live/data"));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .tokens
-                .interested("live/data"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Token, "live/data"),
             vec![zid(0xAA)],
             "the router-face token source is registered in router_tokens"
         );
         assert!(
-            fwd.on_tables()
-                .mesh(PEERS_REGION)
-                .tokens
-                .interested("live/data")
-                .is_empty(),
+            mesh_sources(&fwd, PEERS_REGION, DeclKind::Token, "live/data").is_empty(),
             "no native peer token entry (derive-not-store; this is a Router-tier source)"
         );
     }
@@ -29437,10 +29541,7 @@ mod tests {
             )),
         );
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .tokens
-                .interested("live/data"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Token, "live/data"),
             vec![zid(0xBB)],
             "the token is held"
         );
@@ -29471,19 +29572,11 @@ mod tests {
             )),
         );
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .tokens
-                .interested("live/data")
-                .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Token, "live/data").is_empty(),
             "the token the peer undeclared by its id is gone"
         );
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("live/sub")
-                .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "live/sub").is_empty(),
             "so is the subscriber"
         );
     }
@@ -29496,18 +29589,10 @@ mod tests {
         fwd.register(FaceId(0), &b);
         forward_one(&fwd, FaceId(0), declare_token_msg("live/data"));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(PEERS_REGION)
-                .tokens
-                .interested("live/data"),
+            mesh_sources(&fwd, PEERS_REGION, DeclKind::Token, "live/data"),
             vec![zid(0xBB)],
         );
-        assert!(fwd
-            .on_tables()
-            .mesh(NORTH_REGION)
-            .tokens
-            .interested("live/data")
-            .is_empty());
+        assert!(mesh_sources(&fwd, NORTH_REGION, DeclKind::Token, "live/data").is_empty());
     }
 
     #[cfg(feature = "routing-token-tables")]
@@ -29522,17 +29607,8 @@ mod tests {
         fwd.register(FaceId(0), &c);
         forward_one(&fwd, FaceId(0), declare_token_msg("live/data"));
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .tokens
-                .interested("live/data")
-                .is_empty()
-                && fwd
-                    .on_tables()
-                    .mesh(PEERS_REGION)
-                    .tokens
-                    .interested("live/data")
-                    .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Token, "live/data").is_empty()
+                && mesh_sources(&fwd, PEERS_REGION, DeclKind::Token, "live/data").is_empty(),
             "a client-face token is not stored in either mesh tier (derive-not-store)"
         );
     }
@@ -29562,10 +29638,7 @@ mod tests {
         sink_p.reset();
         forward_one(&fwd, FaceId(0), declare_token_msg("live/data"));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .tokens
-                .interested("live/data"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Token, "live/data"),
             vec![zid(0xAA)],
             "self learned A's token"
         );
@@ -29612,19 +29685,12 @@ mod tests {
         fwd.register(FaceId(0), &a);
         forward_one(&fwd, FaceId(0), declare_token_msg("live/data"));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .tokens
-                .interested("live/data"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Token, "live/data"),
             vec![zid(0xAA)]
         );
         fwd.deregister(FaceId(0));
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .tokens
-                .interested("live/data")
-                .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Token, "live/data").is_empty(),
             "the departed token source is purged (no leak in the register-only slice)"
         );
     }
@@ -29656,19 +29722,12 @@ mod tests {
         fwd.register(FaceId(0), &a);
         forward_one(&fwd, FaceId(0), declare_token_msg("live/data"));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .tokens
-                .interested("live/data"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Token, "live/data"),
             vec![zid(0xAA)]
         );
         forward_one(&fwd, FaceId(0), undeclare_token_msg("live/data"));
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .tokens
-                .interested("live/data")
-                .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Token, "live/data").is_empty(),
             "the sourced UndeclareToken withdrew the token source"
         );
     }
@@ -29693,11 +29752,7 @@ mod tests {
         sink_c.reset();
         forward_one(&fwd, FaceId(0), undeclare_token_msg("live/data"));
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .tokens
-                .interested("live/data")
-                .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Token, "live/data").is_empty(),
             "the token source is withdrawn"
         );
         assert_eq!(
@@ -29732,11 +29787,7 @@ mod tests {
             "a router-native token advertised self's cross-tier interest to the peer mesh"
         );
         assert!(
-            fwd.on_tables()
-                .mesh(PEERS_REGION)
-                .tokens
-                .interested("live/data")
-                .is_empty(),
+            mesh_sources(&fwd, PEERS_REGION, DeclKind::Token, "live/data").is_empty(),
             "derive-not-store: self is NOT stored in the peer tokens table"
         );
     }
@@ -29760,11 +29811,7 @@ mod tests {
             "a peer-native token advertised into the router mesh"
         );
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .tokens
-                .interested("live/data")
-                .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Token, "live/data").is_empty(),
             "derive-not-store: self is NOT stored in the router tokens table"
         );
     }
@@ -30080,17 +30127,8 @@ mod tests {
             "the client-face token is registered in client_tokens"
         );
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .tokens
-                .interested("live/data")
-                .is_empty()
-                && fwd
-                    .on_tables()
-                    .mesh(PEERS_REGION)
-                    .tokens
-                    .interested("live/data")
-                    .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Token, "live/data").is_empty()
+                && mesh_sources(&fwd, PEERS_REGION, DeclKind::Token, "live/data").is_empty(),
             "derive-not-store: a client token is NOT stored in either mesh tier table"
         );
     }
@@ -30125,17 +30163,8 @@ mod tests {
             "the client token advertised self's cross-tier interest into the router mesh"
         );
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .tokens
-                .interested("live/data")
-                .is_empty()
-                && fwd
-                    .on_tables()
-                    .mesh(PEERS_REGION)
-                    .tokens
-                    .interested("live/data")
-                    .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Token, "live/data").is_empty()
+                && mesh_sources(&fwd, PEERS_REGION, DeclKind::Token, "live/data").is_empty(),
             "derive-not-store: self is NOT stored in either mesh token table"
         );
     }
@@ -31289,28 +31318,16 @@ mod tests {
         fwd.register(FaceId(0), &a);
         forward_one(&fwd, FaceId(0), declare_qabl("demo/q", true));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .qabls
-                .interested("demo/q"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Queryable, "demo/q"),
             vec![zid(0xAA)],
             "the router-face source is registered in router_qabls"
         );
         assert!(
-            fwd.on_tables()
-                .mesh(PEERS_REGION)
-                .qabls
-                .interested("demo/q")
-                .is_empty(),
+            mesh_sources(&fwd, PEERS_REGION, DeclKind::Queryable, "demo/q").is_empty(),
             "no native peer entry, and the cross-tier bubble is NOT stored"
         );
         // The subscription plane is untouched by a queryable declare.
-        assert!(fwd
-            .on_tables()
-            .mesh(NORTH_REGION)
-            .subs
-            .interested("demo/q")
-            .is_empty());
+        assert!(mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/q").is_empty());
     }
 
     #[test]
@@ -31320,18 +31337,10 @@ mod tests {
         fwd.register(FaceId(0), &b);
         forward_one(&fwd, FaceId(0), declare_qabl("demo/q", false));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(PEERS_REGION)
-                .qabls
-                .interested("demo/q"),
+            mesh_sources(&fwd, PEERS_REGION, DeclKind::Queryable, "demo/q"),
             vec![zid(0xBB)]
         );
-        assert!(fwd
-            .on_tables()
-            .mesh(NORTH_REGION)
-            .qabls
-            .interested("demo/q")
-            .is_empty());
+        assert!(mesh_sources(&fwd, NORTH_REGION, DeclKind::Queryable, "demo/q").is_empty());
     }
 
     #[test]
@@ -31360,11 +31369,7 @@ mod tests {
             "the cross-tier advertisement carries the native's complete=true"
         );
         assert!(
-            fwd.on_tables()
-                .mesh(PEERS_REGION)
-                .qabls
-                .interested("demo/q")
-                .is_empty(),
+            mesh_sources(&fwd, PEERS_REGION, DeclKind::Queryable, "demo/q").is_empty(),
             "derive-not-store: self is NOT stored in the peer qabls table"
         );
     }
@@ -31400,11 +31405,7 @@ mod tests {
             )),
         );
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .qabls
-                .interested("demo/q")
-                .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Queryable, "demo/q").is_empty(),
             "the native queryable interest is withdrawn"
         );
         assert_eq!(
@@ -31500,17 +31501,8 @@ mod tests {
             "both meshes carry the client's complete=true"
         );
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .qabls
-                .interested("demo/q")
-                .is_empty()
-                && fwd
-                    .on_tables()
-                    .mesh(PEERS_REGION)
-                    .qabls
-                    .interested("demo/q")
-                    .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Queryable, "demo/q").is_empty()
+                && mesh_sources(&fwd, PEERS_REGION, DeclKind::Queryable, "demo/q").is_empty(),
             "derive-not-store: self is NOT stored in either qabls table"
         );
     }
@@ -31648,19 +31640,12 @@ mod tests {
         fwd.register(FaceId(0), &a);
         forward_one(&fwd, FaceId(0), declare_qabl("demo/q", true));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .qabls
-                .interested("demo/q"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Queryable, "demo/q"),
             vec![zid(0xAA)]
         );
         fwd.deregister(FaceId(0));
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .qabls
-                .interested("demo/q")
-                .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Queryable, "demo/q").is_empty(),
             "the departed queryable source is purged (the 1a purge covers qabls)"
         );
     }
@@ -31675,29 +31660,21 @@ mod tests {
         fwd.register(FaceId(0), &c);
         forward_one(&fwd, FaceId(0), declare_qabl("demo/q", true));
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .qabls
-                .interested("demo/q")
-                .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Queryable, "demo/q").is_empty(),
             "not in the router tier"
         );
         assert!(
-            fwd.on_tables()
-                .mesh(PEERS_REGION)
-                .qabls
-                .interested("demo/q")
-                .is_empty(),
+            mesh_sources(&fwd, PEERS_REGION, DeclKind::Queryable, "demo/q").is_empty(),
             "not in the peer tier"
         );
         let on = fwd.on_tables();
         let store = &on.owner_broker(CLIENTS_REGION).qabls;
         assert!(
-            store.keys_of(FaceId(0)).next().is_some(),
+            store.declares(FaceId(0)),
             "the client's queryable is stored"
         );
         assert_eq!(
-            store.face_value(FaceId(0), "demo/q"),
+            store.on(&on.tables.keys).face_value(FaceId(0), "demo/q"),
             Some(QueryableInfo {
                 complete: true,
                 distance: 0,
@@ -31809,10 +31786,7 @@ mod tests {
         fwd.register(FaceId(0), &a);
         forward_one(&fwd, FaceId(0), declare_qabl("demo/q", true));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .qabls
-                .interested("demo/q"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Queryable, "demo/q"),
             vec![zid(0xAA)]
         );
         forward_one(
@@ -31829,10 +31803,7 @@ mod tests {
             )),
         );
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .qabls
-                .interested("demo/q"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Queryable, "demo/q"),
             vec![zid(0xAA)],
             "an id-only UndeclareQueryable carries no keyexpr — the interest survives"
         );
@@ -31849,10 +31820,7 @@ mod tests {
         fwd.register(FaceId(0), &a);
         forward_one(&fwd, FaceId(0), declare_qabl("demo/q", true));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .qabls
-                .interested("demo/q"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Queryable, "demo/q"),
             vec![zid(0xAA)]
         );
         let undecl = NetworkMessage::Declare(Box::new(
@@ -31866,11 +31834,7 @@ mod tests {
         ));
         forward_one(&fwd, FaceId(0), undecl);
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .qabls
-                .interested("demo/q")
-                .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Queryable, "demo/q").is_empty(),
             "the source's queryable interest is withdrawn"
         );
     }
@@ -31897,10 +31861,7 @@ mod tests {
         sink_p.reset();
         forward_one(&fwd, FaceId(0), declare_sub("demo/sub"));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/sub"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/sub"),
             vec![zid(0xAA)],
             "self learned A is interested"
         );
@@ -31983,10 +31944,7 @@ mod tests {
         ));
         forward_one(&fwd, FaceId(0), aliased);
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/aliased"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/aliased"),
             vec![zid(0xAA)],
             "the aliased declare resolved to the literal via the face table"
         );
@@ -32175,10 +32133,7 @@ mod tests {
         set_declare_source(&mut decl, 7).expect("within the bound"); // node_id 7 = A's psid for B
         forward_one(&fwd, FaceId(0), NetworkMessage::Declare(Box::new(decl)));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/sub"),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/sub"),
             vec![zid(0xBB)],
             "keyed on the resolved transit source B, not the inbound neighbour A"
         );
@@ -32211,11 +32166,7 @@ mod tests {
         ));
         forward_one(&fwd, FaceId(0), undecl);
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/sub")
-                .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/sub").is_empty(),
             "the source's interest is withdrawn"
         );
         assert_eq!(
@@ -32252,10 +32203,7 @@ mod tests {
         sink_r.reset();
         forward_one(&fwd, FaceId(0), declare_sub("demo/sub"));
         assert_eq!(
-            fwd.on_tables()
-                .mesh(PEERS_REGION)
-                .subs
-                .interested("demo/sub"),
+            mesh_sources(&fwd, PEERS_REGION, DeclKind::Subscriber, "demo/sub"),
             vec![zid(0xAA)]
         );
         assert_eq!(
@@ -32286,12 +32234,9 @@ mod tests {
             .expect("undecl"),
         ));
         forward_one(&fwd, FaceId(0), undecl);
-        assert!(fwd
-            .on_tables()
-            .mesh(NORTH_REGION)
-            .subs
-            .interested("never/declared")
-            .is_empty());
+        assert!(
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "never/declared").is_empty()
+        );
     }
 
     #[test]
@@ -32339,11 +32284,7 @@ mod tests {
             )),
         );
         assert!(
-            fwd.on_tables()
-                .mesh(NORTH_REGION)
-                .subs
-                .interested("demo/aliased")
-                .is_empty(),
+            mesh_sources(&fwd, NORTH_REGION, DeclKind::Subscriber, "demo/aliased").is_empty(),
             "the alias was removed, so the aliased declare did not resolve"
         );
     }
@@ -33231,21 +33172,17 @@ mod tests {
             fwd.on_tables()
                 .owner_broker(CLIENTS_REGION)
                 .qabls
-                .keys_of(FaceId(0))
-                .next()
-                .is_some(),
+                .declares(FaceId(0)),
             "the client's queryable is stored"
         );
         let pushed_id = last_declared_queryable_id(&sink_p);
         sink_p.reset();
         fwd.deregister(FaceId(0)); // the client face goes down (linkless)
         assert!(
-            fwd.on_tables()
+            !fwd.on_tables()
                 .owner_broker(CLIENTS_REGION)
                 .qabls
-                .keys_of(FaceId(0))
-                .next()
-                .is_none(),
+                .declares(FaceId(0)),
             "client_qabls purged on face-down (OBLIGATION 1)"
         );
         assert!(
@@ -34254,10 +34191,11 @@ mod tests {
 
     /// Whether the client on face 0 holds its future subscriber interest `id` in the node.
     fn keeps_sub_interest(fwd: &RouterForwarder, id: u64) -> bool {
-        fwd.on_tables()
-            .tables
+        let on = fwd.on_tables();
+        let tables = &on.tables;
+        tables
             .future_subs
-            .holds_interest(FaceId(0), id)
+            .holds_interest(&tables.keys, FaceId(0), id)
     }
 
     /// A router holding as many future interests as its limits state answers the next one with
@@ -35251,9 +35189,8 @@ mod tests {
         );
     }
 
-    /// Two routers hash a remote's key under keys each drew for itself, and the stores a router
-    /// makes hash under the router's. Turned red by fixed or shared keys, or by a store given keys
-    /// of its own.
+    /// Two routers hash a remote's key under keys each drew for itself, by which the one tree its
+    /// stores stand on finds one. Turned red by fixed or shared keys.
     #[test]
     fn each_router_hashes_under_keys_of_its_own() {
         use std::hash::BuildHasher;
@@ -35262,19 +35199,14 @@ mod tests {
             [(); 2].map(|()| RouterForwarder::with_clock(zid(0x01), test_engine::still_clock()));
         let (a, b) = (a.on_tables(), b.on_tables());
         assert_ne!(
-            a.tables.keys.hash_one(key),
-            b.tables.keys.hash_one(key),
+            a.tables.keys.hasher().hash_one(key),
+            b.tables.keys.hasher().hash_one(key),
             "two routers do not share their keys"
-        );
-        assert_eq!(
-            a.tables.mesh_ids.subscribers.key_hasher().hash_one(key),
-            a.tables.keys.hash_one(key),
-            "a store hashes under its router's keys"
         );
     }
 
     /// A router whose engine hands it its keys, a node's as a session's, hashes every remote's
-    /// key under them and its stores under the same, so it reads no source but its engine's.
+    /// key under them, so it reads no source but its engine's.
     /// Turned red by a keyed constructor that draws keys of the OS's anyway (`draw_table_keys`).
     #[test]
     fn a_router_handed_its_keys_hashes_under_them() {
@@ -35294,11 +35226,7 @@ mod tests {
         );
         for router in [&session, &node] {
             let held = router.on_tables();
-            assert_eq!(held.tables.keys.hash_one(key), keys.hash_one(key));
-            assert_eq!(
-                held.tables.mesh_ids.subscribers.key_hasher().hash_one(key),
-                keys.hash_one(key)
-            );
+            assert_eq!(held.tables.keys.hasher().hash_one(key), keys.hash_one(key));
         }
     }
 
