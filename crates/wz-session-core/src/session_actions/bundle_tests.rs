@@ -622,6 +622,35 @@ fn a_kernel_made_around_its_written_parameters_holds_them_as_a_value() {
     );
 }
 
+/// The place of a kernel's parameters is taken with every other byte of the kernel zeroed, which
+/// `init_core` asks, and the parameters' own bytes left as they were, for their writer alone.
+/// Turned red by either span of `params_place` stopping short, or by one reaching over the
+/// parameters.
+#[test]
+fn the_place_of_the_parameters_is_taken_with_the_rest_of_the_kernel_zeroed() {
+    type Kernel = super::SessionCore<PlainRuntime, StillClock>;
+    const LEFT: u8 = 0xA5;
+    let mut kernel = core::mem::MaybeUninit::<Kernel>::uninit();
+    let at = kernel.as_mut_ptr();
+    // SAFETY: the kernel's place is this test's, holding nothing, and reached by nothing else;
+    // every byte of it is written before one is read, and each is read as a byte.
+    let bytes = unsafe {
+        core::ptr::write_bytes(at, LEFT, 1);
+        let _ = Kernel::params_place(at);
+        core::slice::from_raw_parts(at.cast::<u8>(), core::mem::size_of::<Kernel>())
+    };
+    let from = core::mem::offset_of!(Kernel, params);
+    let past = from + core::mem::size_of::<SessionInitParams>();
+    assert!(
+        past > from && bytes.len() > past - from,
+        "CONTROL: both hold bytes"
+    );
+    for (at, byte) in bytes.iter().enumerate() {
+        let of_params = (from..past).contains(&at);
+        assert_eq!(*byte, if of_params { LEFT } else { 0 }, "byte {at}");
+    }
+}
+
 /// A kernel made of its parameters as a value keeps what the value owned: the cookie's bytes, on
 /// the heap in a build without `session-fixed-storage`, and the key its cookies are signed with,
 /// which wipes itself as it goes. Turned red by `KernelParams::lay` of a value letting go of the
