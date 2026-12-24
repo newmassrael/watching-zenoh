@@ -8659,7 +8659,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .transport
             .links
             .end_dial(&mut state.faces, at, row)
-            .map(|endpoint| EndpointAt::from(&endpoint))
     }
 
     /// Why the handshake ended is read off its link before the link goes; the record lets go of
@@ -8825,8 +8824,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.join_times(state);
         }
         let transport = &state.engine.transport;
-        // The node the dial is made for, as its link's handshake is told it (`dialled_for`).
-        let node = dialled_for(Some(&DialEndpoint::Listed(row)), state.engine.found_node());
+        // The node the dial is made for, as its link's handshake is told it (`Session::made_on`).
+        let node = state.engine.found_node();
         transport.life_times(transport.endpoints.dial_text(row), node.as_ref())
     }
 
@@ -16420,17 +16419,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return LinkInput::HandshakeRefused(Refused::Endpoint);
             }
         };
-        // The endpoint is the one the life's row names unless the dial named one apart: the life
-        // stands at the dial that made the link until its handshake is told begun. A taken link's
-        // is its port's.
-        let (endpoint, role) = match made {
-            MadeLink::Dialled(named) => (
-                Some(DialEndpoint::of(place.life.endpoint_row(), named)),
-                SessionRole::Initiator,
-            ),
-            #[cfg(feature = "listen")]
-            MadeLink::Taken(port) => (port.map(DialEndpoint::Port), SessionRole::Acceptor),
-        };
         // The last link goes first, its parts let go of under the hold.
         face.drop_recorded_link(
             state,
@@ -16447,18 +16435,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             state,
             opened,
-            role,
-            endpoint.as_ref(),
+            made,
         ) {
             Ok(()) => {
                 #[cfg(all(test, wz_owners, feature = "listen"))]
-                if role == SessionRole::Acceptor {
+                if made.role() == SessionRole::Acceptor {
                     self.takes.links_taken.fetch_add(1, Ordering::Relaxed);
                 }
                 LinkInput::HandshakeBegun
             }
             #[cfg(feature = "listen")]
-            Err(_) if role == SessionRole::Acceptor => LinkInput::Ended,
+            Err(_) if made.role() == SessionRole::Acceptor => LinkInput::Ended,
             Err(refused) => {
                 let why = match refused {
                     TransportRefusal::EntropyUnavailable => Refused::Fatal,
@@ -16685,7 +16672,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The session of the link `opened`, run in `role` and dialled to or taken on `endpoint`,
+    /// The text of the endpoint the link `made` for the face at `at` was dialled to or taken on, read
+    /// where the session keeps it, and the node it was dialled for, whose zid its InitAck must
+    /// carry (`DialNamed::dialled_for`; `found` is the lookup's). The endpoint is the one the
+    /// life's row names unless the dial named one apart: the life stands at the dial that made the
+    /// link until its handshake is told begun. A taken link's is its port's, and it was dialled for
+    /// no node.
+    fn made_on<'s>(
+        faces: &'s FaceTable<FaceRec<C, L, Abi>>,
+        texts: &'s wz_runtime_coop::faces::EndpointTexts<crate::StatePolicy>,
+        (at, made): (usize, MadeLink),
+        found: Option<wz_runtime_coop::faces::NodeZid>,
+    ) -> (Option<&'s str>, Option<wz_runtime_coop::faces::NodeZid>) {
+        match made {
+            MadeLink::Dialled => match faces.face(at) {
+                Some(place) => {
+                    let row = place.life.endpoint_row();
+                    match place.dial.as_ref() {
+                        Some(dial) => (
+                            Some(dial.endpoint_text(row, texts)),
+                            dial.name().dialled_for(found),
+                        ),
+                        None => (Some(texts.dial_text(row)), found),
+                    }
+                }
+                None => (None, None),
+            },
+            #[cfg(feature = "listen")]
+            MadeLink::Taken(port) => (port.map(|row| texts.listen_text(row)), None),
+        }
+    }
+
+    /// The session of the link `opened`, made as `made` says, on the endpoint `Self::made_on` reads,
     /// built in the place of `row`'s face for it, under the caller's hold of that place where a
     /// send of another thread may hold it, and held by the face's link in its handshake, the row's
     /// last link let go of by the caller first (`DirectFace::drop_link`). Never inlined, for the stack: what is built here
@@ -16696,8 +16714,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: RowPlacing<'_, '_, L, C, Abi>,
         state: &mut EngineState<L, C, Abi>,
         opened: PlacedOf<FaceRec<C, L, Abi>>,
-        role: SessionRole,
-        endpoint: Option<&DialEndpoint>,
+        made: MadeLink,
     ) -> Result<(), TransportRefusal> {
         let RowPlacing {
             face,
@@ -16727,7 +16744,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "link-tasks")]
         self.paths.place(
             face.at(),
-            endpoint.map(|endpoint| endpoint.text(&state.engine.transport.endpoints)),
+            Self::made_on(
+                &state.faces,
+                &state.engine.transport.endpoints,
+                (face.at(), made),
+                None,
+            )
+            .0,
         );
         // The one value of the link's parameters, written in the kernel's place of the row, which
         // the room's last session left holding nothing, the endpoint's statements written over it
@@ -16798,14 +16821,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .filter(|filters| !filters.is_empty()),
             program_sender: self.program_sender(),
         };
+        let (endpoint, node) = Self::made_on(
+            &state.faces,
+            &state.engine.transport.endpoints,
+            (face.at(), made),
+            state.engine.found_node(),
+        );
         let placed = state.engine.transport.place_wire(
             &mut calls,
             opened,
             OpenedAs {
                 face: face_id,
-                role,
+                role: made.role(),
                 endpoint,
-                node: dialled_for(endpoint, state.engine.found_node()),
+                node,
                 dial_role: face_id == DIAL_FACE,
             },
             params,
@@ -17119,17 +17148,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             // The link goes with its owner, unread, out of the row it was written
                             // in where the table gives it no face.
                             if let Ok(at) = core.take_face(place, row) {
-                                // A taken link's endpoint is its port's (`Accepted::Link`): the
-                                // port's row is all the record keeps of it.
-                                let on = endpoint.and_then(|endpoint| match endpoint {
-                                    DialEndpoint::Port(row) => Some(row),
-                                    _ => None,
-                                });
                                 // Read anew: the turn's callbacks ran since its reading, and the
                                 // peer's handshake is timed from here.
                                 let now_us = core.now_us();
                                 if let Some(place) = core.faces.get_mut(at) {
-                                    place.link = Link::Made((opened, MadeLink::Taken(on)));
+                                    place.link = Link::Made((opened, MadeLink::Taken(endpoint)));
                                     // Told under this hold, so the next link taken counts its
                                     // handshake. It asks for nothing of the session.
                                     let _ = place.life.input(

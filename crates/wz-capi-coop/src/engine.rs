@@ -153,10 +153,9 @@ use wz_capi_port::group::GroupJoin;
 use wz_capi_port::Refusal as Declined;
 #[cfg(feature = "ticker")]
 use wz_capi_port::{Tick, TickerId};
-use wz_runtime_coop::faces::DialNamed;
 use wz_runtime_coop::faces::{
-    CloseDrain, DialEndpoint, FacePlaces, FaceSession, LendsSession, Link, LinkSupervisor,
-    PeerLink, RowsLent, WaitRows, DIAL_LOOK_MS,
+    CloseDrain, FacePlaces, FaceSession, LendsSession, Link, LinkSupervisor, PeerLink, RowsLent,
+    WaitRows, DIAL_LOOK_MS,
 };
 use wz_session_core::peer_row::{PeerLocked, PeerParts, PeerRow};
 // The rows of the session's ports, lent by the open or taken on use.
@@ -1177,21 +1176,6 @@ impl CoopConfig {
     /// Whether the dial role's walk looks its node up ([`DialFrom::LookedUp`]).
     pub(crate) const fn looks_up(&self) -> bool {
         self.dial_from.looks_up()
-    }
-}
-
-/// The node a link dialled to `endpoint` is made for, whose zid its InitAck must carry: each of
-/// the session's own endpoints where a lookup found them as a node's (`found`,
-/// [`DialFrom::LookedUp`]), and an endpoint named apart for a node (`listen`); `None` for one
-/// named apart for no node, a link taken on a port and one with no endpoint.
-pub(crate) fn dialled_for(
-    endpoint: Option<&DialEndpoint>,
-    found: Option<[u8; 16]>,
-) -> Option<[u8; 16]> {
-    match endpoint? {
-        DialEndpoint::Listed(_) => found,
-        #[cfg(feature = "listen")]
-        named_or_port => named_or_port.node(),
     }
 }
 
@@ -8657,28 +8641,29 @@ impl<Rec: registry::RowParts, Abi: EngineCallbacks, Eng, Held> SessionParts
 #[cfg(feature = "listen")]
 type BodyRoom<L> = core::ptr::NonNull<core::mem::MaybeUninit<<L as SessionLinks<LinkCount>>::Body>>;
 
-/// What a face's record keeps of the endpoint of a link made for the face and not placed yet
-/// (`Link::Made`), and so which role its session is placed in (`Session::begin_handshake`).
-/// A build without `listen` takes no link off a port, and keeps nothing.
-// The record keeps the room of the dial's variant whichever it holds, so the taken variant costs
-// no room of its own (the assert below), and boxing the dial's would take the heap the engine never
-// takes: clippy weighs the variants apart all the same.
-#[allow(clippy::large_enum_variant)]
+/// Where a link made for a face and not placed yet (`Link::Made`) came from, and so which role its
+/// session is placed in (`Session::begin_handshake`) and which endpoint it is read as one of
+/// (`Session::made_on`). A build without `listen` takes no link off a port, and keeps nothing.
+#[derive(Clone, Copy)]
 enum MadeLink {
-    /// Made by the face's dial: what the dial named of the endpoint it reached beside its life's
-    /// row.
-    Dialled(DialNamed),
+    /// Made by the face's dial, which keeps what it names of the endpoint in the face's row until
+    /// the link is placed.
+    Dialled,
     /// Taken off a port: the row of the endpoint the port is stated for, where it states one.
     #[cfg(feature = "listen")]
     Taken(Option<usize>),
 }
 
-// A taken link's row lies in the room a dial's named endpoint takes, so a record grows by none.
-const _: () = assert!(
-    core::mem::size_of::<MadeLink>() == core::mem::size_of::<DialNamed>()
-        && core::mem::align_of::<MadeLink>() == core::mem::align_of::<DialNamed>(),
-    "a taken link's endpoint row is kept in no more room than a dial's named endpoint"
-);
+impl MadeLink {
+    /// The role the link's session runs in.
+    const fn role(self) -> SessionRole {
+        match self {
+            Self::Dialled => SessionRole::Initiator,
+            #[cfg(feature = "listen")]
+            Self::Taken(_) => SessionRole::Acceptor,
+        }
+    }
+}
 
 impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> FaceRec<C, L, Abi> {
     /// What the face's link said of its peer when it came up, while the link is up and its
@@ -9011,8 +8996,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     type MadeBy = PlacedBody<L::Body, LinkCount>;
 
     /// The made link waits in the face's link for its handshake.
-    fn hold_made(row: &mut FaceLocked<C, L, Abi>, made: Self::MadeBy, named: DialNamed) {
-        row.link = Link::Made((made, MadeLink::Dialled(named)));
+    fn hold_made(row: &mut FaceLocked<C, L, Abi>, made: Self::MadeBy) {
+        row.link = Link::Made((made, MadeLink::Dialled));
     }
 
     /// The face's link is one the session's sends go through once it came up as a face, which

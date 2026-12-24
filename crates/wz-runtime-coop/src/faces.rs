@@ -337,11 +337,11 @@ pub trait PeerLink<N: CountKind = OneTask>:
     /// place of the session's (`MadeHold::Made`).
     type MadeBy;
 
-    /// Hold `made`, the link the face's dial made, in `row` for its handshake: made to the
-    /// endpoint `named` names apart, or to the session's own its life dials where it names none.
+    /// Hold `made`, the link the face's dial made, in `row` for its handshake. The row's dial keeps
+    /// what it names of the endpoint ([`Dial::name`]) until the link is placed.
     /// A face whose link holds it reads as the dial made at its next read while its life still
     /// dials ([`LinkSupervisor::read_face`]).
-    fn hold_made(row: &mut PeerLocked<Self>, made: Self::MadeBy, named: DialNamed);
+    fn hold_made(row: &mut PeerLocked<Self>, made: Self::MadeBy);
 
     /// `link-loss-count` — what the face's link lost in its life ([`LinkLoss`]), handed as the
     /// face lets the link go ([`LinkSupervisor::put_link`], [`LinkSupervisor::put_dial`]): a
@@ -2874,8 +2874,8 @@ impl<P: Storage> EndpointTexts<P> {
     }
 
     /// Write the text of the next endpoint of `role`, in the order the session dials them or
-    /// listens on them: its place, which a dial names it by ([`DialEndpoint::Listed`]) or a port
-    /// by (`DialEndpoint::Port`, with `listen`).
+    /// listens on them: its place, which a dial names it by (`UnicastLink::endpoint_row`) or a port
+    /// by (`Accepted::Link`, with `listen`).
     #[inline]
     pub fn write(&mut self, role: EndpointRole, text: &str) -> Result<usize, EndpointTextRefused>
     where
@@ -3006,66 +3006,8 @@ fn locator_of(endpoint: &str) -> &str {
         .map_or(endpoint, |(locator, _)| locator)
 }
 
-/// Which endpoint a dial reaches: one of the session's own to dial, by its row; one of those it
-/// listens on, by its row, for a link taken off that port; or one named by whoever asked for the
-/// dial after the open, its text held by the dial alone. None allocates. A build without
-/// `listen` takes no port and dials no face beside the dial role's, so its endpoint is a row
-/// alone: every dial, link and refusal that carries one moves a word, not a text.
-// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
-// variants that name a path are as large as the bound; a value of this type is a step's, on the
-// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DialEndpoint {
-    /// The endpoint to dial in this row of the session's texts.
-    Listed(usize),
-    /// The endpoint to listen on in this row of the session's texts.
-    #[cfg(feature = "listen")]
-    Port(usize),
-    /// An endpoint named apart from the session's texts, and the node the dial is made for where
-    /// it names one ([`DialNamed::for_node`]).
-    #[cfg(feature = "listen")]
-    Named(LocatorText, Option<NodeZid>),
-}
-
 /// The zid of the node a dial is made for, in its sixteen-byte form.
 pub type NodeZid = [u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES];
-
-impl DialEndpoint {
-    /// The endpoint a dial reaches: the one `named` names apart from the session's, or else the
-    /// session's own to dial in `row`, the row its face's life dials
-    /// (`UnicastLink::endpoint_row`).
-    pub fn of(row: usize, named: DialNamed) -> Self {
-        #[cfg(feature = "listen")]
-        if let Some(text) = named.text {
-            return DialEndpoint::Named(text, named.node);
-        }
-        #[cfg(not(feature = "listen"))]
-        let DialNamed {} = named;
-        DialEndpoint::Listed(row)
-    }
-
-    /// The endpoint's text, read in `texts`, the session's; a row past the last reads empty.
-    pub fn text<'a, P: Storage>(&'a self, texts: &'a EndpointTexts<P>) -> &'a str {
-        match self {
-            DialEndpoint::Listed(at) => texts.dial_text(*at),
-            #[cfg(feature = "listen")]
-            DialEndpoint::Port(at) => texts.listen_text(*at),
-            #[cfg(feature = "listen")]
-            DialEndpoint::Named(text, _) => text,
-        }
-    }
-
-    /// The node the dial is made for, whose zid its link's InitAck must carry: one named apart
-    /// for a node ([`DialNamed::for_node`]); `None` for any other.
-    #[cfg(feature = "listen")]
-    pub fn node(&self) -> Option<NodeZid> {
-        match self {
-            DialEndpoint::Named(_, node) => *node,
-            _ => None,
-        }
-    }
-}
 
 /// What a dial holds of the endpoint it reaches that its face's life does not name. One of the
 /// session's own endpoints is named by the life's row alone (`UnicastLink::endpoint_row`), so
@@ -3102,6 +3044,17 @@ impl DialNamed {
         }
     }
 
+    /// The node a dial is made for, whose zid its link's InitAck must carry: the one named apart
+    /// with the endpoint, none where it names none, and `found`, the node a lookup found the
+    /// session's own endpoints as, for a dial of one of them.
+    pub fn dialled_for(&self, found: Option<NodeZid>) -> Option<NodeZid> {
+        #[cfg(feature = "listen")]
+        if self.text.is_some() {
+            return self.node;
+        }
+        found
+    }
+
     /// Which endpoint a refusal of the dial names: the one named apart from the session's, or
     /// else the session's own in `row`, the row its face's life dials.
     fn refused_at(&self, row: usize) -> EndpointAt {
@@ -3116,7 +3069,8 @@ impl DialNamed {
 /// A face's dial under way: what it holds of the endpoint it dials beside its face's life's row
 /// ([`DialNamed`]), the network's answer still to come, the stack's own dial `D` held by value,
 /// and the addresses of a named host it passes to when that one is refused once under way, or not
-/// answered in its time ([`crate::dial::HostWalk`]).
+/// answered in its time ([`crate::dial::HostWalk`]). A dial that made its link holds what it
+/// names alone, for the link's handshake, until the link is placed.
 pub struct Dial<D> {
     named: DialNamed,
     begun: Begun<D>,
@@ -3133,23 +3087,9 @@ impl<D> Dial<D> {
         Self { named, begun }
     }
 
-    /// The endpoint dialled, the session's own in `row` unless the dial names one apart, moved
-    /// out of a dial that is over and is let go of next. Only what the dial names is moved out,
-    /// and the dial is let go of where it lies: a dial moved out whole would be copied to the
-    /// caller's frame.
-    #[inline]
-    fn take_endpoint(&mut self, row: usize) -> DialEndpoint {
-        DialEndpoint::of(row, core::mem::take(&mut self.named))
-    }
-
-    /// Let go of the dial in `dials`, its face's row of the dials, which is over: the endpoint it
-    /// dialled, the session's own in `row` unless it names one apart; `None` for a row that
-    /// holds no dial.
-    #[inline]
-    fn end_in(dials: &mut DialPlace<D>, row: usize) -> Option<DialEndpoint> {
-        let endpoint = dials.as_mut()?.take_endpoint(row);
-        Self::let_go_in(dials);
-        Some(endpoint)
+    /// What the dial names of the endpoint it reaches beside its face's life's row.
+    pub fn name(&self) -> &DialNamed {
+        &self.named
     }
 
     /// Let go of the dial `row` holds, where it lies, the row empty after.
@@ -3546,15 +3486,11 @@ enum PortState {
 /// What an ask of a port for a connection came to ([`LinkSupervisor::accept_at`]); the link of a
 /// connection taken is written into the place the caller handed the ask.
 #[cfg(feature = "listen")]
-// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
-// variants that name a path are as large as the bound; a value of this type is a step's, on the
-// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
-#[allow(clippy::large_enum_variant)]
 pub enum Accepted<M> {
     /// A connection, owned as the holder of the place it was written in owns it
-    /// (`MadeHold::Made`), with the endpoint its port is stated for and the port's row in the list
-    /// the session listens on.
-    Link(M, Option<DialEndpoint>, usize),
+    /// (`MadeHold::Made`), with the row of the endpoint its port is stated for and the port's row in
+    /// the list the session listens on.
+    Link(M, Option<usize>, usize),
     /// No connection waits on the port now, no wait found it ready since it last had none, the
     /// stack had nothing left to take one with, or the ports are held
     /// (`LinkSupervisor::hold_ports`).
@@ -4710,9 +4646,7 @@ impl<
             self.moves = self.moves.wrapping_add(1);
         }
         Some(match (made, taken) {
-            (Some(made), Taken::Link) => {
-                Accepted::Link(made, listening.endpoint.map(DialEndpoint::Port), at)
-            }
+            (Some(made), Taken::Link) => Accepted::Link(made, listening.endpoint, at),
             // A link the holder holds none of was not taken.
             (_, Taken::Link | Taken::Nothing) => Accepted::Idle,
             // The connection still waits on the port, which the next step asks again; one the
@@ -4788,13 +4722,17 @@ impl<
     }
 
     /// The dial under way of the face at `at`, in its place's row of the dials: `None` for a
-    /// face that holds no dial and for one past the table.
+    /// face that holds no dial, one whose dial made its link, and one past the table.
     pub fn face_dial<'a, P: FacePlaces<K, N>>(
         &self,
         faces: &'a P,
         at: usize,
     ) -> Option<&'a Dial<L::Dial>> {
-        faces.face(at)?.dial.as_ref()
+        let place = faces.face(at)?;
+        place
+            .dial
+            .as_ref()
+            .filter(|_| matches!(place.link, Link::Dialing))
     }
 
     /// Whether the dial a face's row of the dials `dials` holds names what it waits on now
@@ -4819,13 +4757,15 @@ impl<
         faces: &mut P,
         at: usize,
         row: usize,
-    ) -> Option<DialEndpoint> {
+    ) -> Option<EndpointAt> {
         self.moved();
         let place = faces.face_mut(at)?;
         if !end_dialing(&mut place.link) {
             return None;
         }
-        Dial::end_in(&mut place.dial, row)
+        let dialled = place.dial.as_ref()?.named.refused_at(row);
+        Dial::let_go_in(&mut place.dial);
+        Some(dialled)
     }
 
     /// Dial the endpoint of the session's own that the life of the face at `at` dials, over the
@@ -4878,13 +4818,9 @@ impl<
         dial: Dial<L::Dial>,
         made: Option<K::MadeBy>,
     ) -> LinkInput {
-        let Some(made) = made else {
-            self.put_dial(faces, at, dial);
-            return LinkInput::DialPending;
-        };
-        if let Some(place) = self.relink(faces, at, Link::Idle) {
-            Dial::let_go_in(&mut place.dial);
-            K::hold_made(place, made, dial.named);
+        self.put_dial(faces, at, dial);
+        if let Some((made, place)) = made.zip(faces.face_mut(at)) {
+            K::hold_made(place, made);
         }
         LinkInput::DialPending
     }
@@ -4974,26 +4910,23 @@ impl<
         if refused {
             place.life.end_retry();
         }
-        // A row holds a dial only while its face's link is that dial, which has no wire
-        // (`Self::put_dial`).
-        if read.is_none() {
-            if let Some(input) = self.answer_dial(place, Some(now_us), texts, hold) {
-                return FaceRead {
-                    role,
-                    input,
-                    closed_by_peer: false,
-                };
-            }
+        let dialled = match place.link {
+            // A dial is asked only while its face's link is that dial, which has no wire
+            // (`Self::put_dial`).
+            Link::Dialing => self.answer_dial(place, Some(now_us), texts, hold),
             // A link made as its dial began, held for its handshake while its life still dials
             // (`Self::put_begun`), is the dial's answer.
-            let dialing = matches!(place.life.phase(), LinkPhase::Dialing { .. });
-            if dialing && matches!(place.link, Link::Made(_)) {
-                return FaceRead {
-                    role,
-                    input: LinkInput::DialMade,
-                    closed_by_peer: false,
-                };
+            Link::Made(_) if matches!(place.life.phase(), LinkPhase::Dialing { .. }) => {
+                Some(LinkInput::DialMade)
             }
+            _ => None,
+        };
+        if let Some(input) = dialled {
+            return FaceRead {
+                role,
+                input,
+                closed_by_peer: false,
+            };
         }
         let LinkRead { input, over } = match read {
             Some(read) => read,
@@ -5058,11 +4991,11 @@ impl<
     /// handshake ([`PeerLink::hold_made`]), or why it refused kept in the row
     /// ([`wz_session_core::face_table::FaceUp::keep`]), named by the endpoint the dial reached, the
     /// session's own its face's life dials unless the dial names one apart; the dial let go of and
-    /// the face holding no link. The input the face's life takes; `None` for a row that holds no
-    /// dial.
-    // Out of line, after the ask returned: what the row keeps of an answer (the text an endpoint
-    // named apart is written in) lies in no frame a stack's open runs under. The text is moved for
-    // a link made alone, once, from the dial to the row: a refusal is named by its row.
+    /// the face holding no link. A dial that made its link lets go of the stack's dial alone, and
+    /// what it names stays where it lies until the link is placed. The input the face's life takes;
+    /// `None` for a row that holds no dial.
+    // Out of line, after the ask returned: what the row keeps of an answer lies in no frame a
+    // stack's open runs under.
     #[cold]
     #[inline(never)]
     fn settle_dial(
@@ -5076,10 +5009,9 @@ impl<
         self.moved();
         Some(match answer {
             Ok(opened) => {
-                let named = core::mem::take(&mut dial.named);
-                Dial::let_go_in(&mut row.dial);
+                dial.begun.pending = None;
                 end_dialing(&mut row.link);
-                K::hold_made(row, opened, named);
+                K::hold_made(row, opened);
                 LinkInput::DialMade
             }
             Err(why) => {
@@ -6123,7 +6055,7 @@ mod tests {
             self.links.face_dial(&self.table, at)
         }
 
-        fn end_dial(&mut self, at: usize, row: usize) -> Option<DialEndpoint> {
+        fn end_dial(&mut self, at: usize, row: usize) -> Option<EndpointAt> {
             self.links.end_dial(&mut self.table, at, row)
         }
 
@@ -6720,7 +6652,7 @@ mod tests {
         type Pump = OwnedHeapLink;
         type MadeBy = OpenedLink<OwnedHeapLink>;
 
-        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy, _: DialNamed) {}
+        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy) {}
     }
 
     impl Seed for TestFace {
@@ -8544,7 +8476,7 @@ mod tests {
         type Pump = OwnedHeapLink;
         type MadeBy = OpenedLink<OwnedHeapLink>;
 
-        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy, _: DialNamed) {}
+        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy) {}
     }
 
     impl Seed for ApartFace {
@@ -8826,7 +8758,7 @@ mod tests {
         type Pump = OwnedHeapLink;
         type MadeBy = OpenedLink<OwnedHeapLink>;
 
-        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy, _: DialNamed) {}
+        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy) {}
     }
 
     impl Seed for DrainFace {
@@ -11336,7 +11268,7 @@ mod tests {
         type Pump = OwnedHeapLink;
         type MadeBy = OpenedLink<OwnedHeapLink>;
 
-        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy, _: DialNamed) {}
+        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy) {}
     }
 
     #[cfg(any(unix, windows))]
@@ -11627,7 +11559,7 @@ mod tests {
         type Pump = OwnedHeapLink;
         type MadeBy = OpenedLink<OwnedHeapLink>;
 
-        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy, _: DialNamed) {}
+        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy) {}
 
         fn life_lost(row: &mut PeerLocked<Self>, loss: LinkLoss) {
             row.lost += loss.messages_this_life;
@@ -11747,37 +11679,65 @@ mod tests {
     }
 
     /// The endpoint a dial reaches is the session's own in the row its face's life dials, unless
-    /// the dial names one apart (with `listen`), with the node a dial for a node names, and a
-    /// refusal names that same endpoint. Turned red by a named endpoint read as the life's row,
-    /// or the node dropped on the way.
+    /// the dial names one apart (with `listen`), and a refusal names that same endpoint. A dial of
+    /// the session's own is made for the node a lookup found, and one named apart for the node it
+    /// names alone. Turned red by a named endpoint read as the life's row, by the node dropped on
+    /// the way, or by a lookup's node read for an endpoint named apart.
     #[test]
     fn a_dials_endpoint_is_its_lifes_row_unless_it_names_one_apart() {
-        assert_eq!(
-            DialEndpoint::of(2, DialNamed::default()),
-            DialEndpoint::Listed(2)
-        );
-        assert_eq!(DialNamed::default().refused_at(2), EndpointAt::Dial(2));
+        let texts = texts_of(NAMED);
+        let found = [0xF0; 16];
+        let listed = dialing(None);
+        assert_eq!(listed.endpoint_text(0, &texts), NAMED);
+        assert_eq!(listed.name().refused_at(2), EndpointAt::Dial(2));
+        assert_eq!(listed.name().dialled_for(Some(found)), Some(found));
+        assert_eq!(listed.name().dialled_for(None), None);
         #[cfg(feature = "listen")]
         {
             let text = LocatorText::try_from("tcp/1.2.3.4:1").expect("a row");
-            let named = DialNamed::apart(text.clone());
-            assert_eq!(named.refused_at(2), EndpointAt::Named);
-            assert_eq!(
-                DialEndpoint::of(2, named.clone()),
-                DialEndpoint::Named(text.clone(), None)
-            );
-            assert_eq!(
-                DialEndpoint::of(2, named).node(),
-                None,
-                "a text names no node"
-            );
             let node = [0xA1; 16];
-            let for_node = DialNamed::for_node(text.clone(), node);
-            let endpoint = DialEndpoint::of(2, for_node.clone());
-            assert_eq!(endpoint, DialEndpoint::Named(text, Some(node)));
-            assert_eq!(endpoint.node(), Some(node), "the node goes with the text");
-            assert_eq!(DialEndpoint::Listed(2).node(), None);
+            for (named, made_for) in [
+                (DialNamed::apart(text.clone()), None),
+                (DialNamed::for_node(text.clone(), node), Some(node)),
+            ] {
+                let dial = Dial::named(named, Begun::alone(Answer(None, None)));
+                assert_eq!(dial.endpoint_text(0, &texts), "tcp/1.2.3.4:1");
+                assert_eq!(dial.name().refused_at(2), EndpointAt::Named);
+                assert_eq!(dial.name().dialled_for(Some(found)), made_for);
+            }
         }
+    }
+
+    /// A dial that made its link leaves what it names of its endpoint in its face's row, where the
+    /// link's handshake reads it, and no dial under way; a link put in the face takes it with it.
+    /// So does the link made as the dial began (`LinkSupervisor::put_begun`). Turned red by a name
+    /// let go of with the stack's dial, or by one left for the face's next dial.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_made_link_leaves_its_dials_name_in_the_row_until_a_link_is_put() {
+        let gone = Rc::new(Cell::new(0));
+        let mut faces = keeping_at_once(&gone);
+        let named = |begun| {
+            let text = LocatorText::try_from("tcp/1.2.3.4:1").expect("a row");
+            Dial::named(DialNamed::apart(text), begun)
+        };
+        let answer = Answer(Some(Ok(made_at_once(&gone))), None);
+        faces.put_dial(0, named(Begun::alone(answer)));
+        assert_eq!(faces.read_face(&(), 0, 0).input, LinkInput::DialMade);
+        let holds_name = |faces: &Supervised<AtOnce, Keeping>| {
+            let face = faces.face(0).expect("the dial role's face");
+            let name = face.dial.as_ref().map(|dial| dial.name().refused_at(0));
+            assert!(faces.face_dial(0).is_none(), "no dial is under way");
+            (matches!(face.link, Link::Made(_)), name)
+        };
+        assert_eq!(holds_name(&faces), (true, Some(EndpointAt::Named)));
+        faces.put_link(0, Link::Idle);
+        assert_eq!(holds_name(&faces), (false, None));
+
+        let made = Some(made_at_once(&gone));
+        let begun = named(Begun::default());
+        faces.links.put_begun(&mut faces.table, 0, begun, made);
+        assert_eq!(holds_name(&faces), (true, Some(EndpointAt::Named)));
     }
 
     /// Another face holds a node while its link to it is up, and a face never holds one for
@@ -11991,7 +11951,7 @@ mod tests {
         type Pump = OwnedHeapLink;
         type MadeBy = OpenedLink<OwnedHeapLink>;
 
-        fn hold_made(row: &mut PeerLocked<Self>, made: Self::MadeBy, _: DialNamed) {
+        fn hold_made(row: &mut PeerLocked<Self>, made: Self::MadeBy) {
             row.link = Link::Made(made);
         }
     }
@@ -12266,28 +12226,24 @@ mod tests {
     }
 
     /// A dial that is over is let go of and hands over the endpoint it dialled, the session's own
-    /// in the row its life dialled it to, or, with `listen`, the one it names apart, its own
-    /// text whole; the face waits from then. A face that held no dial waits all the same and
+    /// in the row its life dialled it to, or, with `listen`, the one it names apart; the face waits from then. A face that held no dial waits all the same and
     /// hands none, and a face past the table is left as it is.
     #[test]
     fn an_ended_dial_hands_over_its_endpoint_and_its_face_waits() {
         let mut faces = supervisor(Link::Idle, 2);
         faces.put_dial(0, dialing(None));
-        assert_eq!(faces.end_dial(0, 3), Some(DialEndpoint::Listed(3)));
+        assert_eq!(faces.end_dial(0, 3), Some(EndpointAt::Dial(3)));
         assert!(matches!(dial(&faces).link, Link::Idle));
         assert!(faces.face_dial(0).is_none(), "the row is let go of");
 
         #[cfg(feature = "listen")]
         {
             let text = LocatorText::try_from("tcp/1.2.3.4:1").expect("a row");
-            let named = Dial::named(
-                DialNamed::apart(text.clone()),
-                Begun::alone(Answer(None, None)),
-            );
+            let named = Dial::named(DialNamed::apart(text), Begun::alone(Answer(None, None)));
             faces.put_dial(0, named);
             assert_eq!(
                 faces.end_dial(0, 3),
-                Some(DialEndpoint::Named(text, None)),
+                Some(EndpointAt::Named),
                 "a name apart, not the row"
             );
         }
@@ -13991,49 +13947,22 @@ mod tests {
         texts
     }
 
-    /// An endpoint reads as the row its dial or its port names, or as its own text; a row past
-    /// the last reads empty.
+    /// An endpoint reads as the row its dial or its port names; a row past the last reads empty.
     #[test]
-    fn an_endpoint_reads_from_its_row_or_its_own_text() {
+    fn an_endpoint_reads_from_its_row() {
         let texts = texts(&["udp/10.0.0.1:7447"], &["tcp/0.0.0.0:7447"]);
-        assert_eq!(DialEndpoint::Listed(0).text(&texts), "udp/10.0.0.1:7447");
-        assert_eq!(
-            DialEndpoint::Listed(1).text(&texts),
-            "",
-            "past the dial rows"
-        );
-        #[cfg(feature = "listen")]
-        {
-            assert_eq!(DialEndpoint::Port(0).text(&texts), "tcp/0.0.0.0:7447");
-            assert_eq!(
-                DialEndpoint::Port(1).text(&texts),
-                "",
-                "past the listen rows"
-            );
-            assert_eq!(
-                DialEndpoint::Named(LocatorText::try_from("tcp/1.2.3.4:1").expect("a row"), None)
-                    .text(&texts),
-                "tcp/1.2.3.4:1"
-            );
-        }
+        assert_eq!(texts.dial_text(0), "udp/10.0.0.1:7447");
+        assert_eq!(texts.dial_text(1), "", "past the dial rows");
+        assert_eq!(texts.listen_text(0), "tcp/0.0.0.0:7447");
+        assert_eq!(texts.listen_text(1), "", "past the listen rows");
     }
 
     /// A build that takes no port and dials no face beside the dial role's names an endpoint by
-    /// its row alone, so a dial, a link and the endpoint a dial hands over carry a word and no
-    /// text. Turned red by a variant that holds a text left in that build.
+    /// its row alone. Turned red by a text left in that build's dial.
     #[cfg(not(feature = "listen"))]
     #[test]
-    fn an_endpoint_of_a_build_that_only_dials_is_a_row() {
-        assert_eq!(
-            core::mem::size_of::<DialEndpoint>(),
-            core::mem::size_of::<usize>()
-        );
-        assert!(core::mem::size_of::<Option<DialEndpoint>>() <= 2 * core::mem::size_of::<usize>());
-        assert_eq!(
-            core::mem::size_of::<DialNamed>(),
-            0,
-            "a dial of such a build holds nothing of its endpoint"
-        );
+    fn a_dial_of_a_build_that_only_dials_holds_nothing_of_its_endpoint() {
+        assert_eq!(core::mem::size_of::<DialNamed>(), 0);
     }
 
     /// Where the tables take their memory on use, a role's texts take no memory before its first
@@ -14070,7 +13999,7 @@ mod tests {
         );
         assert!(!texts.listen.holds_rows());
         assert_eq!(texts.dials(), 2);
-        assert_eq!(DialEndpoint::Listed(1).text(&texts), "tcp/10.0.0.2:7447");
+        assert_eq!(texts.dial_text(1), "tcp/10.0.0.2:7447");
         assert_eq!(texts.listen_text(0), "");
     }
 
