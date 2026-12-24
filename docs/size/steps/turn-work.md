@@ -324,7 +324,7 @@ All of it is read off the source **R** at `9bcc1bda5d0`.
 **A. The unit's answer is the call's return (ST-RX3-6, made).** `OnUnit::call` hands the unit with whether its link keeps
 input, and returns an `AfterUnit`: passed, read on, or keep. The link writes `Asked` once from it. The one caller in the
 engine that answers a link of one peer is `take_input` **R**, so `keep`, `read_on` and `keeps_input` left that trait with
-every body that forwarded them. `leaves_lent` stays: it is asked only where a dispatch stopped, which no plain turn does,
+every body that forwarded them. `leave_lent` stays: it is asked only where a dispatch stopped, which no plain turn does,
 and it has to be asked then, as a pool may be told of from inside the call. A group's receive has its own `keep` and is
 not touched. `Asked` stays a cell of the link and does not
 become a flag of the loop: the compiler copies the whole loop for a flag that its first turn sets, as the body's comment

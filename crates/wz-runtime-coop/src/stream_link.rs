@@ -2789,9 +2789,6 @@ enum Asked {
     /// As [`Self::Nothing`], and what the batch lies in stays the link's past the receive, until
     /// the session lets go of it ([`SessionDatagramLink::leave_lent`]) or the next receive.
     Left,
-    /// As [`Self::Nothing`], for a datagram lent where its socket queued it, which the socket has
-    /// back as the lend ends: it is not left.
-    Socket,
     /// The batch stays at the front, lent again by the next receive ([`AfterUnit::Keep`]).
     Keep,
 }
@@ -5454,7 +5451,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // The end of the receive that takes the session's pool lets go of the buffer the batch lies in
     // (`Self::keep_pool`), and the place a socket lent a datagram in is the socket's again as the
-    // lend ends (`Asked::Socket`).
+    // lend ends: a receive that lends one there never says it lent (`Asked::Lend`).
     pub(crate) fn leave_lent(&self) -> bool {
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         if self.rx.pool.get().is_some() {
