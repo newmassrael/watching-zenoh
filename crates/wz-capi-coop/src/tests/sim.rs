@@ -1699,14 +1699,24 @@ pub(super) fn room_again(peer: SocketAddr) {
 
 /// What each stream of the host [`Sim::record_writes_from`] names carried away from it, as
 /// [`Sim::recorded_writes`] reads it, where no borrow of the simulation reaches: inside what a
-/// test set beside a wait (`Sim::beside_withheld_room`).
-#[cfg(all(
-    wz_send_lock,
-    wz_in_place,
-    feature = "listen",
-    feature = "push",
-    feature = "queryable",
-    not(wz_runtime_link_owes)
+/// test set beside a wait (`Sim::beside_withheld_room`) or a write
+/// (`Sim::beside_stream_writes`).
+#[cfg(any(
+    all(
+        wz_send_lock,
+        wz_in_place,
+        feature = "listen",
+        feature = "push",
+        feature = "queryable",
+        not(wz_runtime_link_owes)
+    ),
+    all(
+        feature = "gossip",
+        feature = "push",
+        feature = "threads",
+        feature = "model",
+        not(wz_told_at_once)
+    )
 ))]
 pub(super) fn recorded_beside() -> Vec<Vec<u8>> {
     WORLD
@@ -4844,6 +4854,13 @@ impl Sim {
             feature = "push"
         ),
         all(
+            feature = "gossip",
+            feature = "push",
+            feature = "threads",
+            feature = "model",
+            not(wz_told_at_once)
+        ),
+        all(
             wz_place_waits,
             not(wz_dial_alone),
             wz_runtime_link_owes,
@@ -5668,6 +5685,12 @@ impl HandedSession {
             feature = "query",
             feature = "queryable",
             feature = "threads"
+        ),
+        all(
+            feature = "gossip",
+            feature = "push",
+            wz_send_waits,
+            not(wz_told_at_once)
         )
     ))]
     pub(super) fn holder(&self) -> &EngineHold<IpEngine> {
