@@ -56,32 +56,38 @@ pub struct OpenAhead {
     pub(crate) none: core::convert::Infallible,
 }
 
+#[cfg(wz_open_ahead)]
 impl OpenAhead {
     /// Where the open reads its config to: in the block.
     pub fn places(&mut self) -> ReadPlaces<'_> {
-        #[cfg(wz_open_ahead)]
         // SAFETY: the two places lie apart in the block, aligned for their types, and the borrow of
         // the block hands them out once for as long as they are used; the block stands past it.
-        let places = unsafe {
+        unsafe {
             ReadPlaces {
                 limits: self.limits.cast().as_mut(),
                 config: self.config.cast().as_mut(),
                 ahead: Some(AheadRef(&self.block)),
             }
-        };
-        #[cfg(not(wz_open_ahead))]
-        let places = match self.none {};
-        places
+        }
     }
 
     /// Whether a session was assembled in the block: the size its caller guessed was the
     /// session's.
     pub fn holds_session(&self) -> bool {
-        #[cfg(wz_open_ahead)]
-        let held = self.block.holds_image();
-        #[cfg(not(wz_open_ahead))]
-        let held = match self.none {};
-        held
+        self.block.holds_image()
+    }
+}
+
+#[cfg(not(wz_open_ahead))]
+impl OpenAhead {
+    /// Where the open reads its config to.
+    pub fn places(&mut self) -> ReadPlaces<'_> {
+        match self.none {}
+    }
+
+    /// Whether a session was assembled in the block.
+    pub fn holds_session(&self) -> bool {
+        match self.none {}
     }
 }
 

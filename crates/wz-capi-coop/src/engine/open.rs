@@ -123,6 +123,7 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     pub(in crate::engine) handles: usize,
     /// The block the config was read into, which the session lies in where it is the one the lend
     /// asks.
+    #[cfg(not(wz_on_use))]
     pub(in crate::engine) ahead: Option<crate::open_ahead::AheadRef<'a>>,
 }
 

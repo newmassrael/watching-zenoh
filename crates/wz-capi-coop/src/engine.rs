@@ -15411,9 +15411,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-settings")]
             link_settings,
             judged,
+            #[cfg(not(wz_on_use))]
             ahead,
+            // Tables that take their memory on use lie in no block taken ahead.
+            #[cfg(wz_on_use)]
+                ahead: _,
         } = &mut *input;
-        let (limits, judged, ahead) = (*limits, *judged, *ahead);
+        let (limits, judged) = (*limits, *judged);
+        #[cfg(not(wz_on_use))]
+        let ahead = *ahead;
         let config: &mut CoopConfig = config;
         // Read where the input holds them: a copy is their three lists on the assembly's frame.
         let endpoints: &OpenEndpoints<'_> = endpoints;
@@ -15670,6 +15676,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 tables,
                 clock: &clock,
                 handles,
+                #[cfg(not(wz_on_use))]
                 ahead,
             },
             #[cfg(feature = "link-admission")]
