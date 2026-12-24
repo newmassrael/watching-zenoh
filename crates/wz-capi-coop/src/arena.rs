@@ -4968,7 +4968,7 @@ pub(crate) const fn places_of(faces: usize, groups: usize) -> usize {
     if faces > groups {
         faces
     } else {
-        groups + 1
+        groups.saturating_add(1)
     }
 }
 
