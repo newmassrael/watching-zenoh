@@ -1,6 +1,5 @@
 seq = 3959
 id = "f340680326c5"
-order = 3964
 
 [submit]
 commit = "fa25db89273d2878ecaf416dc548638ac062061b"
@@ -8,3 +7,9 @@ base = "5ef54e15bd99ce98315a5bcb46b89e5de7b32185"
 machine = "mf977c53d872e"
 at = 1798141687
 after = [3948]
+
+[return]
+reason = "derive-failed"
+detail = "judged alone on main@4eaeb3c1b3bc : the derived commit was refused (its message or a commit hook): see the attempt's account"
+report = "m4ebcafa55b94:0000003959-f340680326c5/alone-4eaeb3c1b3bc.log"
+at = 1798153636
