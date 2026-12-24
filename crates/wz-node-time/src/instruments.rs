@@ -349,6 +349,16 @@ impl Instruments {
     /// them, so the opener may free the block when this returns. Refused for a token not of the
     /// opening that holds them.
     pub fn release(&self, opened: Opened) -> Result<(), ReleaseRefused> {
+        self.release_pausing(opened, core::hint::spin_loop)
+    }
+
+    /// [`Self::release`], which does `pause` each time it finds a door in.
+    #[inline(always)]
+    fn release_pausing(
+        &self,
+        opened: Opened,
+        mut pause: impl FnMut(),
+    ) -> Result<(), ReleaseRefused> {
         let generation = opened.generation;
         self.word
             .compare_exchange(
@@ -359,7 +369,7 @@ impl Instruments {
             )
             .map_err(|_| ReleaseRefused::NotTheOpener)?;
         while self.users.load(Ordering::SeqCst) != 0 {
-            core::hint::spin_loop();
+            pause();
         }
         #[cfg(feature = "event-ring")]
         {
@@ -683,7 +693,8 @@ mod tests {
     }
 
     /// A release waits for the door that is in, and the door reads the log whole until it is out;
-    /// after it the door is refused. Turned red by a release that drops the log under a door.
+    /// a door that comes meanwhile is refused. Turned red by a release that does not wait for the
+    /// doors, which drops the log under one.
     #[cfg(feature = "event-ring")]
     #[test]
     fn a_release_waits_for_the_door_that_is_in() {
@@ -691,20 +702,17 @@ mod tests {
         let (at, bytes) = block(log_of(4), 0);
         // SAFETY: the leaked block is the test's alone and zero.
         let opened = unsafe { owner.open(at, bytes, true, log_of(4)) }.expect("open");
-        let released = AtomicBool::new(false);
-        let entered = owner.enter().expect("open");
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                owner.release(opened).expect("the opener releases");
-                released.store(true, Ordering::SeqCst);
-            });
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            assert!(!released.load(Ordering::SeqCst), "a door is in");
-            assert_eq!(entered.log().capacity(), 4);
-            assert_eq!(owner.enter().err(), Some(Closed::Released));
-            drop(entered);
-        });
-        assert!(released.load(Ordering::SeqCst));
+        let mut entered = Some(owner.enter().expect("open"));
+        let mut waits = 0;
+        owner
+            .release_pausing(opened, || {
+                waits += 1;
+                let door = entered.take().expect("the release waits for no door");
+                assert_eq!(door.log().capacity(), 4);
+                assert_eq!(owner.enter().err(), Some(Closed::Released));
+            })
+            .expect("the opener releases");
+        assert_eq!(waits, 1, "a door was in");
         assert_eq!(owner.standing(), Standing::Released);
     }
 
@@ -718,12 +726,11 @@ mod tests {
         }
     }
 
-    /// What the test's clock reads, and whether it has been entered and may return.
+    /// What the test's clock reads, and whether a reading is inside it.
     #[cfg(feature = "clock-source")]
     struct Dial {
         secs: u64,
-        entered: AtomicBool,
-        hold: AtomicBool,
+        reading: AtomicBool,
     }
 
     #[cfg(feature = "clock-source")]
@@ -735,23 +742,22 @@ mod tests {
         // SAFETY: the context is a leaked `Dial`, and the outputs are the reader's locals.
         unsafe {
             let dial = &*(context as *const Dial);
-            dial.entered.store(true, Ordering::SeqCst);
-            while dial.hold.load(Ordering::SeqCst) {
-                core::hint::spin_loop();
-            }
+            dial.reading.store(true, Ordering::SeqCst);
+            // Where the checker may run another thread, inside the reading.
+            wz_host_sync::model::switch_point();
             *secs = dial.secs;
             *nanos = 0;
+            dial.reading.store(false, Ordering::SeqCst);
         }
         0
     }
 
-    /// A clock reading `secs`, held inside its read while `hold` is set.
+    /// A clock reading `secs`.
     #[cfg(feature = "clock-source")]
-    fn dial(secs: u64, hold: bool) -> (&'static Dial, ReadCallback) {
+    fn dial(secs: u64) -> (&'static Dial, ReadCallback) {
         let dial: &'static Dial = Box::leak(Box::new(Dial {
             secs,
-            entered: AtomicBool::new(false),
-            hold: AtomicBool::new(hold),
+            reading: AtomicBool::new(false),
         }));
         // SAFETY: the read is safe from any thread, and the leaked context outlives the source.
         let source = unsafe {
@@ -770,7 +776,7 @@ mod tests {
         use crate::clock_registry::{RegisteredOrSystem, RegistryFull};
         use wz_session_core::epoch::EpochSource;
         let owner: &'static Instruments = Box::leak(Box::new(Instruments::new()));
-        let (_, source) = dial(4_000_000_000, false);
+        let (_, source) = dial(4_000_000_000);
         assert_eq!(
             owner.with_clocks(|clocks| clocks.register(source)).err(),
             Some(Closed::NotOpen)
@@ -830,43 +836,49 @@ mod tests {
     }
 
     /// A release takes the registry's places back only once a reading calling a program's clock
-    /// has returned, so the block it frees after holds no reader. Turned red by a release that
-    /// takes the places from under a reading.
+    /// has returned, so the block it frees after holds no reader: under every schedule of the two.
+    /// Turned red by a release that takes the places from under a reading.
     #[cfg(feature = "clock-source")]
     #[test]
     fn a_release_waits_for_a_clock_being_read() {
         use crate::clock_registry::RegisteredOrSystem;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+        use wz_host_sync::model::{check, scope};
         use wz_session_core::epoch::EpochSource;
-        let owner: &'static Instruments = Box::leak(Box::new(Instruments::new()));
-        let (at, bytes) = block(clocks_of(1), 0);
-        // SAFETY: the leaked block is the test's alone and zero.
-        let opened = unsafe { owner.open(at, bytes, true, clocks_of(1)) }.expect("open");
-        let (dial, source) = dial(4_100_000_000, true);
-        owner
-            .with_clocks(|clocks| clocks.register(source))
-            .expect("open")
-            .expect("room");
-        let released = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            let reading =
-                scope.spawn(|| RegisteredOrSystem::over(owner.clocks()).try_since_epoch());
-            while !dial.entered.load(Ordering::SeqCst) {
-                std::thread::yield_now();
-            }
-            scope.spawn(|| {
+        let met = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&met);
+        check(move || {
+            let owner: &'static Instruments = Box::leak(Box::new(Instruments::new()));
+            let (at, bytes) = block(clocks_of(1), 0);
+            // SAFETY: the leaked block is the run's alone and zero.
+            let opened = unsafe { owner.open(at, bytes, true, clocks_of(1)) }.expect("open");
+            let (dial, source) = dial(4_100_000_000);
+            owner
+                .with_clocks(|clocks| clocks.register(source))
+                .expect("open")
+                .expect("room");
+            scope(|scope| {
+                let reading = scope.spawn(|| {
+                    RegisteredOrSystem::over(owner.clocks())
+                        .try_since_epoch()
+                        .is_ok()
+                });
+                let began_inside = dial.reading.load(Ordering::SeqCst);
                 owner.release(opened).expect("the opener releases");
-                released.store(true, Ordering::SeqCst);
+                assert!(
+                    !dial.reading.load(Ordering::SeqCst),
+                    "the places went under a reading"
+                );
+                counted.fetch_add(usize::from(began_inside), Ordering::SeqCst);
+                assert!(reading.join(), "the program's clock or the system's");
             });
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            assert!(!released.load(Ordering::SeqCst), "a clock is being read");
-            dial.hold.store(false, Ordering::SeqCst);
-            assert_eq!(
-                reading.join().expect("the reading").map(|now| now.secs),
-                Ok(4_100_000_000)
-            );
+            assert!(owner.clocks().is_empty());
         });
-        assert!(released.load(Ordering::SeqCst));
-        assert!(owner.clocks().is_empty());
+        assert!(
+            met.load(Ordering::SeqCst) > 0,
+            "CONTROL: no schedule released inside a reading"
+        );
     }
 
     /// The registry's places lie after the log's slots in one block, each aligned as it asks.

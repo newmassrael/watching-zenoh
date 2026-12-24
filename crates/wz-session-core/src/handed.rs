@@ -135,19 +135,33 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
             self.insert(at);
             return;
         }
+        if let Some((word, bit)) = bit_of(at) {
+            if let Some(word) = self.held_mut().get_mut(word) {
+                *word &= !bit;
+            }
+        }
+    }
+
+    /// [`Self::held`], to clear places in.
+    fn held_mut(&mut self) -> &mut [u64] {
         // SAFETY: the first `used` words were written by `insert_bit`, which keeps `used` at most
         // the room, and the set is borrowed alone.
-        let held = unsafe {
+        unsafe {
             core::slice::from_raw_parts_mut(
                 self.words.as_mut_ptr().cast::<u64>(),
                 self.used as usize,
             )
-        };
-        if let Some((word, bit)) = bit_of(at) {
-            if let Some(word) = held.get_mut(word) {
-                *word &= !bit;
-            }
         }
+    }
+
+    /// Narrow the places the set names to those `asks` keeps, or where `first` to the first of
+    /// them alone, whether one was chosen so (`get_legs::narrowed`). A set that stands for every
+    /// face keeps every one and chooses none.
+    pub fn narrow(&mut self, first: bool, asks: impl FnMut(usize) -> bool) -> bool {
+        if self.every {
+            return false;
+        }
+        crate::get_legs::narrowed(self.held_mut(), first, asks)
     }
 
     /// Whether place `at` is in the set.
@@ -767,6 +781,23 @@ mod tests {
         assert!(taken.names(1, 9) && !taken.names(1, 10));
         assert!(!kept.names(1, 9), "the kept set reads as of its own mark");
         assert_eq!(taken.len(), 2);
+    }
+
+    /// A set that stands for every face is narrowed to none and chooses none, as it cannot name the
+    /// faces it would leave out. The CONTROL is the same places in a set that names each. Turned red
+    /// by a narrowing that reads the words of such a set.
+    #[test]
+    fn a_set_of_every_face_is_not_narrowed() {
+        for past in [false, true] {
+            let mut set = FaceSlots::<WORDS>::none(3);
+            set.insert(1);
+            set.insert(2);
+            if past {
+                set.insert(WORDS * 64);
+            }
+            assert_eq!(set.narrow(true, |at| at == 2), !past);
+            assert_eq!((set.contains(1), set.contains(2)), (past, true));
+        }
     }
 
     /// The faces up are kept for the count of the links' changes they were read at: a take under
