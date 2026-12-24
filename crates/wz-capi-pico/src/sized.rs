@@ -10,7 +10,7 @@
 //! shorter than the fields every program of it has ([`SizedOut::BASE`]) with `Z_EINVAL`, writing
 //! nothing.
 
-use core::mem::size_of;
+use core::mem::{size_of, MaybeUninit};
 use core::ptr;
 
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL};
@@ -66,14 +66,23 @@ impl<T: SizedOut> Out<T> {
 
     /// Write `value` as far as the program's struct holds, `struct_size` set to the bytes written.
     pub(crate) fn put(&self, value: &T) {
+        // A program compiled with this build's struct has it written where it lies, field by field; one
+        // that hands a shorter struct is copied the part it has, from a whole one.
+        let mut whole = MaybeUninit::<T>::uninit();
+        let is_short = self.room < size_of::<T>();
+        let to = if is_short {
+            whole.as_mut_ptr()
+        } else {
+            self.at
+        };
         // SAFETY: `Self::of`'s caller promised `struct_size` writable bytes at `at`, and `room` is
-        // at most that and at most `T`'s size; the copy is of bytes, which need no alignment.
+        // at most that and at most `T`'s size: `at` is written whole where `room` is the whole struct,
+        // and else for `room` bytes alone. The program's struct may lie at any address.
         unsafe {
-            ptr::copy_nonoverlapping(
-                ptr::from_ref(value).cast::<u8>(),
-                self.at.cast::<u8>(),
-                self.room,
-            );
+            to.write_unaligned(*value);
+            if is_short {
+                ptr::copy_nonoverlapping(to.cast::<u8>(), self.at.cast::<u8>(), self.room);
+            }
             self.at.cast::<usize>().write_unaligned(self.room);
         }
     }

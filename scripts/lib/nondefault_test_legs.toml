@@ -1250,6 +1250,9 @@
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584" = "wz-capi-coop|hook|engine::filter_scope::query_tests::|"
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584 get-to-peer" = ""
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584 listen" = ""
+"wz-capi-coop:engine::filter_scope::query_tests:::81d94584 liveliness" = ""
+"wz-capi-coop:engine::filter_scope::query_tests:::81d94584 liveliness-get" = ""
+"wz-capi-coop:engine::filter_scope::query_tests:::81d94584 liveliness-to-self" = ""
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584 local-queryable" = ""
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584 query" = ""
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584 queryable" = ""
@@ -1557,6 +1560,9 @@
 "wz-capi-coop:link_sets:::81d94584" = "wz-capi-coop|hook|link_sets::|"
 "wz-capi-coop:link_sets:::81d94584 get-to-peer" = ""
 "wz-capi-coop:link_sets:::81d94584 listen" = ""
+"wz-capi-coop:link_sets:::81d94584 liveliness" = ""
+"wz-capi-coop:link_sets:::81d94584 liveliness-get" = ""
+"wz-capi-coop:link_sets:::81d94584 liveliness-to-self" = ""
 "wz-capi-coop:link_sets:::81d94584 local-queryable" = ""
 "wz-capi-coop:link_sets:::81d94584 query" = ""
 "wz-capi-coop:link_sets:::81d94584 queryable" = ""
@@ -1899,6 +1905,13 @@
 "wz-capi-coop:tests::arena:747397d5" = "wz-capi-coop|hook|tests::arena|"
 "wz-capi-coop:tests::arena:747397d5 link-pipeline" = ""
 "wz-capi-coop:tests::arena:747397d5 listen" = ""
+
+# A build whose config may state its limits (`runtime-plan`) and whose sessions report no memory,
+# the form the C libraries build for it: an open's plan lists no row there, and a region's plan is
+# compared with it (`tests::arena::`). The other legs of `runtime-plan` take the memory on use,
+# or run other tests.
+"wz-capi-coop:tests::arena:::06b6484d" = "wz-capi-coop|hook|tests::arena::|"
+"wz-capi-coop:tests::arena:::06b6484d runtime-plan" = ""
 
 # The same tables on use in the form that keeps the round (`WZ_COOP_VALUE_LOCKS=off`, rows
 # below): the one build of a session that listens and keeps the publishes a held session
@@ -2308,13 +2321,35 @@
 # (`tests::get_target::`, with `local-queryable` so the test of the session's own queryable is
 # built), the reach of an addressed get (`engine::filter_scope::query_tests::`), and the
 # refusals of a stated get that read the feature (`link_sets::`, the engine's and the tests').
-# One build for the three rows.
+# A liveliness get addressed to one node is asked in the peer's (`tests::south_interest::`), with
+# `liveliness-to-self` for the tokens of the session itself. One build for the four rows.
 "wz-capi-coop:tests::get_target:::81d94584" = "wz-capi-coop|hook|tests::get_target::|"
 "wz-capi-coop:tests::get_target:::81d94584 get-to-peer" = ""
 "wz-capi-coop:tests::get_target:::81d94584 listen" = ""
+"wz-capi-coop:tests::get_target:::81d94584 liveliness" = ""
+"wz-capi-coop:tests::get_target:::81d94584 liveliness-get" = ""
+"wz-capi-coop:tests::get_target:::81d94584 liveliness-to-self" = ""
 "wz-capi-coop:tests::get_target:::81d94584 local-queryable" = ""
 "wz-capi-coop:tests::get_target:::81d94584 query" = ""
 "wz-capi-coop:tests::get_target:::81d94584 queryable" = ""
+
+# The gossip's tests the leg of `gossip` alone does not compile, in the build of the start
+# conditions: a router made while a list is owed, and a put on a thread of its own that meets a new
+# face, in every schedule the model checker searches (`model`), 102 s of the 103 the module took.
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb" = "wz-capi-coop|hook|tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends|"
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb gossip" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb liveliness" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb model" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb open-plan" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb router" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb std" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb" = "wz-capi-coop|lane|tests::gossip::searches::|"
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb gossip" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb liveliness" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb model" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb open-plan" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb router" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb std" = ""
 
 # The multicast groups a session joins with their batches compressed (`transport-compression`):
 # a put crosses a compressing group only compressed, and a member hears another's Close behind
@@ -3836,6 +3871,18 @@
 "wz-capi-coop:tests::south_bound:::fe17ec2e gossip" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e router" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e south-bound" = ""
+
+# What a peer asks of the nodes it stands north of, and a liveliness get addressed to one node
+# (`get-to-peer`), in the build of `tests::get_target::`.
+"wz-capi-coop:tests::south_interest:::1a77d430" = "wz-capi-coop|hook|tests::south_interest::|"
+"wz-capi-coop:tests::south_interest:::1a77d430 get-to-peer" = ""
+"wz-capi-coop:tests::south_interest:::1a77d430 listen" = ""
+"wz-capi-coop:tests::south_interest:::1a77d430 liveliness" = ""
+"wz-capi-coop:tests::south_interest:::1a77d430 liveliness-get" = ""
+"wz-capi-coop:tests::south_interest:::1a77d430 liveliness-to-self" = ""
+"wz-capi-coop:tests::south_interest:::1a77d430 local-queryable" = ""
+"wz-capi-coop:tests::south_interest:::1a77d430 query" = ""
+"wz-capi-coop:tests::south_interest:::1a77d430 queryable" = ""
 "wz-capi-coop:tests::start_conditions:::32dbcbdb" = "wz-capi-coop|hook|tests::start_conditions::|"
 "wz-capi-coop:tests::start_conditions:::32dbcbdb gossip" = ""
 "wz-capi-coop:tests::start_conditions:::32dbcbdb liveliness" = ""
@@ -4459,6 +4506,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 ext-body-rules" = ""
 "wz-capi-pico:--test-target=it:80ccec16 face-send-places" = ""
 "wz-capi-pico:--test-target=it:80ccec16 get-legs-by-face" = ""
+"wz-capi-pico:--test-target=it:80ccec16 get-options" = ""
 "wz-capi-pico:--test-target=it:80ccec16 get-to-peer" = ""
 "wz-capi-pico:--test-target=it:80ccec16 handshake-regions" = ""
 "wz-capi-pico:--test-target=it:80ccec16 handshake-sieve" = ""

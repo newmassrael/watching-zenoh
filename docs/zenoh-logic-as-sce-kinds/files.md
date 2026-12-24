@@ -340,6 +340,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/seat.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/standing.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/state_places.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/table_rows.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/transport.rs` | S7 | |
 | `crates/wz-capi-coop/src/form.rs` | S7 | |
@@ -1038,6 +1039,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/linkstate_pending.rs` | S4 | |
 | `crates/wz-router-core/src/linkstate_routes.rs` | S4 | |
 | `crates/wz-router-core/src/local_face.rs` | S4 | |
+| `crates/wz-router-core/src/member_rows.rs` | S4 | |
 | `crates/wz-router-core/src/net_handle.rs` | S4 | |
 | `crates/wz-router-core/src/persistent_map.rs` | S5 | |
 | `crates/wz-router-core/src/route_cache.rs` | S4 | |

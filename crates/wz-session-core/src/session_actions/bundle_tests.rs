@@ -10448,6 +10448,51 @@ mod link_stamps {
         );
     }
 
+    /// A request from outside the link's loop has the link's due at once from the raise until the
+    /// loop took it, whoever reads the deadlines meanwhile, so a driver that reads the due alone
+    /// services it; the step after holds the lease's wake again. The CONTROL is the due the step
+    /// held before the raise. Turned red by a raise that re-arms nothing
+    /// (`SessionLinkActions::owe_request`), or by a reading of the deadlines that holds the lease's
+    /// while the request stands (`TransportTimers::read_due`).
+    #[test]
+    fn a_request_from_outside_is_due_at_once_until_it_is_taken() {
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+
+        let (actions, _link) = bundle();
+        let mut engine = machine(&actions);
+        establish(&actions.link);
+        actions.link.fact_established_at(|slot| *slot = Some(100));
+        let wake = crate::drive::lease_wake_deadline(&*actions);
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
+        assert_eq!(
+            actions.link.held_due_ms(),
+            wake,
+            "CONTROL: the lease's wake"
+        );
+        let at_once = |actions: &Actions| {
+            crate::transport_timers::due_ms(actions, 100).is_some_and(|due| due <= 100)
+        };
+        assert!(!at_once(&actions), "CONTROL: nothing is due yet");
+        actions.request_congestion_close();
+        assert!(at_once(&actions), "the raise has it due");
+        let read = timers.due_ms(&mut engine, &actions, 100);
+        assert!(
+            read.is_some_and(|due| due <= 100) && at_once(&actions),
+            "a reading of the deadlines leaves it due"
+        );
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
+        assert!(at_once(&actions), "and so does a step that took none");
+        assert!(actions.take_congestion_close());
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
+        assert_eq!(
+            actions.link.held_due_ms(),
+            wake,
+            "taken, it is due no longer"
+        );
+    }
+
     /// A peer is lost when its last receipt has the build's rule lose it, and not before, whenever
     /// the receipt came: the held due comes, the deadlines are read again and the time left
     /// is held. Turned red by a check that judges the due it held without reading the receipt, or
@@ -15763,6 +15808,92 @@ mod room_ask {
             "no ask waited: {:?}",
             link.asked()
         );
+    }
+
+    /// A session whose owner holds its sends back answers a put, and a promise of room, as one its
+    /// link has no room for, though it has: refused to a sender that tries, and settled as any
+    /// spent wait to one whose wait is spent. The CONTROL is the same put once the sends are let
+    /// go. Turned red by a put that passes the hold, or one refused as on a link that went.
+    #[cfg(all(feature = "codec-linkstate", feature = "pubsub-qos"))]
+    #[test]
+    fn a_put_on_a_session_that_holds_its_sends_finds_no_room() {
+        let block = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        let link = RoomLink::new(true);
+        let actions = session_expiring(&link, true);
+        let put = || actions.send_plain_put_qos(key(), b"v", Some(block), SEND);
+        actions.set_room_ask(RoomAsk::Tries);
+        actions.hold_sends(true);
+        assert!(
+            actions.sends_held() && actions.sends_open(),
+            "held, not closed"
+        );
+        assert_eq!(put(), Some(Err(SendWireError::NoRoom)));
+        assert!(actions.take_room_refused(), "the put is its sender's again");
+        assert!(
+            matches!(
+                actions.try_reserve_wire_room(true, Priority::DEFAULT),
+                Ok(None)
+            ),
+            "no room is promised"
+        );
+        assert!(
+            matches!(
+                actions.try_reserve_wire_frames(true, Priority::DEFAULT, 2),
+                Ok(None)
+            ),
+            "nor a chain's"
+        );
+        actions.set_room_ask(RoomAsk::Spent);
+        assert_eq!(put(), Some(Err(SendWireError::Expired)), "its expiry");
+        assert!(link.sent().is_empty(), "nothing left");
+        actions.set_room_ask(RoomAsk::Tries);
+        actions.hold_sends(false);
+        assert_eq!(put(), Some(Ok(())), "CONTROL: let go");
+        assert_eq!(link.sent().len(), 1);
+    }
+
+    /// A chain that left in part before the sends were held goes on to its end, as its peer reads
+    /// nothing else on its lane until it did. Turned red by a hold that stops it, behind which no
+    /// list could leave either.
+    #[cfg(all(
+        feature = "codec-linkstate",
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos"
+    ))]
+    #[test]
+    fn a_chain_begun_before_the_hold_goes_on() {
+        let block = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        let link = RoomLink::first_only(false);
+        let actions = session_expiring(&link, true);
+        actions.set_room_ask(RoomAsk::Tries);
+        actions.set_chain_sender(7);
+        let (budget, _) = actions
+            .negotiated_tx_limits_for(Reliability::Reliable)
+            .expect("the limits are settled at establishment");
+        let payload = alloc::vec![0x5a; budget + 16];
+        let put = || actions.send_plain_put_qos(key(), &payload, Some(block), SEND);
+        assert_eq!(put(), Some(Err(SendWireError::NoRoom)));
+        assert_eq!(link.sent().len(), 1, "the first fragment alone");
+        actions.hold_sends(true);
+        link.free();
+        actions.set_chain_sender(8);
+        assert_eq!(
+            put(),
+            Some(Err(SendWireError::NoRoom)),
+            "CONTROL: another sender's is held"
+        );
+        actions.set_chain_sender(7);
+        assert_eq!(put(), Some(Ok(())));
+        assert_eq!(link.sent().len(), 2, "the rest of the chain");
     }
 
     /// A chain of fragments longer than its lane holds is sent on a session that tries as on one
