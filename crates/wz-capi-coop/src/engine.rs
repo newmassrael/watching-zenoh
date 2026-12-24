@@ -11161,6 +11161,8 @@ const fn lay_rows_after<const ROWS: usize>(
     shape: crate::arena::PlanShape,
     limits: &wz_session_core::limits::SessionLimits,
 ) -> Result<(), ArenaRefused> {
+    #[cfg(wz_on_use)]
+    let _ = holds;
     // The faces' rows are the body's first past the ABI's places: the open writes the first face's
     // row, which then lies beside the head's written rows.
     #[cfg(wz_face_spans)]
