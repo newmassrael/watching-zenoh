@@ -1,0 +1,24 @@
+title = "a declaration's key composed in the session's one room, which its observer lends by its type"
+design = "docs/size/steps/decl-receive.md"
+section = "5.7"
+status = "branch"
+branch = "drx-8b-1224"
+change = "I05f779fcf5ca552649686cf13166767f15c1daba"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-7"]
+# Judged on the frames down to the end of a Declare's planes and on DRX-7's bytes paid back (note 5.7). At
+# c770730130f over main 377c806f10f it reads: pdef -560 B, api -416, both text; nostd +16 of alignment, its two
+# bodies 2 B more and 2 B less; static RAM 0 in each. A Declare's chain 1,280 to 1,104 B, a token's 1,616 to 1,472.
+estimate = [-560, 16]
+deletes = [
+    "ComposeHold",
+    "SessionRoom",
+    "ComposeInSession",
+    "KeySpace::compose_room",
+    "LentRoom",
+    "the KeyexprBuf of dispatch_declare_record in the pooled forms",
+    "admit_own_token",
+    "admit_routed_token",
+]

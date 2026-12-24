@@ -481,7 +481,7 @@ The first form was deeper for a token, 1,216 and 1,232 to the end of `declare`. 
 - **A plane's Declare is deeper than the chain that was read**, which had none come in. Under two pages it
   needs about 300 more, of `dispatch_declare_record`'s 624 or of what lies above the walk.
 - **The first of it to look at is the room a key is composed in, 264 (D).** The data path composes in its policy's
-  room, which is the session's where the peers' rows are pooled; a declaration is to ask the same one (DRX-8).
+  room; a declaration composes in the session's one room, which its observer keeps (5.7).
 - The page comes back only with the other four chains, so no step here is counted as RAM.
 
 ### 5.6 The same frames where one thread does it all
@@ -501,6 +501,68 @@ hold less than 1,120. This is a condition of the row's end beside the instructio
   `lend_view` holds beside the view and in the 440 of `dispatch_declare_record` that are no key.
 - All three are the one fault: a value is made in the frame of a body every Declare passes, for the few that
   use it, or on its way to the place it is kept in.
+
+### 5.7 The room a key is composed in, lent by its type
+
+A key named by an alias and a suffix is composed before it is matched or kept. The frame of
+`dispatch_declare_record` had 264 B for it under every Declare, and the pooled forms had a session's room
+beside it: a cell with a mark, read through a pointer, that a hold marked and unmarked as it went.
+
+**The room is now the last field of the session's observer**, `room: P::Compose`, of the type its policy names:
+
+| the policy's room | what it is | the frame beside it |
+|---|---|---|
+| a composed row (`ComposeInline`) | the session's one place | `NoFrame`, of no bytes |
+| `ComposeInFrame`, of no bytes | none | a `KeyexprBuf`, as before |
+
+`ComposeRoom::buffer` borrows both by `&mut` and answers the `KeyexprOut` a key is composed in. So a second
+composition in one record does not compile, and the mark, its debug assertion and the pointer are deleted. It
+is last, so no field a Push reads moves.
+
+**Do two reading threads want it at once? No.** Twelve bodies resolve a key in the many-thread library (M,
+`cbb475cae40`). Three took the session's room: a key's declaration under an alias, `read_link_interest` and
+`read_link_interest_once`. All three run under the session's hold with the tables by `&mut`. A Push composes in the row
+of the frame that reads it, a Request in `keep_request`'s and a Reply in `hand_reply`'s.
+
+**What taking the room cost** (counted off the machine code of `3d42cc1a496`, not off a run):
+
+| the path | took it | instructions |
+|---|---|---:|
+| a Push | no; it made an empty hold and looked at it as it left | 4 |
+| a key declared under an alias | yes | about 7 |
+| an Interest | yes | about 7 |
+| an entity's Declare | no; it had its own `KeyexprBuf` | 0 |
+
+The mark is neither read nor written now, and no hold is made or let go. A run of it is not measured yet. Two more
+things go in the same step:
+
+- A token was looked up among the gets once to choose its place and again to be admitted, by two bodies. One
+  body admits it at the place the lookup answered, so `admit_own_token` and `admit_routed_token` are one.
+- A Declare was read under a hold that was then moved to where the read keeps it. It is read where the hold is
+  taken to: 7 fewer for a Declare (counted off the code).
+
+**The frames** (M, the size images of `c770730130f` over main `377c806f10f`; pdef and api read the same):
+
+| body | before | after |
+|---|---:|---:|
+| `dispatch_declare_record` | 640 | **432** |
+| the same where every row stands in the image | 528 | **272** |
+| `DirectSink::declare` | 160 | 192 |
+| `DirectSink::declare_token` | 336 | 368 |
+| `lend_view` of a Declare | 480 | 480 |
+| down to the end of a Declare's planes | 1,280 | **1,104** |
+| the same for a token's | 1,616 | **1,472** |
+
+- `declare` and `declare_token` hold 32 more each: the hold is kept where it was taken.
+- **The three images** (M): pdef -560 B and api -416 of text, so the 112 and 80 of DRX-7 are paid back; static
+  RAM 0 in each.
+- **The image of static rows alone is 16 B of text more, and no instruction is.** Its two bodies are 2 B more and
+  2 B less. In `lend_view` the compiler took `r12` for a base in place of `r15`, which is a byte longer to write in
+  each of two instructions, and the next body starts on the next 16.
+
+**Can `hand_token` and `hand_peer_token` be one?** Not to a gain. They share what every body ends with and nothing
+else, and `hand_peer_token` has a second caller, the let-go of a lost link's tokens. One body would save about 20 B
+(E). What was written twice between them was a lookup and a copy of the snapshot's claim, and those are deleted.
 
 ## 6. Steps
 
@@ -536,16 +598,11 @@ out of line, so their places stand under no other Declare. `SplitWith` goes firs
 (8). Judged on the frame of `DirectSink::declare`, and on no Declare of another kind costing an instruction
 more. A token's makes one call more.
 
-**DRX-8 (design, not started). A declaration's key composed where the data's is.** `dispatch_declare_view_with_local`
-keeps a `KeyexprBuf` in its frame for a key it seldom composes. The data path composes in its policy's room
-(`Storage::Compose`): the session's one row where the peers' rows are pooled (`ComposeInSession`, of no bytes), the
-frame elsewhere. The declaration asks the same room, so the 264 B go in the pooled forms and no field comes. To be
-met first:
-
-- **No call has the room twice, by its type.** Today `ComposeHold` keeps a second hold out with a mark and a debug
-  assertion, and anyone with the keys can ask. The room is to be a loan out of what the dispatch holds alone,
-  so a declaration and a delivery that both had it in one call would not compile.
-- **A key lent whole takes no hold**, so no Declare pays an instruction for the room.
+**DRX-8. A declaration's key composed in the session's one room.** The room is a field of the session's
+observer, of its policy's type, and is lent for one record by `&mut`. The 264 B leave the frame of
+`dispatch_declare_record`, and the mark that kept a second hold out is deleted with the pointer it was read
+through (5.7). A token's get is looked up once, and a Declare is read in the place its hold is taken to.
+Judged on the frames of the chain, with no Push and no Declare costing an instruction more.
 
 **DRX-3 is withdrawn.** It was to meet the filters by `KeyFacts` instead of the general relation, on the
 belief that the relation walks both keys whole. It does not (section 3), and `KeyFacts::of` reads the whole
@@ -650,6 +707,13 @@ then ends at its next deepest call, which no table names yet.
 **With the frames of DRX-7 as it is (E, the size images' laid on that chain):** `declare` is 752 less, so about
 3,064 for a subscriber's or a queryable's, 160 under. A token's stands on `declare_token` too, 416 less than main:
 about 3,400, 176 over until DRX-8 takes its 264.
+
+**With DRX-7 landed (M, the measuring lane):** the one-thread chain is 3,816 to 3,032 where
+declarations are read and 3,672 to 2,888 where they are read again, so both are under the reference's 3,224. The other
+two phases did not move, 4,536 where the entities are declared and 3,960 where they are said again: their deepest
+calls are the sender's, under `write_face` and `send_change`, and no step of this note is in them.
+A token's own chain is not measured. With DRX-8 the two read phases are
+176 less again (E), by the frames of 5.7.
 
 **The declaring thread of the many-thread library** stands on the same two bodies: its chain is 9,576 B deep, 8,336 to
 the end of `declare`, itself 992 there (M, `b8bb984f012`), where two pages are 8,192. With DRX-7 and DRX-8 it is
