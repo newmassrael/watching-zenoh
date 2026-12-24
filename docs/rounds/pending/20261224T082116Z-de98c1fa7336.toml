@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The deepest chain under a session's declaration was its telling to a face, and four of its frames held what the send under them has no use for: the values the declaration was decided in, the walk of what the face is owed, the buffer of a retraction's key and what an answer leaves due. Each now lies in a frame that has returned before the send. The calls this adds are paid for with what the telling worked out twice: every write of what a face is owed walked all the entities told, looking for one a change had withdrawn, and a withdrawal is now marked where it is made. The step does not win the entities' stack alone; the listening session's deepest chain is now what it hears.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs: decided_apart runs a declaration's decision in a frame of its own
+- crates/wz-capi-coop/src/engine/replay.rs: Replays::tell_owing is the body of a face found to owe, which the walk of the faces calls without asking the face again
+- crates/wz-session-core/src/session_actions.rs: a retraction with a named key is written out of line; app_transport.rs: send_once enters perform on a failure alone
+- crates/wz-session-core/src/session_tables/told.rs: SessionTables::next_owed reads the marks, and first_retraction and next_untold are its two walks; ToldState::withdrew marks an entity withdrawn while its row stands until no face may be owed anything
+- deleted: the walk of every entity told at each write of what a face is owed; no other body goes, as the values move from the frames above a send into frames that return before it
+- test added: a_withdrawal_is_looked_for_until_every_face_took_it
+'''
+verification = '''
+- size at ed6505228d6 against its merge base cbb475cae40: nostd -16, api -128, pdef -128, RAM +0; the commit after it changes a row and a design note; the DLL was not measured by the author
+- stack by phase, single-threaded, b41e2d8ff96 against cbb475cae40, no phase deeper: entities 4,536 to 3,816 and 4,712 to 3,944, configure-end of the listening session 4,536 to 3,768, its close 3,320 to 2,776, the dialling session's peak 7,320 to 7,240
+- instructions of the dialling session, single-threaded: decl/sub 13,078 to 12,867, decl/qbl 13,237 to 13,125, undecl/sub 10,983 to 10,713, undecl/qbl 10,906 to 10,734; multi-threaded: 13,984 to 13,797, 13,997 to 13,909, 11,961 to 11,720, 11,723 to 11,581
+- dearer: the listening session's decl/pub by 29 and 54, recover of the dialling one by 65 and 21, each won still
+- clippy with -D warnings, --all-targets, exit 0, at ed6505228d6: wz-session-core --all-features and wz-capi-coop default form
+- tests passed: at b41e2d8ff96 125 of wz-session-core named told, 83 and 35 of wz-capi-coop named declar and replay, 7 of wz-session-control named owed; at ed6505228d6 28 of wz-session-core named app_transport and 1 of wz-capi-coop named entity_change with that feature
+- the static gates, exit 0; fact_owner_gate --entities lists the names held twice that main holds
+- not run: the full suites, the feature legs, mutations
+'''
+carry = '''
+- RL-10 stays open: the entities' stack is 3,816 bytes in the listening session, whose winning line is 3,528, and what is left of its chain is what it hears
+- the multi-threaded open/call of the dialling session is 154 instructions more, 40,792 against 40,615 of the compared library, which RL-10w pays
+'''
