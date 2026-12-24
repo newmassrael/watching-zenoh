@@ -8419,6 +8419,11 @@
 # module gated on `app-link` alone.
 "wz-session-core:app_link_table:::eed4bd40" = "wz-session-core|hook|app_link_table::|"
 "wz-session-core:app_link_table:::eed4bd40 app-link" = ""
+
+# The transport object in the form whose storage is lent to the program's stack too: a commit of
+# bytes the program was lent a place for is a test no other row builds.
+"wz-session-core:app_transport:::8e093e99" = "wz-session-core|hook|app_transport::|"
+"wz-session-core:app_transport:::8e093e99 app-link-lend" = ""
 "wz-session-core:app_transport:::eed4bd40" = "wz-session-core|hook|app_transport::|"
 "wz-session-core:app_transport:::eed4bd40 app-link" = ""
 
