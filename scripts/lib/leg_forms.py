@@ -103,6 +103,10 @@ and compiled after the landing with every other form of main, by the postsubmit 
 (`postsubmit_forms.py`), which charges one that does not compile to the landing it starts failing at.
 Both are compile checks, not a run of a lane.
 
+A form is linted, every warning refused, where a lane lints a package of its workspace, which the
+scripts' own clippy calls say (`linted`), and only compiled elsewhere (`cargo check`): a lint no lane
+asks for is no reason to return a landing or to call main red.
+
 Each unit says what it reads (`inputs`), so a form compiled at one commit is not compiled again at
 another whose files for it are the same: a candidate judged again after the queue split its prefix
 compiles the forms the split changed. A file the inputs leave out cannot pass a stale verdict: bx
@@ -206,6 +210,8 @@ class Form:
     package: str
     tokens: tuple[str, ...]
     legs: tuple[str, ...] = ()
+    #: whether a lane lints the form's workspace (`linted`)
+    lint: bool = True
 
     @property
     def default(self) -> bool:
@@ -220,12 +226,16 @@ class Form:
         return tuple(t for t in self.tokens if t != "-default" and not t.startswith("@"))
 
     def cargo(self) -> list[str]:
-        """The words after `cargo` of the form's clippy."""
+        """The words after `cargo` of the form's clippy, or of its check where no lane lints its workspace."""
         manifest = f"{self.root}/Cargo.toml" if self.root else "Cargo.toml"
-        return (["clippy", "--manifest-path", manifest, "-p", self.package]
+        return ([self.verb, "--manifest-path", manifest, "-p", self.package]
                 + ([] if self.default else ["--no-default-features"])
                 + (["--features", ",".join(self.features)] if self.features else [])
-                + ["--all-targets", "--", "-D", "warnings"])
+                + ["--all-targets"] + (["--", "-D", "warnings"] if self.lint else []))
+
+    @property
+    def verb(self) -> str:
+        return "clippy" if self.lint else "check"
 
     def command(self) -> str:
         env = f"env {' '.join(self.env)} " if self.env else ""
@@ -1382,7 +1392,7 @@ def reads(form: Form, tree: GitTree) -> Reads:
     import preflight_shapes  # noqa: PLC0415
     import tool_memory  # noqa: PLC0415
 
-    call = lane_digest.Call("clippy", (form.package,), posixpath.join(form.root, "Cargo.toml"), False, None, "",
+    call = lane_digest.Call(form.verb, (form.package,), posixpath.join(form.root, "Cargo.toml"), False, None, "",
                             form.features, form.default)
     try:
         # The toolchain of the machine is bx's to key, by the unit's platform.
@@ -1527,17 +1537,52 @@ def board_images(tip, host: str) -> dict[str, str]:
     return out
 
 
-def forms_of(spaces, root: str, keys: Iterable[str], listed) -> tuple[dict[str, Form], list[Form]]:
+def linted(tree, spaces) -> frozenset[str]:
+    """The workspaces of which a lane lints a package: those the clippy calls of the scripts build in. A form of
+    another is asked to compile and no more, since its lint is no lane's word and the code is held to none. Every
+    workspace where no call was read: a form is then asked more than a lane asks, and never less."""
+    import lane_digest  # noqa: PLC0415 -- the reader of a script's cargo calls
+
+    def told(text: str) -> str:
+        """The functions of a script that name clippy, under what it assigns outside any."""
+        parts = [p for p in re.split(r"(?m)^\}$", text) if "clippy" in p]
+        return "\n".join([*re.findall(r"(?m)^\w+=.*$", text), *parts])
+
+    def at(path: str) -> str | None:
+        """The workspace `path` is a directory of."""
+        return max((r for r in spaces if not r or path == r or path.startswith(r + "/")), key=len, default=None)
+
+    out: set[str | None] = set()
+    for path in sorted(tree.entries):
+        if not (path.startswith("scripts/") and path.endswith(".sh")) or "clippy" not in (text := tree.text(path) or ""):
+            continue
+        for call in lane_digest.cargo_calls(told(text)):
+            if call.sub != "clippy":
+                continue
+            cwd = lane_digest._clean_path(call.cwd or ".")
+            if call.manifest is not None:
+                manifest = lane_digest._clean_path(call.manifest)
+                # Given from the root, from the directory its line enters, or from the one a helper does.
+                tried = [posixpath.normpath(f"{d}/{manifest}") for d in (cwd, ".", "crates") if d and manifest]
+                out.add(next((at(posixpath.dirname(m)) for m in tried if m in tree.entries), None))
+            elif call.packages:
+                out |= {root for name in call.packages for root, _ in lane_graph.resolve(spaces, name)}
+            elif cwd is not None:
+                out.add(at("" if cwd == "." else cwd))
+    return frozenset(r for r in out if r is not None) or frozenset(spaces)
+
+
+def forms_of(spaces, root: str, keys: Iterable[str], listed, lint: bool) -> tuple[dict[str, Form], list[Form]]:
     """The plain build of each package of `keys` in the workspace `root`, and all its forms: that and one for
-    each feature set its legs name."""
+    each feature set its legs name; `lint` says whether a lane lints that workspace."""
     packages, keys = spaces[root].packages, set(keys)
-    plain = {k: Form(root, k, packages[k].name, ()) for k in sorted(keys)}
+    plain = {k: Form(root, k, packages[k].name, (), (), lint) for k in sorted(keys)}
     legs_of: dict[tuple[str, tuple[str, ...]], list[str]] = {}
     for leg in listed:
         for r, k in lane_graph.resolve(spaces, leg.package):
             if r == root and k in keys and leg.tokens:
                 legs_of.setdefault((k, leg.tokens), []).append(leg.name)
-    return plain, list(plain.values()) + [Form(root, k, packages[k].name, tokens, tuple(legs))
+    return plain, list(plain.values()) + [Form(root, k, packages[k].name, tokens, tuple(legs), lint)
                                           for (k, tokens), legs in legs_of.items()]
 
 
@@ -1547,10 +1592,11 @@ def every_form(tree) -> list[Form]:
     host = next(x[6:] for x in rustc("-vV").splitlines() if x.startswith("host: "))
     images = board_images(tree, host)
     listed = row_table.legs(row_table.parse(tree.text(row_table.LEGS_TABLE) or ""))
+    lints = linted(tree, spaces)
     out: dict[str, Form] = {}
     for root, space in sorted(spaces.items()):
         keys = {k for k, p in space.packages.items() if p.member and len(p.dirs) == 1 and p.dirs[0] not in images}
-        for form in forms_of(spaces, root, keys, listed)[1]:
+        for form in forms_of(spaces, root, keys, listed, root in lints)[1]:
             out.setdefault(form.unit_id(), form)
     return list(out.values())
 
@@ -1600,6 +1646,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
         host = next(x[6:] for x in rustc("-vV").splitlines() if x.startswith("host: "))
         scripts = Scripts(tip, sources, Path(work), frozenset(rustc("--print", "cfg").split("\n")) - {""}, host)
         images = board_images(tip, host)
+        lints = linted(tip, spaces)
         for root, keys in sorted(at.items()):
             ws = spaces[root]
             boards = {k: ws.packages[k].dirs[0] for k in keys if ws.packages[k].dirs[0] in images}
@@ -1614,7 +1661,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             for c in asked:
                 by_dir.setdefault(c.package, set()).add(c)
             held = {k: by_dir[d] for k, d in local.items() if d in by_dir}
-            plain, every = forms_of(spaces, root, set(local) | keys, listed)
+            plain, every = forms_of(spaces, root, set(local) | keys, listed, root in lints)
             reader = Reader(tip, ws, scripts)
             answers: dict[Form, set[Condition]] = {}
             unknown: set[Condition] = set()
@@ -1981,6 +2028,38 @@ def selftest() -> None:
     assert words[:6] == ["bx", "--", "env", "ENGINE_LOCKS=off", "cargo", "clippy"] \
         and words[words.index("--features") + 1] == "team", words
     assert " --no-default-features --features lone " in Form("w", "", "engine", ("-default", "lone")).command()
+    # Red if a form no lane lints is held to a lint: a red the lanes do not say.
+    bare = Form("w", "", "engine", ("team",), lint=False)
+    assert bare.cargo() == ["check", "--manifest-path", "w/Cargo.toml", "-p", "engine", "--features", "team",
+                            "--all-targets"], bare.cargo()
+    # Which workspaces a lane lints: by its manifest, one a loop or a variable names, the directory it enters,
+    # or a package's name; a call in a comment, or of another subcommand, lints nothing. Red if one is missed.
+    homes = {r: f'[workspace]\n\n[package]\nname = "{n}"\nversion = "0.1.0"\n' for r, n in
+             (("a", "pa"), ("b", "pb"), ("c", "pc"), ("d", "pd"), ("e", "pe"), ("f", "pf"))}
+    lock = 'version = 3\n\n[[package]]\nname = "{}"\nversion = "0.1.0"\n'
+    trees = {f"{r}/Cargo.toml": text for r, text in homes.items()} | {f"{r}/Cargo.lock": lock.format(f"p{r}") for r in homes}
+    said = ("home=\"$repo_root/b\"\no() {\n    true\n}\nl() {\n    cargo clippy --manifest-path a/Cargo.toml -- -D warnings\n"
+            "    cargo clippy --manifest-path \"$home/Cargo.toml\"\n    (cd c && cargo clippy --workspace)\n"
+            "    cargo clippy -p pd\n    cargo test --manifest-path e/Cargo.toml\n"
+            "    # cargo clippy --manifest-path f/Cargo.toml\n}\n")
+    asked_of = MemoryTree({**trees, "scripts/x.sh": said, "docs/y.sh": "cargo clippy --manifest-path f/Cargo.toml\n"})
+    lints = linted(asked_of, lane_graph.workspaces(asked_of))
+    assert lints == {"a", "b", "c", "d"}, lints
+    trees |= {f"{r}/src/lib.rs": "pub fn f() {}\n" for r in homes}
+    pe = row_table.legs_text(["pe|hook|x||"])
+    built = MemoryTree({**trees, "scripts/x.sh": said, row_table.LEGS_TABLE: pe})
+    for some in (every_form(built), [f for _, f, _ in forms(built, None, {
+            f"{r}/src/lib.rs": Change(frozenset(), frozenset({1})) for r in homes}, pe).part()]):
+        # Red if the forms of the tier, or a landing's, are held to a lint no lane asks for, or spared one.
+        assert {(f.root, f.verb) for f in some} == {(r, "clippy" if r in lints else "check") for r in homes}, some
+    assert ("x",) in {f.tokens for f in every_form(built)}
+    # Red if a tree whose lints were not read asks less than a lane does.
+    unlinted = MemoryTree(trees)
+    assert linted(unlinted, lane_graph.workspaces(unlinted)) == set(homes)
+    ours = GitTree(Path(__file__).resolve().parents[2], "HEAD")
+    # Red if a script of this tree says its lint in a way the reader does not follow.
+    lints = linted(ours, lane_graph.workspaces(ours))
+    assert {"", "crates/wz-fuzz", "deploy/host-slot-node"} <= lints and "conformance/patch-control" not in lints, lints
     with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
         spaces = lane_graph.workspaces(before)
         key = spaces["w"].find("engine")[0]
