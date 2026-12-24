@@ -347,7 +347,9 @@ impl Drop for Waiter {
 }
 
 // Every test runs on one thread: a wait that would block is given no time or is polled, and what
-// another thread would do meanwhile is done where it would fall.
+// another thread would do meanwhile is done where it would fall. A wait of no limit is asked last,
+// once the waits given no time answered as it must, so a defect of what they share fails there and
+// leaves no test asleep.
 #[cfg(test)]
 mod tests {
     use std::{cell::Cell, pin::pin, sync::Arc, task::Poll, time::Duration};
@@ -363,8 +365,6 @@ mod tests {
     fn a_notification_is_kept_for_the_next_wait_and_two_as_one() {
         let (notifier, waiter) = new();
         let passed = in_time(Duration::ZERO).expect("now");
-        notifier.notify().unwrap();
-        waiter.wait().unwrap();
         for _ in 0..2 {
             notifier.notify().unwrap();
             notifier.notify().unwrap();
@@ -381,6 +381,8 @@ mod tests {
                 Err(WaitDeadlineError::Deadline)
             ));
         }
+        notifier.notify().unwrap();
+        waiter.wait().unwrap();
     }
 
     /// The limit of a wait is set once, as it begins to wait: one woken for a notification another
@@ -430,7 +432,6 @@ mod tests {
         ));
         notifier.notify().unwrap();
         drop(notifier);
-        waiter.wait().unwrap_err();
         assert!(matches!(
             waiter.wait_timeout(Duration::ZERO),
             Err(WaitTimeoutError::WaitError)
@@ -444,6 +445,7 @@ mod tests {
             polled(wait.as_mut(), &Arc::default()),
             Poll::Ready(Err(WaitError))
         ));
+        waiter.wait().unwrap_err();
 
         let (notifier, waiter) = new();
         drop(waiter.clone());
@@ -463,7 +465,7 @@ mod tests {
         let listener = inner.listen_unless_set().unwrap().expect("CONTROL: unset");
         notifier.notify().unwrap();
         assert!(listener.wait_timeout(Duration::ZERO).is_some(), "CONTROL");
-        waiter.wait().unwrap();
+        waiter.wait_timeout(Duration::ZERO).unwrap();
 
         let taken = inner.listen_by(|| {
             notifier.notify().unwrap();

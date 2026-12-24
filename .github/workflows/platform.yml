@@ -39,7 +39,7 @@ on:
   # Once a night over the whole tree, and a manual dispatch for a narrowed or repeated run.
   # A push to main may hold about six of the account's twenty concurrent jobs
   # (docs/verdicts-in-the-fleet.md, "One push in six slots") and a run of this workflow is
-  # 23 jobs, so the hosts this tree's machines cannot run are judged once a day. The night is
+  # 42 jobs, so the hosts this tree's machines cannot run are judged once a day. The night is
   # night-dispatch.yml's (one night of any workflow at a time), not a schedule's: the schedule
   # it had was given 1 run of 4 asked from 2026-12-04 to 2026-12-08
   # (docs/design/hosted-verdict-flow.md, 2.4). A red is printed on the push runs that follow it
@@ -119,7 +119,7 @@ jobs:
     outputs:
       # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
       # row of each matrix; a plan job that did not pass runs every job by each job's guard.
-      jobs: ${{ steps.plan.outputs.jobs || '["capi","capi-coop","capi-examples","interop","leg","package-windows","package-windows-pinned-library","package-windows-preset","package-windows-preset-udp","package-windows-single-thread","pico-size-join","pico-size-libraries","pico-size-recorded","pico-upstream-windows","pico-upstream-windows-single-thread"]' }}
+      jobs: ${{ steps.plan.outputs.jobs || '["capi","capi-coop","capi-examples","interop","leg","package-windows","package-windows-pinned-library","package-windows-preset","package-windows-preset-udp","package-windows-single-thread","pico-size-join","pico-size-libraries","pico-size-recorded","pico-upstream-windows","pico-upstream-windows-single-thread","windows-router"]' }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
     steps:
@@ -637,6 +637,48 @@ jobs:
           done < promoted.tsv
           echo "interop-gate on ${RUNNER_OS}: ${count} promoted test(s) passed"
 
+  # The router (`zenohd`) at its pin, made once for a job of this run that plays against it on
+  # Windows (`capi`), and handed on as an artifact of the run. Whether main's caches hold it decides
+  # how long this job takes and no verdict: a restored one takes seconds, one built on such a runner
+  # took 297 and 307 s in the two runs read, and the job that takes the artifact spends none of its own
+  # deadline on it.
+  # A job of its own and not a step of `pico-upstream-windows`, which builds or restores the same
+  # router: that job stands behind the packages and plays for an hour and a half, and `capi` would
+  # stand behind it.
+  windows-router:
+    name: the pinned router (windows-latest)
+    needs: plan
+    runs-on: windows-latest
+    timeout-minutes: 30
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'windows-router')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    steps:
+      # The pin, its channel and the action are the tree's own; no submodule is read.
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+
+      - name: Set up Python (the release record is read in python)
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .github/python-version
+
+      - name: The router at its pin (an earlier run's build, or one made here)
+        id: router
+        uses: ./.github/actions/pinned-zenohd
+        with:
+          reader: the pinned router on Windows
+          save: ${{ !inputs.sha }}
+
+      - name: Hand the router to the jobs of this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: pinned-zenohd-windows
+          path: ${{ steps.router.outputs.binary }}
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   # ── The C ABI crates on a host: a gate ─────────────────────────────────
   #
   # The platform tags do not claim the wz C ABI crates on a host (the open debt row
@@ -661,7 +703,9 @@ jobs:
   # job's: it is the owner's decision whether the platform tags may claim the C ABI.
   capi:
     name: C ABI (${{ matrix.os }})
-    needs: plan
+    needs: [plan, windows-router]
+    # A run of macOS alone makes no Windows router, and a router that did not build is the red of the
+    # step that takes it: neither keeps the crates below from their verdict.
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -829,6 +873,39 @@ jobs:
             [ "$shm_tested" = PASS ] || overall=FAIL
           fi
           [ "$overall" = PASS ]
+
+      # The tests of the pico C ABI that put a stock router between two clients
+      # (crates/wz-capi-pico/tests/it/files/zenohd_relays_fragments.rs). Their fixture makes the router
+      # on Linux alone, so they are `#[ignore]`d elsewhere and the merged executable the step above runs
+      # leaves them out; on Windows they run here, by name, on the router `windows-router` made for
+      # this run. After the crates' step and not before it, so a router that cannot be had hides no
+      # crate's verdict; a GATE, as they were in that step while Windows ran them there. The second of
+      # the two states a policy of its sessions, so the build carries the policy doors too.
+      - name: Take the router this run made
+        id: router
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os == 'Windows' }}
+        timeout-minutes: 5
+        uses: actions/download-artifact@v4
+        with:
+          name: pinned-zenohd-windows
+          path: ${{ runner.temp }}/pinned-zenohd
+
+      - name: two clients of the pico C ABI through the pinned router (gated)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os == 'Windows' && steps.router.outcome == 'success' }}
+        timeout-minutes: 12
+        shell: bash
+        env:
+          WZ_ZENOHD_BIN: ${{ runner.temp }}/pinned-zenohd/zenohd.exe
+        run: |
+          source scripts/lib/guarded-test.sh
+          relayed=FAIL
+          _runci_guarded_test "capi-probe wz-capi-pico through zenohd" \
+            cargo test -p wz-capi-pico --features object-pool,config-policy --test wz_capi_pico_it files::zenohd_relays_fragments:: \
+            -- --ignored --nocapture && relayed=PASS
+          line="capi-probe on ${RUNNER_OS}: wz-capi-pico through the pinned zenohd: $relayed"
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          [ "$relayed" = PASS ]
 
       # The Windows layouts, measured by a C compiler on this host. A GATE since two
       # consecutive hosted runs read it green (Platform runs 37132181187 and
@@ -2244,11 +2321,13 @@ jobs:
   #
   # The router is the build an earlier main run saved (`.github/cache-classes.json`,
   # `pico-upstream-router`), or on a miss is built in the observed step with `cargo install` on its
-  # own release's channel, as the interop job builds it; the router and the run are the action
-  # `.github/actions/pico-upstream-programs`, which ci.yml's `pico-dll-windows` runs too. The step is an observation while it is
-  # new (deploy/soft_jobs.json): it becomes a gate once two consecutive main runs read every verdict
-  # line of both widths PASS. `scripts/pico-upstream-programs.sh` makes the same run of the same
-  # profile's library without `std` on a Linux host.
+  # own release's channel, as the interop job builds it (`.github/actions/pinned-zenohd`, by which
+  # `windows-router` makes the C ABI job's too); the run is the action
+  # `.github/actions/pico-upstream-programs`, which ci.yml's `pico-dll-windows` runs too. The step is
+  # an observation while it is new
+  # (deploy/soft_jobs.json): it becomes a gate once two consecutive main runs read every verdict line
+  # of both widths PASS. `scripts/pico-upstream-programs.sh` makes the same run of the same profile's
+  # library without `std` on a Linux host.
   pico-upstream-windows:
     name: zenoh-pico's programs on the all-doors DLL ${{ matrix.arch }} (windows-latest)
     needs: [plan, package-windows]

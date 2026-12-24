@@ -497,6 +497,9 @@ pub use engine::read_team_width;
 /// How long those threads look for their faces' input awake before they sleep.
 #[cfg(feature = "read-team")]
 pub use engine::set_read_spin;
+/// A write filter's row lent to a change of what its entity sends with.
+#[cfg(any(test, feature = "filter-room"))]
+pub use engine::HeldWriteFilter;
 /// Why the share of the rows kept for history caches a session states was refused.
 #[cfg(feature = "queryable")]
 pub use engine::HistoryShareRefused;
@@ -536,13 +539,13 @@ pub use engine::{get_row_fits, GetRowReading};
 pub use engine::{
     AfterStart, BatchStepped, BlockedOwner, BuiltCallback, BuiltCallbacks, ClockMovesWord,
     CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive, CoopLinks, DialFrom, DialSet, EndpointAt,
-    EndpointRefusal, EngineHold, EngineWeak, GossipAsk, HeldWriteFilter, InitialFinal,
-    InterestTimeout, KeyWireFormRefused, LeaseBesideRead, Life, LinksAt, LivelinessToSelf,
-    MadeLinks, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil,
-    PaceRule, Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression,
-    SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionRegion,
-    SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport,
-    SessionUsrPwd, StartRefused, StepReport,
+    EndpointRefusal, EngineHold, EngineWeak, GossipAsk, InitialFinal, InterestTimeout,
+    KeyWireFormRefused, LeaseBesideRead, Life, LinksAt, LivelinessToSelf, MadeLinks, NodeAsk,
+    NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule,
+    Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression, SessionHandshakeOffer,
+    SessionMaxLinks, SessionNamespace, SessionPubKey, SessionRegion, SessionSampleJudge,
+    SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StartRefused,
+    StepReport,
 };
 /// A close that keeps its session closing until it is done, under one deadline.
 #[cfg(feature = "held-close")]

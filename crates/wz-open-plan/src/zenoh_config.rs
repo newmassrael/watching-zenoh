@@ -11173,6 +11173,20 @@ mod tests {
         );
     }
 
+    /// A width of a sequence number other than the build's default that its domain allows, or the
+    /// default where the domain is that one width.
+    fn a_chosen_width() -> wz_session_core::policy::SnResolution {
+        use wz_session_core::policy::SnResolution;
+        use wz_session_core::policy_binding::PolicyValue;
+        SnResolution::WIDTHS
+            .into_iter()
+            .find(|width| {
+                *width != <SnResolution as PolicyValue>::DEFAULT
+                    && <SnResolution as PolicyValue>::DOMAIN.contains(*width)
+            })
+            .unwrap_or(<SnResolution as PolicyValue>::DEFAULT)
+    }
+
     /// The emit and the ingest are inverses over [`HONOURED_CONFIG_KEYS`].
     ///
     /// This is the property that keeps the two directions from drifting: a
@@ -11193,7 +11207,7 @@ mod tests {
                 mode: WhatAmI::Router,
                 batch_size: 4096,
                 lease_ms: 7000,
-                sn_resolution: wz_session_core::policy::SnResolution::Bits8,
+                sn_resolution: a_chosen_width(),
                 tx_queue: wz_session_core::session_init_params::TxQueueConf {
                     batching: false,
                     allocation: wz_session_core::link::QueueAllocation::Init,
@@ -11294,9 +11308,15 @@ mod tests {
     /// does not actually consult would report itself honoured while doing
     /// nothing — the exact failure the ignored list exists to prevent. Each
     /// key is driven to a value that differs from the default and the ingest
-    /// is required to move.
+    /// is required to move. A probe that states a value the build's domain of the
+    /// key's policy leaves out is refused at the key by that value, which only a
+    /// reader of the key can do.
     #[test]
     fn every_honoured_key_is_actually_read() {
+        use wz_session_core::policy::SnResolution;
+        use wz_session_core::policy_binding::PolicyValue;
+        const WIDTH_KEY: &str = "transport/link/tx/sequence_number_resolution";
+        const WIDTH: SnResolution = SnResolution::Bits16;
         let cases = HONOURED_KEY_PROBES;
         // The case list IS the table, so a key added to one and not the other
         // fails here rather than going unmeasured. R2230 widened the table to
@@ -11322,6 +11342,17 @@ mod tests {
                             if path == key && *named == capability
                     ),
                     "{key} is out of this build and its fixture states an instruction: {refused:?}"
+                );
+                continue;
+            }
+            if *key == WIDTH_KEY && !<SnResolution as PolicyValue>::DOMAIN.contains(WIDTH) {
+                assert_eq!(
+                    ZenohNodeConfig::from_json5(doc).err(),
+                    Some(ConfigIngestError::OutOfRange {
+                        path: WIDTH_KEY,
+                        value: WIDTH.zenoh_name().into(),
+                    }),
+                    "{key} states a width out of this build's domain"
                 );
                 continue;
             }
@@ -15730,24 +15761,31 @@ mod wz_member_tests {
     }
 
     /// The document's key ids are read into the node with its policies, and the export reads
-    /// back to the same key ids.
+    /// back to the same key ids. The endpoint's key-wire form is one the build's domain allows:
+    /// the literal one, or the build's default where the domain leaves it out.
     #[cfg(feature = "shared-key-ids")]
     #[test]
     fn the_key_ids_of_the_member_are_read_and_exported_again() {
         use wz_session_core::policy::KeyWireForm;
-        use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
+        use wz_session_core::shared_key_ids::{form_in_domain, KeyIds, KeyIdsAtOpen};
 
-        let read = ZenohNodeConfig::from_json5(
-            r#"{ mode: "peer", zext: { "key-ids": {
-                dictionary: [ { id: 41, key: "lab/rig/alpha" }, { id: 40, key: "lab/rig" } ],
-                links: [ { locator: "tcp/192.0.2.7:7447", form: "literal" } ] } } }"#,
-        )
+        let form = if form_in_domain(KeyWireForm::Literal) {
+            KeyWireForm::Literal
+        } else {
+            <KeyWireForm as PolicyValue>::DEFAULT
+        };
+        let read = ZenohNodeConfig::from_json5(&format!(
+            r#"{{ mode: "peer", zext: {{ "key-ids": {{
+                dictionary: [ {{ id: 41, key: "lab/rig/alpha" }}, {{ id: 40, key: "lab/rig" }} ],
+                links: [ {{ locator: "tcp/192.0.2.7:7447", form: "{}" }} ] }} }} }}"#,
+            form.id()
+        ))
         .expect("the member reads");
         let expected = KeyIdsAtOpen {
             ids: Some(std::sync::Arc::new(
                 KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid"),
             )),
-            links: vec![("tcp/192.0.2.7:7447".to_owned(), KeyWireForm::Literal)],
+            links: vec![("tcp/192.0.2.7:7447".to_owned(), form)],
         };
         assert_eq!(read.config.key_ids, expected);
         assert_eq!(
@@ -15793,7 +15831,10 @@ mod wz_member_tests {
         }
     }
 
-    /// A build without the capability refuses the member by name and opens nothing on it.
+    /// A build without the capability refuses the member by name and opens nothing on it. Which
+    /// capability the refusal names is the session core's reading: the key-wire forms, which read
+    /// the member, where the build has none of them, and the dictionary where it has the forms
+    /// alone.
     #[cfg(not(feature = "shared-key-ids"))]
     #[test]
     fn a_key_ids_member_is_refused_by_a_build_without_the_capability() {
@@ -15805,10 +15846,15 @@ mod wz_member_tests {
             matches!(error, ConfigIngestError::PoliciesRefused { .. }),
             "{error:?}"
         );
+        let error = error.to_string();
         assert!(
-            error
-                .to_string()
-                .contains("a build without the `shared-key-ids` capability"),
+            error.contains(
+                "`zext/key-ids`, which a build without the `key-wire-forms` capability does not \
+                 read"
+            ) || error.contains(
+                "`zext/key-ids/dictionary`, which a build without the `shared-key-ids` \
+                 capability does not read"
+            ),
             "{error}"
         );
     }

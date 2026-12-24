@@ -2072,11 +2072,12 @@ mod tests {
             }
         }
 
-        // The stacks of an open under `policy`, whose choice of a group is the policy's.
+        // The stacks of an open under `policy`, whose choice of a group is the policy's. No config
+        // of this test listens on a group.
         let stacks = |cfg: &ConfigState,
                       open: &OpenConfig<'_>,
                       policy: &wz_session_core::policy::SessionPolicy| {
-            let group = crate::session::opened_group(open.listen, open.connect, policy);
+            let group = crate::session::group_opened(open.listen, false, open.connect, policy);
             session_stacks(cfg, open, group)
         };
 

@@ -44,6 +44,7 @@
 //! hold the [`LimitEntry`] a reader that names a limit by its id dispatches on. The types here
 //! are written by hand, so the generator emits only one row per limit.
 
+use core::cmp::Ordering;
 use core::fmt;
 use core::marker::PhantomData;
 use core::ptr;
@@ -975,6 +976,48 @@ pub const fn id_text<const LEN: usize>(ids: &[&str]) -> [u8; LEN] {
     text
 }
 
+/// The places of `table`'s rows in the order of their ids, the shorter first and those of one
+/// length by their bytes: what [`LimitEntry::place_by`] finds a limit by, made when the build is
+/// compiled. Each place is that of the least id past the one before it, so the order holds as it is
+/// made; a table past the places a byte holds, or two of whose rows bear one id, fails to compile.
+pub const fn order_by_id<S: LimitIds, const N: usize>(table: &[LimitEntry<S>; N]) -> [u8; N] {
+    assert!(
+        N <= 1 << u8::BITS,
+        "a row's place is past what a byte holds"
+    );
+    let mut order = [0u8; N];
+    let mut room: &mut [u8] = &mut order;
+    let mut last: Option<&LimitEntry<S>> = None;
+    while let [slot, after @ ..] = room {
+        let mut least: Option<(usize, &LimitEntry<S>)> = None;
+        let mut at = 0usize;
+        let mut rest: &[LimitEntry<S>] = table;
+        while let [entry, tail @ ..] = rest {
+            let is_past = match last {
+                Some(last) => last.comes_before(entry),
+                None => true,
+            };
+            let is_least = match least {
+                Some((_, least)) => entry.comes_before(least),
+                None => true,
+            };
+            if is_past && is_least {
+                least = Some((at, entry));
+            }
+            at = at.saturating_add(1);
+            rest = tail;
+        }
+        assert!(least.is_some(), "two limits of a table bear one id");
+        if let Some((at, entry)) = least {
+            // Under the count of rows, which the assertion above bounds.
+            *slot = at as u8;
+            last = Some(entry);
+        }
+        room = after;
+    }
+    order
+}
+
 /// `text` as the text of a table's ids; a build whose text is not UTF-8 fails to compile.
 pub const fn id_str(text: &'static [u8]) -> &'static str {
     let read = core::str::from_utf8(text);
@@ -1159,14 +1202,7 @@ impl<S: LimitIds> LimitEntry<S> {
         if self.row.id_len as usize != id.len() {
             return false;
         }
-        let at = self.row.id_at as usize;
-        let Some((_, from)) = S::IDS.as_bytes().split_at_checked(at) else {
-            return false;
-        };
-        let Some((own, _)) = from.split_at_checked(self.row.id_len as usize) else {
-            return false;
-        };
-        let (mut own, mut asked) = (own, id.as_bytes());
+        let (mut own, mut asked) = (self.id_bytes(), id.as_bytes());
         loop {
             match (own, asked) {
                 ([], []) => return true,
@@ -1177,6 +1213,68 @@ impl<S: LimitIds> LimitEntry<S> {
                 _ => return false,
             }
         }
+    }
+
+    /// The bytes of the limit's id, in a constant too. The row was made by [`Self::of`], which found
+    /// the id in this text, so the range is there.
+    const fn id_bytes(&self) -> &'static [u8] {
+        let Some((_, from)) = S::IDS.as_bytes().split_at_checked(self.row.id_at as usize) else {
+            return &[];
+        };
+        match from.split_at_checked(self.row.id_len as usize) {
+            Some((id, _)) => id,
+            None => &[],
+        }
+    }
+
+    /// Whether the limit's id comes before `other`'s in the order [`order_by_id`] makes.
+    const fn comes_before(&self, other: &Self) -> bool {
+        if self.row.id_len != other.row.id_len {
+            return self.row.id_len < other.row.id_len;
+        }
+        let (mut own, mut others) = (self.id_bytes(), other.id_bytes());
+        while let ([byte, own_rest @ ..], [other, others_rest @ ..]) = (own, others) {
+            if *byte != *other {
+                return *byte < *other;
+            }
+            own = own_rest;
+            others = others_rest;
+        }
+        false
+    }
+
+    /// The place in `table` of the limit whose id is `id`, found by the `order` [`order_by_id`]
+    /// made of it: each step halves what is left, and reads an id's bytes only where the length
+    /// its row holds is the one asked for.
+    // One body for every reader, rather than the walk copied into each.
+    #[inline(never)]
+    pub fn place_by(order: &[u8], table: &[Self], id: &str) -> Option<usize> {
+        // Not the slice's own search, which goes on to the end past the row it has found.
+        let mut rest = order;
+        while let (before, [place, after @ ..]) = rest.split_at_checked(rest.len() / 2)? {
+            let place = usize::from(*place);
+            let entry = table.get(place)?;
+            let row = usize::from(entry.row.id_len)
+                .cmp(&id.len())
+                .then_with(|| entry.id_bytes().cmp(id.as_bytes()));
+            match row {
+                Ordering::Equal => return Some(place),
+                Ordering::Greater => rest = before,
+                Ordering::Less => rest = after,
+            }
+        }
+        None
+    }
+
+    /// The place in `table` of the limit whose id is `id`, for a table of few rows, which no order
+    /// is kept of. An id of another length is passed over by the byte of its row that holds it.
+    // One body for every reader of a snapshot's table, rather than the walk copied into each.
+    #[inline(never)]
+    pub fn place_in(table: &[Self], id: &str) -> Option<usize> {
+        let len = u8::try_from(id.len()).ok()?;
+        table
+            .iter()
+            .position(|entry| entry.row.id_len == len && entry.is_named(id))
     }
 
     /// Whether a stage after the build may select `value`, in a constant too: `Ok` where

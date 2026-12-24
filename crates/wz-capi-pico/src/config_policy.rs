@@ -72,7 +72,7 @@ use wz_session_core::json5_rows::{after_member, next_member, open_object, Refuse
 ))]
 use wz_session_core::json5_rows::{read_rows, RowMember, RowValue};
 #[cfg(feature = "config-document")]
-use wz_session_core::limit_binding::{LimitValue, UNBOUNDED};
+use wz_session_core::limit_binding::{LimitEntry, LimitValue, UNBOUNDED};
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "config-document")]
 use wz_session_core::limits::{RuntimeLimits, RUNTIME_LIMITS, RUNTIME_LIMIT_COUNT};
@@ -1239,9 +1239,8 @@ impl DocumentRows {
                 // No limit of a session: a runtime's, where the document is one's.
                 Err(Reason::UnknownLimit { .. }) => {
                     let rows = runtime.as_deref_mut().ok_or(Refused)?;
-                    let entry = RUNTIME_LIMITS
-                        .iter()
-                        .find(|entry| entry.is_named(limit))
+                    let entry = LimitEntry::place_in(&RUNTIME_LIMITS, limit)
+                        .and_then(|place| RUNTIME_LIMITS.get(place))
                         .ok_or(Refused)?;
                     rows.state(entry.id(), value)?;
                 }
@@ -1462,8 +1461,9 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
 
 /// The document `text` read into `state`, which holds none: its `zext` member into the document's
 /// rows, checked with the config's other statements as the open composes them, its other members
-/// into rows of keys, resolved for the session's mode, and the keys written, all of them or none.
-/// Refused, the document's rows are left as far as they were read, for the caller to replace. The
+/// into rows of keys, resolved for the session's mode, and the keys written, all of them or none; a
+/// document that states no key, only policies and limits, leaves them as they are. Refused, the
+/// document's rows are left as far as they were read, for the caller to replace. The
 /// check and the write are each a frame of its own, so what one of them holds while it works is
 /// not beside the other's.
 #[cfg(feature = "config-document")]
@@ -1474,6 +1474,9 @@ fn take_document(state: &mut ConfigState, text: &str) -> ZResult {
     }
     if let Err(code) = judge_document(&state.policies) {
         return code;
+    }
+    if keys.states_nothing() {
+        return Z_OK;
     }
     write_document(state, &keys)
 }
@@ -3357,6 +3360,16 @@ mod tests {
                 .is_empty(),
             "a document with no listen list states no group beside the key"
         );
+        assert_eq!(config.document(by_mode), Z_OK);
+        assert_eq!(config.document("{}"), Z_OK);
+        assert!(
+            config
+                .state()
+                .policies
+                .document_listened_groups()
+                .is_empty(),
+            "nor does one that states no key at all"
+        );
         assert_eq!(
             runtime_limits_of(
                 r#"{ zext: { groups: [ { endpoint: "udp/239.10.0.3:7452#iface=lo" } ] } }"#
@@ -4699,6 +4712,34 @@ mod tests {
         assert_eq!(config.document(EVERY_MEMBER), Z_OK);
         assert_eq!(config.lent(0x41), lent);
         assert_eq!(config.keys(), every_member_written());
+    }
+
+    /// A document that states no key leaves each key the config holds, where a borrow of it reads
+    /// too, and is taken all the same: its policy and its limit stand in place of the document
+    /// before it. Turned red by a door that ends without the document, or that writes a key.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_document_of_no_key_is_taken_and_leaves_the_keys() {
+        let (entry, value) = one_allowed();
+        let mut config = Config::new();
+        assert_eq!(config.document(EVERY_MEMBER), Z_OK);
+        let lent = config.lent(0x41);
+        let text = format!(
+            "{{ zext: {{ policies: {{ \"{}\": \"{value}\" }}, limits: {{ MAX_SUBSCRIPTIONS: 1 }} }} }}",
+            entry.id()
+        );
+        assert_eq!(config.document(&text), Z_OK);
+        assert_eq!(config.keys(), every_member_written());
+        assert_eq!(config.lent(0x41), lent);
+        let document = &config.state().policies.document;
+        assert_eq!(document.statements.value_of(entry.id()), Some(value));
+        assert_eq!(
+            document.limits.value_of("MAX_SUBSCRIPTIONS"),
+            Some(LimitValue::Integer(1))
+        );
+        assert_eq!(config.document("{}"), Z_OK);
+        assert_eq!(config.keys(), every_member_written());
+        assert!(config.state().policies.document.states_nothing());
     }
 
     /// One leading byte order mark, which an editor on Windows writes, is stepped over.
