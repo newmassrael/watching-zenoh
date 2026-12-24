@@ -100,19 +100,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Hos
 
     // A group the session joined is a face of its router (`Session::route_groups`), reached
     // through the group's row as the session's own put on the group reaches it.
-    #[cfg(all(wz_router_multicast_faces, feature = "group"))]
+    #[cfg(feature = "group")]
     type GroupTx = CoopFace<L, C, Abi>;
 
-    #[cfg(all(wz_router_multicast_faces, feature = "group"))]
+    #[cfg(feature = "group")]
     fn group_push(tx: &CoopFace<L, C, Abi>, send: wz_session_core::owned_send::OwnedSend) -> bool {
         tx.face().relay_to_group(&send)
     }
 
     // A build that joins no group hands its router none: the handle has no value.
-    #[cfg(all(wz_router_multicast_faces, not(feature = "group")))]
+    #[cfg(not(feature = "group"))]
     type GroupTx = Infallible;
 
-    #[cfg(all(wz_router_multicast_faces, not(feature = "group")))]
+    #[cfg(not(feature = "group"))]
     fn group_push(tx: &Infallible, _: wz_session_core::owned_send::OwnedSend) -> bool {
         match *tx {}
     }
@@ -126,20 +126,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Hos
 
     #[cfg(all(wz_router_transport_shm, not(feature = "transport-shm")))]
     fn shm_resolver() -> Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
-        Arc::new(NoSharedMemory)
-    }
-}
-
-/// The reader of a build whose sessions offer no shared memory (this crate's `transport-shm`
-/// off): no face of it negotiates any, so a descriptor its router is handed names no segment this
-/// node reads, and holds none.
-#[cfg(all(wz_router_transport_shm, not(feature = "transport-shm")))]
-struct NoSharedMemory;
-
-#[cfg(all(wz_router_transport_shm, not(feature = "transport-shm")))]
-impl wz_session_core::extshm::ShmResolver for NoSharedMemory {
-    fn resolve(&self, _: &wz_session_core::extshm::ShmDescriptor) -> Option<Vec<u8>> {
-        None
+        Arc::new(wz_router_core::shm_relay::NoSharedMemory)
     }
 }
 
@@ -231,18 +218,18 @@ pub(super) enum HostAs {
     },
 }
 
-/// Each key the session's faces told the liveliness subscriber `id` alive, by the id of the first
-/// token it was told under on it, read as its history reads them (`registry::next_history_token`):
-/// what it heard before the router was made.
+/// Each key the session's faces told a liveliness subscriber alive, by the id of the first token it
+/// was told under on it, read as its history reads them (`registry::next_known_token`): what it
+/// heard before the router was made.
 #[cfg(feature = "liveliness")]
 fn heard_before<Abi: EngineCallbacks>(
     app: &registry::App<Abi>,
     faces: &impl registry::FaceSets,
-    id: u64,
+    known: registry::KnownTokens<'_>,
 ) -> HeardTokens {
     let mut heard = HeardTokens::default();
     let mut cursor = HistoryCursor::default();
-    while let Some((next, token, key)) = registry::next_history_token(app, faces, id, cursor) {
+    while let Some((next, token, key)) = registry::next_known_token(app, faces, known, cursor) {
         heard.hear(key, token);
         cursor = next;
     }
@@ -1724,7 +1711,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 declared,
                 row.key().as_str(),
                 live.history(),
-                heard_before(app, faces, u64::from(live.id())),
+                heard_before(
+                    app,
+                    faces,
+                    registry::KnownTokens::of_faces(row.key().as_str(), row.links()),
+                ),
             );
         }
     }

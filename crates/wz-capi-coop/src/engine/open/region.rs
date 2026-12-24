@@ -493,7 +493,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "app-transport")]
     links.count_rows(plan.links(), crate::arena::ports_of(config));
     // The links' receive cells the engine shares, read before the links are lent the records.
-    #[cfg(wz_links_lent)]
+    #[cfg(all(feature = "push", wz_links_lent))]
     let rx_shares = records.tables.rx();
     lend_links(links, records);
     // The ports go to the links last: their book is the heap's, the open's last refusal.
@@ -508,8 +508,8 @@ pub(in crate::engine) fn lend_session<
     unsafe {
         let transport = addr_of_mut!((*core).engine.transport);
         addr_of_mut!((*core).engine.face_chains).write(reassembly);
-        #[cfg(wz_links_lent)]
-        addr_of_mut!((*core).engine.rx_shares).write(rx_shares);
+        #[cfg(all(feature = "push", wz_links_lent))]
+        addr_of_mut!((*engine_at).rx_shares).write(RxShares(rx_shares));
         addr_of_mut!((*transport).endpoints).write(endpoints);
         // A lock that holds the table, made where it stays; dropped whole, with the table, by a
         // refusal.
