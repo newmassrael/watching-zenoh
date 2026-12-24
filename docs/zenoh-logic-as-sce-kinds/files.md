@@ -150,6 +150,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/cancellation.rs` | S8 | |
 | `crates/wz-capi-c/src/clock_source.rs` | S8 | |
 | `crates/wz-capi-c/src/config.rs` | S8 | |
+| `crates/wz-capi-c/src/config_defaults.rs` | S8 | |
 | `crates/wz-capi-c/src/config_surface.rs` | S8 | |
 | `crates/wz-capi-c/src/config_verdict.rs` | S8 | |
 | `crates/wz-capi-c/src/config_verdict_rows.rs` | S8 | |
@@ -471,6 +472,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/listen.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listen_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listen_locators.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/listen_names.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/liveliness.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests/local.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/local_query.rs` | excluded: test | Test-only file by its name. |
@@ -1477,6 +1479,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/held_tick.rs` | S7 | |
 | `crates/wz-session-core/src/hlc.rs` | S1 | |
 | `crates/wz-session-core/src/id_map.rs` | S2 | |
+| `crates/wz-session-core/src/id_order.rs` | S10 | |
 | `crates/wz-session-core/src/identity_provision.rs` | S1 | |
 | `crates/wz-session-core/src/inbound.rs` | S1 | |
 | `crates/wz-session-core/src/initial_sn.rs` | S1 | |
@@ -1571,6 +1574,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/passive/sn_holes.rs` | S3 | |
 | `crates/wz-session-core/src/passive_keyexpr.rs` | S3 | |
 | `crates/wz-session-core/src/passive_messages.rs` | S3 | |
+| `crates/wz-session-core/src/passive_messages/last_payload.rs` | S3 | |
 | `crates/wz-session-core/src/peer_init_caps.rs` | S1 | |
 | `crates/wz-session-core/src/peer_planner.rs` | S1 | |
 | `crates/wz-session-core/src/peer_table.rs` | S1 | |
@@ -1764,6 +1768,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/unit_walk.rs` | S1 | |
 | `crates/wz-session-core/src/unicast_transport.rs` | S1 | |
 | `crates/wz-session-core/src/unit_ext.rs` | S1 | |
+| `crates/wz-session-core/src/unit_front.rs` | S3 | |
 | `crates/wz-session-core/src/unit_skeleton.rs` | S3 | |
 | `crates/wz-session-core/src/usrpwd_dictionary.rs` | S6 | |
 | `crates/wz-session-core/src/utf8_prefix.rs` | S3 | |

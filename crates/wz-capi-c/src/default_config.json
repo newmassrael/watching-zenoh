@@ -1,0 +1,142 @@
+{
+  "id": null,
+  "metadata": null,
+  "mode": null,
+  "region_name": null,
+  "gateway": {"south": null},
+  "connect": {"timeout_ms": null, "endpoints": [], "exit_on_failure": null, "retry": null},
+  "listen": {
+    "timeout_ms": null,
+    "endpoints": {"router": ["tcp/[::]:7447"], "peer": ["tcp/[::]:0"]},
+    "exit_on_failure": null,
+    "retry": null
+  },
+  "open": {"return_conditions": {"connect_scouted": null, "declares": null}},
+  "scouting": {
+    "timeout": null,
+    "delay": null,
+    "multicast": {
+      "enabled": null,
+      "address": null,
+      "interface": null,
+      "ttl": null,
+      "autoconnect": null,
+      "autoconnect_strategy": null,
+      "listen": null
+    },
+    "gossip": {
+      "enabled": null,
+      "multihop": null,
+      "target": null,
+      "autoconnect": null,
+      "autoconnect_strategy": null
+    }
+  },
+  "timestamping": {"enabled": null, "drop_future_timestamp": null},
+  "queries_default_timeout": null,
+  "routing": {
+    "router": {"linkstate": {"transport_weights": []}},
+    "interests": {"timeout": null}
+  },
+  "aggregation": {"subscribers": [], "publishers": []},
+  "qos": {"publication": [], "network": []},
+  "transport": {
+    "unicast": {
+      "open_timeout": 10000,
+      "accept_timeout": 10000,
+      "accept_pending": 100,
+      "max_sessions": 1000,
+      "max_links": 1,
+      "lowlatency": false,
+      "qos": {"enabled": true},
+      "compression": {"enabled": false}
+    },
+    "multicast": {
+      "join_interval": 2500,
+      "max_sessions": 1000,
+      "qos": {"enabled": false},
+      "compression": {"enabled": false}
+    },
+    "link": {
+      "protocols": null,
+      "tx": {
+        "sequence_number_resolution": "32bit",
+        "lease": 10000,
+        "keep_alive": 4,
+        "batch_size": 65535,
+        "queue": {
+          "size": {
+            "control": 2,
+            "real_time": 2,
+            "interactive_high": 2,
+            "interactive_low": 2,
+            "data_high": 2,
+            "data": 2,
+            "data_low": 2,
+            "background": 2
+          },
+          "congestion_control": {
+            "drop": {"wait_before_drop": 1000, "max_wait_before_drop_fragments": 50000},
+            "block": {"wait_before_close": 5000000}
+          },
+          "batching": {"enabled": true, "time_limit": 1},
+          "allocation": {"mode": "lazy"}
+        },
+        "threads": null
+      },
+      "rx": {"buffer_size": 65535, "max_message_size": 1073741824},
+      "tls": {
+        "root_ca_certificate": null,
+        "listen_private_key": null,
+        "listen_certificate": null,
+        "enable_mtls": null,
+        "connect_private_key": null,
+        "connect_certificate": null,
+        "verify_name_on_connect": null,
+        "close_link_on_expiration": null,
+        "so_sndbuf": null,
+        "so_rcvbuf": null
+      },
+      "tcp": {"so_sndbuf": null, "so_rcvbuf": null},
+      "unixpipe": {"file_access_mask": null}
+    },
+    "shared_memory": {
+      "enabled": true,
+      "mode": "lazy",
+      "transport_optimization": {
+        "enabled": true,
+        "pool_size": 16777216,
+        "message_size_threshold": 3072,
+        "messages": ["put", "query", "reply"]
+      }
+    },
+    "auth": {
+      "usrpwd": {"user": null, "password": null, "dictionary_file": null},
+      "pubkey": {
+        "public_key_pem": null,
+        "private_key_pem": null,
+        "public_key_file": null,
+        "private_key_file": null,
+        "key_size": null,
+        "known_keys_file": null
+      }
+    }
+  },
+  "adminspace": {"enabled": false, "permissions": {"read": true, "write": false}},
+  "namespace": null,
+  "downsampling": [],
+  "access_control": {
+    "enabled": false,
+    "default_permission": "deny",
+    "rules": null,
+    "subjects": null,
+    "policies": null
+  },
+  "low_pass_filter": [],
+  "stats": {"filters": []},
+  "plugins_loading": {
+    "enabled": false,
+    "search_dirs": [{"kind": "current_exe_parent", "value": null}, ".", "~/.zenoh/lib", "/opt/homebrew/lib", "/usr/local/lib", "/usr/lib"]
+  },
+  "plugins": {}
+}

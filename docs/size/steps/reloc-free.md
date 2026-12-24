@@ -419,7 +419,7 @@ the caller once per implementor:
 | trait | implementors here | B | form | step |
 |---|---|---:|---|---|
 | `InterestAnswer` | `LinkAnswer`, `MemberAnswer` | 144 | thin callee; the reach an enum | RL-8b |
-| `KeyexprOut` | `ComposeHold`, `BoundedString` | 120 | enum | RL-8b |
+| `KeyexprOut` | a row, `BoundedString` | 120 | enum | RL-8b |
 | `LinkReport` | `ReportOut` | 64 | thin callee (`ReportRef`) | RL-8b |
 | `ClockSources` | `ClockRegistry` | 48 | thin callee; the standing by its own address | RL-8b |
 | `StepClock` | `GroupClock` | 40 | thin callee | RL-8b |
@@ -1219,8 +1219,31 @@ the shorter id first, so an id's bytes are read only where its length is the one
 on the mean. Each place of it is that of the least id past the one before, reckoned by the compiler:
 no order is made at run time, and a build whose table bears one id twice does not compile.
 
-The policies and the runtime's limits keep the first form: a policy's search is handed tables that
-are not the build's, and the runtime has 16 limits.
+The runtime's limits keep the first form, being 16. Counted, a document takes 6,528 instructions
+before this step, 6,056 with the first form and 5,726 with the second.
+
+#### 7.3.5 A document's text walked once (RL-24)
+
+At `b5880a8eb4e` the reading of a document of six members takes 5,726. Its walk of the text, a
+member's name and the `:` after it, the strings, the numbers and the blanks, is 2,300 of them, and
+the search of the one policy it states 445.
+
+| body | instructions there | what it does more than once |
+|---|---:|---|
+| `Lexer::member_name` | 768 | cuts the text twice at the place it is at, checks four ends |
+| `json5_rows::next_member` | 565 | a frame and a copy of the name beside `member_name`'s own |
+| `Lexer::walk_string_body` | 352 | a walk made for escapes, for two strings with none |
+| `Lexer::skip_trivia` | 248 | a look at the place and the end for each blank |
+| `Lexer::number` | 153 | the place moved for each digit |
+| `PolicyEntry::place_in` | 445 | the rows of 81 policies in their order |
+
+The lexer holds the text it has still to read, not the whole and a place in it: the next byte is the
+first of what it holds, and its place is reckoned where a refusal names one. A member is read by one
+body, `Lexer::next_member`, that the tree's builder, the skip of a value and every reader of rows
+ask for; each spelled the steps out. A string with no escape is one scan to its quote. A policy is
+found as a limit of a session is, by an order of the ids made at build: 6.0 rows on the mean and 7
+at most of 122, where 61.5 and 122 were read. One body makes the order of both tables and one walk
+halves it.
 
 ### 7.4 The rest of the cell, by owner
 

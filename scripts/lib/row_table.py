@@ -72,15 +72,24 @@ text merge. --merge itself ends 0 or 1, never 2. The landing queue's integrator 
 
 ## Tables of one line a row
 
-A table of `LINE_TABLES` is a tab-separated file: comment lines, a line that names the columns, and
-one line a row, whose first cell is its key. Its readers are its own; what is here is its merge, by
+A table of `LINE_TABLES` is a file of comment lines, a line that names the columns where the table
+has one, and one line a row, whose key its `LineShape` says: its first cells between tabs, or its
+first word. A comment above a row, past the head, is the row's. Its readers are its own; what is
+here is its merge, by
 the same driver. `merge_lines` takes each row from the side that added, changed or removed it: rows
 that stand side by side are no conflict. A row both sides changed differently, one that one side
-changed and the other removed, and a head both changed differently are refused. Where every copy
+changed and the other removed, and a head both changed differently are refused; lines each side only
+added to the head's comments are both kept, as a row's notes are. Where every copy
 holds its rows in key order so does the merge; elsewhere a row the other side added goes after the
 row before it on its side. A person decides what a refused row says: a digest of retired-scripts.tsv
 says its port was read against that text, and no program writes it. `doc_rows.py` merges the rows
 of the notes' Markdown tables with `merge_lines` too.
+
+Every tracked `.tsv` file is a table of `LINE_TABLES` or a row of `UNKEYED_TSV`, which says why its
+rows have no key, and git merges each table by this driver. `--check` reads the names and the merge
+of each from git (`undriven`): two lanes that each added a row to a table nobody had listed met in it
+as a text conflict, which returned the item behind, and nothing had said that the table lacked its
+driver. `merge_drivers.py --check` holds each path `.gitattributes` names to the integrator's list.
 
 A pending file of test names (`PENDING_ROWS`) is named by its rows, so the copies two items carry
 under one name hold the same rows: `merge_pending` compares them without the comment lines, which
@@ -88,8 +97,10 @@ once named the run each came from, and keeps the copy that says less.
 
 ## Interface
 
-    LINE_TABLES                          the tables of one line a row
-    line_table(text) -> (head, rows)     a table of LINE_TABLES: its lines above the rows, and the rows
+    LINE_TABLES                          the tables of one line a row, each with its LineShape
+    line_table(text, shape) -> (comments, columns, rows)
+                                         a table of LINE_TABLES: its head's comments, the line that
+                                         names its columns, and the rows, each under its comments
     merge_lines(base, ours, theirs, key) the lines of three copies merged by the keys key(line) gives;
                                          `Refused` when they do not
     TABLES, LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED, FORMS_TABLES
@@ -122,7 +133,9 @@ once named the run each came from, and keeps the copy that says less.
                                                    reader takes it, no two legs are one test
                                                    run (`repeated_runs`), and every leg's filter
                                                    covers its tests by construction
-                                                   (`filter_findings`)
+                                                   (`filter_findings`); each table of LINE_TABLES
+                                                   holds rows of one key each, and each tracked
+                                                   `.tsv` is one that git merges by its rows
     python3 scripts/lib/row_table.py --merge O A B [P] [--marker-size=N]
                                                    merge three copies into A (above), a text
                                                    merge left with markers of N characters (7)
@@ -172,14 +185,49 @@ LANE_FORMS = "scripts/lib/lane_forms.toml"
 LANE_FORMS_DERIVED = "scripts/lib/lane_forms_derived.toml"
 FORMS_TABLES = (LANE_FORMS, LANE_FORMS_DERIVED)
 TABLES = (LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED)
-#: The tables of one line a row, keyed by the first cell, which hand-written rows of many lanes meet in.
-LINE_TABLES = (
-    "docs/deterministic-tests/python-nondeterministic.tsv",
-    "docs/deterministic-tests/python-system-layer.tsv",
-    "docs/deterministic-tests/system-layer.tsv",
-    "docs/deterministic-tests/wall-clock-lines.tsv",
-    "tools/wz-verify/retired-scripts.tsv",
-)
+
+
+@dataclass(frozen=True)
+class LineShape:
+    """What a table of one line a row has: a key of the first `cells` cells between tabs, or of the
+    first word where that is 0; and `columns`, a line that names the columns, at the end of its head."""
+
+    cells: int = 1
+    columns: bool = False
+
+
+_COLUMNS = LineShape(columns=True)
+_CELL = LineShape()
+_WORD = LineShape(cells=0)
+#: The tables of one line a row, which the rows of many lanes meet in.
+LINE_TABLES = {
+    "deploy/c11/footprint.tsv": _CELL,
+    "deploy/c11/refusals.tsv": _CELL,
+    "docs/config-key-effect-witnesses.tsv": _COLUMNS,
+    "docs/deterministic-tests/python-nondeterministic.tsv": _COLUMNS,
+    "docs/deterministic-tests/python-system-layer.tsv": _COLUMNS,
+    "docs/deterministic-tests/system-layer.tsv": _COLUMNS,
+    "docs/deterministic-tests/wall-clock-lines.tsv": _COLUMNS,
+    "docs/z8-examples-expected.tsv": _CELL,
+    "docs/z8-expected-coop.tsv": _CELL,
+    "docs/z8-expected.tsv": _CELL,
+    "scripts/lib/c1bnl_build_weights.tsv": _WORD,
+    "scripts/lib/c1bnl_leg_weights.tsv": _WORD,
+    "scripts/lib/c1bzr_crate_weights.tsv": _WORD,
+    "scripts/lib/c1cf_member_weights.tsv": _WORD,
+    "scripts/lib/c1cn_census_weights.tsv": _WORD,
+    "scripts/lib/c1cs_case_weights.tsv": _WORD,
+    "scripts/lib/verdict_leg_killers.tsv": LineShape(cells=2),
+    "scripts/lib/z8_row_weights.tsv": _WORD,
+    "tools/wz-verify/retired-scripts.tsv": _COLUMNS,
+}
+#: Each tracked `.tsv` file whose rows have no key, and why.
+UNKEYED_TSV = {
+    "scripts/host-bench/op_stages.tsv": "its rows are rules read in order, the first that matches a function, so where "
+                                        "a row stands is part of it",
+}
+#: What git calls this module's merge in a session's clone (`.gitattributes`).
+DRIVER = "wz-row-table"
 #: Where the files of rows a landing is owed lie, each named by its rows (test_sets.py, `pending_name`).
 PENDING_ROWS = "deploy/test-sets/pending/"
 #: The header line of a table no person writes: a row of it is set right where it is derived from.
@@ -618,9 +666,9 @@ def _insertions(base: tuple[str, ...], side: tuple[str, ...]) -> list[list[str]]
     return gaps
 
 
-def _comments(key: str, base: tuple[str, ...], ours: tuple[str, ...],
+def _comments(what: str, base: tuple[str, ...], ours: tuple[str, ...],
               theirs: tuple[str, ...]) -> tuple[str, ...]:
-    """A row's comments: one side's change, or, where each side only inserted lines, the ancestor's
+    """The comments of a row or a head: one side's change, or, where each side only inserted lines, the ancestor's
     lines with both sides' insertions at each place, ours first. Two notes written above one row
     on two branches are both kept, as a person merging them keeps them."""
     if ours == theirs or theirs == base:
@@ -629,7 +677,7 @@ def _comments(key: str, base: tuple[str, ...], ours: tuple[str, ...],
         return theirs
     mine, yours = _insertions(base, ours), _insertions(base, theirs)
     if mine is None or yours is None:
-        raise Refused(f"the comments of the row {key!r} were changed on both sides, differently")
+        raise Refused(f"{what} were changed on both sides, differently")
     out: list[str] = []
     for n, (a, b) in enumerate(zip(mine, yours)):
         out.extend(a)
@@ -717,40 +765,60 @@ def merge_lines(base: list[str], ours: list[str], theirs: list[str], key: Callab
     return [line for _, line in out if line is not None]
 
 
-def line_table(text: str) -> tuple[tuple[str, ...], list[str]]:
-    """The head of a table of `LINE_TABLES` (its comment lines and the line that names its columns) and
-    its rows; `Malformed`."""
+def line_table(text: str, shape: LineShape) -> tuple[tuple[str, ...], str | None, list[str]]:
+    """The comments a table of `LINE_TABLES` opens with, the line that names its columns (None where
+    `shape` has none) and its rows, each with the comment lines right above it; `Malformed`."""
     if not text.endswith("\n"):
         raise Malformed("the last line has no end")
     lines = text[:-1].split("\n")
     at = sum(1 for _ in itertools.takewhile(lambda line: line.startswith("#"), lines))
-    if at == len(lines) or "\t" not in lines[at]:
-        raise Malformed("no line names the columns, tabs between them")
-    return tuple(lines[:at + 1]), lines[at + 1:]
+    comments, columns = tuple(lines[:at]), None
+    if shape.columns:
+        if at == len(lines) or "\t" not in lines[at]:
+            raise Malformed("no line names the columns, tabs between them")
+        columns, at = lines[at], at + 1
+    rows: list[str] = []
+    above: list[str] = []
+    for line in lines[at:]:
+        above.append(line)
+        if not line.startswith("#"):
+            rows.append("\n".join(above))
+            above = []
+    if above:
+        raise Malformed(f"a comment above no row: {above[0][:60]!r}")
+    return comments, columns, rows
 
 
-def line_key(line: str) -> str:
-    """The first cell of a row of a table of `LINE_TABLES`; `Malformed` for a line that is no row."""
-    name, tab, _ = line.partition("\t")
-    if not tab or not name or name != name.strip() or name.startswith("#"):
+def line_key(row: str, shape: LineShape) -> str:
+    """The key of a row of a table of `LINE_TABLES`; `Malformed` for a line that is no row."""
+    line = row.rsplit("\n", 1)[-1]
+    cells = line.split("\t") if shape.cells else line.split(None, 1)
+    names = cells[:shape.cells or 1]
+    if len(cells) <= len(names) or not all(name and name == name.strip() for name in names) \
+            or not line.startswith(names[0]):
         raise Malformed(f"a line that is no row: {line[:60]!r}")
-    return name
+    return "\t".join(names)
 
 
-def merge_line_tables(base_text: str, ours_text: str, theirs_text: str) -> str:
+def merge_line_tables(base_text: str, ours_text: str, theirs_text: str, shape: LineShape) -> str:
     """The table of `LINE_TABLES` three copies merge to; `Refused` when they do not."""
     sides = []
     for which, text in (("the ancestor's", base_text), ("our", ours_text), ("their", theirs_text)):
         if not text and which == "the ancestor's":
-            sides.append((None, []))
+            sides.append((None, None, []))
             continue
         try:
-            sides.append(line_table(text))
+            sides.append(line_table(text, shape))
         except Malformed as err:
             raise Refused(f"{which} copy is no table: {err}") from None
-    # A file both sides added has no ancestor: git hands an empty one.
-    head = _pick("the head", *(side[0] for side in sides))
-    return "\n".join([*head, *merge_lines(*(side[1] for side in sides), line_key)]) + "\n"
+    base, ours, theirs = sides
+    # A file both sides added has no ancestor, which git hands as an empty one: nothing says what
+    # either side added to its head.
+    comments = _pick("the head", None, ours[0], theirs[0]) if base[0] is None \
+        else _comments("the head's comments", base[0], ours[0], theirs[0])
+    columns = _pick("the head's columns", base[1], ours[1], theirs[1])
+    rows = merge_lines(base[2], ours[2], theirs[2], lambda row: line_key(row, shape))
+    return "".join(line + "\n" for line in [*comments, *([] if columns is None else [columns]), *rows])
 
 
 def merge_pending(ours_text: str, theirs_text: str) -> str:
@@ -768,7 +836,7 @@ def merge_tables(base_text: str, ours_text: str, theirs_text: str, path: str | N
     if path is not None and path.startswith(PENDING_ROWS):
         return merge_pending(ours_text, theirs_text)
     if path in LINE_TABLES:
-        return merge_line_tables(base_text, ours_text, theirs_text)
+        return merge_line_tables(base_text, ours_text, theirs_text, LINE_TABLES[path])
     sides = []
     for which, text in (("the ancestor's", base_text), ("our", ours_text), ("their", theirs_text)):
         try:
@@ -785,7 +853,7 @@ def merge_tables(base_text: str, ours_text: str, theirs_text: str, path: str | N
             # A row both sides hold, or both added: its value as one fact, its comments as notes.
             base_value, base_comments = copies[0] if copies[0] is not None else (None, ())
             value = _pick(f"the row {key!r}", base_value, copies[1][0], copies[2][0])
-            comments = _comments(key, base_comments, copies[1][1], copies[2][1])
+            comments = _comments(f"the comments of the row {key!r}", base_comments, copies[1][1], copies[2][1])
             merged.append(Row(key, value, comments))
             continue
         got = _pick(f"the row {key!r}", *copies)
@@ -863,6 +931,33 @@ def replay(cases: list[dict]) -> Replayed:
 # --- the check ------------------------------------------------------------------------------------
 
 
+def tracked_tsv(root: pathlib.Path) -> dict[str, str]:
+    """Each `.tsv` file git tracks below `root`, and the merge git gives it there."""
+    def git(*args: str, said: bytes = b"") -> list[str]:
+        run = subprocess.run(["git", *args], cwd=root, input=said, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        return run.stdout.decode("utf-8").split("\0")[:-1]
+
+    paths = git("ls-files", "-z", "--", "*.tsv")
+    said = git("check-attr", "-z", "--stdin", "merge", said="".join(p + "\0" for p in paths).encode("utf-8"))
+    return dict(zip(said[::3], said[2::3]))
+
+
+def undriven(tracked: dict[str, str]) -> list[str]:
+    """What the `.tsv` files git tracks and the tables here say of each other, `tracked` each file
+    with the merge git gives it: a file that is no table of `LINE_TABLES` and no row of `UNKEYED_TSV`, a
+    table another merge is given, and a row of either whose file is gone."""
+    out = [f"{path}: a tracked .tsv that is no table of LINE_TABLES (scripts/lib/row_table.py), so two items that each "
+           "add a row beside one another meet in it as a text conflict: give it its LineShape there, and its path in "
+           ".gitattributes and in [land.merge.row-table] of bx.toml, or say in UNKEYED_TSV why its rows have no key"
+           for path in sorted(tracked.keys() - LINE_TABLES.keys() - UNKEYED_TSV.keys())]
+    out += [f"{path}: git merges it by {tracked[path]!r}, not by its rows: name it merge={DRIVER} in .gitattributes, "
+            "and in the paths of [land.merge.row-table] of bx.toml"
+            for path in LINE_TABLES if tracked.get(path, DRIVER) != DRIVER]
+    out += [f"{path}: git tracks no such file: drop its row of scripts/lib/row_table.py"
+            for path in sorted((LINE_TABLES.keys() | UNKEYED_TSV.keys()) - tracked.keys())]
+    return out
+
+
 def check(root: pathlib.Path = ROOT, base: tuple[set[str] | None, str] = (None, "")) -> list[str]:
     """The findings of every table; `base` is the names of the legs the base's table holds and
     what the base is (`base_leg_names`), and with no names a new leg's name is not judged."""
@@ -883,12 +978,15 @@ def check(root: pathlib.Path = ROOT, base: tuple[set[str] | None, str] = (None, 
                 _read_as(table, path)
         except (OSError, ValueError) as err:
             findings.append(f"{path}: {err}")
-    for path in LINE_TABLES:
+    for path, shape in LINE_TABLES.items():
         try:
-            _, rows = line_table((root / path).read_text(encoding="utf-8"))
-            merge_lines(rows, rows, rows, line_key)
+            merge_line_tables(*[(root / path).read_text(encoding="utf-8")] * 3, shape)
         except (OSError, ValueError) as err:
             findings.append(f"{path}: {err}")
+    try:
+        findings.extend(undriven(tracked_tsv(root)))
+    except (OSError, subprocess.CalledProcessError) as err:
+        findings.append(f"the tracked .tsv files and their merges were not read from git: {err}")
     try:
         _lane_forms_of([parse((root / path).read_text(encoding="utf-8")) for path in FORMS_TABLES])
     except (OSError, ValueError) as err:
@@ -1122,7 +1220,7 @@ def selftest() -> int:
             got = sorted({len(run) for run in re.findall(r"^(<+|>+) ", x.read_text(encoding="utf-8"), re.M)})
             expect(f"a refused merge leaves markers of the {size} characters asked for",
                    status == 1 and got == [size], (status, got))
-    lines = LINE_TABLES[0]
+    lines = "docs/deterministic-tests/system-layer.tsv"
 
     def tsv(*rows: str, head: str = "# h") -> str:
         return "\n".join([head, "path\twhy", *rows]) + "\n"
@@ -1148,8 +1246,38 @@ def selftest() -> int:
     refused_merge("a head both sides changed differently", "the head",
                   tsv(one), tsv(one, head="# x"), tsv(one, head="# y"), path=lines)
     refused_merge("a line table with a key twice", "twice", tsv(one), tsv(one, "a.rs\t5"), tsv(one), path=lines)
-    refused_merge("a line that is no row", "no row", tsv(one), tsv(one, "# note"), tsv(one), path=lines)
+    refused_merge("a line that is no row", "that is no row", tsv(one), tsv(one, "note"), tsv(one), path=lines)
     refused_merge("a file with no columns", "no table", tsv(one), "# h\n", tsv(one), path=lines)
+    refused_merge("a comment above no row", "above no row", tsv(one), tsv(one, "# note"), tsv(one), path=lines)
+    headed = [tsv(one, head=h) for h in ("# h", "# h\n# mine", "# h\n# yours")]
+    # Red if a note each side added to the head is a conflict, or one of the two is lost.
+    got = merge_tables(*headed, lines)
+    expect("notes both sides added to the head are both kept", got == tsv(one, head="# h\n# mine\n# yours"), got)
+    weights = "scripts/lib/c1bnl_leg_weights.tsv"
+    # Red if a table keyed by a row's first word is read by its first cell, whose rows hold no tab, or a
+    # comment past the head leaves the row it stands above.
+    got = merge_tables("# w\na:*:1 3\nc:*:2 4\n", "# w\na:*:1 3\nb:*:9 7  # b\nc:*:2 4\n",
+                       "# w\na:*:1 3\n# of the first\nbb:*:8 6\nc:*:2 5\n", weights)
+    expect("rows of a first word, two added at one place and one changed, merge with their comments",
+           got == "# w\na:*:1 3\nb:*:9 7  # b\n# of the first\nbb:*:8 6\nc:*:2 5\n", got)
+    refused_merge("a weight both sides changed differently", "changed on both sides",
+                  "a:*:1 3\n", "a:*:1 4\n", "a:*:1 5\n", path=weights)
+    refused_merge("a row of a first word alone", "no row", "a:*:1 3\n", "a:*:1 3\nb:*:2\n", "a:*:1 3\n", path=weights)
+    refused_merge("a row that opens with a space", "no row", "a:*:1 3\n", "a:*:1 3\n b:*:2 1\n", "a:*:1 3\n", path=weights)
+    killers = "scripts/lib/verdict_leg_killers.tsv"
+    # Red if two rows whose first cells are one are read as one key where the key is two cells.
+    got = merge_tables("A\tsever\tx\n", "A\tsever\tx\nA\twiden\ty\n", "A\tboundary\tz\nA\tsever\tx\n", killers)
+    expect("a key of two cells", got == "A\tboundary\tz\nA\tsever\tx\nA\twiden\ty\n", got)
+    held_by = dict.fromkeys(LINE_TABLES, DRIVER) | dict.fromkeys(UNKEYED_TSV, "unspecified")
+    expect("the tables git merges by their rows are no finding", undriven(held_by) == [], undriven(held_by))
+    # Red if a table nobody listed, or one git merges as text, is let past: what a lane then learns
+    # of it is a text conflict that returns its item.
+    unlisted = undriven(held_by | {"docs/new.tsv": "unspecified"})
+    expect("a tracked .tsv nobody listed is refused", len(unlisted) == 1 and unlisted[0].startswith("docs/new.tsv: "), unlisted)
+    textual = undriven(held_by | {weights: "unspecified"})
+    expect("a listed table git merges as text is refused", len(textual) == 1 and "'unspecified'" in textual[0], textual)
+    gone = undriven({path: how for path, how in held_by.items() if path != killers})
+    expect("a listed table git tracks no more is refused", len(gone) == 1 and gone[0].startswith(killers), gone)
     pend = f"{PENDING_ROWS}C1z.0123456789ab.txt"
     # Red if a file two items carry under one name is a conflict for what was written above its rows, or
     # the merge says other than that by which side it is asked from.

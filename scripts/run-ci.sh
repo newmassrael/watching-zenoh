@@ -4725,6 +4725,10 @@ layer_c0_test_discipline() {
     # The postsubmit tier of scripts/postsubmit.sh, which runs lanes and so is run by no lane: its
     # plan, its tip record and its outcomes, judged on literals.
     _runci_leg postsubmit.selftest -- python3 scripts/lib/postsubmit.py --selftest
+    # That tier's part of main's forms, which compiles in the fleet and so is run by no lane: a turn's
+    # order, what a kept verdict answers, whom a red is charged to and what it says of a hole, over a
+    # fixture repository with a fleet that stands in for the machines.
+    _runci_leg postsubmit_forms.selftest -- python3 scripts/lib/postsubmit_forms.py --selftest
     # What the postsubmit tier keeps of each tip's images (scripts/lib/measure_tier.py), which
     # measures in the fleet and so is run by no lane: its readings of the reports and the gates'
     # outputs, and its keys and inheritance over a fixture repository with a run it hands in. Its
@@ -6515,7 +6519,9 @@ layer_c0_test_discipline() {
 #   * leg_filter_gate -- a leg's test filter (a row of the non-default table, a
 #     literal filter of a `_runci_guarded_test` call here) names a test or a module
 #     the tree's sources define. A filter whose test was removed selects nothing,
-#     and only the leg's judge said so, when the leg ran, at night. A text read.
+#     and only the leg's judge said so, when the leg ran, at night. And the other way: each
+#     test only a feature build compiles is selected by a leg, or is a row of
+#     docs/test-legs/owed.toml, which the landing writes. A text read.
 #   * lock_form_gate -- each wire and memory capability of the cooperative engine is tested in
 #     each form its locks take: each face's send place, the session's send lock, one thread.
 #     Every leg of shared memory named the first form, and three tests that failed under the
@@ -6833,7 +6839,7 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg channel-waits -- _runci_guarded_test "C1mc channel-waits" \
         cargo test -p wz-capi-pico --features "$features" --lib -- placed_channel::tests::replies::a_receive_waits_until_its_deadline placed_channel::tests::replies::a_waiting_receive_takes_what_another_thread_puts placed_channel::tests::replies::a_receive_with_no_deadline_wakes_at_the_close --exact --test-threads=1
     _runci_leg session-time -- _runci_guarded_test "C1mc session-time" \
-        cargo test -p wz-capi-pico --features "$features,advanced-node-clock" --lib -- last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times --exact --test-threads=1
+        cargo test -p wz-capi-pico --features "$features,advanced-node-clock" --lib -- last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times pubsub::one_session_time_tests::a_history_clock_set_beside_a_stamping_program_keeps_one_order --exact --test-threads=1
     _runci_leg supervision-doors -- _runci_guarded_test "C1mc supervision-doors" \
         cargo test -p wz-capi-pico --features "$features,supervision" --test supervision_doors -- --test-threads=1
     _runci_leg snapshot-doors -- _runci_guarded_test "C1mc snapshot-doors" \
@@ -7321,6 +7327,11 @@ layer_c0i_impact_ref_gate() {
     # is filed.
     if ! python3 -I scripts/lib/round_descriptor.py --selftest >/dev/null; then
         echo "  Layer C0i FAIL: scripts/lib/round_descriptor.py --selftest failed" >&2
+        return 1
+    fi
+    # The inventory's changes the same filing applies: what an edit is, and when it is refused.
+    if ! python3 -I scripts/lib/inventory_edits.py --selftest >/dev/null; then
+        echo "  Layer C0i FAIL: scripts/lib/inventory_edits.py --selftest failed" >&2
         return 1
     fi
     # THE STORE'S VALIDATION, ONCE PER STATE (`scripts/lib/validate_once.py`, the door
@@ -28590,6 +28601,22 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_refused_config_document_names_the_member_that_was_refused"
+    # The same binary's read-back: each path of upstream's default config, asked of a config that
+    # states nothing and of ones that state some, answers what the real library answers.
+    wz_test_args wz-integration-tests zenoh_c_config_document_oracle
+    _runci_leg a-config-get-answers-the-default-of-what-the-config-does-not-state --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_config_get_answers_the_default_of_what_the_config_does_not_state" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_config_get_answers_the_default_of_what_the_config_does_not_state"
+    # The same binary's writer: of the members stated, the document holds the ones the real
+    # library's holds, and so no key material.
+    wz_test_args wz-integration-tests zenoh_c_config_document_oracle
+    _runci_leg a-config-document-writes-no-key-material --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_config_document_writes_no_key_material" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_config_document_writes_no_key_material"
     # R311y564 — the DROP-IN CENSUS, the question the corpus report cannot ask.
     # `capi_c_coverage.py` above counts upstream EXAMPLES that link (29 of 29);
     # this counts SYMBOLS the real library defines and wz does not (180 of 568 at

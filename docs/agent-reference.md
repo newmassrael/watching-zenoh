@@ -86,17 +86,27 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   lists the forms a change reaches: the feature sets of the legs that build
   each line it changed, as `cargo clippy --all-targets -- -D warnings` of one
   package each, ranked by how many of the change's conditions each answers
-  (the forms a moved predicate takes a line out of or puts it into first,
-  then the plain build of each changed package). The integrator compiles
+  (the forms a moved predicate takes a line out of or puts it into, and
+  those that hold one side of a name, a call or an arm the change touched
+  and leave the other off, first; then the plain build of each changed
+  package). What no form of the package answers is asked of the packages
+  that depend on it. The integrator compiles
   the first 30 (`leg_forms.LAND_FIRST`) for each item in the fleet, as the
   units of `[checks.land-forms]`, one package a unit, never two packages with
   `--all-features` in one command; a red returns the item with the form, its
   command and the compiler's first error. The hook asks it last, and not at
-  all where another gate refused. The forms past 30 compile right
-  after the landing (`red_life.py --forms --land`, run by the red sheriff's
-  timer before each reading); a red there is a row of `deploy/red-lanes.json`
-  (`source: land`) owned by the landing's item, its Change-Id the culprit,
-  and a later compile at main's tip that passes closes it. Changes of
+  all where another gate refused. The forms past 30 are named in its
+  output and compile after the landing, in the postsubmit tier
+  (`scripts/lib/postsubmit_forms.py`): a turn compiles ten forms of main's
+  tip, the red ones first, then those a landing asked for (each landing's
+  first 30 before the rest of any), one that has waited longest after each
+  four of them, and keeps each answer by the digest of the command and of
+  every file it reads (`leg_forms.key_of`). `scripts/land.sh` starts a turn
+  after each submission, one at a time in a clone and none while the queue
+  makes a candidate, and prints what is known, as `--status` does: each red
+  form with the landing it starts failing at, how old the oldest answer is,
+  and RED where main got no answer. The postsubmit sheriff's clone keeps a
+  red form as a row of `deploy/red-lanes.json` (`source: land`). Changes of
   2026-12-19 reached 1, 5, 92 and 233 forms, so most items are compiled
   whole before they land. `--first N` and `--after N` print a part of the
   ranking; run the first forms yourself before you submit an item that
@@ -133,7 +143,9 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   (`round_descriptor.py write`, which judges only what the descriptor alone
   decides) and committed into the item; its impact ids, citations and prose
   shape are judged once, by the integrator's `file-round` on the candidate
-  (docs/design/land-submit-side.md); a returned item keeps that commit, and
+  (docs/design/land-submit-side.md). A lane that changes or adds an entry of the store's inventory commits
+  `docs/rounds/pending/<slug>.inventory.toml` (its form: `scripts/lib/inventory_edits.py`), which the same
+  filing applies; a returned item keeps that commit, and
   `bash scripts/land.sh --commit <sha>` with no round submits it again. Before it submits, `land.sh`
   says what the queue would return the item for that git alone decides
   (`scripts/lib/land_preflight.py --check`): a conflict with `origin/main`,
@@ -485,6 +497,14 @@ ledger (`~/.cargo/.crates.toml`, not `--version`), then move both
 constants in ONE commit. Backwards, the old binary dies in TOML parse
 before it can explain itself, and `MNEMOSYNE_PIN_SKIP=1` does not
 rescue that -- it is read only after the config has parsed.
+
+`scripts/lib/validate_once.py` keys a pass of the validator by the files the
+pinned build opens, a reading made of one build's source (its `READ_AT`).
+After the pin moves it keys the whole checkout and says so: no pass is
+wrong, and each commit runs the validator again. To take the narrow key
+back, run `strace -f -e trace=openat mnemosyne-cli validate-workspace`,
+hold the files it opens to `is_read` there, read what the new build asks
+git for, and move `READ_AT`.
 
 ## 3. Changelog append and `--impact`
 
