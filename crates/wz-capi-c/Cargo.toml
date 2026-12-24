@@ -1103,7 +1103,7 @@ wz-capture = { path = "../wz-capture", default-features = false, features = ["re
 # private copy of. The copies were a bind-read-DROP probe whose port was handed
 # to `z_open` afterwards, and the gap between the two is what took Layer C1cc
 # red on run 32198505957.
-# `tls-fixtures` for the self-signed `localhost` certificate `link_kinds_roundtrip` hands a
+# `tls-fixtures` for the self-signed `localhost` certificate the `tests/system` files hand a
 # `tls/` listener by path, the fixture wz-capi-pico's TLS tests use. The crate names no engine:
 # a dependency that did would hand the library under test the engine's features its own build
 # does not name.
@@ -1163,3 +1163,9 @@ says = "are what a TLS link provides"
 [[test]]
 name = "wz_capi_c_it"
 path = "tests/it/main.rs"
+
+# The tests whose subject is the host itself (`docs/design/system-test-place.md`), a process of
+# their own.
+[[test]]
+name = "wz_capi_c_system"
+path = "tests/system/main.rs"

@@ -10,7 +10,6 @@ mod e2e_sender_roundtrip;
 mod enum_options_refused;
 mod fragmentation_roundtrip;
 mod key_form;
-mod link_kinds_roundtrip;
 mod listener_auth;
 mod listener_auth_zenohd_interop;
 mod open_refusals;

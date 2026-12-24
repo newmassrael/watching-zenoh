@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The `tls/` links of a session on the host's TCP. A client checks the name it dials,
+//! `localhost`, against the listener's certificate, as zenoh-c's dial does where
+//! `verify_name_on_connect` is unstated.
+
+use wz_capi_c::result::{Z_ENETWORK, Z_OK};
+use wz_capi_c::session::z_internal_session_check;
+use wz_host_test_support::localhost_cert_key_pem;
+
+use crate::material::{rooted_in, Identity};
+use crate::opened::Opened;
+use crate::session::{a_put_crosses, dialled, dialling, listening, open, port_of};
+
+/// A peer that presents an identity of its own on `tls/`, that identity, and where it is dialled.
+fn presenting() -> (Opened, Identity, String) {
+    let own = Identity::of(localhost_cert_key_pem());
+    let peer = listening("tls/127.0.0.1:0", &own.presented());
+    let at = format!("tls/localhost:{}", port_of(&peer));
+    (peer, own, at)
+}
+
+/// A client that trusts the peer's certificate reaches it, and its put arrives whole: the secure
+/// channel the config's material makes carries the session. Turned red by links built without
+/// `with_tls` (the `tls/` endpoint is a scheme the stack does not carry and neither open answers
+/// `Z_OK`), by a plan that does not read the material for this engine (`CARRIES.tls`), or by a
+/// channel that drops what it carries.
+#[test]
+fn a_client_that_trusts_the_peers_certificate_reaches_it_over_tls() {
+    let (peer, own, at) = presenting();
+    a_put_crosses(&dialled(&at, &own.trusted()), &peer, "wz/links/tls", 7);
+}
+
+/// A client that trusts another certificate than the one the peer presents reaches nothing, and so
+/// does one that names no roots, which checks the peer's against the public ones: the handshake
+/// refuses the chain, and the open answers zenoh-c's code for a session that could not be
+/// established. Beside them, the CONTROL: a client that trusts the peer's own certificate opens at
+/// the same port, so the refusal is the chain's and not the listener's absence. Turned red by a
+/// dial that does not verify the chain against the roots it was given, or that falls back to the
+/// public roots or to no channel.
+#[test]
+fn a_client_that_does_not_trust_the_peers_certificate_does_not_open() {
+    let (_peer, own, at) = presenting();
+    let stranger = Identity::of(localhost_cert_key_pem());
+    for roots in [&stranger.trusted()[..], &[]] {
+        let (code, refused) = dialling(&at, roots);
+        assert_eq!(code, Z_ENETWORK, "{roots:?}");
+        // SAFETY: the session the open wrote.
+        assert!(!unsafe { z_internal_session_check(&*refused) });
+    }
+    dialled(&at, &own.trusted());
+}
+
+/// Read at the link, as zenoh-c's open reads it, a dial whose roots file is not there is refused as
+/// it is made and nothing else: a client of it is refused as one that reached no node, as zenoh-c's
+/// client is when its only endpoint fails, and a peer of it opens, as zenoh-c's peer does; a client
+/// of the listener's own roots opens at the same port (the CONTROL). Turned red by the roots file
+/// read at the open (`Build::CARRIES.tls_at_link` off, or the zenoh-c original's
+/// `tls-material-at-link` off), which refuses both as unreadable material.
+#[test]
+fn a_dial_whose_roots_file_is_not_there_is_refused_alone() {
+    let (_peer, own, at) = presenting();
+    dialled(&at, &own.trusted());
+    let gone = tempfile::tempdir().expect("a directory of the test's own");
+    let no_roots = rooted_in(&gone.path().join("no-such-roots.pem"));
+
+    let (code, refused) = dialling(&at, &no_roots);
+    assert_eq!(code, Z_ENETWORK, "the client's one dial is refused");
+    // SAFETY: the session the open wrote.
+    assert!(!unsafe { z_internal_session_check(&*refused) });
+
+    let mut unrooted = vec![
+        ("mode", "\"peer\"".to_owned()),
+        ("connect/endpoints", format!("[{at:?}]")),
+    ];
+    unrooted.extend(no_roots);
+    let (code, _peer) = open(&unrooted);
+    assert_eq!(code, Z_OK, "a peer whose roots file is not there opens");
+}
