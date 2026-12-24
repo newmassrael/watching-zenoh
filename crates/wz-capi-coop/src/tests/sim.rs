@@ -1470,7 +1470,9 @@ impl SessionDatagramLink for SimEnd {
             uncounted(|| run_beside_the_last_receive(&self.net, self.local));
         }
         self.keeping.set(false);
+        WORLD.with(|world| world.lending.set(true));
         f(rx.as_slice());
+        WORLD.with(|world| world.lending.set(false));
         self.kept.set(self.keeping.replace(false));
         true
     }
@@ -2919,6 +2921,8 @@ struct World {
     blocks: Cell<bool>,
     /// Whether the world's links keep no datagram (`Sim::links_keep_nothing`).
     keeps_nothing: Cell<bool>,
+    /// Whether a link of the world is lending a datagram now (`link_lends`).
+    lending: Cell<bool>,
     /// How many datagrams the world's links were asked to read on from (`Sim::read_ons`).
     read_ons: Cell<usize>,
     /// What the test runs inside the first such wait once its moment holds
@@ -2958,6 +2962,13 @@ fn owners_made_by(pool: PoolKey) -> Vec<Box<dyn DrivenOwner>> {
         *made = others;
         ours.into_iter().map(|(_, owner)| owner).collect()
     })
+}
+
+/// Whether a link of this thread's world is lending a datagram now: what a callback asks to know
+/// that it runs under its link's receive.
+#[cfg(all(feature = "push", feature = "queryable"))]
+pub(super) fn link_lends() -> bool {
+    WORLD.with(|world| world.lending.get())
 }
 
 /// [`Sim::beside_idle_wait`] with no hold of the simulation, for the world of this thread: what a
@@ -3353,6 +3364,7 @@ impl Sim {
             world.spends_idle.set(false);
             world.blocks.set(false);
             world.keeps_nothing.set(false);
+            world.lending.set(false);
             world.read_ons.set(0);
             #[cfg(all(feature = "router", debug_assertions))]
             drop(world.steps_inside.take());
