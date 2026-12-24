@@ -64,6 +64,13 @@ features = [
     "Win32_Networking_WinSock",
 ]
 
+# The tests whose subject is the host itself, what the kernel says of a socket built here, as one
+# executable named after the crate: a run of several packages prints a test by its executable's name
+# alone (`scripts/lib/test_sets.py`).
+[[test]]
+name = "wz_host_net_system"
+path = "tests/system/main.rs"
+
 [dev-dependencies]
 # The network a group test enters for itself (`enter_network`): a join on no interface needs a
 # multicast route, which a network of its own gives it wherever it runs.

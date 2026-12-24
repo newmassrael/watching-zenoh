@@ -2262,3 +2262,11 @@ change = "I261f63d69ef7bacbb54de7dd92e25f0cdd2a2e38"
 [[landed]]
 step = "rxs-V2"
 change = "I0d9f74645392a383fdc3fec962dbdbe0a0e3e611"
+
+[[landed]]
+step = "S2Q-9"
+change = "I6a3eb5b8bbc211727c9d2ddaef6326c5307074cb"
+
+[[landed]]
+step = "app-transport-lend-6"
+change = "Ibc865b172f9131cfe0f30dd9dfbe328661c73100"

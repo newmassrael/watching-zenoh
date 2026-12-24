@@ -29,10 +29,13 @@ use wz_session_core::session_actions::SessionLinkActions;
 
 use super::{FaceId, FaceRouter, Tables};
 
-/// The test side of the host's router engine: sessions of the standard library's locks and threads
+/// The test side of the host's router engine: sessions of the host's locks
 /// ([`TestRuntime`](super::test_session::TestRuntime)), a send offloaded to a thread of its own, a
 /// group's publications on a channel, and the process's shared memory.
 pub(crate) enum TestHost {}
+
+/// The thread a chain of fragments is sent on, one of the run's under the model checker.
+static OFFLOAD: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-offload");
 
 impl HostSide for TestHost {
     type Runtime = super::test_session::TestRuntime;
@@ -45,10 +48,7 @@ impl HostSide for TestHost {
             Some(send) => send,
             None => return Ok(()),
         };
-        std::thread::Builder::new()
-            .name(String::from("wz-test-offload"))
-            .spawn(send)
-            .map(drop)
+        wz_host_sync::std_thread::spawn(&OFFLOAD, send).map(drop)
     }
 
     fn group_push(
@@ -71,11 +71,9 @@ pub(crate) type TestLocks = HostRouter<TestHost>;
 /// A node the router names to dial.
 pub(crate) type Dial = HostDial;
 
-/// The host's monotonic clock as a router's ([`RouterClock`]), from the instant it is made: the
-/// clock of the tests that let time pass as it passes.
-pub(crate) fn host_clock() -> RouterClock {
-    let origin = std::time::Instant::now();
-    Arc::new(move || u64::try_from(origin.elapsed().as_micros()).unwrap_or(u64::MAX))
+/// A router's clock that stands at its origin: what a test that lets no time pass is run on.
+pub(crate) fn still_clock() -> RouterClock {
+    Arc::new(|| 0)
 }
 
 /// A router's clock that reads `offset`, which the test moves, from an origin of zero.

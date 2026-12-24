@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A host's locks, wake and dial queue as a router's engine ([`HostRouter`]): the host's mutex
-//! and condition (`wz-host-sync`), the standard library's channel, and a reader-writer lock whose read is taken again
-//! while a writer waits. An engine of a host runs the router over it and names, through
+//! A host's locks, wake and dial queue as a router's engine ([`HostRouter`]): the host's mutex,
+//! condition and reader-writer lock (`wz-host-sync`), and the standard library's channel. An engine
+//! of a host runs the router over it and names, through
 //! [`HostSide`], only what is its own: the runtime the node's link registry is kept on, the bound
 //! of its reassembly, where a long send runs, and its groups and shared memory.
 //!
@@ -18,8 +18,7 @@ use core::ptr::NonNull;
 use core::time::Duration;
 use std::sync::mpsc;
 
-use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
-use wz_host_sync::{Condvar, Mutex, MutexGuard};
+use wz_host_sync::{Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use wz_session_core::plane_lock::{made_value, LockFamily, RwLockFamily};
 
 use crate::router_engine::RouterEngine;
@@ -52,11 +51,10 @@ pub trait HostSide: 'static {
 /// The host's locks as a router family, and with a [`HostSide`] `S`, the router's engine. A
 /// name that holds nothing: no value of it is ever made.
 ///
-/// The reader-writer lock is not the standard library's: a reader of that one may wait behind a
-/// writer that waits, which [`RouterLocks::read_guard`] rules out (a thread that holds a read
-/// takes it again, and a step that keeps the writers out lets the readers in). A read here is
-/// recursive, so it never queues behind a waiting writer; only
-/// [`RouterLocks::read_behind_a_writer_waiting`] does.
+/// A read of the reader-writer lock is recursive, so it never queues behind a writer that waits,
+/// which [`RouterLocks::read_guard`] rules out: a thread that holds a read takes it again, and a
+/// step that keeps the writers out lets the readers in. Only
+/// [`RouterLocks::read_behind_a_writer_waiting`] queues.
 pub struct HostRouter<S = ()>(Infallible, PhantomData<fn() -> S>);
 
 impl<S> Clone for HostRouter<S> {
@@ -282,6 +280,9 @@ impl<S: HostSide> RouterEngine for HostRouter<S> {
 }
 
 #[cfg(test)]
+mod schedule_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::router_locks::LockCell;
@@ -305,73 +306,6 @@ mod tests {
         assert_eq!(cell.update(|value| value + 1), 10);
         assert_eq!(cell.get(), 10);
         assert_eq!(format!("{cell:?}"), "LockCell(10)");
-    }
-
-    /// A cell is shared by threads through the family's lock: every update of every thread is
-    /// counted. Turned red by an update that reads and writes under two holds of the lock.
-    #[test]
-    fn the_updates_of_two_threads_are_each_counted() {
-        let cell = LockCell::<HostRouter, u64>::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..2 {
-                scope.spawn(|| {
-                    for _ in 0..1000 {
-                        cell.update(|value| value + 1);
-                    }
-                });
-            }
-        });
-        assert_eq!(cell.get(), 2000);
-    }
-
-    /// Each hold of the family is of its kind, asked of the lock while it stands: a read, however
-    /// it is taken, lets another reader in and no writer; a write lets neither in and the next
-    /// read sees what it left; a held mutex reads as held and is not taken by a take that does not
-    /// wait. The CONTROL is each lock with no one holding it. Turned red by a read that takes the
-    /// lock alone, a write that shares it, or a mutex answered for as free while it is held.
-    #[test]
-    fn each_hold_of_the_family_is_of_its_kind() {
-        type Host = HostRouter;
-        let lock = Host::rw_lock(5u64);
-        let lets_in = || {
-            // Each guard is let go of before the next is asked for.
-            let reader = lock.try_read_recursive().is_some();
-            let writer = lock.try_write().is_some();
-            (reader, writer)
-        };
-        assert_eq!(lets_in(), (true, true), "CONTROL: no one holds it");
-        assert_eq!(
-            Host::read(&lock, |value| (*value, lets_in())),
-            (5, (true, false))
-        );
-        let read = Host::read_guard(&lock);
-        assert_eq!((*read, lets_in()), (5, (true, false)));
-        drop(read);
-        let read = Host::read_behind_a_writer_waiting(&lock, Duration::ZERO);
-        assert_eq!((*read, lets_in()), (5, (true, false)));
-        drop(read);
-        let mut write = Host::write_guard(&lock);
-        *write += 1;
-        assert_eq!(lets_in(), (false, false));
-        drop(write);
-        assert_eq!(
-            Host::write(&lock, |value| {
-                *value *= 3;
-                lets_in()
-            }),
-            (false, false)
-        );
-        assert_eq!(Host::read(&lock, |value| *value), 18);
-
-        let mutex = <Host as RouterLocks>::mutex(1u64);
-        assert!(!Host::is_held(&mutex), "CONTROL: no one holds it");
-        let mut held = Host::guard(&mutex);
-        *held += 1;
-        assert!(Host::is_held(&mutex));
-        assert_eq!(Host::try_with(&mutex, |value| *value), None);
-        drop(held);
-        assert_eq!(Host::try_with(&mutex, |value| *value), Some(2));
-        assert_eq!(Host::with(&mutex, |value| *value), 2);
     }
 
     /// A wake given before the wait is taken by it, and two wakes before one wait are taken as
