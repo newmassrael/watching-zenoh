@@ -37,15 +37,12 @@ pub fn tick_start(due: u64, now: u64, interval: u64) -> u64 {
 }
 
 /// When the tick after the one due at `due` ends, its judge come at `now`: `interval` after
-/// [`tick_start`], or after `now` where `due` is 0, which a holder keeps for a tick owed at once.
+/// [`tick_start`]. A `due` of 0, which a holder keeps for a tick owed at once, is a due like
+/// another: the ticks that follow one owed in the clock's first interval end at whole intervals of
+/// the clock.
 #[inline]
 pub fn next_due(due: u64, now: u64, interval: u64) -> u64 {
-    let start = if due == 0 {
-        now
-    } else {
-        tick_start(due, now, interval)
-    };
-    start.saturating_add(interval)
+    tick_start(due, now, interval).saturating_add(interval)
 }
 
 #[cfg(test)]
@@ -86,16 +83,15 @@ mod tests {
     }
 
     /// A judge a whole interval late or more is owed one tick for all it slept through, the next a
-    /// whole interval from it, and one owed at once begins at its judge however early in the clock.
-    /// Turned red by a tick that begins where the one before ended however late its judge, and by
-    /// one that counts the tick owed at once from the clock's start.
+    /// whole interval from it, as is one that comes to a tick owed at once past the clock's first
+    /// interval. Turned red by a tick that begins where the one before ended however late its judge.
     #[test]
     fn a_judge_an_interval_late_begins_the_next_tick_where_it_stands() {
         assert_eq!(next_due(100, 109, 10), 110, "CONTROL: less than one late");
         assert_eq!(next_due(100, 110, 10), 120);
         assert_eq!(next_due(100, 175, 10), 185);
-        assert_eq!(next_due(0, 4, 10), 14, "owed at once");
-        assert_eq!(tick_start(0, 4, 10), 0, "a tick that ended at the start");
+        assert_eq!(next_due(0, 4, 10), 10, "owed at once in the first interval");
+        assert_eq!(next_due(0, 34, 10), 44, "owed at once later on");
         assert_eq!(next_due(100, u64::MAX, 10), u64::MAX, "no wrap at the end");
     }
 }

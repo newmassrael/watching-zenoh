@@ -25,7 +25,7 @@
 //!
 //! This module does not link `alloc`.
 
-use wz_session_core::dues::tick_start;
+use wz_session_core::dues::next_due;
 
 /// How long after a send the session could not take, in milliseconds, it is tried again.
 pub const RETRY_MS: u64 = 10;
@@ -91,7 +91,7 @@ impl<const N: usize> Schedule<N> {
                     Outcome::Retry => now_ms.saturating_add(RETRY_MS),
                     Outcome::Sent | Outcome::Refused => {
                         let period = u64::from(item.period_ms().max(1));
-                        tick_start(*due, now_ms, period).saturating_add(period)
+                        next_due(*due, now_ms, period)
                     }
                 };
             }
