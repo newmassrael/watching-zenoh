@@ -23,17 +23,16 @@ use wz_session_core::tx_deadline::PushDeadline;
 ))]
 const NAMED_SENDER: u64 = 1 << 63;
 
-/// The next name `count` gives, which no other send is given.
+/// The next name `count` gives, which no other send is given. A send is made in the library's
+/// calls alone, so in a build of `one_thread` no other is counted between the read and the write.
 #[cfg(all(
     any(wz_send_legs, all(wz_plans, feature = "queryable")),
     wz_send_waits,
     not(wz_one_link)
 ))]
-fn next_sender(count: &AtomicU64) -> u64 {
+fn next_sender(count: &AtomicU64, one_thread: bool) -> u64 {
     let relaxed = core::sync::atomic::Ordering::Relaxed;
-    // A send is made in the library's calls alone, so in a build of one thread no other is counted
-    // between the read and the write.
-    let sender = if wz_host_sync::ONE_THREAD {
+    let sender = if one_thread {
         let sender = count.load(relaxed);
         count.store(sender.wrapping_add(1), relaxed);
         sender
@@ -969,7 +968,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.reads_here() {
             return 0;
         }
-        next_sender(&self.chain_senders)
+        next_sender(&self.chain_senders, wz_host_sync::ONE_THREAD)
     }
 
     /// The name of every send of a session its program drives (`Self::program_drives`), `None`
@@ -1138,10 +1137,12 @@ mod tests {
     /// send goes on with the first one's kept chain.
     #[test]
     fn each_send_is_named_apart() {
-        let count = super::AtomicU64::new(0);
-        let names = [(); 3].map(|()| super::next_sender(&count));
-        let marked = super::NAMED_SENDER;
-        assert_eq!(names, [marked, marked | 1, marked | 2]);
+        for one_thread in [false, true] {
+            let count = super::AtomicU64::new(0);
+            let names = [(); 3].map(|()| super::next_sender(&count, one_thread));
+            let marked = super::NAMED_SENDER;
+            assert_eq!(names, [marked, marked | 1, marked | 2]);
+        }
     }
 
     /// A queue whose blocking message waits 2000 us in all and a droppable one 100 us, extended
