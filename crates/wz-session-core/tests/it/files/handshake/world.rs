@@ -80,15 +80,20 @@ impl Runtime for TestRuntime {
         f(&mut held(mutex))
     }
 
-    fn try_with_mutex_mut<T, U>(mutex: &Mutex<T>, f: impl FnOnce(&mut T) -> U) -> Option<U>
+    fn take_mutex_mut<T, U>(mutex: &Mutex<T>, wait: bool, f: impl FnOnce(&mut T) -> U) -> Option<U>
     where
         T: Send + 'static,
     {
-        match mutex.try_lock() {
-            Ok(mut value) => Some(f(&mut value)),
-            Err(TryLockError::Poisoned(poisoned)) => Some(f(&mut poisoned.into_inner())),
-            Err(TryLockError::WouldBlock) => None,
-        }
+        let mut value = if wait {
+            held(mutex)
+        } else {
+            match mutex.try_lock() {
+                Ok(value) => value,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => return None,
+            }
+        };
+        Some(f(&mut value))
     }
 
     fn new_mutex<T>(value: T) -> Mutex<T>

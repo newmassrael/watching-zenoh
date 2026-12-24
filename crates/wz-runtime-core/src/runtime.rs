@@ -155,7 +155,7 @@ pub trait Runtime: Send + Sync + 'static {
     /// caller: the link's writer flushing the frames the session has open, while a sender
     /// holds one conduit's lock and waits for the writer to make room, which is a wait
     /// neither can end. [`Self::take_mutex_mut`] that does not wait, which is where a profile
-    /// says how it tries.
+    /// says how it tries: a profile that overrode this one alone would wait in the other.
     fn try_with_mutex_mut<T, U>(mutex: &Self::Mutex<T>, f: impl FnOnce(&mut T) -> U) -> Option<U>
     where
         T: Send + 'static,

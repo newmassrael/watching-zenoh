@@ -113,13 +113,21 @@ impl<const ENDS_IN_CALL: bool> Runtime for PlainRuntime<ENDS_IN_CALL> {
         f(&mut *locks::take(mutex))
     }
 
-    // Tried, not waited for: a lock this thread holds already is refused as one another sender
+    // A take that does not wait refuses a lock this thread holds already as one another sender
     // holds, so a test can send from inside a send's body.
-    fn try_with_mutex_mut<T, U>(mutex: &Self::Mutex<T>, f: impl FnOnce(&mut T) -> U) -> Option<U>
+    fn take_mutex_mut<T, U>(
+        mutex: &Self::Mutex<T>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U>
     where
         T: Send + 'static,
     {
-        let mut guard = locks::try_take(mutex)?;
+        let mut guard = if wait {
+            locks::take(mutex)
+        } else {
+            locks::try_take(mutex)?
+        };
         HOLDS.with(|holds| holds.set(holds.get().wrapping_add(1)));
         Some(f(&mut *guard))
     }
