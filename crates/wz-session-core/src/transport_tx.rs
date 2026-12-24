@@ -1251,14 +1251,9 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// (`SessionLinkActions::count_link_as`).
     #[cfg(all(
         feature = "transport-stats",
-        any(
-            feature = "session-multicast",
-            all(
-                feature = "transport-multilink",
-                feature = "storage-profile",
-                feature = "session-unicast"
-            )
-        )
+        feature = "storage-profile",
+        feature = "session-unicast",
+        any(feature = "session-multicast", feature = "transport-multilink")
     ))]
     pub(crate) fn set_stats_slot(&self, slot: Option<crate::stats_registry::LinkSlot>) {
         crate::runtime_cell::WordCell::store(
@@ -4190,10 +4185,7 @@ pub(crate) const REPLIES_HOLD: bool = cfg!(feature = "query-replies-with-final")
 /// A link let go of a frame while the face held its replies, or of what the hold left open as it
 /// ended, so a reply told as sent may be on no wire: no window, a mark beside them, raised by the
 /// send that learns it and taken by the hold's end (`SessionLinkActions::release_replies`).
-#[cfg(all(
-    feature = "transport-batching",
-    any(feature = "session-unicast", wz_data_send)
-))]
+#[cfg(all(feature = "transport-batching", feature = "session-unicast"))]
 pub(crate) const REPLIES_LOST: u64 = 1 << 3;
 /// One drain under way of a window just closed, counted above the window bits: while one is, a
 /// frame the window left open may still stand in a conduit the drain has not reached.

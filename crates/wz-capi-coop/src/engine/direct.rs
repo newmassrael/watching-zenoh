@@ -15455,7 +15455,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             endpoint.as_ref(),
         ) {
             Ok(()) => {
-                #[cfg(all(test, wz_owners))]
+                #[cfg(all(test, wz_owners, feature = "listen"))]
                 if role == SessionRole::Acceptor {
                     self.takes.links_taken.fetch_add(1, Ordering::Relaxed);
                 }
@@ -15799,7 +15799,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(on) = input {
             wz_runtime_coop::session_drive::LinkWaits::attach(state.engine.rooms.waits(), on);
         }
-        #[cfg(wz_owners)]
+        // A session that listens on no port has no socket its links share: the word stays as made.
+        #[cfg(all(wz_owners, feature = "listen"))]
         face.words.shares_port.store(
             input.is_some_and(|on| state.engine.transport.links.port_waits_on(on)),
             Ordering::Relaxed,

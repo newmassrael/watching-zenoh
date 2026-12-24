@@ -12476,7 +12476,8 @@ mod tests {
     /// peer told no end: the admission's books settled the two while both were in their
     /// handshakes. A dial role refused so stands by while the link up holds the node, and dials
     /// nothing. The CONTROL is the session told it admits nothing (its `link-admission` policy
-    /// off), where two crossing links both up are judged by the zids: the session's zid the
+    /// off) and ties two crossing links by zid (`tie-by-zid`), where the two, both up, are judged
+    /// by the zids: the session's zid the
     /// lower, the dial role's link is kept and the taken one's peer told its end. Turned red by a
     /// rule that ends a link up for a crossing one under the admission, which leaves a node that
     /// keeps its first link (one that cuts a second link to a node it holds) with no link, each
@@ -12561,6 +12562,7 @@ mod tests {
 
         let (mut faces, (dial_ended, taken_ended)) = pair(below_the_node(), false, true);
         faces.links.admit_links(false);
+        faces.links.cross_links_by(CrossingLinks::TieByZid);
         assert_eq!(
             faces.read_dial_node(&(), 0, 100, handshaking, LinkInput::Established, false),
             LinkInput::Established,

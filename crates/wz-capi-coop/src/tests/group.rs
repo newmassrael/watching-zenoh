@@ -33,8 +33,13 @@ use super::group_stack::{
 use super::sim::each_seed;
 use super::DoorPut;
 use crate::tests::{app_links, AppLinks};
+#[cfg(any(
+    feature = "listen",
+    all(feature = "multicast-send-hold", feature = "tx-fragment-credit")
+))]
+use crate::CoopConfig;
 use crate::EngineHold;
-use crate::{CoopConfig, OpenError, Session};
+use crate::{OpenError, Session};
 
 /// [`GROUP`]'s address on `port`: a group of the session's beside [`GROUP`] on a port of its
 /// own, which a session over this stack, which tells no group's datagrams apart, may join. Only a
