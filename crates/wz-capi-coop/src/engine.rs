@@ -15024,7 +15024,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(LaidOpen {
             plan,
             handles,
-            counts: counts.as_ref().map_err(|refused| *refused)?,
+            counts: CountedRows::lent(counts)?,
         })
     }
 
@@ -15290,7 +15290,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(region) => {
                 let ground = LaidGround {
                     memory,
-                    rows: region.rows(),
+                    rows: Ok(region.rows()),
                 };
                 Self::assemble_unpublished(links, clock, entropy, input, policy, key_ids, ground)
             }

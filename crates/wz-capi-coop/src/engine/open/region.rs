@@ -260,7 +260,7 @@ pub(in crate::engine) fn lend_session<
             opened: Session::<L, C, Abi>::ABI_PLACES_AT.cells,
             kept: plan.places().kept_places_at(),
         },
-        &counts.kinds,
+        counts.kinds,
     );
     #[cfg(feature = "lookup-walk")]
     let lookup = plan.places().lookup_from(&laid);
@@ -312,7 +312,10 @@ pub(in crate::engine) fn lend_session<
             plan.places().admission_rows_at(),
             plan.links(),
         )),
-        entropy_at: plan.places().entropy_from(&laid),
+        entropy_at: laid.span(
+            plan.places().entropy_at(),
+            super::super::entropy_cell_bytes::<L>(),
+        ),
         #[cfg(feature = "listen")]
         port_rows,
         runtime,
@@ -456,7 +459,7 @@ pub(in crate::engine) fn lend_session<
         RegistryRegion::bind(
             StateRegion::registry_at(state.as_ptr()),
             limits,
-            &counts.tables,
+            counts.tables,
         )
     };
     let TransportTables {
