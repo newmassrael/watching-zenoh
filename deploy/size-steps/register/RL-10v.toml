@@ -1,0 +1,19 @@
+title = "a let-go of a session that keeps no write filter judges none"
+design = "docs/size/steps/open-engine-driven.md"
+section = "7"
+status = "branch"
+branch = "open-judge-1224"
+change = "Id3bb810ca3c062129e56ad2090ed88335aee5d04"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# This step does not win the open call. Ten of the holds of session 2's call moved what the
+# verdicts are read off, and each walked the filters' table and the published words with no filter
+# declared: 824 instructions with what they call, of 77,647 at 184acf00328 (the single-threaded
+# package form). The one body that writes the
+# verdicts now reads two counts there and stops. Estimated 700 less; the call after it:
+# not measured yet. Its bytes, of the text alone, with RL-10w it stands on: nostd +64, api +96, pdef
+# +48; RL-10w's own are 0, +32 and -16, so this step adds 64 to each, and no RAM. The 64 are the
+# two counts read at the head of the verdicts' body and are owed by the replacement.
+# No body goes: a session that declares a filter walks as before.
+deletes = ["the walk of the filters' verdicts at the let-go of a session that declared no filter"]

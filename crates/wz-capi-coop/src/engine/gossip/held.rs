@@ -161,6 +161,12 @@ impl OwedSpace {
         self.used > self.carried
     }
 
+    /// Whether a carrier reads records it has not carried out yet.
+    #[cfg(feature = "open-plan")]
+    pub(super) fn carries(&self) -> bool {
+        self.carried != 0
+    }
+
     /// The records owed so far, for a carrier: none while another reads its own, or when nothing
     /// is owed. The table owes past them until the carrier ends its carry.
     pub(super) fn begin_carry(&mut self) -> Option<Carried> {
