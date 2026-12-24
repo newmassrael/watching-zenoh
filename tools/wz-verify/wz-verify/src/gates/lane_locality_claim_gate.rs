@@ -9,7 +9,8 @@
 //! byte for byte; that script is deleted, and the rule is this file's. The claims are every
 //! local-only assertion in a live `inventory_entries` reason of the store, with the lanes named
 //! around it; the hosted set is every `--layer <X>` of the hosted workflows; a violation is a
-//! claim about a hosted lane, and their count must equal [`FALSE_LOCALITY_CLAIMS`].
+//! claim about a hosted lane, and a landing that raises main's count of them is refused
+//! ([`Gate::counts`]).
 //!
 //! # The rule
 //!
@@ -17,7 +18,7 @@
 //! it. The claims are every local-only assertion in a live `inventory_entries` reason of the store,
 //! with the lanes named around it; the hosted set is every `--layer <X>` of
 //! `.github/workflows/ci.yml`. A claim about a hosted lane is false and holds its atom below its
-//! real grade; the count of such claims must equal `FALSE_LOCALITY_CLAIMS`, which only falls.
+//! real grade.
 //!
 //! # Differences from the script
 //! 1. `--repo` names the tree the gate reads; one other than the corpus's root is refused (exit
@@ -26,7 +27,7 @@
 //!    the script dies with a traceback (exit 1). A store whose `inventory_entries` is not a
 //!    mapping prints the script's own `SystemExit` line.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use wz_corpus::argparse::{Arg, Cli};
@@ -35,7 +36,9 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Origin, Reads, Report, HOSTED_WORKFLOWS};
+use crate::gate::{
+    prog, Context, Gate, Origin, Reads, Report, Tallies, Tally, HOSTED_WORKFLOWS, NO_BASE,
+};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
@@ -51,10 +54,6 @@ pub const READS: Reads = Reads {
 };
 
 const STORE: &str = "docs/.atomic/workspace.atomic.json";
-
-/// The false claims still standing, to be driven to zero; lowered by the round that corrects
-/// one, in the same commit.
-pub const FALSE_LOCALITY_CLAIMS: usize = 51;
 
 static LANE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
@@ -84,7 +83,7 @@ const CLI: Cli = Cli::new(&[
     Arg::value(&["--repo"], "repo"),
     Arg::flag(&["--list"], "list").help("print every graded claim"),
 ])
-.description("R2380 (no register item) -- a LIVE atom reason that calls a run-ci lane\nLOCAL-ONLY must agree with the workflow that runs it.\n\nThe citation is `no register item` in the sense `gate_provenance_lint` means it,\nand for the same reason `multicast_stop_wiring_gate` gives: the item this\nanswers for -- unregistered open-debt item 15, the PARTIAL atom track -- lives\nin an agent-memory register outside this repository, which has no store id to\nresolve. The item is named here in prose instead.\n\n## The defect this closes\n\n\"LOCAL-ONLY: lane C1v absent from ci.yml\" was TRUE when `transport-link-ws`\nwrote it. The lane was wired into the hosted workflow some rounds later, by a\nround that had no reason to read a registry entry about websockets, and the\nentry never heard. Measured at R2380: **27 such claims across ~14 atoms, and\nNOT ONE of them was still true** -- every lane they named was a hosted job step.\n\nThat is not a documentation nit. A \"LOCAL-ONLY lane\" clause sits inside an\natom's RESIDUAL paragraph, which this workspace treats as a clause like any\nother, so each false claim was holding its atom below its real grade. Four atoms\n(`transport-link-tls`, `-ws`, `-quic`, `-quic-datagram`) carried it as their\nONLY surviving residual, and were PARTIAL for no other reason.\n\nIt is the debt-47 shape at its purest -- a registry reason outliving the code it\ndescribes -- and the reason it needs a GATE rather than a sweep is that a sweep\nfixes today's 27 and the next lane to be wired starts the count again. Nothing\nin this tree could previously notice: the claim is prose in a JSON store, the\nfact it asserts lives in a YAML workflow, and no reader crosses the two.\n\n## The population is DERIVED from both sides, and an empty one FAILS\n\n* The CLAIMS are every `LOCAL-ONLY` / `local-only` occurrence in a live\n  inventory reason, with the lane tokens read out of the surrounding window.\n  Nothing is listed here by name.\n* The HOSTED SET is every `--layer <X>` the workflows actually invoke, read out\n  of `runci_plan.HOSTED_WORKFLOWS`. So the day a lane is wired -- or unwired --\n  this gate's verdict moves with it and no one has to remember.\n* A claim naming NO lane is not graded: \"local-only\" said of something other\n  than a lane is not this gate's subject, and guessing would manufacture\n  findings.\n\nAn empty population FAILS, for the reason this tree has paid for repeatedly: a\ngate whose subject has silently moved otherwise reports green forever. Note the\npopulation is the CLAIMS, not the violations -- the fix drives violations to\nzero while claims that are still TRUE keep the gate's subject alive.\n\n## The budget, and why it is a count rather than a list\n\nThe violations are retired over several rounds, so the gate ships with a ratchet\nrather than blocking every push until all 27 are gone. It is a COUNT that may\nonly DECREASE -- deliberately not a per-atom allowance table, because an\nallowance table with a reason beside each row is an escape hatch that grows, and\na count cannot hide a NEW leak behind an old one: wire a lane hosted without\ncorrecting its claim and the count rises, which is a FAIL.\n\nA count BELOW the budget is also a FAIL, and that is the half that keeps the\nratchet honest: it means a round corrected a claim without lowering the number,\nso the budget would otherwise sit there admitting violations that no longer\nexist.\n");
+.description("R2380 (no register item) -- a LIVE atom reason that calls a run-ci lane\nLOCAL-ONLY must agree with the workflow that runs it.\n\nThe citation is `no register item` in the sense `gate_provenance_lint` means it,\nand for the same reason `multicast_stop_wiring_gate` gives: the item this\nanswers for -- unregistered open-debt item 15, the PARTIAL atom track -- lives\nin an agent-memory register outside this repository, which has no store id to\nresolve. The item is named here in prose instead.\n\n## The defect this closes\n\n\"LOCAL-ONLY: lane C1v absent from ci.yml\" was TRUE when `transport-link-ws`\nwrote it. The lane was wired into the hosted workflow some rounds later, by a\nround that had no reason to read a registry entry about websockets, and the\nentry never heard. Measured at R2380: **27 such claims across ~14 atoms, and\nNOT ONE of them was still true** -- every lane they named was a hosted job step.\n\nThat is not a documentation nit. A \"LOCAL-ONLY lane\" clause sits inside an\natom's RESIDUAL paragraph, which this workspace treats as a clause like any\nother, so each false claim was holding its atom below its real grade. Four atoms\n(`transport-link-tls`, `-ws`, `-quic`, `-quic-datagram`) carried it as their\nONLY surviving residual, and were PARTIAL for no other reason.\n\nIt is the debt-47 shape at its purest -- a registry reason outliving the code it\ndescribes -- and the reason it needs a GATE rather than a sweep is that a sweep\nfixes today's 27 and the next lane to be wired starts the count again. Nothing\nin this tree could previously notice: the claim is prose in a JSON store, the\nfact it asserts lives in a YAML workflow, and no reader crosses the two.\n\n## The population is DERIVED from both sides, and an empty one FAILS\n\n* The CLAIMS are every `LOCAL-ONLY` / `local-only` occurrence in a live\n  inventory reason, with the lane tokens read out of the surrounding window.\n  Nothing is listed here by name.\n* The HOSTED SET is every `--layer <X>` the workflows actually invoke, read out\n  of `runci_plan.HOSTED_WORKFLOWS`. So the day a lane is wired -- or unwired --\n  this gate's verdict moves with it and no one has to remember.\n* A claim naming NO lane is not graded: \"local-only\" said of something other\n  than a lane is not this gate's subject, and guessing would manufacture\n  findings.\n\nAn empty population FAILS, for the reason this tree has paid for repeatedly: a\ngate whose subject has silently moved otherwise reports green forever. Note the\npopulation is the CLAIMS, not the violations -- the fix drives violations to\nzero while claims that are still TRUE keep the gate's subject alive.\n\n## Why the violations are a count rather than a list\n\nThey are retired over several rounds, so this gate says them and a landing is\nheld to main's count of them (scripts/lib/held_counts.py). It is a COUNT --\ndeliberately not a per-atom allowance table, because an allowance table with a\nreason beside each row is an escape hatch that grows, and a count cannot hide a\nNEW leak behind an old one: wire a lane hosted without correcting its claim and\nthe count rises, and the landing is refused.\n");
 
 /// Every lane the hosted workflow invokes.
 fn hosted_lanes(workflow: &str) -> BTreeSet<String> {
@@ -182,73 +181,73 @@ fn judge(claims: &Pairs, violations: &Pairs, hosted: &BTreeSet<String>, list: bo
     if claims.is_empty() {
         report.err(
             "lane-locality: FAIL -- no live reason names a lane as local-only, so this gate is \
-             measuring nothing. Either the claims are gone (retire the gate and its budget \
-             together) or the reader stopped matching them; a population of zero must never read \
+             measuring nothing. Either the claims are gone (retire the gate) or the reader stopped matching them; a population of zero must never read \
              as a pass.",
         );
         report.code = 1;
         return report;
     }
-    let n = violations.len();
-    if n > FALSE_LOCALITY_CLAIMS {
-        for (atom, lane) in violations {
-            report.err(format!(
-                "lane-locality: {atom} calls {lane} local-only, but a hosted workflow runs it"
-            ));
-        }
-        report.err(format!(
-            "lane-locality: FAIL -- {n} false locality claim(s), budget {FALSE_LOCALITY_CLAIMS}. \
-             A claim ROSE above the budget: either a lane was wired hosted without its atom's \
-             reason being corrected, or a new reason repeated the old fossil. Correct the reason; \
-             do not raise the budget."
-        ));
-        report.code = 1;
-        return report;
-    }
-    if n < FALSE_LOCALITY_CLAIMS {
-        report.err(format!(
-            "lane-locality: FAIL -- {n} false locality claim(s) but the budget still says \
-             {FALSE_LOCALITY_CLAIMS}. A round corrected a reason and left the ratchet up, which \
-             would admit violations that no longer exist. Lower FALSE_LOCALITY_CLAIMS to {n} in \
-             that same commit."
-        ));
-        report.code = 1;
-        return report;
-    }
     report.out(format!(
-        "lane-locality: OK -- {} locality claim(s) graded against {} hosted lane(s); {n} still \
-         false, at budget.",
+        "lane-locality: OK -- {} locality claim(s) graded against {} hosted lane(s); {} still \
+         false ({NO_BASE}).",
         claims.len(),
-        hosted.len()
+        hosted.len(),
+        violations.len()
     ));
     report
 }
 
-fn run(corpus: &Corpus, list: bool) -> Report {
+/// The claims of a tree, those that are false, and the lanes its hosted workflows run; no lane is
+/// no claim either, since every one would grade as true.
+fn graded(corpus: &Corpus) -> Result<(Pairs, Pairs, BTreeSet<String>), String> {
     // The push workflow, the first, must be there; a tree older than another is read without it.
     let mut hosted = BTreeSet::new();
     for (i, path) in HOSTED_WORKFLOWS.into_iter().enumerate() {
         match corpus.text(path) {
             Ok(Some(text)) => hosted.extend(hosted_lanes(text)),
             Ok(None) if i > 0 => {}
-            Ok(None) => return Report::refused(format!("lane-locality: {path} is missing")),
-            Err(e) => return Report::refused(format!("lane-locality: {path}: {e}")),
+            Ok(None) => return Err(format!("{path} is missing")),
+            Err(e) => return Err(format!("{path}: {e}")),
         }
     }
     if hosted.is_empty() {
-        return judge(&Vec::new(), &Vec::new(), &hosted, list);
+        return Ok((Vec::new(), Vec::new(), hosted));
     }
     let store = match corpus.json(STORE) {
         Ok(Some(store)) => store,
-        Ok(None) => return Report::refused(format!("lane-locality: {STORE} is missing")),
-        Err(e) => return Report::refused(format!("lane-locality: {STORE}: {e}")),
+        Ok(None) => return Err(format!("{STORE} is missing")),
+        Err(e) => return Err(format!("{STORE}: {e}")),
     };
-    let reasons = match live_reasons(&J::from_serde(store)) {
-        Ok(reasons) => reasons,
-        Err(message) => return Report::refused(message),
-    };
-    let (claims, violations) = audit(&reasons, &hosted);
-    judge(&claims, &violations, &hosted, list)
+    let (claims, violations) = audit(&live_reasons(&J::from_serde(store))?, &hosted);
+    Ok((claims, violations, hosted))
+}
+
+fn run(corpus: &Corpus, list: bool) -> Report {
+    match graded(corpus) {
+        Ok((claims, violations, hosted)) => judge(&claims, &violations, &hosted, list),
+        Err(why) => Report::refused(format!("lane-locality: {why}")),
+    }
+}
+
+/// The false claims of a tree by atom. A tree this gate would find no subject in counts nothing:
+/// main's would then be held to no claim.
+fn false_claims(corpus: &Corpus) -> Result<Tally, String> {
+    let (claims, violations, hosted) = graded(corpus)?;
+    if claims.is_empty() {
+        return Err(format!(
+            "no live reason names a lane as local-only, against {} hosted lane(s)",
+            hosted.len()
+        ));
+    }
+    let mut held = BTreeMap::new();
+    for (atom, _) in violations {
+        *held.entry(atom).or_default() += 1;
+    }
+    Ok(Tally {
+        held,
+        repair: "correct the reason: a hosted workflow runs the lane it calls local-only"
+            .to_string(),
+    })
 }
 
 /// The gate.
@@ -285,6 +284,13 @@ impl Gate for LaneLocalityClaimGate {
             Ok(corpus) => run(corpus, false),
             Err(e) => Report::refused(format!("lane-locality: {e}")),
         }
+    }
+
+    fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
+        Some(
+            false_claims(tree)
+                .map(|tally| Tallies::from([("false locality claims".to_string(), tally)])),
+        )
     }
 
     /// The script has no selftest; its fixtures are this file's tests, and the check stands in.
@@ -376,25 +382,49 @@ mod tests {
     }
 
     #[test]
-    fn lane_locality_claim_gate_holds_the_budget_both_ways() {
+    fn lane_locality_claim_gate_says_the_false_claims_and_refuses_a_lost_subject() {
         let hosted = BTreeSet::from(["C1v".to_string()]);
         let claims = pairs(&[("a", "C1v")]);
-        let at_budget: Pairs = (0..FALSE_LOCALITY_CLAIMS)
-            .map(|i| (format!("a{i}"), "C1v".to_string()))
-            .collect();
-        assert_eq!(judge(&claims, &at_budget, &hosted, false).code, 0);
-        let below: Pairs = at_budget[1..].to_vec();
-        let report = judge(&claims, &below, &hosted, false);
-        assert_eq!(report.code, 1);
-        assert!(report.stderr.contains("left the ratchet up"));
-        let mut above = at_budget.clone();
-        above.push(("z".to_string(), "C1v".to_string()));
-        let report = judge(&claims, &above, &hosted, false);
-        assert!(report.stderr.contains("ROSE above the budget"));
+        let report = judge(&claims, &claims, &hosted, false);
+        assert_eq!(report.code, 0);
+        assert!(
+            report
+                .stdout
+                .contains(&format!("1 still false ({NO_BASE})")),
+            "{}",
+            report.stdout
+        );
         assert_eq!(judge(&Vec::new(), &Vec::new(), &hosted, false).code, 1);
         assert!(judge(&claims, &Vec::new(), &BTreeSet::new(), false)
             .stderr
             .contains("invokes NO lane"));
+    }
+
+    #[test]
+    fn lane_locality_claim_gate_counts_the_false_claims_of_each_atom() {
+        let counted = |lanes: &str, reason: &str| {
+            let store = format!(
+                r#"{{"inventory_entries": {{"a": {{"reason": "{reason}"}}, "b": {{"reason": "x"}}}}}}"#
+            );
+            let corpus = Corpus::in_memory([
+                (HOSTED_WORKFLOWS[0], format!("run: x --layer {lanes}\n")),
+                (STORE, store),
+            ]);
+            GATE.counts(&corpus)
+                .expect("the gate holds a count")
+                .map(|tallies| tallies["false locality claims"].held.clone())
+        };
+        let reason = "LOCAL-ONLY: lane C1v";
+        assert_eq!(
+            counted("C1v", reason),
+            Ok(BTreeMap::from([("a".to_string(), 1)]))
+        );
+        // Red when a true claim is counted.
+        assert_eq!(counted("C1w", reason), Ok(BTreeMap::new()));
+        // Red when a tree with no claim, or no workflow, is counted as one with none that is false.
+        assert!(counted("C1v", "nothing").is_err());
+        let none = Corpus::in_memory([("docs/a.md", "prose\n")]);
+        assert!(matches!(GATE.counts(&none), Some(Err(_))));
     }
 
     #[test]
