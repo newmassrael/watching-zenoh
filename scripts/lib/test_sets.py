@@ -34,7 +34,9 @@ among the names some leg of the layer ran now, so a test moved from one leg to a
 gone. A name that has gone is red unless `deploy/test-sets/removed.toml` holds the row
 `"<layer> :: <name>" = "<why>"`; a name listed again while its row stands is red too. A label
 that did not run this time (a leg its host declined) is not judged. The names ran that the
-record lacks are no failure. `--pend` writes the grown rows to `deploy/test-sets/pending/` and
+record lacks are no failure. The harness names a doctest by the line it opens on, which any edit
+above it moves, so a record names it by its place among the doctests of its item
+(`numbered_doctests`). `--pend` writes the grown rows to `deploy/test-sets/pending/` and
 the gone ones to `pending/gone/`, in place of an earlier run's rows of the labels it ran (the
 rows of a label it did not run, another part of the layer, stay), and the verification run
 commits them.
@@ -273,10 +275,31 @@ _QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"|`[^`]*`")
 # ---------------------------------------------------------------------------
 
 
+#: A doctest as rustdoc lists it: its item, and the line its example opens on.
+_DOCTEST = re.compile(r"(\S.*\|doc\|.+) \(line (\d+)\)")
+
+
+def numbered_doctests(rows: set[str]) -> set[str]:
+    """`rows` with each doctest named by its place among those the same leg ran of its item
+    (`(doctest 1)`), in the order of their lines: a line moves with any edit above it. The rows
+    must be all a leg ran, since a part of them would number the rest wrong."""
+    out: set[str] = set()
+    placed: dict[str, list[int]] = {}
+    for row in rows:
+        m = _DOCTEST.fullmatch(row)
+        if m:
+            placed.setdefault(m.group(1), []).append(int(m.group(2)))
+        else:
+            out.add(row)
+    return out | {f"{item} (doctest {n})" for item, at in placed.items() for n in range(1, len(at) + 1)}
+
+
 def record_rows(text: str | None) -> set[str]:
+    """The rows a record or a pending file holds, less one that names a doctest by its line: it
+    says nothing of a tree whose lines moved, and the next run gives its numbered row."""
     if text is None:
         return set()
-    return {row.key for row in row_table.parse(text).rows}
+    return {row.key for row in row_table.parse(text).rows if not _DOCTEST.fullmatch(row.key)}
 
 
 def render_record(keys: set[str], header: tuple[str, ...] = RECORD_HEADER) -> str:
@@ -347,8 +370,9 @@ def unit_outputs(text: str) -> dict[str | None, tuple[list[str], bool]]:
 
 
 def _blocks(lines: list[str]) -> tuple[dict[str, set[str]], set[str], bool]:
-    """The rows of each layer's whole block in one unit's output (`ran_lines`), the layers whose
-    block lost a line or never closed, and whether any block closed."""
+    """The rows of each layer's whole block in one unit's output (`ran_lines`), its doctests
+    numbered (`numbered_doctests`), the layers whose block lost a line or never closed, and whether
+    any block closed."""
     blocks: dict[str, set[str]] = {}
     open_: dict[str, set[str]] = {}
     partial: set[str] = set()
@@ -368,7 +392,7 @@ def _blocks(lines: list[str]) -> tuple[dict[str, set[str]], set[str], bool]:
         layer, count, digest = (line[at + len(closed):].split() + ["", "", ""])[:3]
         rows = open_.pop(layer, set())
         if count == str(len(rows)) and digest == rows_digest(rows):
-            blocks.setdefault(layer, set()).update(rows)
+            blocks.setdefault(layer, set()).update(numbered_doctests(rows))
         else:
             partial.add(layer)
     return blocks, partial | set(open_), closed_any
@@ -2301,8 +2325,27 @@ def selftest() -> int:
                                     record, set())
     expect("a label that did not run is not judged", (findings, gone) == ([], set()), (findings, gone))
     expect("a name with a quote or a backslash is a key a row table takes",
-           record_rows(render_record({row_key("l", 'p|doc|src/a.rs - "x\\y" (line 1)')}))
-           == {"l :: p|doc|src/a.rs - %22x%5Cy%22 (line 1)"})
+           record_rows(render_record({row_key("l", 'p|doc|src/a.rs - "x\\y" (doctest 1)')}))
+           == {"l :: p|doc|src/a.rs - %22x%5Cy%22 (doctest 1)"})
+    # Red when a doctest is known by its line, when the examples of one item are numbered by the
+    # text of their lines, or when an item that lost one keeps its count.
+    docs = {"C1x doc": {f"p|doc|src/a.rs - a::f (line {n})" for n in (9, 100)} | {"p|doc|src/a.rs - a (line 3)"},
+            "C1x lib": {"p|src/lib.rs|a::t"}}
+    below = {"C1x doc": {f"p|doc|src/a.rs - a::f (line {n})" for n in (29, 120)} | {"p|doc|src/a.rs - a (line 23)"},
+             "C1x lib": {"p|src/lib.rs|a::t"}}
+    fewer = {"C1x doc": {"p|doc|src/a.rs - a::f (line 9)", "p|doc|src/a.rs - a (line 3)"}, "C1x lib": docs["C1x lib"]}
+    ran_docs, ran_below, ran_fewer = (judge_report(ran_lines("C1x", legs_))[0]["C1x"] for legs_ in (docs, below, fewer))
+    expect("a doctest is named by its place among its item's, whatever line it opens on",
+           ran_docs == ran_below == {row_key("C1x doc", "p|doc|src/a.rs - a::f (doctest 1)"),
+                                     row_key("C1x doc", "p|doc|src/a.rs - a::f (doctest 2)"),
+                                     row_key("C1x doc", "p|doc|src/a.rs - a (doctest 1)"),
+                                     row_key("C1x lib", "p|src/lib.rs|a::t")}, (ran_docs, ran_below))
+    expect("an item that lost a doctest lost its last number",
+           judge_layer("C1x", ran_fewer, ran_docs, set())[2] == {row_key("C1x doc", "p|doc|src/a.rs - a::f (doctest 2)")},
+           ran_fewer)
+    expect("a recorded row that names a doctest by its line is not judged",
+           record_rows(render_record(rows(docs))) == {row_key("C1x lib", "p|src/lib.rs|a::t")},
+           record_rows(render_record(rows(docs))))
 
     block = ran_lines("C1x", legs)
     y_block = ran_lines("C1y", {"m": {"p|t|b"}})
