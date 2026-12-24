@@ -5,7 +5,7 @@
 # baseline) per docs/runtime-crate-tokio.md.
 #
 # Phase Z entry (R51). Initial surface: `LinkDriver` trait + tokio
-# TCP impl + 2-task `tests/echo_demo.rs` proving wire interop end-
+# TCP impl + a 2-task echo demo proving wire interop end-
 # to-end. This is the FIRST round in the project where two
 # concurrent processes (here: tokio tasks on a single process via
 # loopback) exchange real wire bytes encoded by wz-codecs and decoded
