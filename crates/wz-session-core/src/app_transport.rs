@@ -38,7 +38,6 @@ use alloc::boxed::Box;
 #[cfg(target_has_atomic = "ptr")]
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_void, CStr};
-use core::hint::cold_path;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::task::Waker;
 
@@ -601,12 +600,12 @@ impl AppTransport {
             if effects.is_empty() {
                 return (value, None);
             }
-            cold_path();
+            core::hint::cold_path();
             by = Performer::Thread(self.caller());
             (value, Some(self.take_due(table, by, &mut retired)))
         });
         if let Some(first) = first {
-            cold_path();
+            core::hint::cold_path();
             self.perform_from(by, first, retired);
         }
         value

@@ -19,7 +19,6 @@
 //! (P3).
 
 use alloc::vec::Vec;
-use core::hint::cold_path;
 use core::mem::ManuallyDrop;
 use core::ptr::addr_of_mut;
 
@@ -1051,7 +1050,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         if self.facts.read_wrote(mark, link) || !Self::TELLS {
             return;
         }
-        cold_path();
+        core::hint::cold_path();
         told.waits_for_place = true;
         self.leave(NEXT_TELL);
     }
@@ -1753,7 +1752,7 @@ impl SiteFacts {
     #[inline]
     pub fn take_sorted(&self) {
         if self.sorted.load(Ordering::Relaxed) == SORT_TOLD {
-            cold_path();
+            core::hint::cold_path();
             let _ = self.sorted.compare_exchange(
                 SORT_TOLD,
                 SORT_NONE,

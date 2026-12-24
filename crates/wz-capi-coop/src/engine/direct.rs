@@ -16056,7 +16056,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     fn reads_stop_for_room(&self, debts: owed::Debts) -> bool {
-        debts.owes() && (debts.holds_final() || self.keeps_no_other_request())
+        if !debts.owes() {
+            return false;
+        }
+        cold_path();
+        debts.holds_final() || self.keeps_no_other_request()
     }
 
     /// Whether no other Request could be kept beside those kept while their links owe

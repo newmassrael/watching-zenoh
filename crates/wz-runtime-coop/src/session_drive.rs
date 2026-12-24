@@ -5151,6 +5151,7 @@ impl<
             // Asked of a unit the link found and not after the one before it: most takes find one
             // unit, and those ask nothing.
             if units != 0 && !on_event.reads_on() {
+                core::hint::cold_path();
                 return AfterUnit::Keep;
             }
             units = units.wrapping_add(1);
