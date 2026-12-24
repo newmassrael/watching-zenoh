@@ -18812,8 +18812,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// When the rows are next due as a wait reads them (`Self::rows_due_us`), the due each row's
     /// link word holds and the earliest of the rows' entries, on the session's clock in
-    /// microseconds (`u64::MAX` for a row whose link is not established, and for none), read
-    /// under the session's lock so no hold writes any of them meanwhile.
+    /// microseconds (`u64::MAX` for a row whose link is not established, and for none). The last
+    /// two are read under the session's lock so no hold writes either meanwhile; the first takes a
+    /// row's read slot where its word is stale, which comes before that lock.
     #[cfg(all(
         test,
         feature = "std",
@@ -18823,8 +18824,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "threads"
     ))]
     pub(crate) fn rows_wait_and_link_dues_us(&self) -> (u64, Vec<u64>, u64) {
-        let _core = self.lock();
         let waited = self.rows_due_us();
+        let _core = self.lock();
         let dues = self
             .direct
             .walked()
