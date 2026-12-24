@@ -2847,10 +2847,10 @@ fn selftest() -> Report {
 
 const CLI: Cli = Cli::new(&[
     Arg::flag(&["--check"], "check"),
-    base_tree::ARG,
     Arg::flag(&["--selftest"], "selftest"),
     Arg::flag(&["--owed"], "owed")
         .help("print each module outside the system layer that reaches a source, and which"),
+    base_tree::ARG,
 ])
 .description(
     "R4730 (no register item) -- a unit test module reaches no wall clock, no host socket, no",

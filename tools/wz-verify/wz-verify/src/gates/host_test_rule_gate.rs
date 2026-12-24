@@ -1782,12 +1782,12 @@ fn print_census(corpus: &Corpus) -> Report {
 
 const CLI: Cli = Cli::new(&[
     Arg::flag(&["--check"], "check"),
-    base_tree::ARG,
     Arg::flag(&["--selftest"], "selftest"),
     Arg::flag(&["--rows"], "rows").help("print the sites of each module and rule"),
     Arg::flag(&["--census"], "census").help(
         "print the modules owed a move and those placed, by crate, with the sites of each rule",
     ),
+    base_tree::ARG,
 ])
 .description(
     "a test on the host waits through one guard and judges no time, log line, port or order",
