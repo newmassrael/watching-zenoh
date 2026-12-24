@@ -5,7 +5,7 @@
 
     postsubmit_forms.py --start          take a turn apart from the caller, and end
     postsubmit_forms.py --ask            take a turn now, in this process
-    postsubmit_forms.py --show           what the tier knows, a hole in it said as red
+    postsubmit_forms.py --show           what the tier knows, a hole or a red in it said as red
     postsubmit_forms.py --rows <file>    write the red forms as rows of that copy of deploy/red-lanes.json
     postsubmit_forms.py --selftest
 
@@ -35,6 +35,13 @@ units ask for the fleet's lowest band (`queue_forms.BAND`), of which bx starts n
 higher one, and it takes the place back between two units when such a run waits (bx RFC 0114, 4.2; 0090, 4.6). Main
 moves faster than its forms compile, so what is said of a tip is how old the oldest answer is and how many forms have none.
 
+## The lanes of a turn
+
+A lane of `LANES` is judged at each turn beside the forms, in the same band, by `scripts/postsubmit.sh --only`:
+its receipts are the lane's by the digest of what it reads, so a main that did not move them runs nothing, a failure
+is confirmed once and its landing searched for, and the outcomes come back here (`--outcomes`). A lane is one of them
+when a landing can break it and nothing else on the way of that landing runs it.
+
 ## A red form
 
 It is charged to the landing it starts failing at: the landings between the last commit it compiled at, or the
@@ -45,8 +52,9 @@ error is the machine's and is no verdict. It stays red until it compiles, or no 
 ## A hole is red
 
 A layer that ends without an answer and says nothing is what this one replaces. So `--show`, which land.sh prints at
-the end of a submission and in `--status`, says RED where the last turn got no answer at all, with why, and where a
-landing of main has gone `GRACE_SECS` with no turn at it or after it.
+the end of a submission and in `--status`, says RED where the last turn got no answer at all, with why, where a
+landing of main has gone `GRACE_SECS` with no turn at it or after it, and where a lane of `LANES` did not pass, ran
+to no verdict or was never judged.
 
 Exit codes: 0 answered, started, shown, or (--rows) nothing to write; 2 usage, or git or the file could not be
 read; 10 (--rows) written.
@@ -63,6 +71,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Callable, NamedTuple
@@ -72,6 +81,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate_ledger as ledger  # noqa: E402
 import land_preflight as preflight  # noqa: E402
 import leg_forms  # noqa: E402
+import postsubmit  # noqa: E402
 import queue_forms  # noqa: E402
 import red_lanes  # noqa: E402
 import row_table  # noqa: E402
@@ -83,6 +93,8 @@ EXIT_OK, EXIT_USAGE, EXIT_WRITTEN = 0, 2, 10
 HOME = ("postsubmit", "forms")
 KNOWN, LOG = "known.json", "log"
 MAIN_REF = "refs/wz/postsubmit-forms/main"
+#: The lanes each turn judges beside the forms ("The lanes of a turn").
+LANES = ("E19",)
 #: How long a landing of main may be without a turn at it or after it.
 GRACE_SECS = 3600
 #: How many tips' results are kept, and how far back on main's first parents they are looked for.
@@ -98,8 +110,9 @@ def home(root: Path) -> Path:
 def fresh() -> dict:
     """What a tier that judged nothing knows: of each form its last pass (`passed`), while main's asking for it is
     not answered the last tip read before (`owed`), and where it fails (`red`); of each tip what a turn at it got; the
-    last tip read; the forms of the last tip."""
-    return {"v": 1, "passed": {}, "owed": {}, "red": {}, "tips": {}, "read": "", "last": "", "forms": []}
+    last tip read; the forms of the last tip; of each lane of `LANES` its last outcome."""
+    return {"v": 1, "passed": {}, "owed": {}, "red": {}, "tips": {}, "read": "", "last": "", "forms": [],
+            "lanes": {}}
 
 
 def read(at: Path) -> dict:
@@ -107,8 +120,11 @@ def read(at: Path) -> dict:
         doc = json.loads((at / KNOWN).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return fresh()
-    sound = isinstance(doc, dict) and doc.get("v") == 1 and all(type(doc.get(k)) is type(v) for k, v in fresh().items())
-    return doc if sound else fresh()
+    if not isinstance(doc, dict) or doc.get("v") != 1:
+        return fresh()
+    # A part an earlier form of the file does not hold is one nothing is known of.
+    doc = {**fresh(), **doc}
+    return doc if all(type(doc[k]) is type(v) for k, v in fresh().items()) else fresh()
 
 
 def keep(at: Path, doc: dict) -> None:
@@ -278,6 +294,27 @@ def ended(doc: dict, tip: str, got: dict) -> None:
     doc["tips"] = {t: doc["tips"][t] for t in newest}
 
 
+def lanes_said(root: Path, code: int, outcomes: Path, now: float) -> dict[str, dict]:
+    """What a run of `scripts/postsubmit.sh --only` over `LANES` that ended `code` said of each unit, with the landing
+    it turned red at; of a lane it said nothing of, that and why."""
+    try:
+        rec = json.loads(outcomes.read_text(encoding="utf-8"))
+        tip, units = str(rec["tip"]), dict(rec["lanes"])
+    except (OSError, ValueError, KeyError, TypeError):
+        tip, units = "", {}
+    out = {}
+    for unit, lane in units.items():
+        since, change = postsubmit.first_red(root, unit, tip) if lane.get("outcome") == "red" else ("", None)
+        out[unit] = {"at": now, "tip": tip, "outcome": str(lane.get("outcome")), "legs": lane.get("legs") or [],
+                     "since": since if change else "", "why": "",
+                     "owner": landed_item(root, since)[1] if change else ""}
+    for lane in LANES:
+        if lane not in {ledger.split_id(unit)[0] for unit in units}:
+            out[lane] = {"at": now, "tip": tip, "outcome": "unjudged", "legs": [], "since": "", "owner": "",
+                         "why": f"the run ended {code} and said nothing of it"}
+    return out
+
+
 def ask(root: Path) -> int:
     at = home(root)
     at.mkdir(parents=True, exist_ok=True)
@@ -286,24 +323,38 @@ def ask(root: Path) -> int:
         if not mine:
             print("postsubmit-forms: one turn runs and one waits for it, which reads main then")
             return EXIT_OK
+        with tempfile.TemporaryDirectory(prefix="wz-postsubmit-lanes-") as work:
+            outcomes = Path(work) / "outcomes.json"
+            lanes = subprocess.Popen(["bash", "scripts/postsubmit.sh", "--only", ",".join(LANES),
+                                      "--outcomes", str(outcomes)], cwd=root, stdin=subprocess.DEVNULL)
+            try:
+                return ask_forms(root, at)
+            finally:
+                code = lanes.wait()
+                doc = read(at)
+                doc["lanes"] = lanes_said(root, code, outcomes, time.time())
+                keep(at, doc)
+
+
+def ask_forms(root: Path, at: Path) -> int:
+    doc = read(at)
+    try:
+        git(root, "fetch", "-q", "--refmap=", "--no-tags", "--no-write-fetch-head", preflight.REMOTE,
+            f"+refs/heads/{preflight.TARGET}:{MAIN_REF}")
+        tip = git(root, "rev-parse", MAIN_REF).decode().strip()
+    except GitError as err:
+        print(f"postsubmit-forms: main could not be fetched: {err}", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        keep(at, judge(root, tip, doc, time.time(), save=lambda d: keep(at, d)))
+        return EXIT_OK
+    except (GitError, leg_forms.Unread, ValueError) as err:
+        why = f"the forms could not be read or judged: {err}"
         doc = read(at)
-        try:
-            git(root, "fetch", "-q", "--refmap=", "--no-tags", "--no-write-fetch-head", preflight.REMOTE,
-                f"+refs/heads/{preflight.TARGET}:{MAIN_REF}")
-            tip = git(root, "rev-parse", MAIN_REF).decode().strip()
-        except GitError as err:
-            print(f"postsubmit-forms: main could not be fetched: {err}", file=sys.stderr)
-            return EXIT_USAGE
-        try:
-            keep(at, judge(root, tip, doc, time.time(), save=lambda d: keep(at, d)))
-            return EXIT_OK
-        except (GitError, leg_forms.Unread, ValueError) as err:
-            why = f"the forms could not be read or judged: {err}"
-            doc = read(at)
-        # A turn that ended with nothing is kept as one: the hole is what `--show` says.
-        ended(doc, tip, {"at": int(time.time()), "kept": 0, "passed": 0, "failed": 0, "unmeasured": 0, "why": why})
-        keep(at, doc)
-        print(f"postsubmit-forms: no form was answered at {tip[:12]}: {why}", file=sys.stderr)
+    # A turn that ended with nothing is kept as one: the hole is what `--show` says.
+    ended(doc, tip, {"at": int(time.time()), "kept": 0, "passed": 0, "failed": 0, "unmeasured": 0, "why": why})
+    keep(at, doc)
+    print(f"postsubmit-forms: no form was answered at {tip[:12]}: {why}", file=sys.stderr)
     return EXIT_USAGE
 
 
@@ -345,6 +396,21 @@ def holes(doc: dict, chain: list[tuple[str, int]], now: float) -> list[str]:
         tip, landed = waiting[-1]
         out.append(f"{len(waiting)} landing(s) of main have no turn at them or after them, the oldest {tip[:12]}, "
                    f"{_span(now - landed)} ago")
+    return out
+
+
+def lane_lines(doc: dict, now: float) -> list[str]:
+    """What each lane of `LANES` came to, one that did not pass as red, whatever kept it from a verdict."""
+    judged = {ledger.split_id(unit)[0] for unit in doc["lanes"]}
+    out = [f"RED: no turn has judged the lane {lane} in this clone" for lane in LANES if lane not in judged]
+    for unit, row in sorted(doc["lanes"].items()):
+        said = f"the lane {unit} is {row['outcome']} at {row['tip'][:12] or 'no tip'}, {_span(now - row['at'])} ago"
+        if row["outcome"] in ("pass", "quarantined"):
+            out.append(said)
+            continue
+        out.append("RED: " + said + (f", since {row['since'][:12]}, {row['owner']}" if row["since"] else "")
+                   + (f"; its red leg(s): {' '.join(row['legs'])}" if row["legs"] else "")
+                   + (f"; {row['why']}" if row["why"] else ""))
     return out
 
 
@@ -600,6 +666,42 @@ def selftest() -> int:
         expect("no file, and a file this did not write, read as nothing known", unknown_yet == read(at) == fresh())
         keep(at, red)
         expect("what is kept is read back", read(at) == red)
+        earlier = {k: v for k, v in red.items() if k != "lanes"}
+        keep(at, earlier)
+        expect("a file written before the lanes were judged keeps what it knows", read(at) == {**earlier, "lanes": {}})
+
+        # The lanes.
+        out = at / "outcomes.json"
+        lane = LANES[0]
+        named = ledger.store_root(root) / postsubmit.TIPS_DIR / postsubmit.REPAY_DIR / lane / later
+        named.mkdir(parents=True)
+        merge = git(root, "commit-tree", "-p", quiet, "-p", breaks, "-m", "Merge", f"{breaks}^{{tree}}",
+                    env=FIXTURE_COMMIT_ENV).decode().strip()
+        (named / "culprit.json").write_text(json.dumps({"culprit": merge}), encoding="utf-8")
+
+        def said_of(**units: dict) -> dict:
+            out.write_text(json.dumps({"tip": later, "lanes": units}), encoding="utf-8")
+            return lanes_said(root, 1, out, 100.0)
+
+        broke = said_of(**{lane: {"outcome": "red", "legs": ["edges"]}})
+        lines = lane_lines({**fresh(), "lanes": broke}, 160.0)
+        expect("a red lane names the landing it turned red at, its item and its leg", broke[lane]["since"] == merge
+               and lines == [f"RED: the lane {lane} is red at {later[:12]}, 1 min ago, since {merge[:12]}, "
+                             f"{landed_item(root, merge)[1]}; its red leg(s): edges"] and "Take the table" in lines[0], lines)
+        for word, red_too in (("pass", False), ("quarantined", False), ("flaky", True), ("unmeasured", True)):
+            lines = lane_lines({**fresh(), "lanes": said_of(**{lane: {"outcome": word}})}, 160.0)
+            expect(f"a lane that is {word} is {'red' if red_too else 'said'}", len(lines) == 1 and word in lines[0]
+                   and lines[0].startswith("RED") == red_too, lines)
+        split = said_of(**{f"{lane}:a": {"outcome": "pass"}, f"{lane}:b": {"outcome": "red"}})
+        expect("each part of a lane is said, and none stands for another",
+               [x.startswith("RED") for x in lane_lines({**fresh(), "lanes": split}, 160.0)] == [False, True], split)
+        out.write_text("cut", encoding="utf-8")
+        for none in (said_of(), lanes_said(root, 2, at / "nowhere", 1.0)):
+            lines = lane_lines({**fresh(), "lanes": none}, 160.0)
+            expect("a run that said nothing of a lane is red, with how it ended",
+                   len(lines) == len(LANES) and all(x.startswith("RED") and "and said nothing of it" in x for x in lines), lines)
+        expect("a lane no turn judged is red", lane_lines(fresh(), 1.0)
+               == [f"RED: no turn has judged the lane {x} in this clone" for x in LANES])
 
     print(f"postsubmit_forms selftest: {cases} cases pass")
     return 0
@@ -625,7 +727,8 @@ def main(argv: list[str]) -> int:
     except GitError as err:
         print(f"postsubmit-forms: main could not be read: {err}", file=sys.stderr)
         return EXIT_USAGE
-    for line in show(read(home(ROOT)), chain, time.time()):
+    known = read(home(ROOT))
+    for line in show(known, chain, time.time()) + lane_lines(known, time.time()):
         print(f"postsubmit-forms: {line}")
     return EXIT_OK
 
