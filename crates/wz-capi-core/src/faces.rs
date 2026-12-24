@@ -14464,7 +14464,8 @@ mod send_deferral_tests {
     ///
     /// The registry is read by the declaring thread itself, from inside its wait on the link
     /// ([`ShutLink`]), so there is one thread and one order. Turned red by a declaration that
-    /// waits for the room with the registry's lock held: the lock is found taken.
+    /// waits for the room with the registry's lock held: the lock is found taken. The drive's own
+    /// deadline is behind the face's observer, which is found free the same way.
     #[tokio::test]
     async fn a_face_with_no_room_holds_up_no_reader_of_the_registry() {
         let mut shut = None;
@@ -14499,15 +14500,21 @@ mod send_deferral_tests {
         let waited = Arc::new(std::sync::atomic::AtomicBool::new(false));
         shut.shut({
             let (shared, full, waited) = (shared.clone(), full.clone(), waited.clone());
+            let drive = shared.face_handle(free_face).expect("the face is up");
             move || {
                 assert!(
                     shared.inner.try_lock().is_ok(),
                     "the registry's lock is free while a declaration waits for room"
                 );
-                let _ = shared.next_reply_deadline_ms(free_face);
                 assert!(
                     shared.deadline_revised(free_face).is_some(),
                     "the other face's drive reads the registry"
+                );
+                // Taken without waiting: this thread holds the lane's lock, under which the drive
+                // itself never waits for the observer.
+                assert!(
+                    drive.session.observer().try_with(|_| ()).is_some(),
+                    "the other face's drive reads its own deadline"
                 );
                 assert_eq!(
                     shared.query_targets().faces.len(),
