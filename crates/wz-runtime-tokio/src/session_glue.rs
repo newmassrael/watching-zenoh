@@ -8486,6 +8486,29 @@ mod reconnect_tx_tests {
         actions.enter_established();
     }
 
+    /// A session that counted a batch it drained replays its declarations on the next link. The
+    /// drain counts into the transport's partition under a conduit, and the replay waits for a
+    /// conduit under the cache: two locks, taken in one order each. Turned red by the two classed
+    /// as one lock (`SessionRuntime::own_lock` without its `track_caller`), which the lock-order
+    /// check of a debug build refuses as a cycle, ending the thread that replays.
+    #[cfg(all(feature = "transport-batching", feature = "transport-stats"))]
+    #[test]
+    fn a_replay_after_a_counted_drain_closes_no_cycle_of_locks() {
+        let (actions, driver) = crate::test_fixtures::recording_actions();
+        actions.set_auto_batching(true);
+        paced_fixture_declarations(&actions, &driver, 1);
+        assert_eq!(
+            actions.flush_staged(),
+            wz_session_core::link::IdleFlush::Drained
+        );
+        let first = driver.frame_count();
+        assert!(first > 0, "CONTROL: the first link was sent the batch");
+        reopened(&actions);
+        assert_eq!(actions.replay_declarations().expect("replay"), 3);
+        actions.flush_staged();
+        assert!(driver.frame_count() > first, "the next link was sent it");
+    }
+
     /// The id `actions` names `key`, declared under `id`, by: 0 where it goes whole.
     fn named_id(
         actions: &super::SessionLinkActions,
