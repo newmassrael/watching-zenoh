@@ -4068,13 +4068,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let start = self.rx.spent.get();
         let held = self.rx.held.get();
         let unread = held.saturating_sub(start);
+        // A batch its session keeps may be borrowed until the next receive
+        // (`SessionDatagramLink::keep`).
+        let lent = self.rx.asked.get() == Asked::Keep;
         let posted = self.stream_socket().completes_into_buffer()
             && self.stream_socket().posted_read() != PostedRead::None;
         #[cfg(feature = "handshake-sieve")]
         let sifting = self.reading_through();
         #[cfg(not(feature = "handshake-sieve"))]
         let sifting = false;
-        if !buf.is_kept() || sifting || posted || unread > len {
+        if !buf.is_kept() || lent || sifting || posted || unread > len {
             return;
         }
         let Some(mut kept) = RxRegion::kept(buffers, len) else {
@@ -6822,6 +6825,26 @@ mod tests {
         assert_eq!(received(&link), Some(std::vec![2; 20]));
         assert_eq!(link.rx.buf.borrow().buffers(), 2, "22 bytes unread fit");
         assert_eq!(received(&link), Some(std::vec![3; 20]));
+    }
+
+    /// A pool waits while the session keeps the batch it was lent last, which it may read until the
+    /// next receive, and is taken by the receive that lets go of it. Turned red by a pool taken
+    /// over a kept batch (`keep_pool` without its look at what the session asked).
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    #[test]
+    fn a_piped_link_takes_its_pool_once_its_session_keeps_no_batch() {
+        let link = piped(256);
+        queue(&link, &batch(b"kept"));
+        assert!(link.recv_with(&mut |_| {
+            link.keep();
+            link.shape_rx_pool(wz_session_core::link::RxPoolShape {
+                buffers: 3,
+                batch_bytes: 64,
+            });
+        }));
+        assert_eq!(link.rx.buf.borrow().buffers(), 1, "kept where it was lent");
+        assert_eq!(received(&link), Some(b"kept".to_vec()), "lent again");
+        assert_eq!(link.rx.buf.borrow().buffers(), 3, "let go of: the pool");
     }
 
     /// A link whose receive buffer is not its pipeline's keeps it whatever pool it is told of.

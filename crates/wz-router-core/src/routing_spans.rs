@@ -146,10 +146,11 @@ pub(crate) fn query_final(zid: impl Display, dst: FaceId, rid: RequestId) {
 #[cfg(all(test, feature = "tracing-spans"))]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
     use tracing::field::{Field, Visit};
+    use tracing::level_filters::LevelFilter;
     use tracing::span::{Attributes, Id, Record};
-    use tracing::{Event, Metadata, Subscriber};
+    use tracing::{Dispatch, Event, Metadata, Subscriber};
 
     /// One event or span as a reader records it: its name or message, and its fields as text.
     type Told = (String, Vec<(String, String)>);
@@ -232,44 +233,50 @@ mod tests {
         }
     }
 
-    /// The environment variable that tells a re-executed test binary which test it is the child
-    /// of ([`in_child`]).
-    const RECORDING_CHILD: &str = "WZ_ROUTING_SPANS_RECORDING_CHILD";
+    /// A subscriber that wants nothing.
+    struct Idle;
 
-    /// Run `body`, the test `name` of this module, alone in a child process of this test binary.
+    impl Subscriber for Idle {
+        fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+            false
+        }
+
+        fn max_level_hint(&self) -> Option<LevelFilter> {
+            Some(LevelFilter::OFF)
+        }
+
+        fn new_span(&self, _span: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &Id, _values: &Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+
+        fn event(&self, _event: &Event<'_>) {}
+
+        fn enter(&self, _span: &Id) {}
+
+        fn exit(&self, _span: &Id) {}
+    }
+
+    /// What was recorded on this thread while `body` ran.
     ///
     /// Whether a subscriber wants a callsite is cached per callsite for the whole process, and
-    /// while the process has at most one live dispatcher, `tracing-core` works that out without a
-    /// lock, from the registering thread's own dispatcher (`tracing-core` 0.1.36,
-    /// `src/callsite.rs`, `Rebuilder::JustOne`): another test's thread that began to register one
-    /// of these callsites before the recorder was made, and finished after, left "never" in the
-    /// cache, and the event at it was not told (seen once each in an all-features and a workspace
-    /// run, 2026-11-22). No step inside the process orders against a registration already under
-    /// way, so the test takes the cache out of reach of every other test instead: in the child, no
-    /// other thread registers anything.
-    fn in_child(name: &str, body: fn()) {
-        if std::env::var_os(RECORDING_CHILD).is_some() {
-            body();
-            return;
-        }
-        let exe = std::env::current_exe().expect("this test binary's own path");
-        let out = std::process::Command::new(exe)
-            .args([
-                "--exact",
-                "--test-threads=1",
-                "--nocapture",
-                &format!("routing_spans::tests::{name}"),
-            ])
-            .env(RECORDING_CHILD, "1")
-            .output()
-            .expect("re-exec this test binary in child mode");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success() && stdout.contains("1 passed"),
-            "the child that records the spans failed or ran no test ({}):\n{stdout}\n{}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr)
-        );
+    /// while the process has at most one live dispatcher, `tracing-core` works that out from the
+    /// registering thread's own dispatcher (`tracing-core` 0.1.36, `src/callsite.rs`,
+    /// `Rebuilder::JustOne`): another test's thread that reached one of these callsites first,
+    /// while the recorder was the one dispatcher alive, left "never" in the cache, and the event
+    /// at it was not told. So the process holds a second dispatcher from before its first recorder
+    /// is made. It raises no level, so until then no thread registers a callsite; from then on
+    /// there are two, and every thread that registers one asks both, under the lock a new
+    /// dispatcher is added under.
+    fn recorded(body: impl FnOnce()) -> Recorded {
+        static BESIDE: OnceLock<Dispatch> = OnceLock::new();
+        BESIDE.get_or_init(|| Dispatch::new(Idle));
+        let recorded = Recorded::default();
+        tracing::subscriber::with_default(recorded.clone(), body);
+        recorded
     }
 
     /// The text of a recorded field list.
@@ -285,36 +292,30 @@ mod tests {
     #[cfg(feature = "router")]
     #[test]
     fn a_query_routed_and_its_final_are_told_with_their_face_and_id() {
-        in_child(
-            "a_query_routed_and_its_final_are_told_with_their_face_and_id",
-            || {
-                let recorded = Recorded::default();
-                tracing::subscriber::with_default(recorded.clone(), || {
-                    query_routed("4030201", FaceId(7), 41);
-                    query_final("4030201", FaceId(7), 41);
-                });
-                let events: Vec<Told> = recorded
-                    .0
-                    .lock()
-                    .expect("the record")
-                    .events
-                    .iter()
-                    .map(|(event, _)| event.clone())
-                    .collect();
-                assert_eq!(
-                    events,
-                    [
-                        (
-                            "route query".to_owned(),
-                            told(&[("zid", "4030201"), ("src", "7"), ("rid", "41")])
-                        ),
-                        (
-                            "send final reply".to_owned(),
-                            told(&[("zid", "4030201"), ("dst", "7"), ("rid", "41")])
-                        ),
-                    ]
-                );
-            },
+        let recorded = recorded(|| {
+            query_routed("4030201", FaceId(7), 41);
+            query_final("4030201", FaceId(7), 41);
+        });
+        let events: Vec<Told> = recorded
+            .0
+            .lock()
+            .expect("the record")
+            .events
+            .iter()
+            .map(|(event, _)| event.clone())
+            .collect();
+        assert_eq!(
+            events,
+            [
+                (
+                    "route query".to_owned(),
+                    told(&[("zid", "4030201"), ("src", "7"), ("rid", "41")])
+                ),
+                (
+                    "send final reply".to_owned(),
+                    told(&[("zid", "4030201"), ("dst", "7"), ("rid", "41")])
+                ),
+            ]
         );
     }
 
@@ -325,32 +326,26 @@ mod tests {
     /// event or two.
     #[test]
     fn a_session_registers_in_its_north_hat_inside_its_demux() {
-        in_child(
-            "a_session_registers_in_its_north_hat_inside_its_demux",
-            || {
-                let recorded = Recorded::default();
-                tracing::subscriber::with_default(recorded.clone(), || {
-                    session_registered("4030201", false, "demo/a");
-                    session_registered("4030201", true, "demo/b");
-                });
-                let within = |kind: &str, key: &str| {
-                    vec![
-                        (
-                            "demux".to_owned(),
-                            told(&[("zid", "4030201"), ("src", "0")]),
-                        ),
-                        (kind.to_owned(), told(&[("self", "north"), ("res", key)])),
-                    ]
-                };
-                let returned = (String::new(), told(&[("return", "true")]));
-                assert_eq!(
-                    recorded.0.lock().expect("the record").events,
-                    [
-                        (returned.clone(), within("register_subscriber", "demo/a")),
-                        (returned, within("register_queryable", "demo/b")),
-                    ]
-                );
-            },
+        let recorded = recorded(|| {
+            session_registered("4030201", false, "demo/a");
+            session_registered("4030201", true, "demo/b");
+        });
+        let within = |kind: &str, key: &str| {
+            vec![
+                (
+                    "demux".to_owned(),
+                    told(&[("zid", "4030201"), ("src", "0")]),
+                ),
+                (kind.to_owned(), told(&[("self", "north"), ("res", key)])),
+            ]
+        };
+        let returned = (String::new(), told(&[("return", "true")]));
+        assert_eq!(
+            recorded.0.lock().expect("the record").events,
+            [
+                (returned.clone(), within("register_subscriber", "demo/a")),
+                (returned, within("register_queryable", "demo/b")),
+            ]
         );
     }
 }
