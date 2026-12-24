@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The judgement of the pico C ABI against zenoh-pico holds 43 functions more: the 31 doors that write an options struct's defaults and twelve doors of a config, each cell of them run on both libraries. It found one defect of wz and mends it: a null config, which is zenoh-pico's config of no property, was refused by a clone and by an insert. 746 of 794 functions stay uncompared.
+'''
+changes = '''
+- an insert into a null config makes a config that holds the value alone, reading none of the defaults, and a clone of a null config is a null one
+- the cell runner makes and reads an options struct, its padding left out, and a config, at every key; it reads a loaned value a call may write after the call, and records a call that returns nothing
+- 210 rows, 43 lines fewer in not-compared.toml; a config value that is no text is refused as zenoh-c refuses it, a pico-defect row
+'''
+verification = '''
+- the cell test at 354bb12ccad: 298 cells of 53 functions run on both libraries, every row of the 43 functions held
+- that test as a whole is red by one cell main had red before, z_bytes_get_contiguous_view 1 null: e24bebd400a empties the view on the refusal and the row's rule wants it untouched
+- 22 tests of wz-capi-pico's config passed; clippy of wz-capi-pico in the host form exit 0; clippy of wz-integration-tests exit 0 at ed6db3060db, whose files of that crate are the tip's
+- images against 673a74dc849: nostd, pdef and api 192 B more each, RAM as it was; the bytes are the null config's insert, clone and read, and three other shapes of the insert read 192 to 304
+- capi_pico_differential --check and --selftest at ed6db3060db and the static gates of the lane's list exit 0; fact_owner_gate --entities exits 1 with the holders it names on main
+- not run: the ship image, the whole test suites, pico_option_field_reader_gate
+'''
+carry = '''
+- 38 functions that take options and the two doors of a hello's locators wait for a session or a scout to run in
+- pico_option_defaults_twice_and_diff.rs is covered by the new cells and stays only because an atom's reason cites it
+'''
