@@ -448,7 +448,7 @@ impl PlannedOpen {
                 .spoken_in(choices.wire_dialect),
             timeouts: SessionTimeouts {
                 accepting_inactivity_ms: plan.accept.timeout_ms,
-                ..SessionTimeouts::from_build().with_open_timeout(plan.dial.open_timeout)
+                ..SessionTimeouts::from_build()
             },
             open_timeout_ms,
             redial_ms: reconnect.map(|(wait, _)| wait),
@@ -2450,7 +2450,6 @@ mod tests {
         );
         let config = &open.config;
         assert_eq!(config.open_timeout_ms, 3000);
-        assert_eq!(config.timeouts.opening_ms, 3000);
         assert_eq!(config.timeouts.accepting_inactivity_ms, 4000);
         assert_eq!(config.accept_pending, 1);
         let stated = |pending: usize| {

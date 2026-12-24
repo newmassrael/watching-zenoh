@@ -178,6 +178,7 @@ fn rebase_error(error: PayloadFormatError, profile: &Profile) -> PayloadFormatEr
             why,
         },
         PayloadFormatError::NotThisFormat => PayloadFormatError::NotThisFormat,
+        PayloadFormatError::NotHeld => PayloadFormatError::NotHeld,
     }
 }
 

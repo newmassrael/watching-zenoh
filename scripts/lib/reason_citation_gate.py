@@ -60,6 +60,10 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import inventory_edits  # noqa: E402
 
 # DECLARED, not derived: how many citations currently name a path that matches
 # more than one tracked file. Lower it in the same commit that resolves one.
@@ -145,6 +149,16 @@ def inventory() -> list[dict]:
             f"mnemosyne-cli exited {run.returncode}: {run.stderr[:400]}"
         )
     return json.loads(run.stdout)
+
+
+def filed_inventory(root: Path) -> tuple[list[dict], list[str]]:
+    """The rows this tree will have once its landing filed the edits it carries (`inventory_edits.py`), and
+    what the filing would refuse of them: a commit that deletes a line repairs the reason that cites it
+    in such a file, since no commit of an item writes the store. A named fixture is graded as it is."""
+    rows = inventory()
+    if os.environ.get("WZ_REASON_INVENTORY"):
+        return rows, []
+    return inventory_edits.as_filed(rows, root)
 
 
 def suffix_index(
@@ -284,8 +298,8 @@ def source_findings(
     return findings, graded
 
 
-def audit() -> tuple[list[str], dict[str, int]]:
-    rows = inventory()
+def audit(root: Path = Path(".")) -> tuple[list[str], dict[str, int]]:
+    rows, refused = filed_inventory(root)
     tracked = wz_paths(git_paths(["ls-files"]))
     derived = family_derived(tracked)
     now = suffix_index(tracked, derived)
@@ -316,6 +330,7 @@ def audit() -> tuple[list[str], dict[str, int]]:
     )
 
     findings, graded = source_findings(rows, tracked, ever)
+    findings = refused + findings
     counts = {"total": 0, "unique": 0, "ambiguous": 0, "foreign": 0, "sources": graded}
     for row in rows:
         for m in CITE.finditer(row.get("reason") or ""):
@@ -583,10 +598,46 @@ SELFTEST_BASELINE = {
 }
 
 
+def edits_failures() -> list[str]:
+    """What fails of the arms on a tree that carries edits of the inventory: `audit` itself, over one row
+    whose citation is past the end of a live file."""
+    import tempfile
+    from unittest import mock
+
+    gone = "scripts/lib/debt_plane_census.py:999999"
+    text = ("[[inventory_set]]\nid = \"debt-x\"\nreason_old = '''{}'''\nreason_new = '''debt_plane_census.py:1'''\n"
+            "[[inventory_add]]\nid = \"debt-y\"\nstatus = \"active\"\nreason = '''see {}'''\n")
+    arms = [
+        ("CONTROL: with no edits the citation is a finding", None, ["debt-x: `"]),
+        # Red when the reason is graded as the store still holds it.
+        ("an edit that takes the citation out repairs it", text.format(gone, _LIVE), []),
+        # Red when a new entry is not graded before it is filed.
+        ("a new entry's citation is graded", text.format(gone, gone), ["debt-y: `"]),
+        ("an edit the filing would refuse is a finding", text.format("no such text", _LIVE),
+         ["{path}:3 (reason_old): ", "debt-x: `"]),
+    ]
+    failed: list[str] = []
+    rows = [{"id": "debt-x", "status": "active", "reason": f"see {gone}", "source": None}]
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ), \
+            mock.patch(f"{__name__}.inventory", lambda: rows):
+        os.environ.pop("WZ_REASON_INVENTORY", None)
+        path = Path(tmp, inventory_edits.FOLDER, f"x{inventory_edits.SUFFIX}")
+        path.parent.mkdir(parents=True)
+        for label, edits, want in arms:
+            if edits is not None:
+                path.write_text(edits, encoding="utf-8")
+            found, _ = audit(Path(tmp))
+            ok = len(found) == len(want) and all(
+                f.startswith(w.format(path=path)) for f, w in zip(found, want))
+            print(f"  {'ok  ' if ok else 'FAIL'}  {label}" + ("" if ok else f": {found}"))
+            failed += [] if ok else [label]
+    return failed
+
+
 def selftest() -> int:
     import tempfile
 
-    failures = 0
+    failures = len(edits_failures())
     for label, rows, want_rc, want_text in SELFTEST:
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
             json.dump(rows, fh)
@@ -609,13 +660,12 @@ def selftest() -> int:
             for line in got.splitlines():
                 print(f"        | {line}")
         os.unlink(fixture)
-    print(f"reason-citation selftest: {len(SELFTEST) - failures}/{len(SELFTEST)} arm(s) pass")
+    arms = len(SELFTEST) + 4
+    print(f"reason-citation selftest: {arms - failures}/{arms} arm(s) pass")
     return 1 if failures else 0
 
 
 if __name__ == "__main__":
-    import pathlib
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import tool_memory
 
     tool_memory.hold(__file__)

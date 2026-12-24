@@ -95,7 +95,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the alive token at `keyexpr`, claimed under `held` for the pending liveliness get
-    /// `interest_id` of face `face`, to that get, as a peer's reply is handed
+    /// `get`, asked of face `face` under `interest_id`, to that get, as a peer's reply is handed
     /// (`Self::hand_reply`): admitted to the snapshot's row under the lock, and handed to its
     /// callback by the call that admission began once the lock is let go of.
     // Out of line, as `Self::hand_peer_token` is.
@@ -105,16 +105,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
-        interest_id: u64,
+        (interest_id, get): (
+            wz_session_core::wire_id::InterestId,
+            wz_session_core::session_tables::PendingGetHandle,
+        ),
         keyexpr: &str,
     ) {
-        let reply = token_reply(interest_id, keyexpr);
+        let reply = token_reply(u64::from(interest_id), keyexpr);
         #[cfg(feature = "link-peer")]
         let reply = ReplyRef {
             link_peer: link_peer_of(&held.0.faces, face),
             ..reply
         };
-        let call = held.0.hand().admit_token(face, interest_id, &reply);
+        let call = held.0.hand().admit_token(get, face.at(), &reply);
         drop(held);
         if let Some(call) = call {
             self.call_get(GetHand::Reply(&reply, call));
