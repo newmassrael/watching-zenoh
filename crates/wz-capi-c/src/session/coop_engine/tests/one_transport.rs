@@ -6,8 +6,9 @@
 //! (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`), which
 //! refuses an inbound link past its one with MAX_LINKS where no multilink runs
 //! (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `close::reason::MAX_LINKS`).
-//! Neither end asks for more than one link to a node (`transport/unicast/max_links` left at its
-//! default), so the second link is refused in its handshake and the first stays up at both ends.
+//! Where neither end asks for more than one link to a node (`transport/unicast/max_links` left at its
+//! default), the second link is refused in its handshake and the first stays up at both ends; where
+//! both ask for two, it joins the transport that stands.
 //! The two peers meet in the simulated world behind this ABI (`crate::sim_world`), each over a
 //! transport the program supplies, driven by the application and stepped by the world's turns, so
 //! both handshakes are carried through before anything is read, with no wait on a clock.
@@ -29,18 +30,17 @@ use crate::sim_world::{Node, World};
 type Listed = Mutex<Vec<[u8; 16]>>;
 
 /// A peer of the world stating the world's first two locators under `role` (`listen` or
-/// `connect`).
-fn peer(world: &std::sync::Arc<World>, role: &str) -> Node {
+/// `connect`), and the entries `and`.
+fn peer(world: &std::sync::Arc<World>, role: &str, and: &super::pair::Entries) -> Node {
     let endpoints = format!("[\"{}\", \"{}\"]", World::locator(0), World::locator(1));
     let key = if role == "listen" {
         "listen/endpoints"
     } else {
         "connect/endpoints"
     };
-    world.opened(
-        &[("mode", "\"peer\"".to_owned()), (key, endpoints)],
-        &format!("the peer that is to {role} opens"),
-    )
+    let mut entries = vec![("mode", "\"peer\"".to_owned()), (key, endpoints)];
+    entries.extend_from_slice(and);
+    world.opened(&entries, &format!("the peer that is to {role} opens"))
 }
 
 /// The zid of the remote node of each link `session` lists.
@@ -182,8 +182,8 @@ fn two_peers_that_dial_each_other_hold_one_transport() {
 #[test]
 fn a_peer_that_dials_two_ports_of_one_listener_holds_one_transport_to_it() {
     let world = World::new();
-    let listener = peer(&world, "listen");
-    let dialler = peer(&world, "connect");
+    let listener = peer(&world, "listen", &[]);
+    let dialler = peer(&world, "connect", &[]);
     world.turns_to_rest();
     // SAFETY: every handle is a session of the world's, used on this thread.
     unsafe {
@@ -213,6 +213,43 @@ fn a_peer_that_dials_two_ports_of_one_listener_holds_one_transport_to_it() {
             crosses(&world, &listener, &dialler, "wz/coop/one-transport/down"),
             1,
             "the listener's put reaches the dialler"
+        );
+    }
+    world.end([dialler, listener]);
+}
+
+/// Two peers that both take two links to a node (`transport/unicast/max_links`), one of which dials
+/// both ports of the other, hold one transport to each other over two links: both streams stay up,
+/// each end lists the other twice as a link and once as a transport, and a put crosses once each way.
+/// The CONTROL is the test above, whose two ends ask for no second link. Turned red by a build whose
+/// engine does not carry the multilink extension, which refuses the open, by a second link that does
+/// not join the transport its peer already has (a second transport, or one link), or by a put sent on
+/// both links.
+#[cfg(feature = "transport_multilink")]
+#[test]
+fn a_peer_that_dials_twice_holds_one_transport_over_two_links() {
+    let two = [("transport/unicast/max_links", "2".to_owned())];
+    let world = World::new();
+    let listener = peer(&world, "listen", &two);
+    let dialler = peer(&world, "connect", &two);
+    world.turns_to_rest();
+    assert_eq!(world.streams(), (2, 2), "both streams stay up");
+    // SAFETY: every handle is a session of the world's, used on this thread.
+    unsafe {
+        let listener_zid = crate::zid::z_info_zid(z_session_loan(&*listener)).id;
+        let dialler_zid = crate::zid::z_info_zid(z_session_loan(&*dialler)).id;
+        assert_eq!(
+            (transports_of(&listener), links_of(&listener)),
+            (vec![dialler_zid], vec![dialler_zid; 2])
+        );
+        assert_eq!(
+            (transports_of(&dialler), links_of(&dialler)),
+            (vec![listener_zid], vec![listener_zid; 2])
+        );
+        assert_eq!(crosses(&world, &dialler, &listener, "wz/coop/links/up"), 1);
+        assert_eq!(
+            crosses(&world, &listener, &dialler, "wz/coop/links/down"),
+            1
         );
     }
     world.end([dialler, listener]);

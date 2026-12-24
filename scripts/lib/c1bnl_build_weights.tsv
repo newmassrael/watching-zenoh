@@ -52,7 +52,7 @@ wz-capi-c:config::tests::wz_member:::821ad718 55 wz-capi-c:ea27de3e
 wz-capi-c:fbcb5121 8
 wz-capi-c:publisher::congestion_tests:::dcea5959 21 wz-capi-c:bf78413e
 wz-capi-c:serde::tests:::7a87c73a 48 wz-capi-c:7d47c63a
-wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff 40 wz-capi-c:fececa9f
+wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target:455fe3e1 40 wz-capi-c:fececa9f
 wz-capi-c:time_base:0a17fd74 46 wz-capi-c:cba372aa
 wz-capi-coop:*:65147ded 33 wz-capi-coop:533ac636
 wz-capi-coop:*:6788cc2e 43 wz-capi-coop:0dd52448
@@ -853,12 +853,12 @@ wz-runtime-posix:*:3861fcfd 14 wz-runtime-posix:3114ffef
 wz-runtime-posix:*:a964664f 14 wz-runtime-posix:b04a22a4
 wz-runtime-posix:*:c61cb023 14 wz-runtime-posix:99794072
 wz-runtime-posix:*:d866f4e4 15 wz-runtime-posix:23a5ed26
+wz-runtime-posix:--test=stream:601e6680 15 wz-runtime-posix:f615049e
 wz-runtime-posix:23a5ed26 7
 wz-runtime-posix:3114ffef 8
 wz-runtime-posix:99794072 2
 wz-runtime-posix:b04a22a4 8
 wz-runtime-posix:f7eaebd9 7
-wz-runtime-posix:--test=stream:601e6680 15 wz-runtime-posix:f615049e
 wz-runtime-posix:interfaces::tests::posix:::5290b278 13 wz-runtime-posix:37c0029c
 wz-runtime-posix:multicast::tests::a_:20b2b541 15 wz-runtime-posix:ab6484a3
 wz-runtime-posix:multicast::tests::a_link_:cb51fec3 19 wz-runtime-posix:df3cd4f8

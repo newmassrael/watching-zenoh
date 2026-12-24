@@ -425,3 +425,46 @@ fn a_session_lists_the_peer_that_stands_and_nobody_else() {
         world.end([listener, peer]);
     }
 }
+
+/// A link that joins a transport that stands is a link event alone, as upstream tells a link added to
+/// a transport (`zenoh/src/api/connectivity.rs` @
+/// `fn new_link(&self, link: zenoh_link::Link) {`): of a peer that dials it at two endpoints, where
+/// both take two links to a node, the listener is told two links and one transport, and as the peer
+/// closes two links gone and one transport. Turned red by a joined link told to no link listener (one
+/// link), or to the transport listener as a transport of its own (two).
+#[cfg(feature = "transport_multilink")]
+#[test]
+fn a_link_that_joins_a_transport_is_a_link_event_and_no_transport_event() {
+    let world = World::new();
+    let both = format!("[\"{}\", \"{}\"]", World::locator(0), World::locator(1));
+    let peer = |role: &'static str, what: &str| {
+        world.opened(
+            &[
+                ("mode", "\"peer\"".to_owned()),
+                (role, both.clone()),
+                ("transport/unicast/max_links", "2".to_owned()),
+            ],
+            what,
+        )
+    };
+    let listener = peer("listen/endpoints", "the peer that listens twice opens");
+    let (transports, links) = (told(), told());
+    let of_transports = listen_transports(&listener, transports, false);
+    let of_links = listen_links(&listener, links);
+
+    let mut dialler = peer("connect/endpoints", "the peer that dials twice opens");
+    world.turns_to_rest();
+    // SAFETY: the session is a live one of the test's.
+    let zid = unsafe { z_info_zid(z_session_loan(&*dialler)) }.id;
+    assert_eq!(links.came.read(), (2, Some(zid)));
+    assert_eq!(transports.came.read(), (1, Some(zid)));
+
+    assert_eq!(world.close(&mut dialler), Z_OK);
+    world.turns_to_rest();
+    assert_eq!(links.went.read(), (2, Some(zid)));
+    assert_eq!(transports.went.read(), (1, Some(zid)));
+
+    undeclare_transports(of_transports);
+    undeclare_links(of_links);
+    world.end([listener, dialler]);
+}

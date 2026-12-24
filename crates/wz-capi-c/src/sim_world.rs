@@ -230,6 +230,8 @@ struct State {
     in_flight: Vec<(End, Vec<u8>)>,
     /// The transport whose writes are read on their way, and what it wrote ([`World::tap`]).
     tap: Option<(usize, Vec<u8>)>,
+    /// The transport whose writes go nowhere ([`World::silence`]).
+    silent: Option<usize>,
 }
 
 impl State {
@@ -247,9 +249,45 @@ impl State {
     }
 }
 
+/// How many calls the sessions of a world made of its transports, which a test's thread waits on
+/// for those of a session the library drives ([`World::turns_beside`]).
+#[derive(Default)]
+struct Acts {
+    made: std::sync::Mutex<usize>,
+    more: std::sync::Condvar,
+}
+
+impl Acts {
+    /// Count a call whose effect on the world is there to see.
+    fn made_one(&self) {
+        *self
+            .made
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        self.more.notify_all();
+    }
+
+    fn so_far(&self) -> usize {
+        *self
+            .made
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Wait until more than `seen` were made.
+    fn wait_past(&self, seen: usize) {
+        let made = self
+            .made
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _more = self.more.wait_while(made, |made| *made <= seen);
+    }
+}
+
 /// A network of streams between sessions of this ABI, and the turns that step them.
 pub(crate) struct World {
     state: Mutex<State>,
+    acts: Acts,
     #[cfg(feature = "time-base")]
     time: WorldTime,
 }
@@ -293,6 +331,7 @@ impl World {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State::default()),
+            acts: Acts::default(),
             #[cfg(feature = "time-base")]
             time: WorldTime::of(StillClock::new(LOOKS)),
         })
@@ -306,6 +345,7 @@ impl World {
     pub(crate) fn timed_by_looks(step_ms: u64) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State::default()),
+            acts: Acts::default(),
             time: WorldTime::of(StillClock::of_this_thread(LOOKS, step_ms)),
         })
     }
@@ -350,7 +390,18 @@ impl World {
     // As `Self::refuse_listens`.
     #[allow(dead_code)]
     pub(crate) fn open_threaded(self: &Arc<Self>, entries: &[(&str, String)]) -> (ZResult, Node) {
-        self.open_driven(WZ_CAPI_C_DRIVE_LIBRARY, true, entries, by_z_open)
+        self.open_threaded_by(entries, by_z_open)
+    }
+
+    /// As [`Self::open_threaded`], by the door `by` calls ([`Self::open_by`]).
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn open_threaded_by(
+        self: &Arc<Self>,
+        entries: &[(&str, String)],
+        by: impl FnOnce(*mut z_owned_session_t, *mut z_moved_config_t) -> ZResult,
+    ) -> (ZResult, Node) {
+        self.open_driven(WZ_CAPI_C_DRIVE_LIBRARY, true, entries, by)
     }
 
     /// As [`Self::open_threaded`], over no transport, which refuses a config that scouts or names no
@@ -615,6 +666,14 @@ impl World {
         self.state().wide = true;
     }
 
+    /// Have what `node` writes to its links from here on taken and go nowhere, as a network that lost
+    /// one way of it: the node is told nothing, and what is sent to it still arrives.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn silence(&self, node: &Node) {
+        self.state().silent = Some(node.transport);
+    }
+
     /// Read on its way what `node` writes to its links from here on ([`Self::tapped`]).
     // As `Self::refuse_listens`.
     #[allow(dead_code)]
@@ -634,13 +693,16 @@ impl World {
     /// Carry `bytes` from `from` to the other end of its stream: `None` for an end with no
     /// stream, or one the other end's transport refused.
     fn carry(&self, from: End, bytes: &[u8]) -> Option<wz_capi_c_link_result_t> {
-        let (to, wide, behind) = {
+        let (to, wide, behind, lost) = {
             let state = self.state();
             let to = state.peer_of(from)?;
             let behind = state.in_flight.iter().any(|(end, _)| *end == to);
-            (to, state.wide, behind)
+            let lost = state.silent == Some(from.transport);
+            (to, state.wide, behind, lost)
         };
-        let taken = if behind {
+        let taken = if lost {
+            Z_OK
+        } else if behind {
             WZ_CAPI_C_E_LINK_FULL
         } else {
             self.hand(to, bytes)
@@ -821,6 +883,30 @@ impl World {
     #[cfg(feature = "time-base")]
     pub(crate) fn now_ms(&self) -> u64 {
         self.time.clock.now_ms()
+    }
+
+    /// Turn the world until `done` holds, a pass for each call its sessions make: for what a session
+    /// the library drives brings about on threads of its own, which no pass steps, so a run it
+    /// never does stays here.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn turns_beside(&self, done: impl Fn() -> bool) {
+        loop {
+            let seen = self.acts.so_far();
+            self.turns(1);
+            if done() {
+                return;
+            }
+            self.acts.wait_past(seen);
+        }
+    }
+
+    /// Move the world's time on by `ms` at once, no session of it stepped.
+    // As `Self::refuse_listens`.
+    #[cfg(feature = "time-base")]
+    #[allow(dead_code)]
+    pub(crate) fn advance_ms(&self, ms: u64) {
+        self.time.clock.advance_ms(ms);
     }
 
     /// Turn the world `passes` times over, its time standing still: for a world that cannot rest, a
@@ -1026,7 +1112,9 @@ unsafe extern "C" fn opened(
             if refused {
                 return WZ_CAPI_C_LINK_CLOSED;
             }
-            side.world.dial(end, locator)
+            let answer = side.world.dial(end, locator);
+            side.world.acts.made_one();
+            answer
         }
         _ => WZ_CAPI_C_LINK_CLOSED,
     }
@@ -1054,7 +1142,9 @@ unsafe extern "C" fn sent(
         transport: side.transport,
         link,
     };
-    match side.world.carry(from, bytes) {
+    let carried = side.world.carry(from, bytes);
+    side.world.acts.made_one();
+    match carried {
         Some(WZ_CAPI_C_LINK_OK) => {
             // SAFETY: the session's out-parameter for the call.
             unsafe { *written = bytes.len() };
@@ -1072,6 +1162,7 @@ unsafe extern "C" fn closed(context: *mut c_void, link: wz_capi_c_link_t) {
         transport: side.transport,
         link,
     });
+    side.world.acts.made_one();
 }
 
 unsafe extern "C" fn drained(context: *mut c_void, link: wz_capi_c_link_t) {
@@ -1081,6 +1172,7 @@ unsafe extern "C" fn drained(context: *mut c_void, link: wz_capi_c_link_t) {
         transport: side.transport,
         link,
     });
+    side.world.acts.made_one();
 }
 
 unsafe extern "C" fn dropped(context: *mut c_void) {
