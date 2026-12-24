@@ -128,7 +128,7 @@ impl SessionHost {
     /// The wall clock's time as the session reads it, an NTP64 word: what a hosted publisher stamps
     /// a sample with on a node that holds no clock.
     pub fn wall_ntp64(&self) -> u64 {
-        self.engine.wall_ntp64().unwrap_or_else(wall_clock_ntp64)
+        SessionApi::wall_ntp64(&*self.engine).unwrap_or_else(wall_clock_ntp64)
     }
 
     /// What reads the samples a subscriber hosted on the session delivers, as the session's own
@@ -150,7 +150,7 @@ impl WallClock {
     pub fn of(session: &Session) -> Self {
         let told = SessionHost::of(session)
             .ok()
-            .filter(|host| host.engine.wall_ntp64().is_some());
+            .filter(|host| SessionApi::wall_ntp64(&*host.engine).is_some());
         Self(told.map(|host| EngineHolder::downgrade(&host.engine)))
     }
 
@@ -158,7 +158,7 @@ impl WallClock {
     pub fn now(&self) -> uhlc::NTP64 {
         let told = self.0.as_ref().and_then(EngineHold::upgrade);
         uhlc::NTP64(
-            told.and_then(|engine| engine.wall_ntp64())
+            told.and_then(|engine| SessionApi::wall_ntp64(&*engine))
                 .unwrap_or_else(wall_clock_ntp64),
         )
     }
