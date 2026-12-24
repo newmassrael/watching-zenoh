@@ -1,0 +1,16 @@
+title = "a link's parameters written once, over no zeros"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.1"
+status = "branch"
+branch = "open-params-1224"
+change = "I02fdc3368f70ee1d2c7fcfeabc4cc49993f0a4f1"
+families = ["rest"]
+cases = ["*"]
+owner = "one-owner"
+# These steps do not win the open call (OE's row has the figures). Every link made pays this one.
+# The kernel of a link's session was zeroed whole, 2,600 B, and its 1,080 B of parameters written
+# over the zeros. Nobody reads a zero as a promise: init_core writes every field, and the zeros
+# beside the parameters let the compiler leave out the stores of zero, so those stay.
+# Estimated 2,550 instructions less a link. The gain is of the count and not of time: a fill of
+# 2,048 B and more is one repeated store that the counter counts once a byte. Measured: not yet.
+deletes = ["the zeros under a kernel's parameters, written before them"]
