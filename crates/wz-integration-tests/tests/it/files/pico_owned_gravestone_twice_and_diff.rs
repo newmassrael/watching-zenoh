@@ -27,6 +27,7 @@ use wz_integration_tests::common::{
     zenoh_pico_shared_library,
 };
 use wz_integration_tests::owned_probe;
+use wz_integration_tests::two_libraries::lines_agree;
 
 /// The probe of the header, compiled once and linked twice, both run: the two stdouts and the
 /// types walked whole.
@@ -130,26 +131,7 @@ fn every_owned_type_on_wz_capi_pico_follows_the_move_rule_as_real_libzenohpico()
 
     let wz: Vec<&str> = wz_stdout.lines().collect();
     let reference: Vec<&str> = ref_stdout.lines().collect();
-    let mut differing: Vec<String> = Vec::new();
-    for (i, expected) in reference.iter().enumerate() {
-        match wz.get(i) {
-            Some(actual) if actual == expected => {}
-            Some(actual) => differing.push(format!("  wz: {actual}\n  ref: {expected}")),
-            None => differing.push(format!("  wz: <missing>\n  ref: {expected}")),
-        }
-    }
-    for extra in wz.iter().skip(reference.len()) {
-        differing.push(format!("  wz: {extra}\n  ref: <missing>"));
-    }
-    assert!(
-        differing.is_empty(),
-        "{} of {} probe line(s) differ between wz's pico ABI and the real libzenohpico, over {} \
-         owned type(s):\n{}",
-        differing.len(),
-        reference.len(),
-        walked.len(),
-        differing.join("\n")
-    );
+    lines_agree(&wz, &reference);
 }
 
 /// The value after `=` on the line whose key is `key`, or a marker.

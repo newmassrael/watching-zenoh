@@ -805,6 +805,23 @@ mod resident {
             "CONTROL: an open over memory said not zero writes them: {written:?}"
         );
     }
+
+    /// An open makes no page of the rows of the engine's own tables resident, whole pages of which
+    /// lie in the arena: the operations' plans and the lists of the subscribers published among them.
+    /// The CONTROL is the same open over pages said not zero, which writes the arena zero. Turned
+    /// red by a table's maker that writes its rows, or by a field the open writes laid among them.
+    #[cfg(all(wz_rows_apart, wz_plans, wz_pushes_apart))]
+    #[test]
+    fn an_open_leaves_the_rows_of_the_engines_own_tables_unwritten() {
+        static ZERO: Recorded = Recorded::new(true);
+        static WRITTEN: Recorded = Recorded::new(false);
+        const ROWS: [&str; 1] = ["engine rows"];
+        let unwritten = pages_once_opened(&ZERO, &ROWS);
+        assert!(unwritten[0].0 > 0, "CONTROL: whole pages: {unwritten:?}");
+        assert_eq!(unwritten[0].1, 0, "a page of the rows is resident");
+        let written = pages_once_opened(&WRITTEN, &ROWS);
+        assert_eq!(written[0].0, written[0].1, "CONTROL: {written:?}");
+    }
 }
 
 /// A session's shape over the host's links that open no stream (its UDP socket alone) is one of datagrams alone whatever its config
