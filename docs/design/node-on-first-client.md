@@ -136,7 +136,7 @@ outlive a guard under `rwlock` today, and step 1 has to give each an answer:
 
 | Holder outside the guard | Where | Answer |
 |---|---|---|
-| a chain of fragments sent off the router's threads, with the lane's mark | `router_forward/egress.rs` @ `fn send_chain_off_thread(` | the mark is a bit of the face row beside the row's generation. A row is given to a new face only once no lane is marked, so at most one row a face place waits |
+| a chain of fragments sent off the router's threads, with the lane's mark | `router_forward/egress.rs` @ `fn send_chain_off_thread(` | the mark is a bit of the face row's word, beside the count of the faces the row has held. The chain takes its mark away by one compare and exchange of that word, which does nothing once the row holds another face, so a chain does not keep the row |
 | a source that waits at its gate | `router_forward/egress.rs` @ `fn gate_of(` | the wait is on the face's place and generation; a face that leaves wakes it |
 | the waker a destination's link calls once it has room | `router_forward/egress.rs` @ `room_waker` | the same place and generation; one that names a past generation does nothing |
 | a reading of every face with the tables let go (counters, close, status) | `router_forward.rs` @ `fn with_links<R>(` | walks the places, taking one face's link at a time |
@@ -148,17 +148,25 @@ being reached through the route once the first had left. The rule in its stead:
 
 - a face that leaves gives up its place in the write that takes it out of the tables, and the place
   is *retired*, not free: no register takes it;
-- a retired place is free once no read of the tables that began before that write is still held,
-  and no mark of the place is (the first three holders of the table above). Under `rwlock` the
-  first is so when the write ends, as a write starts after every read before it and a delivery holds
-  its read from the route it reads to its last send. Under `snapshot` it is so once the versions
-  published before the write are let go (`TablesHold::synchronize` waits for that);
+- a retired place is free once no read of the tables that began before that write is still held.
+  Under `rwlock` that is so when the write ends, as a write starts after every read before it and a
+  delivery holds its read from the route it reads to its last send. Under `snapshot` it is so once
+  the versions published before the write are let go. `deregister` waits for that before it returns
+  (`TablesHold::synchronize`), and gives the place back then;
 - the write that retires a place takes it out of every route the tables keep, so a read that starts
   after the write finds no route that names it. A leg kept for an alias is served only from the memo
   the tables hold, and the write gives them another;
 - what holds a place outside a read (a chain sent off the router's threads, a source at its gate, a
-  link's waker, a reading of every face) keeps the face's id beside it, which is never given twice,
-  and does nothing where the place holds another.
+  link's waker) keeps beside it the count of the faces the place has held, and not the face's id: the
+  engine names a face by its session's row, which another link takes. The count and the marks are one
+  word, so a mark is made or taken away by one compare and exchange, and one of an earlier face
+  changes nothing. Nothing is sent on the strength of a mark.
+
+**Retired places do not pile up.** The session keeps a face's row until `deregister` has returned, so
+the places held and retired together are never more than the session's face rows, and there are as
+many places. A new face is then neither refused nor made to wait for a retired place: a link past
+`MAX_FACES` is closed unread, as it is without a router. What waits is the thread that takes the face
+out, as it does now, for the message each older read is routing.
 
 A generation compared at each send was weighed and is not the rule. The compare and the send are two
 steps: the face could leave and another take its place between them, and the message would go to the
@@ -167,7 +175,9 @@ send reads nothing for it.
 
 Proof: every order of two threads, one that delivers through a route it has read and one that takes
 the route's face out and seats another. No message sent through the old route reaches the new face,
-under either sharing. Red with a retired place given out at once.
+under either sharing. Red with a retired place given out at once. A second scene has a chain end
+after its destination's place was given away, beside a chain of the new face on the same lane: the new
+face's mark stays. Red with the mark taken away without the count.
 
 **`snapshot` over planned rows: two copies, never more.** Today its retired versions are a list
 with no bound, freed as readers let them go. The choices:
