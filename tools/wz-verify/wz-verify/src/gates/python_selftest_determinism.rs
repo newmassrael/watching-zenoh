@@ -510,7 +510,7 @@ fn arm_of(source: &str) -> Option<Arm> {
 
 /// The members of a population (path and text), and each file that carries the constant in no
 /// shape this reads with why, each sorted.
-fn members(sources: &[(String, String)]) -> (Vec<String>, Vec<(String, String)>) {
+fn members(sources: &[(String, String)]) -> Population {
     let mut sorted: Vec<&(String, String)> = sources.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     let (mut member, mut unread) = (Vec::new(), Vec::new());
@@ -524,9 +524,12 @@ fn members(sources: &[(String, String)]) -> (Vec<String>, Vec<(String, String)>)
     (member, unread)
 }
 
+/// Each member's path, and each file no shape reads with why.
+type Population = (Vec<String>, Vec<(String, String)>);
+
 /// The members of the tree, and its files no shape reads: what every form of the gate goes by, so
 /// the listing names what the check runs.
-fn population(corpus: &Corpus) -> Result<(Vec<String>, Vec<(String, String)>), String> {
+fn population(corpus: &Corpus) -> Result<Population, String> {
     Ok(members(&tracked_sources(corpus)?))
 }
 
