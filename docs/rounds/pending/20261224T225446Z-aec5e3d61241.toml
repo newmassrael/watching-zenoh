@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tokio engine's six tests of a scouting over a real multicast group leave. What only the host can answer is asked of the host's own socket by a new test, and the rest is held by the cooperative engine's tests, one of them new.
+'''
+changes = '''
+- A scouting window's group socket is read on the host: its own Scout comes back, a stranger's answer is heard, and another group on the same port is not.
+- A node named by a tls/ locator, as a scouting names one, is dialled over the TLS its session was opened with.
+- scouting_multicast_loopback goes, with its leg of the opt-in multicast layer; the new test needs no opt-in and runs in the host crate's own leg.
+- The hosted multicast probe runs the host's scouting file, which is now built on Windows as well.
+'''
+verification = '''
+- The two new tests and the two that were there pass as they stand; the TLS one passes with a certificate and in the build of the pre-shared key.
+- Each fails with a defect in: a socket bound to every address that keeps every datagram, a tls/ locator dialled in the clear, an empty answer that ends the window, a found node not dialled.
+- Clippy is clean for wz-runtime-posix with host-multicast and scout-group-socket, for wz-capi-coop with link-expiry, listen and quic-datagram, for wz-runtime-tokio in its plain build and with scouting-active and transport-link-tls, and for wz-host-test-support.
+- The static gates pass.
+'''
+carry = '''
+- The host's scouting file was not run on Windows or macOS: the hosted multicast probe, which is observed and does not gate, gives the first verdict there.
+- An endpoint that states no first wait beside one that waits is still tried again with it.
+'''
