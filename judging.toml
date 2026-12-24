@@ -1,0 +1,7 @@
+value = "fbd8ca1c57c7a56c992b461e426cc6a266d4d940"
+at = 1798070954
+
+[[prefixes]]
+items = [3583, 3584, 3585, 3586, 3587, 3588, 3589, 3590, 3592, 3593, 3594, 3596, 3597, 3598, 3599, 3600, 3602, 3604, 3606, 3607, 3608, 3609, 3610, 3611, 3612]
+verdict = "derive-failed"
+said = "the derive actions wz-config-write abi-file file-round census-shards size-file size-view feature-models regen-codegen formal-transport-models crossimpl-links: abi-file failed (exit 1)"
