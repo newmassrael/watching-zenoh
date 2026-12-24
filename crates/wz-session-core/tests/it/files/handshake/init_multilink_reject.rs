@@ -15,33 +15,69 @@
 //! an arm that set the wrong reason would otherwise still tear the session
 //! down and pass every test that only looks at the state.
 
-#![cfg(all(
-    feature = "transport-unicast",
-    feature = "codec-init-body",
-    feature = "transport-multilink"
-))]
-
 use std::sync::Arc;
 
+use super::world::{
+    close_the_peer_reads, fixture_params_of_each_establishment_failure,
+    fixture_session_init_params, new_session_actions, new_session_engine, poll_and_dispatch_one,
+    LifecycleRecordingDriver, QueueDriver, SetClock,
+};
 use wz_codecs::wire_const::T_MID_CLOSE;
-use wz_runtime_tokio::multilink::{accept_multilink_dispatch, open_multilink_dispatch};
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_fsm_unicast::{
+use wz_session_core::auth_dispatch::{AuthError, AuthMethod, AuthSubExt};
+use wz_session_core::close_reason::CloseReason;
+use wz_session_core::driver_loop::DriverLoopOutcome;
+use wz_session_core::extmultilink::MultiLinkDispatch;
+use wz_session_core::inbound::{parse_inbound, InboundFrame};
+use wz_session_core::link::{BoxedLinkDriver, LinkEvent, RxFrame};
+use wz_session_core::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
 };
-use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver, CloseReason,
-    DriverLoopOutcome, SessionInitParams,
-};
-use wz_runtime_tokio::{LinkEvent, RxFrame};
-use wz_runtime_tokio_test_support::{
-    close_the_peer_reads, fixture_params_of_each_establishment_failure,
-    fixture_session_init_params, LifecycleRecordingDriver, QueueDriver,
-};
-use wz_session_core::auth_dispatch::{AuthError, AuthSubExt};
-use wz_session_core::extmultilink::{decode_multilink_ext, MULTILINK_EXT_EID};
-use wz_session_core::inbound::{parse_inbound, InboundFrame};
+use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_wire_fixtures::craft_initsyn_wire_with_multilink;
+
+/// The key an initiator offers here.
+const KEY: [u8; 3] = [0x02, 0xAB, 0xCD];
+
+/// A responder that reads one key, [`KEY`], and refuses any other offer as one it cannot read. The
+/// key method two nodes run is the `wz-auth` crate's, whose own tests hold which offers it reads;
+/// what the session does with the method's answer is read here.
+#[derive(Default)]
+struct OneKey {
+    challenge: Option<u64>,
+    key: Option<Vec<u8>>,
+}
+
+impl AuthMethod for OneKey {
+    fn id(&self) -> u8 {
+        0x1
+    }
+
+    fn accept_recv_init_syn(&mut self, sub: Option<AuthSubExt<&[u8]>>) -> Result<(), AuthError> {
+        match sub {
+            Some(AuthSubExt::Zbuf(body)) if body == KEY => {
+                self.key = Some(body.to_vec());
+                Ok(())
+            }
+            _ => Err(AuthError::Decode),
+        }
+    }
+
+    fn accept_init_ack(&mut self) -> Result<Option<AuthSubExt>, AuthError> {
+        Ok(self.challenge.map(|_| AuthSubExt::Zbuf(KEY.to_vec())))
+    }
+
+    fn set_challenge_nonce(&mut self, nonce: u64) {
+        self.challenge = Some(nonce);
+    }
+
+    fn accept_challenge(&self) -> Option<u64> {
+        self.challenge
+    }
+
+    fn captured_peer_key_bytes(&self) -> Option<Vec<u8>> {
+        self.key.clone()
+    }
+}
 
 /// What a multilink acceptor did with one InitSyn: the outcome of the
 /// dispatch, the state it reached, the reason it recorded, the reason byte of
@@ -54,20 +90,20 @@ struct Answer {
     answered: bool,
 }
 
-async fn multilink_acceptor_answers(params: SessionInitParams, init_syn_wire: Vec<u8>) -> Answer {
+fn multilink_acceptor_answers(params: SessionInitParams, init_syn_wire: Vec<u8>) -> Answer {
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
     let actions =
-        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
     // The dispatch an accept seam that negotiates multilink installs; without
     // it the `0x4` extension is not read at all and nothing could be refused.
-    actions.install_multilink_dispatch(accept_multilink_dispatch());
+    actions.install_multilink_dispatch(MultiLinkDispatch::new(Box::new(OneKey::default())));
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     engine.process_event(E::InboundStart);
 
     let mut queue = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(init_syn_wire))]);
-    let outcome = poll_and_dispatch_one(&mut queue, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut queue, &actions, &mut engine);
 
     let mut close_byte = None;
     let mut answered = false;
@@ -94,28 +130,14 @@ async fn multilink_acceptor_answers(params: SessionInitParams, init_syn_wire: Ve
     }
 }
 
-/// The `0x4` body a wz initiator offers: its ephemeral public key, as the
-/// open-side dispatch encodes it.
-fn an_initiator_key_body() -> Vec<u8> {
-    let ext = open_multilink_dispatch()
-        .open_init_syn()
-        .expect("the open-side dispatch produces its InitSyn offer")
-        .expect("an open-side dispatch always offers its key");
-    match decode_multilink_ext([&ext], MULTILINK_EXT_EID) {
-        Some(AuthSubExt::Zbuf(body)) => body.to_vec(),
-        other => panic!("the InitSyn offer is a ZBuf; got {other:?}"),
-    }
-}
-
 /// A `0x4` body that names a modulus five bytes long and carries none of them
 /// is not a key: the responder cannot read it, the dispatch names the decode
 /// failure, the acceptor does not answer, it records GENERIC, and the Close it
 /// sends, under an `establishment-failure` that sends one, says so.
-#[tokio::test]
-async fn an_unreadable_multilink_key_closes_generic_on_the_wire() {
+#[test]
+fn an_unreadable_multilink_key_closes_generic_on_the_wire() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
-        let answer =
-            multilink_acceptor_answers(params, craft_initsyn_wire_with_multilink(&[0x05])).await;
+        let answer = multilink_acceptor_answers(params, craft_initsyn_wire_with_multilink(&[0x05]));
         assert!(
             matches!(
                 answer.outcome,
@@ -148,13 +170,12 @@ async fn an_unreadable_multilink_key_closes_generic_on_the_wire() {
 /// answered with an InitAck and closes nothing. Without it the refusal above
 /// would also pass an acceptor that refused every InitSyn carrying the
 /// extension.
-#[tokio::test]
-async fn a_readable_multilink_key_is_answered() {
+#[test]
+fn a_readable_multilink_key_is_answered() {
     let answer = multilink_acceptor_answers(
         fixture_session_init_params(),
-        craft_initsyn_wire_with_multilink(&an_initiator_key_body()),
-    )
-    .await;
+        craft_initsyn_wire_with_multilink(&KEY),
+    );
     assert!(
         !matches!(answer.outcome, DriverLoopOutcome::AuthRejected(_)),
         "a readable multilink key must not be refused; got {:?}",

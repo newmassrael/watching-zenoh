@@ -25,6 +25,7 @@
     feature = "codec-response-final",
     feature = "session-extcompression",
     feature = "session-extqos",
+    feature = "session-extshm",
     feature = "session-unicast",
     feature = "session-unicast-accept",
     feature = "session-unicast-open",
@@ -42,10 +43,12 @@ mod world;
 mod handshake_cookie_fixed;
 mod handshake_stray_message;
 mod init_ack_patch_level;
+mod init_multilink_reject;
 mod init_qos_link_reject;
 mod init_region_name;
 mod init_syn_version;
 mod open_remote_bound;
+mod open_shm_reject;
 mod session_fsm_accepting_path;
 mod session_fsm_driver_loop;
 mod session_fsm_inbound_dispatch;
