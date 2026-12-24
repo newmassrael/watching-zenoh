@@ -148,6 +148,8 @@ use wz_session_core::transport_refusal::LinkOpenError;
 
 #[cfg(wz_leaders)]
 use super::leader_seat::{LentSet, NONE_LENT};
+#[cfg(feature = "interest-answer")]
+use super::link_writer::LinkWriter;
 #[cfg(feature = "group")]
 use super::room_wait::GroupsSent;
 
@@ -353,10 +355,11 @@ pub(crate) trait RecordActions {
     /// What the dispatch of a link's records stages its replies and its answers on.
     type Sink: ResponseSink + DeclareReplySink + LivelinessGetPrune;
 
-    /// The sink the face's records are answered through under the session's lock: `None` for a
-    /// group's, which answers none there.
+    /// The sink the face's records are answered through under the session's lock, for as long as
+    /// `leave` keeps every other writer out of the link: `None` for a group's, which answers none
+    /// there.
     #[cfg(feature = "interest-answer")]
-    fn sink(&self) -> Option<&Self::Sink>;
+    fn sink<'s>(&'s self, leave: &'s LinkWriter<'_>) -> Option<&'s Self::Sink>;
 
     /// Hold the replies the face's link sends from now on in their open frame, and say whether this
     /// call raised the hold (`SessionLinkActions::hold_replies`). Nothing is written, so the read
@@ -418,7 +421,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
 
     #[cfg(feature = "interest-answer")]
     #[inline(always)]
-    fn sink(&self) -> Option<&Self::Sink> {
+    fn sink<'s>(&'s self, _leave: &'s LinkWriter<'_>) -> Option<&'s Self::Sink> {
         Some(self)
     }
 
@@ -494,9 +497,9 @@ where
 
     #[cfg(feature = "interest-answer")]
     #[inline(always)]
-    fn sink(&self) -> Option<&A::Sink> {
+    fn sink<'s>(&'s self, leave: &'s LinkWriter<'_>) -> Option<&'s A::Sink> {
         match self {
-            FaceSink::Link(link) => link.sink(),
+            FaceSink::Link(link) => link.sink(leave),
             FaceSink::Group(_) => None,
         }
     }
@@ -2185,7 +2188,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(wz_place_waits)]
         let place = face.map_or(Lend::Empty, |face| face.site.try_hold_send());
         #[cfg(wz_place_waits)]
-        let held_off = matches!(place, Lend::Held);
+        let leave = LinkWriter::of(&place);
         // Worked where the face's records keep it, lent to the step: not taken out and written back.
         let owed = &mut *self.records.owed_answer;
         match engine.live() {
@@ -2199,12 +2202,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 None,
                 owed,
                 #[cfg(wz_place_waits)]
-                held_off,
+                leave.as_ref(),
             ),
             None => *owed = super::replay::OwedAnswers::default(),
         }
         #[cfg(wz_place_waits)]
         {
+            let held_off = leave.is_none();
             drop(place);
             // Left once the answer is kept, so the read the holder wakes finds it.
             if let (true, Some(face)) = (held_off, face) {
@@ -7943,6 +7947,25 @@ fn a_faces_place_lies_in_its_row_and_the_block_is_the_row() {
         locked >= start && locked + place <= start + row,
         "the place lies inside its row"
     );
+}
+
+/// The leave to write is refused where a face's place is held and given where it holds no link,
+/// whose face has no other writer. Turned red by a leave given past a held place, or refused past
+/// an empty one, whose face's answers would then wait for a holder that is not there.
+#[cfg(all(test, feature = "std", feature = "interest-answer", wz_place_waits))]
+#[test]
+fn a_held_place_gives_no_leave_to_write_and_an_empty_one_does() {
+    type Sent = wz_runtime_coop::faces::SiteSend<
+        'static,
+        DirectLock,
+        DirectParts<
+            crate::tests::HostLinks,
+            wz_runtime_posix::host::Clock,
+            wz_capi_port::PortCallbacks,
+        >,
+    >;
+    assert!(LinkWriter::of(&Lend::<Sent>::Held).is_none());
+    assert!(LinkWriter::of(&Lend::<Sent>::Empty).is_some());
 }
 
 /// A row is made in its front (`PeerRow::MADE_BYTES`), which is under a page: its making writes
@@ -16025,16 +16048,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: HeldFace,
         read: Option<&InPlaceRecord<'_, '_>>,
         owed: &mut super::replay::OwedAnswers,
-        #[cfg(wz_place_waits)] held_off: bool,
+        #[cfg(wz_place_waits)] leave: Option<&LinkWriter<'_>>,
     ) {
+        #[cfg(not(wz_place_waits))]
+        let session = LinkWriter::of_session(held);
+        #[cfg(not(wz_place_waits))]
+        let leave = Some(&session);
         #[cfg(test)]
         if read.is_some() {
             self.takes.record_entries[RecordKind::Interest as usize]
                 .fetch_add(1, Ordering::Relaxed);
         }
-        let Some(sink) = answer.sink() else {
-            *owed = super::replay::OwedAnswers::default();
-            return;
+        let sink = match leave.map(|leave| answer.sink(leave)) {
+            // Another send holds the face's place.
+            None => None,
+            Some(Some(sink)) => Some(sink),
+            Some(None) => {
+                *owed = super::replay::OwedAnswers::default();
+                return;
+            }
         };
         let keeps = held.0.engine.asks_faces() && answer.holds_client_south();
         // Put off out of line where the session answers an id once while its answer is owed; one
@@ -16050,15 +16082,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             }
         }
-        held.0.hand().step_link_answer(
-            face,
-            read,
-            owed,
-            keeps,
-            sink,
-            #[cfg(wz_place_waits)]
-            held_off,
-        );
+        held.0
+            .hand()
+            .step_link_answer(face, read, owed, keeps, sink);
     }
 
     /// A client's Interest of the face `records` reads, which the session answers none of, kept

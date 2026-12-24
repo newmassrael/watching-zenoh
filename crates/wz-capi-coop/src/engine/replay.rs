@@ -2406,8 +2406,8 @@ pub(super) fn answer_link<
 /// Answer `asked` through `sink`, its face's actions, whose link is `link`, from `start`
 /// ([`answer_link`]): whether the aggregated subscribers were declared by its kept row's id. What
 /// is left of it is kept in `owed`, written where it is kept, where the link had no room, and
-/// `owed` is left empty where nothing is left. Where another send holds its face's place
-/// (`held_off`), nothing is written and it is kept from `start`, waiting for that place.
+/// `owed` is left empty where nothing is left. With no `sink`, another send holding its face's
+/// place, nothing is written and it is kept from `start`, waiting for that place.
 // One body for an Interest answered as it is read and for one kept owed behind another's answer.
 #[cfg(feature = "interest-answer")]
 #[inline(never)]
@@ -2419,19 +2419,18 @@ pub(super) fn answer_link_from<
     asked: &LinkInterest<'_>,
     start: AnswerProgress,
     link: FaceLink,
-    sink: &S,
+    sink: Option<&S>,
     owed: &mut Option<OwedAnswer>,
-    #[cfg(wz_place_waits)] held_off: bool,
 ) -> bool {
-    #[cfg(wz_place_waits)]
-    if held_off {
+    let Some(sink) = sink else {
         if OwedAnswer::keep_link(owed, asked, start) {
+            #[cfg(wz_place_waits)]
             if let Some(owed) = owed {
                 owed.wait_place(true);
             }
         }
         return false;
-    }
+    };
     let (told_kept, stopped) = answer_link(tables, asked, start, link, sink);
     match stopped {
         // A key the session composed fits the buffer it is kept in.
