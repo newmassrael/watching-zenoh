@@ -186,6 +186,23 @@ token) add: open or declared; closed or undeclared with the owner alive; owner's
 under it. These are the classes of the owned, moved and loaned families; sections 4 and 7 use the
 same states, so the state machine is written once.
 
+### 3.4 Scenes: behaviour no class of a parameter shows
+
+A class varies what a call is given, and some behaviour is seen only after it returned: what a get
+hands its closure reply after reply, which node a session lists once it dialled one, what a time
+reads across a borrow. Such a cell is a **scene**, at parameter 0, played by its test on both
+libraries.
+
+- Every value a program states for an enum of an options struct has one scene, `"<value> 0 scene"`: the
+  test plays what the header promises of the value. The values are read from the headers at the pin
+  (`option_values` of `reference.json`): each enumerator of an enum that is a member of a
+  `..._options_t`, itself or through a struct it holds, but one that names another of its enum and one
+  the library reserves. A value with no row is a line of `not-compared.toml`, under the same ratchet as
+  a function (5.2). The first is `Z_CONSOLIDATION_MODE_MONOTONIC`, four replies of mixed times.
+- A function has as many as its tests hold differences no class reaches, `"<function> 0 scene-<name>"`,
+  beside the cells of its parameters. They compare no function whole: one with scenes alone stays in
+  `not-compared.toml`.
+
 ## 4. Oracle and verdict
 
 ### 4.1 One cell, two arms
@@ -235,11 +252,18 @@ returns, a mutex locked twice by a non-recursive lock is a refusal on both), and
 ### 4.5 When zenoh-pico is the defective side
 
 A row of verdict `pico-defect` holds the cell, zenoh-pico's place as a path and a text of it (the
-anchor form, which survives a pin move that shifts lines), and the test that shows both answers.
-The test states what zenoh-pico answers, what wz answers, and the arbiter that says zenoh-pico is
-wrong, asked in this order (owner 2026-12-18): the header's own documentation of the function,
-then zenoh-c at its pinned version, then zenoh at `UPSTREAM_VERSION`. The first that speaks to the
-cell decides what wz answers. The lane counts such cells apart, as `pico-defects`,
+anchor form, which survives a pin move that shifts lines), the promise that place breaks in the same
+form, and the test that shows both answers. The promise is the arbiter's, asked in this order (owner
+2026-12-18): zenoh-pico's public headers and documents, then zenoh-c at its pinned version, then
+zenoh at `UPSTREAM_VERSION`. The first that speaks to the cell decides what wz answers, and one of
+three verdicts follows (owner 2026-12-24):
+
+- zenoh-pico keeps its promise: `compared`, wz answers the same;
+- zenoh-pico breaks its promise: `pico-defect`, wz keeps the promise and never the defect;
+- nothing is promised and the input is one nobody can use: `stronger`, wz refuses it (4.3).
+
+A cell none of the three takes gets no row until the owner is asked. A judgement stands nowhere else:
+a comment of a crate that says the two differ names the cell (5.1). The lane counts such cells apart, as `pico-defects`,
 never as wz PARTIAL. The row is held both ways, as the decode differential holds its pinned
 disagreements (`scripts/run-ci.sh:20250-20256`): a pico-defect row whose cell stops diverging is
 red (zenoh-pico fixed it at a pin move, and wz is now the one that differs or the row is stale).
@@ -258,15 +282,16 @@ two row tables in the form of `scripts/lib/row_table.py`, one fact a line. One l
 the landing queue's text merge is enough and no merge driver is declared for them:
 
 - `deploy/capi-pico-differential/cells.toml`: one row a cell, `"<function> <parameter> <class>" =
-  "<verdict> ..."`, the parameter counted from 1 (0 for `call`). The verdicts:
+  "<verdict> ..."`, the parameter counted from 1 (0 for `call` and for a scene, 3.4). The verdicts:
   `compared <path>::<test>` (the cell is run against zenoh-pico and the records are equal);
   `stronger <path>::<test>` (zenoh-pico's behaviour is undefined there, and the test holds wz to
   4.3); `pico-defect` followed by zenoh-pico's place in the anchor form the tree cites it by (the
-  path under `vendor/zenoh-pico` in backticks, `@`, a text of that file in backticks) and
-  `by <path>::<test>` (4.5);
+  path under `vendor/zenoh-pico` in backticks, `@`, a text of that file in backticks), `against` and
+  the promise it breaks in the same form (under `vendor/zenoh-pico/include` or `vendor/zenoh-pico/docs`,
+  or a path of zenoh-c or of zenoh), and `by <path>::<test>` (4.5);
   `exempt <reason>`. The test's file must exist and name both the test and the function.
-- `deploy/capi-pico-differential/not-compared.toml`: one row a function not yet compared,
-  `"<function>" = "not compared"`.
+- `deploy/capi-pico-differential/not-compared.toml`: one row a function or a value of an option (3.4)
+  not yet compared, `"<name>" = "not compared"`.
 
 It builds nothing and runs in seconds, in Layer C0. It is red when:
 
@@ -285,7 +310,13 @@ It builds nothing and runs in seconds, in Layer C0. It is red when:
   not know, evidence whose file is absent or does not name the test and the function, an exemption
   with no reason, or a zenoh-pico place whose text is not in its file at the pin;
 - a function is listed as not compared and has rows (the list must shrink in the same commit), or
-  is listed and no longer exported.
+  is listed and no longer exported;
+- a `pico-defect` row states no promise, a promise that is a body of zenoh-pico, or one whose text is
+  not in the header or document it names. The text of a promise of zenoh-c or of zenoh is looked up in
+  the pinned checkout by the gate that resolves every such citation of the tree
+  (`scripts/wz-verify.sh upstream_citation_anchor_gate`, Layer Z), and this one holds its form;
+- a value of an option has a row in neither table, as for a function (3.4);
+- a comment of a source under `crates` names a cell (`cell` and the row's key in backticks) no row has.
 
 ### 5.2 The number, as a ratchet
 
@@ -311,6 +342,12 @@ functions left the list (bodies zenoh-pico's headers define, which its library d
 and 126 entered it (the `ze_` API and the internal functions the header bodies call). The twice-and-diff
 legs of section 0 compare some cells already; they enter the table when a row names the test that
 shows each cell, never by a count.
+
+The comments are held by the same arm. A paragraph of line comments under `crates` that says zenoh-pico
+and wz differ and names no cell is counted, and `--added` refuses a range that ends with more of them,
+over the sources it changes, than it began with; what it adds is then named line by line. The number
+is stored nowhere: `--check` prints it, and it only falls. A comment that judged for itself is how two
+sources came to say the opposite of one MONOTONIC get, and the wrong one was read.
 
 The figure joins `docs/completeness-scoreboard.md` as a fifth criterion when the cell runner
 lands (step 4 of 9.3): `e.pico-functions.not-compared` read from the gate, locked at 0 when it
@@ -612,3 +649,8 @@ What it still would not catch:
    profile's configuration lets a program bind, read from the built library and its headers, never
    by a prefix of names (2.1). A function zenoh-pico exports there and wz does not is a red
    `missing` cell until wz exports it or a reason exempts it (5.1).
+10. zenoh-pico's defects are not followed (owner 2026-12-24): where it breaks a promise of its headers
+    and documents, of zenoh-c or of zenoh, wz keeps the promise; where nothing is promised and a
+    program can lean on what it does, wz does the same; what neither settles is asked (4.5).
+11. The verdict stands in one place (owner 2026-12-24): the row of the cell. A comment names the cell
+    and a test holds its row; neither decides (5.1, 5.2).

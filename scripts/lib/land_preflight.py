@@ -52,14 +52,15 @@ before submission: nothing of them has to wait for the integrator.
      merges of its range, the merge drivers of this clone, its Rust sources' format, a module it removes, the fleet's plan it moves,
      the layer of its test modules, the pinning lock's features, the capability macros its profiles turn on
      with no pending record, which is waited for to its end, the feature-gate tables' decision of each
-     non-default feature): a candidate's refusal holds every
+     non-default feature, the waits of its host tests): a candidate's refusal holds every
      item behind it, and these are the gates whose refusal the folder that submits can read now
      (`TIP_GATES`); and, beside them and no gate of the hook, the arms of the gate modules of
      scripts/lib the item changes or that declare they read a path it changes, each an arm that
      builds nothing (`changed_gate_selftests.py --range`, gate `arms`), so a table one commit
      changes meets the module that reads it before the landing and not in a lane after it; whether each
      tool of scripts/lib the item changes has its memory budget and holds itself to it
-     (`tool_memory_gate.py --range`, gate `tools`); whether
+     (`tool_memory_gate.py --range`, gate `tools`); whether each test it adds behind a feature has a
+     leg that builds it, and each leg it adds a test (`leg_filter_gate.py --range`, gate `legs`); whether
      the lanes declare what the item's workspaces hold, where it moves a manifest, a lock, the
      declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether the landing
      can write the feature models its crates' manifests give (`sce_feature_model.py --owed`, gate `model`,
@@ -67,7 +68,8 @@ before submission: nothing of them has to wait for the integrator.
      the item adds to the findings of the C ABIs' pending records (`abi_register.py --added`, gate
      `abi`), whose words the landing files into rows that never change; the lines it adds to the
      list of pico functions not compared with zenoh-pico for a function the item's drawing of
-     zenoh-pico did not gain (`capi_pico_differential.py --added`, gate `pico-diff`); the size
+     zenoh-pico did not gain, and the comments it adds to a crate that judge zenoh-pico and name no
+     cell (`capi_pico_differential.py --added`, gate `pico-diff`); the size
      steps whose change the item carries and files nowhere (`size_register_gate.py --unfiled`, gate
      `size`); whether a script of the item writes an object no ref names outside a scope of its
      own (`git_tree.py --check`, gate `scopes`); and what the item puts into the tree that the gates
@@ -300,9 +302,8 @@ TIP_GATES = (
     TipGate("1f", "scripts/lib/runci_plan.py",
             ("python3", "-I", "-B", "scripts/lib/runci_plan.py", "--check", "--tree", "{range}")),
     TipGate("1g", WZ_VERIFY,
-            ("bash", WZ_VERIFY, "deterministic_test_layer_gate", "--check"),
-            clean=("crates", "docs/deterministic-tests"),
-            reads=("crates", "docs/deterministic-tests", "tools/wz-verify"), binary=True),
+            ("bash", WZ_VERIFY, "deterministic_test_layer_gate", "--check", "--base", "{start}"),
+            clean=("crates",), reads=("crates", "tools/wz-verify"), binary=True, waited=True),
     TipGate("1h", "scripts/lib/capi_library_build.py",
             ("python3", "-I", "-B", "scripts/lib/capi_library_build.py", "--check", "{head}:")),
     TipGate("1j", "scripts/lib/capi_abi_baseline_gate.py",
@@ -312,6 +313,18 @@ TIP_GATES = (
             clean=("crates", "scripts/lib"), reads=("crates", "scripts/lib/feature_gate_diagnostic.py")),
     TipGate("1m", "scripts/lib/neutral_basis_gate.py",
             ("python3", "-I", "-B", "scripts/lib/neutral_basis_gate.py", "--range", "{range}")),
+    # 1g and 1n read two whole trees, past what the others are given, and no lane counts against a base:
+    # what one did not end here only the queue would say, so both are waited for.
+    TipGate("1n", WZ_VERIFY,
+            ("bash", WZ_VERIFY, "host_test_rule_gate", "--check", "--base", "{start}"),
+            clean=("crates",), reads=("crates", "tools/wz-verify"), binary=True, waited=True),
+    # No gate of the hook: a test the item adds behind a feature no leg builds, and a leg of its own that
+    # selects none (leg_filter_gate.py, "Who answers for one"). What two items make together is no item's,
+    # so the landing writes it down and refuses nothing. A leg that selects none judges nothing on main
+    # until Layer C0s says so, and the reading is past what the others are given, so it is waited for.
+    TipGate("legs", "scripts/lib/leg_filter_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/leg_filter_gate.py", "--range", "{range}"),
+            judge="the landing files the test as owed a leg", waited=True),
     # No gate of the hook: what the lanes declare held to the workspaces and the dispatch table. An item
     # that moved a workspace left every package 42 lanes declared naming none, each of them then keyed by
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.
@@ -347,14 +360,14 @@ TIP_GATES = (
             ("python3", "-I", "-B", "scripts/lib/abi_register.py", "--added", "{range}"),
             judge="its filing and the lanes judge it"),
     # No gate of the hook: a line the item adds to the list of the pico functions not compared with
-    # zenoh-pico for a function the item's drawing of zenoh-pico did not gain
-    # (capi_pico_differential.py --added). Layer C0's --check reads one tree and cannot tell why a
-    # line is there, so nothing after the landing judges it, and an item that does not move the list
-    # cannot add one.
+    # zenoh-pico for a function the item's drawing of zenoh-pico did not gain, and a comment it adds to
+    # a crate that judges zenoh-pico and names no cell (capi_pico_differential.py --added). Layer C0's
+    # --check reads one tree and cannot tell what an item added, so nothing after the landing judges
+    # either, and an item that moves neither the list nor a crate can add none.
     TipGate("pico-diff", "scripts/lib/capi_pico_differential.py",
             ("python3", "-I", "-B", "scripts/lib/capi_pico_differential.py", "--added", "{range}"),
-            reads=("deploy/capi-pico-differential/not-compared.toml",),
-            judge="no lane reads the base, so the line stands unjudged"),
+            reads=("deploy/capi-pico-differential/not-compared.toml", "crates"),
+            judge="no lane reads the base, so the line or the comment stands unjudged"),
     # No gate of the hook: a size step whose change the item carries and no record of it files
     # (size_register_gate.py, "Landing"). Landed so, the register says of a body main holds that it
     # waits on a branch, and whoever reads it plans the step again.
@@ -2068,8 +2081,9 @@ def selftest() -> int:
         # Red when a gate that is waited for is given up like another, and its refusal reads as a pass.
         expect("a gate that is waited for refuses past the time of the others",
                [(g.name, text) for g, text in got] == [("1j", "undeclared")] and said == [], (got, said))
-        expect("the merges, the capability macros, the feature models and the arms are waited for",
-               [g.name for g in TIP_GATES if g.waited] == ["0m", "1j", "model", "arms"],
+        expect("the merges, the test modules' layer, the capability macros, the host tests' count, the legs' tests, "
+               "the feature models and the arms are waited for",
+               [g.name for g in TIP_GATES if g.waited] == ["0m", "1g", "1j", "1n", "legs", "model", "arms"],
                [g.name for g in TIP_GATES if g.waited])
         expect("and the arms refuse an item they did not judge", [g.name for g in TIP_GATES if g.must] == ["arms"],
                [g.name for g in TIP_GATES if g.must])
