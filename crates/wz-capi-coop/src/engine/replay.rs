@@ -1468,11 +1468,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             let owes = gossip.tell(face.id, |list| {
                 reach
-                    .send(&wire, Said::List(list), &mut sends_ended)
+                    .send(&wire, Said::List(list), None, &mut sends_ended)
                     .is_some()
                     || sends_ended
             });
             if owes {
+                // The reader's to write once the link has room, or to end.
+                self.engine.transport.links.moved();
                 return out;
             }
         }
@@ -1517,14 +1519,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let beside = key.map(|key| Beside { key, apart: &apart });
                 #[cfg(feature = "interest-answer")]
                 let took = tell_face_by(
-                    &mut |delta| reach.send(&wire, delta, beside, push_id, &mut sends_ended),
+                    &mut |delta| {
+                        reach.send(
+                            &wire,
+                            Said::Change(delta, push_id),
+                            beside,
+                            &mut sends_ended,
+                        )
+                    },
                     change,
                     asked.as_mut().map(|peer| (peer.reborrow(), read)),
                 );
                 #[cfg(not(feature = "interest-answer"))]
                 let took = {
                     let _ = read;
-                    reach.send(&wire, change, beside, push_id, &mut sends_ended)
+                    reach.send(
+                        &wire,
+                        Said::Change(change, push_id),
+                        beside,
+                        &mut sends_ended,
+                    )
                 };
                 if apart.get() {
                     return Wrote::Apart;
@@ -1895,14 +1909,15 @@ enum Said<'d, 't> {
 }
 
 impl Said<'_, '_> {
-    /// Send it over `actions`: whether the link took it.
+    /// Send it over `actions`, a change with `beside` in its frame: whether the link took it.
     #[inline]
     fn over<C: ClockSource + 'static, D: ?Sized + DynSink>(
         self,
+        beside: Option<KeyBeside<'_>>,
         actions: &LinkActions<C, D>,
     ) -> bool {
         match self {
-            Self::Change(delta, push_id) => send_change(delta, push_id, actions),
+            Self::Change(delta, push_id) => send_change(delta, beside, push_id, actions),
             #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
             Self::List(list) => {
                 // A list is written anew for each try, so no part of one is kept for the writer
@@ -1983,15 +1998,17 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_
         #[cfg(wz_told_at_once)]
         let beside = None;
         #[cfg(not(wz_told_at_once))]
-        let beside = match self.beside {
-            None => None,
-            Some(beside) => match beside.on(self.delta, self.push_id, actions) {
-                None => {
-                    beside.apart.set(true);
-                    return false;
+        let beside = match (self.beside, self.said) {
+            (Some(beside), Said::Change(change, push_id)) => {
+                match beside.on(change, push_id, actions) {
+                    None => {
+                        beside.apart.set(true);
+                        return false;
+                    }
+                    key => key,
                 }
-                key => key,
-            },
+            }
+            _ => None,
         };
         #[cfg(not(any(wz_plans, wz_told_at_once)))]
         let ask = self.ask;
