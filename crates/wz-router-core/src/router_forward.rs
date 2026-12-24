@@ -414,7 +414,6 @@ macro_rules! route_event {
 mod test_engine;
 #[cfg(test)]
 mod test_session;
-use crate::client_store;
 #[cfg(feature = "routing-token-tables")]
 use crate::client_store::ClientTokenStore;
 use crate::declared_rows::{self, DeclaredRows};
@@ -2083,8 +2082,8 @@ type FaceKeyexprs<'a> = HashMap<FaceId, HashSet<&'a str>>;
 /// face-keyed map, each keyexpr once however many ids name it. A face is owned
 /// by exactly one hat, so no two regions contribute the same face.
 #[cfg(feature = "adminspace-introspection-handlers")]
-fn client_keyexprs<'a, V: client_store::Held + 'a>(
-    stores: impl Iterator<Item = &'a client_store::ClientStore<V>>,
+fn client_keyexprs<'a, V: crate::client_store::Held + 'a>(
+    stores: impl Iterator<Item = &'a crate::client_store::ClientStore<V>>,
     keys: &'a KeyTree,
 ) -> FaceKeyexprs<'a> {
     stores
@@ -9181,7 +9180,7 @@ impl<
     /// `region`, whether it changed anything (a new holder or a changed info).
     /// A broker hat keys it by the client's `decl_id`; what a reader sees for
     /// the face is the merge of every id naming the keyexpr
-    /// ([`ClientStore::face_value`](client_store::ClientStore::face_value)), so the
+    /// ([`ClientStore::face_value`](crate::client_store::ClientStore::face_value)), so the
     /// change is judged on that merge.
     fn register_queryable(
         &mut self,
