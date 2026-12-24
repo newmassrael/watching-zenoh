@@ -858,6 +858,8 @@ impl World {
 
     /// Turn the world until `what` holds; past [`TURNS`] passes the run stalled. A step of the
     /// world refused fails the test here too.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
     pub(crate) fn turns_until(&self, what: &str, done: impl Fn() -> bool) {
         let reached = self.turn_until(done);
         self.none_refused();

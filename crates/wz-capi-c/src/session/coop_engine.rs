@@ -4068,7 +4068,20 @@ mod tests {
 
     /// A queryable's call that answers each query on the query's key with a payload of
     /// `*context` bytes.
-    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "peer",
+        any(
+            feature = "local-queryable",
+            feature = "switch-doors",
+            all(
+                feature = "app-transport",
+                feature = "config-drive",
+                feature = "session-step"
+            )
+        )
+    ))]
     unsafe extern "C" fn answer_with(
         query: *mut crate::abi::z_loaned_query_t,
         context: *mut std::ffi::c_void,
@@ -4089,7 +4102,20 @@ mod tests {
     }
 
     /// A queryable of `key` on `session` that answers each query with `len` bytes.
-    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "peer",
+        any(
+            feature = "local-queryable",
+            feature = "switch-doors",
+            all(
+                feature = "app-transport",
+                feature = "config-drive",
+                feature = "session-step"
+            )
+        )
+    ))]
     unsafe fn answer_on(
         session: &z_owned_session_t,
         key: *const crate::abi::z_loaned_keyexpr_t,
@@ -4124,7 +4150,20 @@ mod tests {
     /// The bound of each get of the round trips, short so that one asked before what answers it
     /// arrived ends soon.
     #[cfg(any(
-        all(feature = "query", feature = "queryable"),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "peer",
+            any(
+                feature = "local-queryable",
+                feature = "switch-doors",
+                all(
+                    feature = "app-transport",
+                    feature = "config-drive",
+                    feature = "session-step"
+                )
+            )
+        ),
         feature = "liveliness-get"
     ))]
     const GET_TIMEOUT_MS: u64 = 1000;
