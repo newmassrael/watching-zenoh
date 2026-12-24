@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test of a liveliness get asked of one peer takes its program's permit before anything else, as every test of its files does. It took it later, and the check that reads those files refused the whole test binary.
+'''
+changes = '''
+- crates/wz-capi-pico/tests/it/files/get_to_peer_door.rs: the permit is the first statement of a_liveliness_get_to_one_peer_is_handed_that_peers_tokens_alone
+'''
+verification = '''
+- programs::every_test_of_the_files_opens_with_its_programs_permit: 1 passed at 210997d8017, red before it
+- Not run at that commit: the moved test itself, clippy
+'''
+carry = '''
+- None
+'''
