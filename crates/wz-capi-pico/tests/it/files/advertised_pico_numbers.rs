@@ -34,6 +34,9 @@ use wz_capi_pico::{
 };
 use wz_session_core::caps::PICO_UNICAST_BATCH_BYTES;
 
+#[cfg(feature = "link-tcp")]
+use crate::opener_end::OpenerEnd;
+
 /// zenoh's INIT message id, the low five bits of the header.
 #[cfg(feature = "link-tcp")]
 const MID_INIT: u8 = 0x01;
@@ -101,6 +104,11 @@ fn advertised_by(state: fn(&mut z_owned_config_t)) -> (u16, u8) {
 
     let (done_tx, done_rx) = channel();
     let opener = std::thread::spawn(move || unsafe {
+        let mut end = OpenerEnd {
+            told: done_tx,
+            port,
+            answer: None,
+        };
         let mut config: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut config), Z_OK);
         state(&mut config);
@@ -115,13 +123,18 @@ fn advertised_by(state: fn(&mut z_owned_config_t)) -> (u16, u8) {
         );
         let mut session: z_owned_session_t = std::mem::zeroed();
         // The peer closes after the InitSyn, so the open fails: what it sent is the subject.
-        if z_open(&mut session, z_config_move(&mut config), std::ptr::null()) == Z_OK {
+        let answer = z_open(&mut session, z_config_move(&mut config), std::ptr::null());
+        if answer == Z_OK {
             z_session_drop(z_session_move(&mut session));
         }
-        let _ = done_tx.send(());
+        end.answer = Some(answer);
     });
 
     let (mut stream, _) = listener.accept().expect("the session dials");
+    // The end is told before its connection, so an open that ended by now dialled nothing here.
+    if let Ok(answer) = done_rx.try_recv() {
+        panic!("the open ended ({answer:?}) before it dialled");
+    }
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("a read timeout");
