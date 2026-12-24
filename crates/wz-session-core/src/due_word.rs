@@ -81,10 +81,16 @@ pub fn is_due<W: WordCell>(word: &W, now: u64) -> bool {
 /// [`wait_due_ms`] of a word read as `seen`, its mark left out.
 #[inline(always)]
 const fn wait_value(seen: u64) -> u64 {
-    match seen & VALUE {
-        DUE_READ_ANEW => 0,
-        DUE_READING | NONE => NO_DUE,
-        due => due,
+    // One to be read anew is the least value and reads as it lies; one being read and none are the
+    // two greatest.
+    const {
+        assert!(DUE_READ_ANEW == 0 && DUE_READING + 1 == NONE && NONE == VALUE);
+    }
+    let due = seen & VALUE;
+    if due >= DUE_READING {
+        NO_DUE
+    } else {
+        due
     }
 }
 

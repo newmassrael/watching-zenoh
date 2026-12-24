@@ -1678,6 +1678,19 @@
 "wz-capi-coop:searches:::ef0eca03 replay-cache" = ""
 "wz-capi-coop:searches:::ef0eca03 ticker" = ""
 
+# A listener whose links are the program's and tell what they hold, with no QUIC: the one form in
+# which a step answers at its door and turns the rows a mark names (`Session::stands_quiet`,
+# `Session::turn_marked`). The leg of the thread that steps a session alone turns QUIC on, whose
+# stack marks nothing, and the one-lock leg withholds the value locks. Scope `lane`: its tests ran
+# 69 s on a 32-core host (2026-12-24).
+"wz-capi-coop:tests:::3190dcc0" = "wz-capi-coop|lane|tests::|"
+"wz-capi-coop:tests:::3190dcc0 app-transport" = ""
+"wz-capi-coop:tests:::3190dcc0 connectivity" = ""
+"wz-capi-coop:tests:::3190dcc0 listen" = ""
+"wz-capi-coop:tests:::3190dcc0 query" = ""
+"wz-capi-coop:tests:::3190dcc0 queryable" = ""
+"wz-capi-coop:tests:::3190dcc0 udp-listen" = ""
+
 # The read task's threads started with what the program stated of them (`task-attributes`):
 # the CPU stated read back from the thread, and a value the host does not take refused. Run in
 # the form of the deadlines' leg below, which turns `task-attributes` on too, so the two are one

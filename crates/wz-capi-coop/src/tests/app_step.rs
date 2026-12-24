@@ -420,6 +420,15 @@ impl World {
 
     /// One more peer dials the session reported on, whose link comes up.
     fn joins(&mut self, clock_moves: Option<crate::ClockMovesWord>) {
+        self.dials(clock_moves);
+        let peers = self.peers.len();
+        self.settles("a peer's link to come up", |world| {
+            world.subject.engine.faces_up() == peers
+        });
+    }
+
+    /// One more peer opens and dials the session reported on, which takes no step meanwhile.
+    fn dials(&mut self, clock_moves: Option<crate::ClockMovesWord>) {
         let peer = self.peers.len();
         self.peers.push(Driven::open(
             &self.net,
@@ -435,9 +444,6 @@ impl World {
             SessionPolicy::defaults(),
             true,
         ));
-        self.settles("a peer's link to come up", |world| {
-            world.subject.engine.faces_up() == peer + 1
-        });
     }
 
     /// Whether bytes the program handed the session reported on wait in a link's queue.
@@ -1080,6 +1086,44 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
     }
 }
 
+/// A step whose door found a link marked and a connection waiting on its port beside it looks for
+/// itself, hands the sample out, and the connection is taken after it. The CONTROL is the step
+/// with the link alone marked. Turned red by a read that turns the marked rows and leaves a port's
+/// mark to nobody (`ReaderOwn::others` in `Session::turn_marked`).
+#[cfg(not(feature = "quic"))]
+#[test]
+fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
+    let mut world = World::with_room(
+        [1, 2],
+        client_config().limits,
+        SessionPolicy::defaults(),
+        true,
+        || None,
+    );
+    let heard = world.subscribed();
+    let _ = short(&world.subject, 2);
+    world.peers[0].put(&[1]);
+    let before = turned_or_asked(&world.subject);
+    let _ = world.subject.step();
+    assert_eq!(
+        turned_or_asked(&world.subject)[0],
+        before[0] + 1,
+        "CONTROL: the link alone"
+    );
+    let _ = short(&world.subject, 2);
+    world.peers[0].put(&[2]);
+    world.dials(None);
+    let before = turned_or_asked(&world.subject);
+    let _ = world.subject.step();
+    let after = turned_or_asked(&world.subject);
+    assert_eq!(after[0], before[0], "no row is turned by the marks alone");
+    assert!(after[1] > before[1], "the step looks");
+    assert_eq!(heard.lock().unwrap().last(), Some(&2), "and hands it out");
+    world.settles("the later link to come up", |world| {
+        world.subject.engine.faces_up() == 2
+    });
+}
+
 /// A step whose door found a link marked, and which sits only once another step read that link's
 /// end, looks for itself: no row is turned by the old marks, and the steps after it end at the door.
 /// The CONTROL is the same step with nothing between. Turned red by a read that turns rows by what
@@ -1092,13 +1136,24 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
 ))]
 #[test]
 fn a_step_that_sits_after_another_read_turns_no_row_by_its_old_marks() {
+    // A step bounded at nothing whose seat is taken only after `between` ran, its door having
+    // looked before: what another thread's step does beside it.
+    fn steps_after(engine: &Engine, between: impl FnOnce()) {
+        let mut at = Default::default();
+        let quiet = engine.stands_quiet(&mut at);
+        between();
+        if !quiet {
+            let _ = engine.read_direct(0, &mut at);
+        }
+    }
+
     let mut world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
     let heard = world.subscribed();
     let _ = short(&world.subject, 2);
     let engine = &world.subject.engine;
     world.peers[0].put(&[1]);
     let before = turned_or_asked(&world.subject);
-    engine.steps_after(|| {});
+    steps_after(engine, || {});
     assert_eq!(*heard.lock().unwrap(), [1], "CONTROL: its own turn");
     assert_eq!(
         turned_or_asked(&world.subject),
@@ -1108,7 +1163,7 @@ fn a_step_that_sits_after_another_read_turns_no_row_by_its_old_marks() {
     drop(world.peers.pop());
     let turned = turned_or_asked(&world.subject)[0];
     let engine = &world.subject.engine;
-    engine.steps_after(|| {
+    steps_after(engine, || {
         for _ in 0..STEPS {
             let _ = engine.step_reported(0);
             if engine.faces_up() == 0 {

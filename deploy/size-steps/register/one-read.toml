@@ -1,3 +1,6 @@
+# It wins receive/8, a Put with a timestamp, only if more than 67% of what its layers are estimated to
+# give comes true: 1,604 of 2,400 instructions, to stand below 3,952, and below 253 L1 misses from 437
+# (rx-session.md 2.17). The steps measured so far gave about half of theirs.
 title = "one read: the pump, the wait, the receive and the look, one body each, as zenoh-pico's read task"
 design = "docs/design/one-read.md"
 section = "6"

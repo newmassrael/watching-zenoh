@@ -187,8 +187,7 @@ impl KeptNaming {
         } else {
             return Err(NotKept);
         };
-        // A payload of a shared frame is named as its range, which a keeper takes a share of.
-        Ok(sample_of(
+        let lent = sample_of(
             body,
             keyexpr,
             None,
@@ -196,8 +195,10 @@ impl KeptNaming {
             push,
             source_info,
             self.own_zid.held(),
-        )
-        .map(|sample| record.place_in_frame(sample)))
+        );
+        #[cfg(feature = "rx-shared-bytes")]
+        let lent = placed(record, lent);
+        lent
     }
 
     /// Keep what the lend of `record` with the peer's side held read of the side's naming,
@@ -257,10 +258,22 @@ fn lent_body_of<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s,
     Ok(body)
 }
 
+/// `lent`, the lend of the Push `record` lends, its payload named as its range of a shared frame,
+/// which a keeper takes a share of.
+#[cfg(feature = "rx-shared-bytes")]
+fn placed<'s, 'a: 's, E>(
+    record: &InPlaceRecord<'a, '_>,
+    lent: Result<Option<SampleRef<'s>>, E>,
+) -> Result<Option<SampleRef<'s>>, E> {
+    lent.map(|lent| lent.map(|sample| record.place_in_frame(sample)))
+}
+
 /// The sample of the Push `push` whose body is `body` and whose key is `keyexpr`, the key's
 /// row of the key arena `held` where the key is one, the source info written into
-/// `source_info`; `None` for the session's own sample echoed back, `own` being its zid.
-fn sample_of<'s>(
+/// `source_info`; `None` for the session's own sample echoed back, `own` being its zid. It never
+/// refuses: its answer has the caller's own type, so the sample is written once, where it is read,
+/// and moved by no caller.
+fn sample_of<'s, E>(
     body: LentBody<'s, '_>,
     keyexpr: &'s str,
     held: Option<&'s crate::key_arena::KeyRef>,
@@ -268,7 +281,7 @@ fn sample_of<'s>(
     push: Publication<'s, '_>,
     source_info: &'s mut Option<SourceInfo>,
     own: Option<&[u8]>,
-) -> Option<SampleRef<'s>> {
+) -> Result<Option<SampleRef<'s>>, E> {
     let PushOrigin {
         reliability,
         sender: _,
@@ -295,11 +308,19 @@ fn sample_of<'s>(
         *source_info = None;
     }
     let source_info: &'s Option<SourceInfo> = source_info;
+    // The self-echo rule of `dispatch_push`, on the same fields: a
+    // wire-arrived sample whose source names this session is not fired.
+    if let (Some(own), Some(info)) = (own, source_info) {
+        let prefix = info.zid_prefix();
+        if !prefix.is_empty() && crate::peer_target::names_node(own, prefix) {
+            return Ok(None);
+        }
+    }
     // Every field a range of the frame or a value read off it, valid for the delivery call. The
     // timestamp and the encoding are their parts: a keeper makes the owned hints of them. The
     // attachment and the payload are the link's, lent for the call: a subscriber
     // that keeps them copies them, as it does loose bytes.
-    let sample = SampleRef {
+    Ok(Some(SampleRef {
         held,
         // The session's engine names the receive buffer the payload lies in, which the
         // session's tables do not know.
@@ -340,16 +361,7 @@ fn sample_of<'s>(
         #[cfg(feature = "pubsub-ts-stack")]
         ts_stack: None,
         ..SampleRef::new(keyexpr, body.payload, body.kind, reliability)
-    };
-    // The self-echo rule of `dispatch_push`, on the same fields: a
-    // wire-arrived sample whose source names this session is not fired.
-    if let (Some(own), Some(info)) = (own, sample.source_info) {
-        let prefix = info.zid_prefix();
-        if !prefix.is_empty() && crate::peer_target::names_node(own, prefix) {
-            return None;
-        }
-    }
-    Some(sample)
+    }))
 }
 
 /// What its set lends of the peer's aliases and interests, to write: each operation lent the
@@ -507,12 +519,11 @@ impl<Q: Storage> SubscriberPeer<Q> {
             in_place_fallbacks,
             ..
         } = self;
-        Self::lend_sample(
+        let lent = Self::lend_sample(
             crate::table_view::TableView::new(naming, keys),
             compose,
             subs,
             push,
-            &ViewedParts::of(&push.keyexpr().body),
             PushOrigin {
                 reliability,
                 sender: record.sender(),
@@ -520,13 +531,15 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 qos: record.effective_qos(),
             },
             room,
+            &mut None,
         )
         .map_err(|why| {
             why.count_in(in_place_fallbacks);
             OwedToProjection
-        })
-        // A payload of a shared frame is named as its range, which a keeper takes a share of.
-        .map(|lent| lent.map(|(sample, _)| record.place_in_frame(sample)))
+        });
+        #[cfg(feature = "rx-shared-bytes")]
+        let lent = placed(record, lent);
+        lent
     }
 
     /// [`Self::lend_in_place`], the sample's key written into `key` wherever it does not lie in
@@ -555,18 +568,27 @@ impl<Q: Storage> SubscriberPeer<Q> {
             in_place_fallbacks,
             ..
         } = self;
-        Self::lend_sample_apart(naming, keys, subs, push, origin, room, key)
-            .map_err(|why| {
-                why.count_in(in_place_fallbacks);
-                OwedToProjection
-            })
-            // A payload of a shared frame is named as its range, which a keeper takes a share of.
-            .map(|lent| {
-                lent.map(|(sample, planned)| {
-                    *plan = planned;
-                    record.place_in_frame(sample)
-                })
-            })
+        let (body, keyexpr) =
+            match Self::read_apart(naming, keys, subs, push, origin.sender, key, plan) {
+                Ok(Some(read)) => read,
+                Ok(None) => return Ok(None),
+                Err(why) => {
+                    why.count_in(in_place_fallbacks);
+                    return Err(OwedToProjection);
+                }
+            };
+        let lent = sample_of(
+            body,
+            keyexpr,
+            None,
+            origin,
+            push,
+            &mut room.source_info,
+            naming.own_zid.held(),
+        );
+        #[cfg(feature = "rx-shared-bytes")]
+        let lent = placed(record, lent);
+        lent
     }
 
     /// The owned projection of the Push `record` lends, which the lent form does not represent
@@ -617,17 +639,17 @@ impl<Q: Storage> SubscriberPeer<Q> {
             ..
         } = self;
         let mut room = LentRoom::default();
-        let parts = ViewedParts::of(&push.keyexpr().body);
         // The key and, for a key the peer declared and names by its id alone, its delivery plan,
         // found by the one lookup of the peer's table.
-        let Some((sample, plan)) = Self::lend_sample(
+        let mut plan = None;
+        let Some(sample) = Self::lend_sample(
             crate::table_view::TableView::new(naming, keys),
             compose,
             &*subs,
             push,
-            &parts,
             origin,
             &mut room,
+            &mut plan,
         )?
         else {
             return Ok(false);
@@ -661,8 +683,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
     }
 
     /// The sample of `push`, over the frame, the peer's table (`naming`, lent its set's keys)
-    /// and `room`, and the delivery plan of its key where the peer declared the key and the Push
-    /// names it by its id alone; `None`
+    /// and `room`, and into `plan` the delivery plan of its key where the peer declared the key and
+    /// the Push names it by its id alone; `None`
     /// for a Push the owned path drops too, or the session's own sample echoed back. A keyexpr
     /// that has to be composed is composed in the side's room (`compose`, [`Storage::Compose`]):
     /// a row inline in the table, or the session's room held in `room`, either refusing one past
@@ -673,22 +695,23 @@ impl<Q: Storage> SubscriberPeer<Q> {
         compose: &'s mut Q::Compose,
         subs: &L,
         push: Publication<'s, '_>,
-        parts: &ViewedParts<'s>,
         origin: PushOrigin,
         room: &'s mut LentRoom<Q>,
-    ) -> Result<Option<(SampleRef<'s>, Option<crate::session_tables::Planned>)>, Fallback> {
+        plan: &mut Option<crate::session_tables::Planned>,
+    ) -> Result<Option<SampleRef<'s>>, Fallback> {
         let (naming, keys) = naming.parts();
         let Some(body) = lent_body_of(push)? else {
             return Ok(None);
         };
+        let parts = ViewedParts::of(&push.keyexpr().body);
         // The keyexpr may be the peer table's own literal, so the table stays borrowed through
         // the delivery; the subscriptions are another value (`subs`). A composed keyexpr lies in
         // the side's room, a field apart from the table, or in `room`.
         let LentRoom { frame, source_info } = room;
         // Our own space is the table set the sample is delivered to: an `M=0` key is copied out
         // of it into the room before the delivery writes it.
-        let (keyexpr, held, plan) = match resolve_viewed_parts_held_planned(
-            parts,
+        let (keyexpr, held, planned) = match resolve_viewed_parts_held_planned(
+            &parts,
             naming.spaces(keys).from_sender(origin.sender),
             subs.own_space().as_ref(),
             ComposeRoom::buffer(compose, keys, frame),
@@ -700,8 +723,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
             Ok(None) => return Ok(None),
             Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
         };
-        let plan = plan.and_then(|plan| subs.read_plan(keyexpr, plan));
-        Ok(sample_of(
+        *plan = planned.and_then(|plan| subs.read_plan(keyexpr, plan));
+        sample_of(
             body,
             keyexpr,
             held,
@@ -710,31 +733,30 @@ impl<Q: Storage> SubscriberPeer<Q> {
             source_info,
             naming.own_zid.held(),
         )
-        .map(|sample| (sample, plan)))
     }
 
-    /// [`Self::lend_sample`], its key written into `key` wherever it does not lie in the frame
-    /// ([`crate::wireexpr_resolve::resolve_viewed_parts_copied`]): the sample borrows the frame,
-    /// `room` and `key` and
-    /// nothing of the peer's table, and names no key of the key arena ([`SampleRef::held`]); with
-    /// it, the key's plan, where the lookup that found the key found one
+    /// What [`Self::lend_in_place_apart`] reads of the Push `push` its peer `sender` sent, before
+    /// its sample: the body, and the key, written into `key` wherever it does not lie in the frame
+    /// ([`crate::wireexpr_resolve::resolve_viewed_parts_copied`]), so neither borrows the peer's
+    /// table; into `plan` the key's plan, where the lookup that found the key found one
     /// ([`resolve_viewed_parts_planned`]).
-    fn lend_sample_apart<'r, L: LocalSubscribers>(
+    #[inline(always)]
+    fn read_apart<'r, 'f, L: LocalSubscribers>(
         naming: &PeerNaming<Q>,
         keys: &Q::Keys,
         subs: &L,
-        push: Publication<'r, '_>,
-        origin: PushOrigin,
-        room: &'r mut LentRoom<Q>,
+        push: Publication<'r, 'f>,
+        sender: u64,
         key: &'r mut KeyexprRow,
-    ) -> Result<Option<(SampleRef<'r>, Option<crate::session_tables::Planned>)>, Fallback> {
+        plan: &mut Option<crate::session_tables::Planned>,
+    ) -> Result<Option<(LentBody<'r, 'f>, &'r str)>, Fallback> {
         let Some(body) = lent_body_of(push)? else {
             return Ok(None);
         };
         let parts = ViewedParts::of(&push.keyexpr().body);
-        let (keyexpr, plan): (&'r str, _) = match resolve_viewed_parts_planned(
+        let (keyexpr, planned): (&'r str, _) = match resolve_viewed_parts_planned(
             &parts,
-            naming.spaces(keys).from_sender(origin.sender),
+            naming.spaces(keys).from_sender(sender),
             subs.own_space().as_ref(),
             (&mut *key).into(),
         ) {
@@ -747,17 +769,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
             Ok(None) => return Ok(None),
             Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
         };
-        let plan = plan.and_then(|plan| subs.read_plan(keyexpr, plan));
-        Ok(sample_of(
-            body,
-            keyexpr,
-            None,
-            origin,
-            push,
-            &mut room.source_info,
-            naming.own_zid.held(),
-        )
-        .map(|sample| (sample, plan)))
+        *plan = planned.and_then(|plan| subs.read_plan(keyexpr, plan));
+        Ok(Some((body, keyexpr)))
     }
 
     /// The fallback: the owned projection of `push`, the Push `record` lends, delivered by the

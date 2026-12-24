@@ -443,6 +443,24 @@ it is the one body `DirectSink::declare`; no other frame of the chain moved.
 - What more `declare` can give is chosen from its slots in the build that note reads, not from these images.
 - The page comes back only with the other four chains, so no step here is counted as RAM.
 
+### 5.6 The same frames where one thread does it all
+
+In the build of one thread, session 1's peak in the reference is 2,952 B. The stage of a declare and of a
+recover is 4,232 B deep on main `23e56125455` (M, the measuring lane's chain), and 2,400 of it are three
+bodies of this row, so the other 1,832 are not this row's. **More than 1,280 B are to go**, or the three may
+hold less than 1,120. This is a condition of the row's end beside the instructions.
+
+| body | its frame (M) | why it is large (D, by the line that writes each slot, 5.5) | what goes (E) |
+|---|---:|---|---:|
+| `DirectSink::declare` | 1,216 | a token's room, with the text of its key twice, and the hand of a token are made here for every Declare | 256 by DRX-6; about 500 more with neither room nor hand here |
+| `dispatch_declare_record` | 704 | a key named by an alias and a suffix is composed here, and then copied into its row | 264 |
+| `lend_view` of a Declare | 480 | the view the codec reads, 168 B, is made here and lent; its second copy went with DRX-5 | not read past the view |
+
+- **What is named comes to about 1,020 and is short by about 260.** The rest is to be found in what
+  `lend_view` holds beside the view and in the 440 of `dispatch_declare_record` that are no key.
+- All three are the one fault: a value is made in the frame of a body every Declare passes, for the few that
+  use it, or on its way to the place it is kept in.
+
 ## 6. Steps
 
 Each deletes the path it replaces, adds no field, and lands on its own.
