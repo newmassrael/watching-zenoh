@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The nightly layer that runs the non-default feature legs was red on 41 tests. On the main of this step 22 of them pass or have their repair in main, and 19 are left. This step repairs 12 of the 19, each a test that asked a build for something the build says it leaves out. Four tests of the plan of an open stated a sequence number width or a key-wire form the default domain of the policy leaves out, and one of them read the refusal of a member under the name of another capability. One test of the pages of the object pool listened on a tcp locator in a build with no tcp link. Seven tests of the demo asked for the cooperative run in the build of the full preset, which runs the tokio engine and refuses that run by name. The other seven are repaired on other branches. A build of the cooperative engine with the open plan and without its listening half compiles with warnings refused again: it kept a peer's hat that nothing in it reads.
+'''
+changes = '''
+- capi-coop: `UpFacts::peer_hat` is held where a build listens or tells a link's facts, and no longer for `open-plan` alone
+- open-plan: the tests state a width and a key form that the build's domain allows, and expect the refusal at the key where it leaves the probe's width out
+- open-plan: the refusal of `zext/key-ids` is read under the capability the session core names, the key-wire forms or the dictionary
+- capi-pico: `object_pool_region_pages` asks for `link-tcp`
+- capi-pico: `ReadEndpoints::of` is the `device-requires` door's alone; the readers the open's tests share are in the module of those tests, and the other tests ask `group_opened` itself, so no condition repeats the features of the callers
+- ap-demo: the tests of the cooperative run are left out of a build with `preset-ap-full`, where the run is refused
+'''
+verification = '''
+- wz-open-plan, zenoh-config: 103 tests of zenoh_config pass; with shared-key-ids, 104; the four that were red are among them; clippy of all targets passes in both forms
+- wz-ap-demo, engine-coop,advanced,scouting-active: 9 tests of the integration target pass, the seven that were red among them; clippy of all targets passes in that form and in the form of the full preset
+- wz-capi-pico, object-pool: the test of the pool's pages passes, and the one that reads the permit of every test of the files; clippy of all targets passes in the form without link-tcp
+- wz-capi-pico: clippy of all targets passes with connectivity, link-udp and os-host alone, the form in which `ReadEndpoints::of` had no caller, in the form without link-tcp that has the object pool, with the device-requires door, with app-transport and link-settings, with listen-set, with link-tls-psk and in the default build
+- wz-capi-pico, app-transport,connect-joins-group,device-requires,link-settings,listen-set,link-tls-psk: 68 tests of the open, the listen list, the TLS keys, the device's requirements and the link settings pass
+- wz-capi-coop: clippy of all targets passes with open-plan alone and in the default build
+- The static gates pass; the entity-holders verdict exits 1, as it did before this step
+- Not run: the size of the images, as the one change outside a test takes a field out of a build that does not listen; the two relay tests with a zenohd router; the whole non-default layer
+'''
+carry = '''
+- Six tests of wz-session-core in a build that writes in lent records alone are repaired by 94ec5d260d2 on another branch
+- The admin bytes of a router built with the plugin interface are not stated yet; that repair follows on the main that holds the answer without credentials
+- Two tests of the advanced roles on the cooperative engine have no leg that runs them: the demo needs a row for engine-coop with advanced
+'''
