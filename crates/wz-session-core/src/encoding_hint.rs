@@ -133,7 +133,7 @@ fn separator_at(s: &[u8]) -> Option<usize> {
     /// One in each byte, and the high bit of each.
     const ONES: usize = usize::MAX / 0xff;
     const HIGHS: usize = ONES << 7;
-    let mut at = 0;
+    let mut at = 0_usize;
     let mut rest = s;
     while let Some((word, after)) = rest.split_first_chunk::<WORD>() {
         // A byte of `other` is zero where the word holds the separator, and the lowest high bit set
@@ -141,13 +141,14 @@ fn separator_at(s: &[u8]) -> Option<usize> {
         let other = usize::from_le_bytes(*word) ^ (ONES * SEPARATOR as usize);
         let found = other.wrapping_sub(ONES) & !other & HIGHS;
         if found != 0 {
-            return Some(at + found.trailing_zeros() as usize / 8);
+            return Some(at.wrapping_add(found.trailing_zeros() as usize / 8));
         }
-        at += WORD;
+        // A place in the text, so it does not wrap.
+        at = at.wrapping_add(WORD);
         rest = after;
     }
     let past = rest.iter().position(|byte| *byte == SEPARATOR)?;
-    Some(at + past)
+    Some(at.wrapping_add(past))
 }
 
 /// [`hint_from_str`] in an explicit dialect.
