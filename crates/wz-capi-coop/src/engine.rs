@@ -11443,25 +11443,6 @@ pub(crate) struct OpenHolds {
     /// engine's place, and one whose tables take their memory on use takes each of the allocator.
     #[cfg(wz_face_spans)]
     pub(crate) face_row: usize,
-    /// The bytes of the one wake the session's links park on, whose place the arena then holds
-    /// (`ArenaPlan::lay_links_wake`, of [`links_wake_bytes`]): links over a transport the program
-    /// supplies make one.
-    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    pub(crate) links_wake: usize,
-}
-
-/// The bytes of the place of the one wake the links of `L` park on (`SessionLinks::WAKE_LAYOUT`),
-/// which the arena lays on its own alignment: a stack whose wake asks a stricter one does not
-/// build, as its layout is the stack's, known before any open.
-#[cfg(all(feature = "app-transport", not(wz_on_use)))]
-pub(crate) const fn links_wake_bytes<L: SessionLinks<LinkCount>>() -> usize {
-    const {
-        assert!(
-            L::WAKE_LAYOUT.align() <= wz_session_core::bounded::ARENA_ALIGN,
-            "the links' wake lies on an arena's alignment"
-        )
-    };
-    L::WAKE_LAYOUT.size()
 }
 
 /// The bytes of the cell the session's entropy source lies in, a source of the platform `L` runs
@@ -11604,7 +11585,7 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     #[cfg(all(feature = "listen", not(wz_on_use)))]
     plan.lay_port_rows(holds.port_rows);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    plan.lay_links_wake(holds.links_wake);
+    plan.lay_links_wake(holds.links.wake_bytes);
     // The program's queues are the arena's last row: a memory that gives each link its own queues
     // takes the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -15004,18 +14985,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(wz_on_use)]
         let holds = Self::open_holds();
-        // Where every open is by a region, the wake is the one of the links of `S`; where an open
-        // may walk its config the region has the row the walk lays for either stack's, as its plan
-        // is the walk's.
-        #[cfg(all(
-            feature = "app-transport",
-            not(wz_on_use),
-            not(feature = "runtime-plan")
-        ))]
-        let holds = OpenHolds {
-            links_wake: links_wake_bytes::<S>(),
-            ..holds
-        };
         #[cfg(not(feature = "lookup-walk"))]
         let _ = held;
         // The place of the lookup's sockets, where the shape's dial role's walk looks its node up.
@@ -15147,10 +15116,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     };
 
     /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): what
-    /// its `links` hold of it, those the open is handed (`Self::from_config`) or of the stack a
-    /// region is laid out for (`Self::open_region_over`), its faces' rooms, the ABI's places, the
-    /// runtime's span of `runtime` bytes where the arena holds it and its planes': the engine's
-    /// own place lies in the session's image (`crate::image`).
+    /// its links of the shape `links` ask of it, their cells, their queues and their wake, its
+    /// faces' rooms, the ABI's places, the runtime's span of `runtime` bytes where the arena holds
+    /// it and its planes': the engine's own place lies in the session's image (`crate::image`). A
+    /// region and the walk of a config both hand it the shape of the stack the config chose, which
+    /// may ask less than the engine's own type of links does.
     pub(crate) const fn open_holds(
         #[cfg(not(wz_on_use))] links: wz_runtime_coop::session_drive::LinksShape,
         #[cfg(not(wz_on_use))] runtime: usize,
@@ -15177,8 +15147,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             port_rows: ListenRows::<ListenerOf<L>, wz_session_core::bounded::Lent>::ROW_BYTES,
             #[cfg(wz_face_spans)]
             face_row: Self::FACE_ROW_BYTES,
-            #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-            links_wake: links_wake_bytes::<L>(),
             // The lookup's place is a region's where its shape looks up (`Self::open_region_over`),
             // and the config's where the open lays its plan out from it (`Self::from_config`).
             #[cfg(feature = "lookup-walk")]
