@@ -244,13 +244,6 @@ pub(in crate::engine) fn lend_session<
         plan.transport().group_rows_at(),
         plan.transport().group_rows(),
     );
-    // The rows of the ports the config lists, one for each port (`ArenaPlan::lay_port_rows`).
-    #[cfg(feature = "listen")]
-    let port_rows = ListenRows::placed(
-        &laid,
-        plan.transport().port_rows_at(),
-        plan.transport().port_rows(),
-    );
     // The span of the session's runtime, made in it with `tables`, which the plan laid out of the
     // runtime's bytes (`RuntimeTables::placed_bytes`, refused where it is none when the plan is
     // laid out), so nothing is refused here.
@@ -284,8 +277,6 @@ pub(in crate::engine) fn lend_session<
                 })
         },
         entropy_at: plan.places().entropy_from(&laid),
-        #[cfg(feature = "listen")]
-        port_rows,
         runtime,
         local,
     };
@@ -575,6 +566,12 @@ pub(in crate::engine) fn lend_session<
         faces,
         #[cfg(feature = "group")]
         groups: group_table,
+        #[cfg(feature = "listen")]
+        port_rows: ListenRows::placed(
+            &laid,
+            plan.transport().port_rows_at(),
+            plan.transport().port_rows(),
+        ),
         #[cfg(wz_leaders)]
         claim_room,
         room,

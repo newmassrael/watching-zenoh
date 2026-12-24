@@ -66,7 +66,7 @@ pub(in crate::engine) type PlacedOf<T> = crate::engine::state_places::OwnPlaced<
 /// placed in the lend's one pass of the arena and refused with it; where the tables take their
 /// memory on use, taken of the allocator before the first part is written. So nothing the open
 /// makes of the memory refuses after the lend.
-pub(in crate::engine) struct OpenPlaces<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
+pub(in crate::engine) struct OpenPlaces<C: ClockSource + Clone + 'static> {
     /// The session's link admission, written in its place over its rows, of the arena where it
     /// holds the tables and of the heap where they take their memory on use.
     #[cfg(feature = "link-admission")]
@@ -75,9 +75,6 @@ pub(in crate::engine) struct OpenPlaces<L: CoopLinks + 'static, C: ClockSource +
     /// bytes `entropy_cell_bytes` gives for the source of the links.
     #[cfg(not(wz_on_use))]
     pub(in crate::engine) entropy_at: core::ptr::NonNull<u8>,
-    /// The rows of the ports the config lists, one for each port.
-    #[cfg(feature = "listen")]
-    pub(in crate::engine) port_rows: ListenRows<ListenerOf<L>, crate::StatePolicy>,
     /// The session's runtime, its task and timer tables made once for the session's life: in the
     /// arena's span where the arena holds it, of the allocator where the tables take their memory
     /// on use.
@@ -136,7 +133,7 @@ pub(in crate::engine) struct Lent<
     /// What was lent beside the engine's place.
     pub(in crate::engine) beside: LentBeside,
     /// What the open fills or keeps.
-    pub(in crate::engine) places: OpenPlaces<L, C>,
+    pub(in crate::engine) places: OpenPlaces<C>,
     /// The read slots and send places of the faces, the dial role's first, each with a Router of
     /// its own over the session's chain buffers.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -144,6 +141,9 @@ pub(in crate::engine) struct Lent<
     /// The rows of the groups the config states, each made where it lies: their one owner.
     #[cfg(feature = "group")]
     pub(in crate::engine) groups: group::GroupRows<SinkOf<L>, C, GroupOf<L>, Abi>,
+    /// The rows of the ports the config lists, one for each port, none made.
+    #[cfg(feature = "listen")]
+    pub(in crate::engine) port_rows: ListenRows<ListenerOf<L>, crate::StatePolicy>,
     /// The place of each face's claim: a read that leads a pass holds what it claims there.
     #[cfg(wz_leaders)]
     pub(in crate::engine) claim_room: direct::ClaimRoom<L, C, Abi>,

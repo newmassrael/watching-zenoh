@@ -130,8 +130,6 @@ pub(in crate::engine) fn lend_session<
         // SAFETY: the write leaves the whole admission in the allocation taken for it.
         #[cfg(feature = "link-admission")]
         admission: unsafe { OwnPlaced::<Admission<C>>::vacant()?.fill(|at| at.write(admission)) },
-        #[cfg(feature = "listen")]
-        port_rows: ListenRows::counted(plan.transport().port_rows()),
         runtime,
         local,
     };
@@ -382,6 +380,8 @@ pub(in crate::engine) fn lend_session<
         faces,
         #[cfg(feature = "group")]
         groups: group_table,
+        #[cfg(feature = "listen")]
+        port_rows: ListenRows::counted(plan.transport().port_rows()),
         #[cfg(wz_leaders)]
         claim_room,
         room,
@@ -393,11 +393,7 @@ pub(in crate::engine) fn lend_session<
 }
 
 /// What the lend's hold hands back as it is given up ([`OpenHold::let_go`]).
-type HeldParts<L, C, Abi> = (
-    SharedClaim<Session<L, C, Abi>>,
-    LentBeside,
-    OpenPlaces<L, C>,
-);
+type HeldParts<L, C, Abi> = (SharedClaim<Session<L, C, Abi>>, LentBeside, OpenPlaces<C>);
 
 /// The lend's hold, where the tables take their memory on use, of the parts [`lend_session`]
 /// wrote where the engine is kept and of what it made beside them: the parts made over the written
@@ -407,7 +403,7 @@ type HeldParts<L, C, Abi> = (
 struct OpenHold<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
     /// Let go of first on a refusal, as what the open makes after the lend was: the runtime holds
     /// a count of the block it lies in.
-    places: core::mem::ManuallyDrop<OpenPlaces<L, C>>,
+    places: core::mem::ManuallyDrop<OpenPlaces<C>>,
     /// Let go of next on a refusal, before the parts written in place.
     beside: core::mem::ManuallyDrop<LentBeside>,
     /// The engine's place: written in part, so let go of as a claim, which drops nothing of it.
