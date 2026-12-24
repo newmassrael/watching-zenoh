@@ -1073,8 +1073,8 @@ mod tests {
         );
         #[cfg(feature = "link-settings")]
         for (endpoint, refused) in [
-            ("tls/10.0.0.1:7447#enable_mtls=1;batch_size=4096", true),
-            ("tls/10.0.0.1:7447#enable_mtls=1;batch_size=1024", false),
+            ("tls/10.0.0.1:7447#batch_size=4096;enable_mtls=1", true),
+            ("tls/10.0.0.1:7447#batch_size=1024;enable_mtls=1", false),
         ] {
             let refused = refused.then_some(TextRefusal::ValueRefused);
             assert_eq!(why(endpoint), refused, "{endpoint}");
