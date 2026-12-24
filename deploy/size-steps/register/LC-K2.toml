@@ -14,5 +14,20 @@ owner = "rx-session-1223"
 # LC-K raised with threads: a bare put by 24, one that states its levels or a report by 49, one with an
 # encoding and an attachment by 93, a delete with a report 57,545 over 57,547 for sixteen; and on the same
 # delete in one thread, 56,938 against 49,586, which is not told apart by function yet. Not measured yet.
+# IMAGES of cc7750c27f8 over main 5ef54e15bd9, the whole branch: pico-client-coop-nostd +2304, pico-default
+# +4560, pico-api-coop-nostd +4416, the DLL +4784; RAM +0 in each. Told apart by the sums of the steps under
+# it: LC-9P1a and LC-9P1b +2304, +4640, +4496, +4864; LC-K 0, +32, +32, +32; this step 0, -112, -112, -112,
+# derived over two mains and not measured by itself.
+# TO BE PAID BACK, by body, in the DLL: write_family +1539, a function of the cooperative session +913,
+# lay_body +613 with lay_push -613 beside it, PutHead::write_body +374, WriteFilter::publish_stated +355,
+# SendParts::body +343, HeadPut::write_wire +240. They stand beside the way by options, so they are paid by
+# what goes there: PushForm::Head, the general way's own writer of a plain Put after a head, and the options
+# made for a publisher that holds a source or an encoding of its own (lc9-p1c). Of LC-K's and this step's
+# own, KeptPut::lend's closure in the engine's file and narrow_kept stay: no other body says what they say.
+# OWED, a put of a publisher that holds its own source, which keeps no plan: 194 instructions in one thread,
+# 705ac2c67ac to 5a894eee131, 6,008 to 6,202. The take is 117 of them, put_on_faces 265 to 345 and decide_put
+# 246 to 283; the door is write_family +36, put_by +21, publish_stated +12 and a copy of 12. The door's are
+# lc9-p1c's, which sends that put from the kept head; the take's are here, and every write by options pays
+# them. Not told apart by line yet.
 deletes = ["Session::lend_kept", "the report handed by value with each leg of a kept put"]
 after = ["LC-K"]
