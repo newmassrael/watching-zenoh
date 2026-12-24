@@ -20022,15 +20022,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             all(wz_joins_apart, feature = "connectivity")
         ),
         debug_assertions,
-        any(
-            wz_face_places,
-            all(
-                feature = "model",
-                feature = "interest-answer",
-                feature = "push",
-                wz_place_waits
-            )
-        )
+        any(wz_face_places, all(feature = "interest-answer", wz_place_waits))
     ))]
     pub(crate) fn holding_the_send_place_of<U>(
         &self,

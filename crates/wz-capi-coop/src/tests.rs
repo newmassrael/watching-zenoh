@@ -3677,12 +3677,11 @@ fn a_get_on_a_held_back_key_names_it_whole() {
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 fn open_answering(config: Stated) -> EngineHold<Engine> {
     let mut policy = crate::engine::resolve_policy(&config);
@@ -3712,12 +3711,11 @@ fn open_answering(config: Stated) -> EngineHold<Engine> {
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 #[test]
 fn a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_go_of() {
@@ -3738,35 +3736,38 @@ fn a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_
     let entries_before = entries();
     let read_on = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        engine
-            .holding_the_send_place_of(0, || {
-                router.send(Command::AskSubscribers(INTEREST, "demo/**"));
-                let read_on = &read_on;
-                scope.spawn(move || {
-                    until(engine, "the read to take the Interest", || {
-                        entries() > entries_before
-                    });
-                    // Reads that come back to the answer while the place is still held.
-                    let reads_until = Instant::now() + Duration::from_millis(200);
-                    while Instant::now() < reads_until {
-                        let _ = SessionDrive::read(engine, false);
-                    }
-                    read_on.store(true, Ordering::SeqCst);
+        let beside = || {
+            router.send(Command::AskSubscribers(INTEREST, "demo/**"));
+            let read_on = &read_on;
+            scope.spawn(move || {
+                until(engine, "the read to take the Interest", || {
+                    entries() > entries_before
                 });
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while !read_on.load(Ordering::SeqCst) {
-                    assert!(
-                        Instant::now() < deadline,
-                        "the read waits for the place another send holds"
-                    );
-                    std::thread::sleep(Duration::from_millis(1));
+                // Reads that come back to the answer while the place is still held.
+                let reads_until = Instant::now() + Duration::from_millis(200);
+                while Instant::now() < reads_until {
+                    let _ = SessionDrive::read(engine, false);
                 }
+                read_on.store(true, Ordering::SeqCst);
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !read_on.load(Ordering::SeqCst) {
                 assert!(
-                    !answered(),
-                    "no answer reaches the peer while the place is held"
+                    Instant::now() < deadline,
+                    "the read waits for the place another send holds"
                 );
-            })
-            .expect("the dial role's face holds its link");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(
+                !answered(),
+                "no answer reaches the peer while the place is held"
+            );
+        };
+        #[cfg(wz_dial_alone)]
+        let held = engine.holding_the_dial_send_place(beside);
+        #[cfg(not(wz_dial_alone))]
+        let held = engine.holding_the_send_place_of(0, beside);
+        held.expect("the dial role's face holds its link");
     });
     until(engine, "CONTROL: the answer to reach the peer", answered);
 }
