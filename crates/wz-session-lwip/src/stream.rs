@@ -54,13 +54,13 @@ mod tests {
         }
     }
 
-    /// The stack is `Copy`, which the engine's admin node needs: it takes the stack as its host's
-    /// and a copy of it as its binder (`AcceptingAdminNode::new(host, bind, acceptor, ..)`), so a
+    /// The stack is `Clone`, which the engine's admin node needs: it takes the stack as its host's
+    /// and a clone of it as its binder (`AcceptingAdminNode::new(host, bind, acceptor, ..)`), so a
     /// node of `tcp/` links is that node over this stack with no node code of its own.
     #[test]
-    fn the_tcp_slot_stack_is_copy_so_it_can_be_the_hosts_and_the_binders() {
-        fn copy<T: Copy>() {}
-        copy::<LwipTcpStack<&'static LwipLink, RX>>();
+    fn the_tcp_slot_stack_is_cloned_for_the_host_and_the_binder() {
+        fn cloned<T: Clone>() {}
+        cloned::<LwipTcpStack<&'static LwipLink, RX>>();
     }
 
     static SLOT_LISTENER: LwipTcpListener<RX, 2, 2> = LwipTcpListener::new();
