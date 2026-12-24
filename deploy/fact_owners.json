@@ -682,14 +682,6 @@
       ]
     },
     {
-      "module": "wz-capi-coop::engine::owed",
-      "fact": "queries",
-      "to": "docs/c-abi-architecture.md section 5 step 6d",
-      "sites": [
-        "Held.heads"
-      ]
-    },
-    {
       "module": "wz-capi-coop::engine::plan",
       "fact": "face-send",
       "to": "docs/c-abi-architecture.md section 5 step 6c",

@@ -1770,6 +1770,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/unit_ext.rs` | S1 | |
 | `crates/wz-session-core/src/unit_front.rs` | S3 | |
 | `crates/wz-session-core/src/unit_skeleton.rs` | S3 | |
+| `crates/wz-session-core/src/unsent_replies.rs` | S7 | |
 | `crates/wz-session-core/src/usrpwd_dictionary.rs` | S6 | |
 | `crates/wz-session-core/src/utf8_prefix.rs` | S3 | |
 | `crates/wz-session-core/src/vle.rs` | S3 | |
