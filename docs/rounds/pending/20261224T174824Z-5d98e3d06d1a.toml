@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three tests of a session's plan failed in a build whose config may state its limits and whose sessions report no memory, the form the C libraries build for such a config. An open's plan lists no row there and counts none, while the helper the tests compare with kept the count of the listed plan it copied: every sum of the two was equal and the count of the rows was 0 against 15. The helper now counts none in a plan that lists none. The legs that build this feature take the tables' memory on use or run other tests, so none ran these; a leg now does.
+'''
+changes = '''
+- crates/wz-capi-coop/src/arena.rs: ArenaPlan::take_on, built with the tests alone, counts no row where the plan it writes lists none
+- scripts/lib/nondefault_test_legs.toml, scripts/lib/c1bnl_leg_weights.tsv: a leg of wz-capi-coop with runtime-plan runs tests::arena
+'''
+verification = '''
+- At main 98c14191105, runtime-plan with app-transport, listen, group and link-settings: the three tests failed, a plan's count of rows alone apart
+- At 7fb69918b57, the same code under another name of the leg: wz-capi-coop's tests::arena, 63 passed with runtime-plan alone, 84 with memory-rows, commit-rows, host-pages, listen and group beside it, 50 with tables-on-use beside it, 0 failed
+- At 7fb69918b57, the same code under another name of the leg: clippy of wz-capi-coop with all targets, exit 0, with runtime-plan, in the default form and with every feature
+- At 5d98e3d06d1: the static gates of a lane exit 0, row_table, the gate of the legs and soft_job_gate read again there and the rest at 7fb69918b57, but fact_owner_gate --entities, which exits 1 as it did before
+- No image was read: the change is in test code and in the table of legs
+'''
+carry = '''
+- The leg's build has no measured time; the plan of the shards weighs it at the median until a run's log is read.
+'''
