@@ -1148,6 +1148,11 @@ impl<S: LimitIds> LimitEntry<S> {
     /// Whether the limit's id is `id`, in a constant too: what a table the build evaluates when it
     /// is compiled finds a limit by.
     pub const fn is_named(&self, id: &str) -> bool {
+        // The length first, which the row holds: a search through a table then reads the text of
+        // the few ids as long as the one asked for.
+        if self.row.id_len as usize != id.len() {
+            return false;
+        }
         let at = self.row.id_at as usize;
         let Some((_, from)) = S::IDS.as_bytes().split_at_checked(at) else {
             return false;

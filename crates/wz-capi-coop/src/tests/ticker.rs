@@ -113,7 +113,7 @@ fn a_job_started_inside_a_millisecond_waits_its_whole_period() {
 /// taking none of their own: the step looks for a due job under the take that serves the session's
 /// own entry, by its own reading of the clock. Where the session keeps its own entries in the
 /// reader's seat (`listen` or `group`: `Session::seat_wait`), a read on a quiet world waits on
-/// the seat and takes nothing (`ReaderOwn::kept_ms`); elsewhere its wait takes one and its step
+/// the seat and takes nothing (`SessionWaits::KEPT`); elsewhere its wait takes one and its step
 /// one. The CONTROL is a read that runs a due job: two takes more than the pass that found it due, one to take the
 /// job and one to put it back and look for the next. On the seat that pass takes one,
 /// its entry's: the job's start moved the session's due and nothing its wait names, so the wait is
