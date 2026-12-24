@@ -81,12 +81,12 @@ What each way of handling an encoding does with the two forms:
 | moves the struct while it holds a loan of it | the loan is of the old place | the same | the same |
 
 The one promise that narrows is wz's own: `zext_encoding_get_parts` hands the address of the schema,
-which outlived a move of a pooled encoding. The header says it is valid while the encoding is; it will
-say while the encoding lies where it was read, which is what zenoh-pico's own loan of it is.
+which outlived a move of a pooled encoding. The header said it is valid while the encoding is; it
+says while the encoding lies where it was read, which is what zenoh-pico's own loan of it is.
 
 A call reads a moved encoding where the program holds it and lets go of it at its end, as zenoh-pico's
 `z_put` does. The value the engine's side holds for the call is then one address: `OwnedEncoding`'s two
 forms, a constant's word and a slot, are deleted, and no stack holds the five words.
 
-To delete: `OwnedEncoding::Constant`, `OwnedEncoding::Held`, `HandleWord`, `encoding_held`,
+Deleted: `OwnedEncoding::Constant`, `OwnedEncoding::Held`, `HandleWord`, `encoding_held`,
 `held_by`, and the second making of an owned encoding in the schema's setter.

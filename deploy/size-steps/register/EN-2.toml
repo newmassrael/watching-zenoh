@@ -1,0 +1,15 @@
+title = "a short schema kept in the encoding's own words"
+design = "docs/size/steps/encoding-in-place.md"
+section = "3"
+status = "branch"
+branch = "encoding-words-1224"
+change = "Idfd535106230570b763a51b125025d24e2b9dced"
+families = ["payload"]
+cases = ["*"]
+owner = "relocation"
+# An encoding of a text whose schema the words hold takes no slot of the pool and no lock, neither
+# made nor dropped. Its counts after the step: not yet.
+deletes = [
+    "the two forms of a moved encoding, a constant's word and a slot",
+    "the second making of an owned encoding in the schema's setter",
+]
