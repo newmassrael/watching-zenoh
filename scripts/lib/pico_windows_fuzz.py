@@ -16,14 +16,15 @@ under a sanitizer alone: the nightly of `crates/wz-fuzz/rust-toolchain.toml` wit
 library rebuilt under the sanitizer, linked by the toolset's link.exe against MSVC's runtime of it,
 the toolset's C runtime giving the DLL its entry (`crates/wz-msvc-runtime`), and the control of a
 DLL's global read past its end passed first. It compiles `HARNESS` with MSVC's
-`/fsanitize=address /fsanitize=fuzzer` against that DLL and zenoh-pico's headers carrying the config.h of that
-build, seeds the corpus with the seeds the Rust target of the same input reads
+`/fsanitize=address` against that DLL, the toolset's libFuzzer and zenoh-pico's headers carrying the
+config.h of that build, seeds the corpus with the seeds the Rust target of the same input reads
 (`fuzz_seeds.py pico_transport`), and fuzzes for N seconds. The run passes when the fuzzer ended 0,
 ran inputs, and loaded the DLL's coverage, its counters and their addresses, which the harness hands
 over by the bounds the DLL exports (`BOUNDS`) and has none of its own beside: a DLL whose counters
 never reached the fuzzer was fuzzed blind. It writes `DIR/record.json`, the digest of the build it
-fuzzed (`pico_windows_package.build_digest`) and the instrumentation beside it, and
-`DIR/fuzz.log`; a crash is written under `DIR/crashes/`.
+fuzzed (`pico_windows_package.build_digest`) and the instrumentation beside it,
+`DIR/fuzz.log`, and what the harness was built by and of beside them (`report_harness`); a crash is
+written under `DIR/crashes/`.
 
 `--adopt` writes a passing run's record into `deploy/release_proof_builds.json` under the run's lane
 (`LANE`), refused when the digest it recorded is not the digest of its profile's resolved build in
@@ -88,15 +89,20 @@ BOUND_EXPORTS = tuple(f"-Clink-arg=/EXPORT:{name}={symbol},DATA" for name, symbo
 KEEP_SECTIONS = ("-Clink-arg=/OPT:NOREF,NOICF",)
 SANITIZER = "address"
 INSTRUMENT = Instrumentation.under_sanitizer(SANITIZER, COVERAGE + BOUND_EXPORTS + KEEP_SECTIONS)
-# libFuzzer, whose `main` drives the harness, given to cl as an option of its own beside the
-# sanitizer's: cl 14.52 takes one name a `/fsanitize`, and ignores a comma list as an unknown
-# option (D9002), so the link finds no entry (LNK1561).
-HARNESS_FUZZER = "/fsanitize=fuzzer"
-# What that option adds to the harness's own code and the harness does without: cl writes counters of
-# its edges and no table of their addresses (`/fsanitize-coverage` names none), and libFuzzer ends at
-# its start where one module's counters have their addresses and another's do not. The DLL is what is
-# fuzzed, and its coverage has both.
-HARNESS_UNCOUNTED = ("/fno-sanitize-coverage=inline-8bit-counters", "/fno-sanitize-coverage=edge")
+# libFuzzer, whose `main` drives the harness, named to the link by the width: the library
+# `/fsanitize=fuzzer` puts among a `/MD` program's default libraries. The option itself is not given,
+# as it also instruments the harness: cl writes counters of its edges and no table of their addresses,
+# and libFuzzer ends at its start where the counters loaded and their addresses are not as many. The
+# DLL is what is fuzzed, and its coverage has both.
+FUZZER_LIB = {"x64": "clang_rt.fuzzer_MD-x86_64.lib", "x86": "clang_rt.fuzzer_MD-i386.lib"}
+# The program's subsystem, from which the link takes its entry: it infers one from a `main` among the
+# program's own objects, and this one's is in the library.
+HARNESS_LINK = "/SUBSYSTEM:CONSOLE"
+# A section of coverage, by its name and its bytes, in the two listings the run reads: `dumpbin
+# /headers` of the harness's object, which names a section above its size, and the map of the link.
+OBJECT_SECTION = re.compile(r"^\s*(\.\S+) name\s*$|^\s*([0-9A-Fa-f]+) size of raw data\s*$", re.M)
+MAP_SECTION = re.compile(r"^\s*[0-9A-Fa-f]{4}:[0-9A-Fa-f]{8}\s+([0-9A-Fa-f]+)H\s+(\.\S+)", re.M)
+COVERAGE_SECTION = ".SCOV"
 # The longest input, scripts/fuzz.sh's `max_len` (a capture seed of 64 KiB and its arguments).
 MAX_LEN = 64 * 1024 + 64
 # The seconds one input may take before libFuzzer reports it as a hang.
@@ -140,16 +146,59 @@ def eval_product(term: str) -> int:
     return out
 
 
-def harness_args(includes: list[pathlib.Path], link: list[str], exe: pathlib.Path, work: pathlib.Path) -> str:
-    """The `cl` arguments that build `HARNESS` into `exe` against the import library `link`: under
-    the sanitizer and libFuzzer with its debug information, the C runtime the DLL takes (`/MD`),
-    the headers of `includes` and wz's own (`pwp.EXT_HEADER`), its own edges uncounted, and no
-    incremental linking."""
-    words = [pwp.sanitized_cl(SANITIZER, work / f"{TARGET}-cl.pdb"), HARNESS_FUZZER, *HARNESS_UNCOUNTED, "/MD",
-             "/utf-8", "/experimental:c11atomics"]
+def harness_args(includes: list[pathlib.Path], link: list[str], exe: pathlib.Path, work: pathlib.Path,
+                 arch: str) -> str:
+    """The `cl` arguments that build `HARNESS` into `exe` against the import library `link` and
+    libFuzzer's of the width `arch` (`FUZZER_LIB`): under the sanitizer with its debug information,
+    the C runtime the DLL takes (`/MD`), the headers of `includes` and wz's own (`pwp.EXT_HEADER`),
+    no incremental linking, and the map of the link beside `exe`."""
+    words = [pwp.sanitized_cl(SANITIZER, work / f"{TARGET}-cl.pdb"), "/MD", "/utf-8", "/experimental:c11atomics"]
     words += [f'/I"{d}"' for d in [*includes, pwp.EXT_HEADER.parent]]
-    words += [f'"{HARNESS}"'] + [f'"{x}"' for x in link] + [f'/Fe:"{exe}"', pwp.SANITIZED_LINK]
+    words += [f'"{HARNESS}"'] + [f'"{x}"' for x in [*link, FUZZER_LIB[arch]]]
+    words += [f'/Fe:"{exe}"', pwp.SANITIZED_LINK, HARNESS_LINK, f'/MAP:"{exe.with_suffix(".map")}"']
     return " ".join(words)
+
+
+def object_coverage(listing: str) -> list[tuple[str, int]]:
+    """The coverage sections of an object and the bytes of each, as `dumpbin /headers` lists them."""
+    found, name = [], ""
+    for section, size in OBJECT_SECTION.findall(listing):
+        if section:
+            name = section
+        elif name.startswith(COVERAGE_SECTION):
+            found.append((name, int(size, 16)))
+    return found
+
+
+def map_coverage(text: str) -> list[tuple[str, int]]:
+    """The coverage sections the link laid in an image and the bytes of each, as its map lists them."""
+    return [(name, int(size, 16)) for size, name in MAP_SECTION.findall(text) if name.startswith(COVERAGE_SECTION)]
+
+
+def coverage_words(sections: list[tuple[str, int]]) -> str:
+    return ", ".join(f"{name} {size} B" for name, size in sections) or "none"
+
+
+def report_harness(host: pup.Windows, work: pathlib.Path, exe: pathlib.Path, args: str, said: str, arch: str,
+                   out: pathlib.Path) -> None:
+    """Leaves in `out` what the harness was built by and of, for a run whose fuzzer ends at its start:
+    cl's arguments with what it and the link said (`harness-cl.txt`), the headers of its object and of
+    its image (`harness-obj.txt`, `harness-exe.txt`) and the map of the link (`harness.map`); and
+    says the coverage sections of the object and of the image, where the counters of an image come from."""
+    (out / "harness-cl.txt").write_text(f"cl {pwp.C_STD} {args}\n\n{said}", encoding="utf-8")
+    listed = {}
+    for name, image in (("harness-obj.txt", work / f"{HARNESS.stem}.obj"), ("harness-exe.txt", exe)):
+        listing = out / name
+        asked = f'dumpbin /nologo /headers "{image}" > "{listing}"'
+        if image.is_file() and host.run_in_vs(work, listing.stem, [asked]):
+            listed[name] = listing.read_text(encoding="utf-8", errors="replace")
+    link_map = exe.with_suffix(".map")
+    laid = link_map.read_text(encoding="utf-8", errors="replace") if link_map.is_file() else ""
+    (out / "harness.map").write_text(laid, encoding="utf-8")
+    ours = object_coverage(listed["harness-obj.txt"]) if "harness-obj.txt" in listed else None
+    say(f"pico-windows-fuzz {arch}: coverage sections of the harness's object: "
+        + ("not read" if ours is None else coverage_words(ours))
+        + "; of its image: " + (coverage_words(map_coverage(laid)) if laid else "not read"))
 
 
 def fuzz_command(exe: pathlib.Path, corpus: pathlib.Path, crashes: pathlib.Path, seconds: int) -> list[str]:
@@ -251,7 +300,9 @@ def cmd_run(profile: str, seconds: int, out: pathlib.Path, corpus: pathlib.Path 
         work = scratch / "harness"
         work.mkdir()
         exe = work / f"{TARGET}.exe"
-        built, said = host.cl(work, TARGET, harness_args(lib.includes, lib.link, exe, work))
+        args = harness_args(lib.includes, lib.link, exe, work, arch)
+        built, said = host.cl(work, TARGET, args)
+        report_harness(host, work, exe, args, said, arch, out)
         if not built or not exe.is_file():
             raise Refusal(f"the harness did not build:\n{pup.tail(said, pup.COMPILE_TAIL_LINES)}")
         for dll in lib.runtime:
@@ -322,15 +373,30 @@ def selftest() -> int:
            "-Clink-arg=/OPT:NOREF,NOICF" in INSTRUMENT.rustflags(pwp.ARCHES["x64"][0]),
            INSTRUMENT.rustflags(pwp.ARCHES["x64"][0]))
     work = pathlib.Path("w")
-    args = harness_args([pathlib.Path("inc")], ["lib.lib"], work / "t.exe", work)
-    expect("the harness compiles under the sanitizer and libFuzzer, its own edges uncounted, against the DLL's "
-           "import library and wz's headers, and links with no incremental linking",
-           args.startswith(pwp.sanitized_cl("address", work / f"{TARGET}-cl.pdb") + " /fsanitize=fuzzer ")
+    args = harness_args([pathlib.Path("inc")], ["lib.lib"], work / "t.exe", work, "x64")
+    expect("the harness compiles under the sanitizer and not under libFuzzer's instrumentation, against the DLL's "
+           "import library, libFuzzer's of its C runtime and width and wz's headers, and links with no incremental "
+           "linking",
+           args.startswith(pwp.sanitized_cl("address", work / f"{TARGET}-cl.pdb") + " ")
+           and args.count("/fsanitize") == 1 and '"clang_rt.fuzzer_MD-x86_64.lib"' in args
+           and "clang_rt.fuzzer_MD-i386.lib" in harness_args([], [], work / "t.exe", work, "x86")
            and "," not in args.split()[0]
-           and args.index("/fsanitize=fuzzer ") < args.index("/fno-sanitize-coverage=inline-8bit-counters ")
-           and "/fno-sanitize-coverage=edge" in args.split()
            and f'/I"{pwp.EXT_HEADER.parent}"' in args and '"lib.lib"' in args and "/MD" in args.split()
-           and args.endswith(pwp.SANITIZED_LINK), args)
+           and args.endswith(f'{pwp.SANITIZED_LINK} /SUBSYSTEM:CONSOLE /MAP:"{work / "t.map"}"'), args)
+    headers = ("SECTION HEADER #4\n  .text$mn name\n       0 physical address\n     1A0 size of raw data\n"
+               "SECTION HEADER #5\n.SCOV$CM name\n       0 physical address\n      D0 size of raw data\n")
+    laid = (" Start         Length     Name                   Class\n"
+            " 0001:00000000 0004f2d0H .text$mn                CODE\n"
+            " 0003:00000000 00000008H .SCOV$CA                DATA\n"
+            " 0003:00000008 000000d0H .SCOV$CM                DATA\n\n"
+            "  Address         Publics by Value              Rva+Base               Lib:Object\n"
+            " 0003:00000000       __start___sancov_cntrs     000000014012a000     thunk:sections.obj\n")
+    expect("the coverage sections of an object and of an image are read with their bytes",
+           object_coverage(headers) == [(".SCOV$CM", 208)]
+           and map_coverage(laid) == [(".SCOV$CA", 8), (".SCOV$CM", 208)]
+           and object_coverage(headers.split("SECTION HEADER #5")[0]) == [] and coverage_words([]) == "none"
+           and coverage_words(map_coverage(laid)) == ".SCOV$CA 8 B, .SCOV$CM 208 B",
+           (object_coverage(headers), map_coverage(laid)))
     command = fuzz_command(pathlib.Path("t.exe"), pathlib.Path("c"), pathlib.Path("x"), 30)
     expect("the fuzzer runs for the seconds given, from the corpus, with the input bound and crashes kept",
            command[:2] == ["t.exe", "c"] and "-max_total_time=30" in command and f"-max_len={MAX_LEN}" in command
