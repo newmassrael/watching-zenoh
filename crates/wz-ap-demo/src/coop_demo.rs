@@ -1805,7 +1805,7 @@ mod tests {
     /// that does not, or a refusal given where the run is not refused.
     #[test]
     fn this_build_runs_the_cooperative_engine_unless_the_full_preset_asks_for_tokio() {
-        let tokio_asked = cfg!(feature = "preset-ap-full");
+        let tokio_asked = cfg!(not(coop_sessions));
         assert_eq!(
             runs_the_cooperative_engine(zenoh::FEATURES),
             !tokio_asked,
@@ -2759,7 +2759,7 @@ mod tests {
     /// What two sessions of a run do once they reached each other, asked in a simulated world: no
     /// socket and no clock of the host's. A build of the full preset runs the tokio engine, and
     /// has no world.
-    #[cfg(not(feature = "preset-ap-full"))]
+    #[cfg(coop_sessions)]
     mod met {
         use super::*;
         #[cfg(feature = "advanced")]
