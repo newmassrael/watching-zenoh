@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A table of one row under one key per line merges without a conflict only where git runs the row driver on it, and fourteen of the tree's twenty .tsv files had none. Two items that each wrote a row beside the other's met in the leg weights as a text conflict and the second was returned. Each table now says what its key is, its first cells or its first word, and is named to the driver in both places that declare one. The table's own check reads from git which .tsv files are tracked and how each is merged, so a new table of keyed rows with no driver is refused where it is added to the check, not found when it returns an item.
+'''
+changes = '''
+- row_table.py reads a line table by its LineShape: a key of some cells or of the first word, a line of column names or none, a comment past the head kept with the row below it
+- Notes both sides only added to a table's head are both kept, where they were a refusal
+- The weights of six lanes, the killers of the verdict mutations, the three Z8 tables, the C11 footprint and refusals, and the config keys' witnesses merge by their rows
+- row_table.py --check refuses a tracked .tsv that is neither a line table git gives the driver nor named with why its rows have no key; the stages of the operation profile are the one so named
+'''
+verification = '''
+- row_table.py --selftest: 92 cases, rc 0; --check: 23 tables in the form, rc 0
+- The item returned over the leg weights, merged by git with four of the items ahead of it: a conflict in that table each time with main's attributes, none with these
+- soft_job_gate, python_floor_lint and gate_provenance_lint, rc 0
+- Not run: the integrator's own merges, which read the declaration from main once this has landed
+'''
+carry = '''
+- The files of rows that are no .tsv are not read by the new check
+'''
