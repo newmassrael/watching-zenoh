@@ -2766,7 +2766,7 @@ impl HeldTable<'_> {
             return StreamHold::End;
         }
         dues.mark.lower();
-        keep(&mut link.reader, waker);
+        link.keep_for_input(waker);
         StreamHold::Empty
     }
 

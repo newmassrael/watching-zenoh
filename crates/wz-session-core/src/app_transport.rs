@@ -2115,7 +2115,10 @@ mod tests {
     #[test]
     fn a_run_a_program_call_retires_goes_back_by_the_library_in_one_thread() {
         /// The storage of a lend, which notes that it went.
-        struct Told(TestSpan, Arc<AtomicBool>);
+        struct Told {
+            _storage: TestSpan,
+            went: Arc<AtomicBool>,
+        }
 
         impl KeepsStorage for Told {
             fn into_word(self) -> Option<core::ptr::NonNull<()>> {
@@ -2125,7 +2128,7 @@ mod tests {
             unsafe fn let_go(word: core::ptr::NonNull<()>) {
                 // SAFETY: the box `into_word` leaked, given back once.
                 let told = unsafe { Box::from_raw(word.as_ptr().cast::<Told>()) };
-                told.1.store(true, Ordering::Release);
+                told.went.store(true, Ordering::Release);
             }
         }
 
@@ -2140,9 +2143,13 @@ mod tests {
         };
         let (storage, queues) = TestSpan::lend(1, 0, queue);
         let went = Arc::new(AtomicBool::new(false));
+        let told = Told {
+            _storage: storage,
+            went: Arc::clone(&went),
+        };
         // SAFETY: the hold owns the storage.
         let lease = session
-            .lend_rows(unsafe { queues.kept_by(Told(storage, Arc::clone(&went))) })
+            .lend_rows(unsafe { queues.kept_by(told) })
             .expect("one row lent");
         let link = session
             .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
