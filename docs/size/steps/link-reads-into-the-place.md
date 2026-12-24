@@ -223,8 +223,7 @@ main, and 216 in all is E. The targets are by this step alone.
 | one thread | 1,024 B | 5,089 | 4,675 |
 
 The comparison build, whose figures are kept with its runs, wins one of the three with threads, 1,024 B,
-which this step is to turn. It wins all three with one thread, and this step alone turns none of those
-(E): what is left there is the wait's (T) and the front's (F).
+which this step is to turn. It wins all three with one thread there; what became of those since is below.
 
 Two more, read on an older main and not again since:
 
@@ -239,6 +238,43 @@ Two more, read on an older main and not again since:
 | the DLL with the capability | to be measured; the replacement is judged with its deletions | 0 |
 | an MCU image, capability off | 0 | 0 |
 | an MCU image, capability on | to be measured | today's: the queue is the places |
+
+### The receive with one thread, place by place
+
+The three cells above are of a commit that holds the wait's steps and not the front's. The front's landed
+after it (rxs-F1s: a build of one thread hands a repeated Push as one, with `push-runs`), so the table is of
+what each place was, what took it and what is left. 8 B, Ir a message. A row's figures are of its own commit
+and are not to be summed over rows.
+
+| place | Ir | read at | what takes it | state | left |
+|---|---:|---|---|---|---|
+| **the wait (T)**: `seat_wait` 672, `wait_ready` 168, `to_front` 124, `pending` 106, `wait_rows` 66 | 1,136 (M) | 23e56125455 | one door for a read that waits for nothing (ST-RX1, ST-RX2, after rxs-M) | landed, within 377c806f10f | none of the five runs in a message's steps (read off `read_for_program` and `turn_marked`). The steps together took 1,115 (M, cbb475cae40 to 9e1b333940e) |
+| the turn of the row: what it asks when nothing is owed | 130 to 180 (E) | 22299b8a538, with threads | one word a row (ST-RX3-1 to ST-RX3-3) | on a branch, not measured | the same, until it lands |
+| **the front (F)**: the walk of the extensions 309, `pin_walk` 177, `MsgPutView` 146, `read_push` 136, `KeyFacts::of` 112 | 880 (M) | 904b84d5d7c | the kept Push of one thread (rxs-F1s) | landed, after 377c806f10f | none for a message that repeats the front of the last; all of it for one that does not, or without `push-runs` |
+| the rest of the whole read that a repeat does not run | 925 (M, the difference) | 43226dc9b13 | the same step | the same | the same; its bodies are not named by any count |
+| the hand-in and the link's read: the two copies of section 1 and around them | 216 (E) | 377c806f10f | this step | built, not measured | the lent place in the program |
+
+The front's step is measured: 4,850 with `push-runs` off and 3,045 with it on (M, 43226dc9b13). The first is
+the 4,851 of the table above, so the two readings are of one path. So, for a build of one thread:
+
+| payload | `push-runs` off (M) | on | on, with this step (E) |
+|---|---:|---:|---:|
+| 8 B | 4,851 | 3,045 (M) | 2,830 |
+| 64 B | 4,873 | 3,070 (E) | 2,850 |
+| 1,024 B | 5,089 | 3,285 (E) | 2,870 |
+
+The two E of the middle column add to 3,045 what the payload costs with it off, 22 and 238: the copies, which
+a repeat pays as any message does. With it on the three cells are won by the front's step alone (E for two of
+them), and this step widens it. With it off they are lost, and neither this step nor ST-RX3 turns them: what
+is left there is the whole read's, about 430 of it in the generated walk of a chain of one entry.
+
+Whether a build of one thread has the capability is its profile's to say. It is off unless named, and two of
+the profiles of one thread name it (`configs/profiles/host-peer-all-st.conf`, `host-peer-ext-admin-st.conf`).
+
+**Whose the lines are.** The hand-in, the table and the link's read (`app_link_table.rs`, `app_link.rs`,
+`StreamFlow::receive`) are this note's. The step's door, the seat, the turn of a row and what a row owes are
+the replacement ST-RX3's, with the way a wait is made left to rxs-W. The frame, the record, the key and the
+hand-out are `rx-session.md`'s (rxs-V next, and the generated read it waits for).
 
 ### How the finished step is measured
 
