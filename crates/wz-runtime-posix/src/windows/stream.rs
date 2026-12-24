@@ -779,6 +779,35 @@ impl StreamSocket for WindowsTcpSocket {
         unsafe { ws::shutdown(self.socket, ws::SD_SEND) };
     }
 
+    // The connection's state, which leaves FIN_WAIT_1 once the peer's stack acknowledged the end of
+    // the stream and every byte before it. A system before Windows 10 1703 answers no such request
+    // and is read as holding some.
+    fn holds_sent(&self) -> bool {
+        let version: u32 = 0;
+        let mut info = ws::TCP_INFO_v0::default();
+        let mut returned: u32 = 0;
+        // SAFETY: the input is a live `DWORD` and the output a live, writable structure, each of the
+        // length passed; no overlapped call.
+        let rc = unsafe {
+            ws::WSAIoctl(
+                self.socket,
+                ws::SIO_TCP_INFO,
+                (&version as *const u32).cast(),
+                core::mem::size_of::<u32>() as u32,
+                (&mut info as *mut ws::TCP_INFO_v0).cast(),
+                core::mem::size_of::<ws::TCP_INFO_v0>() as u32,
+                &mut returned,
+                core::ptr::null_mut(),
+                None,
+            )
+        };
+        rc != 0
+            || !matches!(
+                info.State,
+                ws::TCPSTATE_FIN_WAIT_2 | ws::TCPSTATE_TIME_WAIT | ws::TCPSTATE_CLOSED
+            )
+    }
+
     wz_runtime_coop::with_heap_link_seams! {
         // The socket itself, whose receive completes on the session's port.
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {

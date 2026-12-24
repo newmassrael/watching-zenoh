@@ -43,13 +43,30 @@ receive standing.
 ## 3. A close that reads nothing of the socket
 
 A close's turn (`StreamFlow::close_turn`) writes what the link owes, ends the sending half, and then
-answers `Reads` with the due it gives its peer: it never reads. Reading the peer to its end is the
+answers `Reads` with the due it gives its peer: it never reads. Reading the peer out is the
 turn of whoever holds the link's read side (`StreamFlow::read_out_turn`), and with none left it is
-the link's drop, which holds the link alone.
+the link's drop, which makes the same turns and holds the link alone.
+
+A peer is read out once it ended its stream, or once a read found nothing more and this end's stack
+holds nothing the peer's has not acknowledged (`StreamSocket::holds_sent`). What a close guards is the
+bytes its own stack still holds, which a reset throws away; a peer that has them all and says nothing
+is not waited for. What each stack answers, and so where the linger (`LINK_CLOSE_LINGER_US`) is left:
+
+| Stack | What it is asked | A peer that has all and never ends | A peer that takes no more |
+|---|---|---|---|
+| Linux, Android | `TIOCOUTQ`, the end of the stream counted as one | let go at once | the linger |
+| macOS | `SO_NWRITE` | let go at once | the linger |
+| Windows 10 1703 and later | `SIO_TCP_INFO`, a state past FIN_WAIT_1 | let go once its stack acknowledged the end | the linger |
+| an older Windows, another Unix | nothing tells | the linger | the linger |
+| Zephyr's sockets | nothing tells: no option or request of theirs reads what a connection owes | the linger | the linger |
+| lwIP | not asked: its shutdown ends both halves, and lwIP sends on what it holds | let go at once | let go at once |
+| a Unix-domain socket | not asked: a write lies in the peer's queue as it returns | let go at once | let go at once |
+| a TLS session | the stream below it | as below | as below |
+| a QUIC connection, a vsock socket, the program's own transport | nothing past the delivery the link itself runs | the linger | the linger |
 
 | Who sits in the reader's seat | Who reads the peers to their ends | What the close waits for |
 |---|---|---|
-| nobody | the close, which sat down, before it closes a row | the peers' ends or the due |
+| nobody | the close, which sat down, before it closes a row | the peers read out, or the due |
 | another thread | that reader, as it stands up | the reader, or the due |
 | the closing thread itself, in a callback | the read the callback runs in, as it ends | its own writes alone |
 

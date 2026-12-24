@@ -693,38 +693,10 @@ fn a_link_that_owes_the_stream_is_woken_by_room_and_writes_the_rest() {
     }
 }
 
-/// A link closed while its stack still holds bytes its peer has not read, the peer sending
-/// once more before it reads them (a keep-alive, which a subscriber that has fallen behind
-/// still sends), loses none of them: the close ends the sending half behind the last byte
-/// and reads the peer to its end before it lets go of the socket, so the peer reads every
-/// frame and then the end of the stream. The peer sends once the kernel says this end's sending
-/// half is ended, where a close that let go of the socket then left the stack's bytes to a
-/// connection the peer's send resets; how long the close may wait is the link's own clock's, and
-/// is told over a stream in memory (`wz_runtime_coop::stream_link`). Its PRECONDITION fails it as a
-/// premise that does not hold: the stack held bytes for the peer when the close began. The link
-/// is lost as this side's close ended in order (`LostCause::ClosedHere`): its peer had it all and
-/// ended its own, and a link that ends on both sides names the end whose close began it.
-/// The close leaves the peer to the link's reader, which reads it to its end. Turned red by a
-/// close that lets go of its peer once all is written, a reader that does not read it to its end,
-/// or a loss told as anything but its own close's end
-/// (`wz_runtime_coop::stream_link::StreamFlow::close_turn`).
+/// The link of a session over `near`, whose close waits as a session's does.
 #[cfg(target_os = "linux")]
-#[test]
-fn a_close_leaves_its_peer_every_byte_the_stack_held_for_it() {
-    use std::os::fd::AsRawFd;
-    use wz_runtime_coop::session_drive::CloseTurn;
-    use wz_session_core::link::{CloseWait, LostCause, TxPipeline, TxQueueShape};
-
-    /// The state (`tcpi_state`) of an end neither side has ended.
-    const ESTABLISHED: u8 = 1;
-    /// More than the peer's stack holds, and few enough that it reads them in a part of the linger
-    /// (`LINK_CLOSE_LINGER_US`): a window this small moves a few of them at a time.
-    const FRAMES: usize = 20;
-    let (near, mut far) = pair();
-    // A peer whose stack holds little, so most of what is sent waits in this end's.
-    set_buffer(far.as_raw_fd(), sys::SO_RCVBUF, 4096);
-    let own = raw(near.input_wait());
-    set_buffer(own, sys::SO_SNDBUF, 1 << 20);
+fn session_link(near: host::TcpSocket) -> LinkBody<OneStream<host::TcpSocket>> {
+    use wz_session_core::link::{TxPipeline, TxQueueShape};
     let link: LinkBody<OneStream<host::TcpSocket>> =
         StreamFlow::with_buffers(near, 4096, TxRegion::heap(2, 2048))
             .expect("the place holds the socket's type")
@@ -739,6 +711,101 @@ fn a_close_leaves_its_peer_every_byte_the_stack_held_for_it() {
             ..TxPipeline::DEFAULT
         },
     });
+    link
+}
+
+/// A peer that never ends its stream holds a close no longer than its stack takes the link's bytes,
+/// and what it had sent, unread at the close, resets nothing: it reads every byte and then the end of
+/// the stream. The peer stands to the test's end and is read out at one reading of the clock, so no
+/// linger ends the close. Turned red, as a run that says it waits and never ends, by a close that
+/// waits for its peer's end (`wz_runtime_coop::stream_link::StreamFlow::reads_peer_out`), and as a
+/// reset by one that lets go of the socket with the peer's bytes unread.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_close_lets_go_of_a_peer_that_has_every_byte_and_never_ends() {
+    use wz_runtime_coop::session_drive::CloseTurn;
+    use wz_session_core::link::{CloseWait, LostCause};
+
+    let (near, mut far) = pair();
+    let link = session_link(near);
+    let frame = [0x5au8; 1000];
+    assert_eq!(
+        link.send_blocking(&frame, Reliability::Reliable),
+        LinkSendOutcome::Sent
+    );
+    far.write_all(b"unread").expect("the peer's send");
+    link.close(CloseWait::PeerEnd);
+    assert_eq!(link.lost(), None, "CONTROL: the peer is left to the reader");
+    // It comes: the peer's stack has room for the frame.
+    until("the peer let go of by the link's reader", || {
+        !matches!(link.read_out_turn(0, true), CloseTurn::Reads { .. })
+    });
+    assert_eq!(link.lost(), Some(LostCause::ClosedHere));
+    drop(link);
+    let mut got = Vec::new();
+    far.read_to_end(&mut got)
+        .expect("the end of the stream, nothing reset");
+    assert_eq!(got.len(), 2 + frame.len(), "every byte reached the peer");
+}
+
+/// What a peer's stack has acknowledged is the peer's to read, though the connection is reset before
+/// it reads any: a stack that holds nothing more for its peer (`StreamSocket::holds_sent`) is one a
+/// close may let go of. The peer reads only once a send of its own failed, which the reset of the
+/// connection let go of made of it. Turned red by a host whose stack throws away what it holds for a
+/// program once the connection is reset, where a close would have to wait for its peer's end.
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn a_reset_takes_nothing_from_a_peer_whose_stack_had_it_all() {
+    let (near, mut far) = pair();
+    let sent = [0x5au8; 1000];
+    assert_eq!(near.write(&sent), Ok(sent.len()));
+    near.shutdown();
+    // It comes: the peer's stack has room for the bytes.
+    until("the peer's stack to have every byte", || !near.holds_sent());
+    drop(near);
+    // It comes: the stack answers a send on a connection let go of with a reset.
+    until("the reset of the peer's connection", || {
+        far.write(b"k").is_err()
+    });
+    let mut got = [0u8; 1000];
+    far.read_exact(&mut got)
+        .expect("what the peer's stack had before the reset");
+    assert_eq!(got, sent);
+}
+
+/// A link closed while its stack still holds bytes its peer has not read, the peer sending
+/// once more before it reads them (a keep-alive, which a subscriber that has fallen behind
+/// still sends), loses none of them: the close ends the sending half behind the last byte
+/// and holds the socket until the stack holds nothing more for the peer, so the peer reads every
+/// frame and then the end of the stream. The peer sends once the kernel says this end's sending
+/// half is ended, where a close that let go of the socket then left the stack's bytes to a
+/// connection the peer's send resets; how long the close may wait is the link's own clock's, and
+/// is told over a stream in memory (`wz_runtime_coop::stream_link`). Its PRECONDITION fails it as a
+/// premise that does not hold: the stack held bytes for the peer when the close began. The link
+/// is lost as this side's close ended in order (`LostCause::ClosedHere`): its peer had it all, and a
+/// link that ends on both sides names the end whose close began it.
+/// The close leaves the peer to the link's reader, which reads it out. Turned red by a
+/// close that lets go of its peer once all is written, a stack read as holding nothing while it
+/// holds some (`PosixTcpSocket::holds_sent`), or a loss told as anything but its own close's end
+/// (`wz_runtime_coop::stream_link::StreamFlow::close_turn`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_close_leaves_its_peer_every_byte_the_stack_held_for_it() {
+    use std::os::fd::AsRawFd;
+    use wz_runtime_coop::session_drive::CloseTurn;
+    use wz_session_core::link::{CloseWait, LostCause};
+
+    /// The state (`tcpi_state`) of an end neither side has ended.
+    const ESTABLISHED: u8 = 1;
+    /// More than the peer's stack holds, and few enough that it reads them in a part of the linger
+    /// (`LINK_CLOSE_LINGER_US`): a window this small moves a few of them at a time.
+    const FRAMES: usize = 20;
+    let (near, mut far) = pair();
+    // A peer whose stack holds little, so most of what is sent waits in this end's.
+    set_buffer(far.as_raw_fd(), sys::SO_RCVBUF, 4096);
+    let own = raw(near.input_wait());
+    set_buffer(own, sys::SO_SNDBUF, 1 << 20);
+    let link = session_link(near);
     let frame = [0x5au8; 1000];
     for _ in 0..FRAMES {
         assert_eq!(
@@ -769,15 +836,15 @@ fn a_close_leaves_its_peer_every_byte_the_stack_held_for_it() {
     });
     link.close(CloseWait::PeerEnd);
     assert_eq!(link.lost(), None, "CONTROL: the peer is left to the reader");
-    // It comes: the peer ends its own stream once it read this one's end. Read at one reading of
-    // the clock, so the linger is not what ends it.
-    until("the peer's end, read by the link's reader", || {
+    // It comes: the peer reads to this stream's end. Read at one reading of the clock, so the linger
+    // is not what ends it.
+    until("the peer read out by the link's reader", || {
         !matches!(link.read_out_turn(0, true), CloseTurn::Reads { .. })
     });
     assert_eq!(
         link.lost(),
         Some(LostCause::ClosedHere),
-        "the close ended in order, its peer having ended its own"
+        "the close ended in order, its peer having it all"
     );
     drop(link);
     let got = peer

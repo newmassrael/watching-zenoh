@@ -118,6 +118,10 @@ impl StreamSocket for Probe {
     fn shutdown(&self) {
         self.note("shutdown");
     }
+
+    fn holds_sent(&self) -> bool {
+        false
+    }
 }
 
 /// A datagram socket that writes down every call and answers each receive with its own mark.
@@ -350,6 +354,10 @@ fn each_call_reaches_the_socket_it_was_made_for() {
     assert!(
         a.close_with_unread_resets() && !p.close_with_unread_resets(),
         "a stream says its close resets as its type says, and a datagram socket has none"
+    );
+    assert!(
+        !a.holds_sent() && p.holds_sent(),
+        "a stream says what its stack holds as its type says"
     );
 
     assert_eq!(

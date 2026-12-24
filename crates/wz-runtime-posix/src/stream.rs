@@ -722,6 +722,39 @@ impl StreamSocket for PosixTcpSocket {
         unsafe { libc::shutdown(self.fd, libc::SHUT_WR) };
     }
 
+    // The bytes the peer's stack has not acknowledged, which Linux counts with the end of the stream
+    // as one more: that one alone is no byte the peer could lose. A socket that tells no count is
+    // read as holding some, as one of a platform asked nothing here is.
+    fn holds_sent(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let mut held: c_int = 0;
+            // SAFETY: `held` is a live, writable `c_int`, which the request writes.
+            let rc = unsafe { libc::ioctl(self.fd, libc::TIOCOUTQ, &mut held as *mut c_int) };
+            rc != 0 || held > 1
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut held: c_int = 0;
+            let mut length = core::mem::size_of::<c_int>() as libc::socklen_t;
+            // SAFETY: `held` and `length` are live and writable, and `length` is `held`'s size.
+            let rc = unsafe {
+                libc::getsockopt(
+                    self.fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_NWRITE,
+                    (&mut held as *mut c_int).cast(),
+                    &mut length,
+                )
+            };
+            rc != 0 || held > 0
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+        {
+            true
+        }
+    }
+
     wz_runtime_coop::with_heap_link_seams! {
         fn input_wait(&self) -> Option<WaitOn> {
             crate::net::wait_on(self.fd)

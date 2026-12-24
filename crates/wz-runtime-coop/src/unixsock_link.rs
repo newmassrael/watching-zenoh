@@ -302,6 +302,14 @@ mod tests {
         })
     }
 
+    /// A Unix-domain socket's writes lie in its peer's queue, so its close waits for no peer that has
+    /// not ended (`StreamSocket::holds_sent`). Turned red by a family left at the answer of a stack
+    /// that cannot tell.
+    #[test]
+    fn a_unix_domain_socket_holds_nothing_for_its_peer() {
+        const { assert!(!SockFamily::UnixsockStream.holds_sent()) };
+    }
+
     /// A dial and a listener on one path make a link each over the one connection, named as
     /// upstream names them: the dial's own end by a UUID and the peer's by the path, the
     /// listener's own end by the path and the peer's by a UUID; and the bytes one end sends the

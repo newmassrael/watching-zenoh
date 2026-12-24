@@ -3863,7 +3863,8 @@ pub enum CloseWait {
     /// The stream's room for what the link holds, no longer than the close's wait
     /// ([`TxPipeline::close_wait_us`]), and not the peer's end.
     Room,
-    /// The room as [`Self::Room`], then the peer's end of its stream within the link's linger.
+    /// The room as [`Self::Room`], then the peer's end of its stream or its having every byte,
+    /// within the link's linger.
     PeerEnd,
 }
 
@@ -3915,15 +3916,15 @@ pub enum LostCause {
     /// that reopens the session also redoes the declaration sync the lost
     /// frames may have carried.
     ReliableGap,
-    /// THIS side's close let go of the link at its due with its peer not yet holding every byte
-    /// or not yet at the end of its stream: what the stack still held for the peer may be thrown
+    /// THIS side's close let go of the link at its due with its peer not yet holding every byte,
+    /// or, over a stack that cannot tell, not yet at the end of its stream: what the stack still held for the peer may be thrown
     /// away when the peer sends again. The close bounds each wait, one keep-alive interval for a
     /// stream that takes nothing and the build's linger for the peer's end
     /// ([`crate::caps::LINK_CLOSE_LINGER_US`]), so this is how a close that gave up is told apart
     /// from one its peer ended.
     CloseExpired,
     /// THIS side's close ended the link in order: it wrote what it held, ended its stream's
-    /// sending half, and its peer had it all and ended its own, or the close waits for neither.
+    /// sending half, and its peer had it all or ended its own, or the close waits for neither.
     /// Not [`Self::PeerClosed`], the end of a link this side did not close: a link that ends on
     /// both sides tells which end's close began it.
     ClosedHere,

@@ -453,6 +453,11 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     // The channel is let go of as the connection under it is.
     const CLOSE_WITH_UNREAD_RESETS: bool = S::CLOSE_WITH_UNREAD_RESETS;
 
+    // What the channel sealed is the stream's below to hold for the peer.
+    fn holds_sent(&self) -> bool {
+        self.socket.holds_sent()
+    }
+
     // A record the stream below took in part is the channel's to finish, and no byte of it is
     // answered until it is.
     const TAKES_UNCOUNTED: bool = true;
@@ -1895,6 +1900,10 @@ mod tests {
 
         fn shutdown(&self) {}
 
+        fn holds_sent(&self) -> bool {
+            false
+        }
+
         fn tcp_connection(&self) -> Option<TcpConnection> {
             Some(TcpConnection {
                 v6: false,
@@ -1914,6 +1923,16 @@ mod tests {
             "CONTROL: the connection under it answers"
         );
         assert_eq!(stream.tcp_connection(), Connected.tcp_connection());
+    }
+
+    /// What the stack holds of a secure channel's is what it holds of the connection under it, so its
+    /// close waits for a silent peer no longer than a plain one's. Turned red by a stream left at the
+    /// provided answer.
+    #[test]
+    fn a_secure_channel_holds_what_the_connection_under_it_holds() {
+        let stream = TlsStream::handshaking(Connected, Certified(None), false);
+        assert!(!Connected.holds_sent(), "CONTROL: nothing is held under it");
+        assert!(!stream.holds_sent());
     }
 
     /// How many names a stream lends for its peer, and how many of them are `expected`.

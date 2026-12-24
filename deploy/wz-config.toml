@@ -7890,12 +7890,13 @@ binding_fixed = "build"
 wire = "timing"
 help = '''
 How long, in microseconds, a stream link's close waits for its peer once its
-own sending half has ended behind the last byte: for the peer to have every
-byte and to end its own stream. A connection let go of while its peer still
-reads what the stack holds for it is reset by the peer's next send, and the
-stack throws away what it had not delivered. The close never waits less than
-one keep-alive interval there, and 0 keeps that interval alone. A close that
-lets go before its peer's end tells it as the link's loss. A link the session
+own sending half has ended behind the last byte: for the peer's stack to have
+every byte, or, over a stack that cannot tell, for the peer to end its own
+stream. A peer that has every byte is not waited for. A connection let go of
+while the stack still holds bytes for the peer is reset by the peer's next
+send, and the stack throws them away. The close never waits less than one
+keep-alive interval there, and 0 keeps that interval alone. A close that gives
+up tells it as the link's loss. A link the session
 ends by itself, its peer silent past the lease, gone or refused, waits for no
 end of its peer: the thread that closes it reads the session's other links.
 Upstream's TCP link lingers 10 seconds at its close (TCP_LINGER_TIMEOUT).

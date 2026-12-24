@@ -98,13 +98,14 @@ pub enum CloseTurn {
         due_us: u64,
     },
     /// The link wrote all it held and its stream's sending half has ended; its reader reads and
-    /// lets go of what its peer still sends until the peer's end of the stream
+    /// lets go of what its peer still sends until the peer's end of the stream, or until the link's
+    /// stack holds nothing more for the peer
     /// ([`SessionDatagramLink::read_out_turn`]), and gives up at `due_us`. A
     /// connection let go of with its peer's bytes unread is reset by its stack, which discards
-    /// what it had not yet delivered of the link's own (RFC 1122, 4.2.2.13): read to its peer's
-    /// end, it closes as that end did.
+    /// what it had not yet delivered of the link's own (RFC 1122, 4.2.2.13), as the peer's next send
+    /// to one let go of does.
     Reads {
-        /// When the link's close gives up on its peer's end.
+        /// When the link's close gives up on its peer.
         due_us: u64,
     },
     /// The link's place is held by another thread now, so this turn reached nothing of it: a
@@ -371,7 +372,8 @@ pub trait SessionDatagramLink: LinkReadiness {
         CloseTurn::Ended
     }
 
-    /// One turn of the close by the link's reader, which reads the peer to its end: made where a
+    /// One turn of the close by the link's reader, which reads the peer out
+    /// ([`CloseTurn::Reads`]): made where a
     /// receive of the link may be, by a caller that holds what a receive is made under, once
     /// [`Self::close_turn`] answered [`CloseTurn::Reads`]. With `waits`, a turn that leaves the peer
     /// more to send waits a tick of the link's service for it ([`READ_OUT_TICK_US`]). A link whose
