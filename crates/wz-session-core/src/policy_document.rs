@@ -302,16 +302,8 @@ impl PolicySet {
     fn next_stated(&self, from: usize) -> Option<(usize, u8)> {
         const WORD: usize = size_of::<usize>();
         let mut at = from;
-        loop {
-            // `None` past the last policy, and the bytes short of a word are one with zeros.
-            let rest = self.values.get(at..)?;
-            let word = match rest.first_chunk() {
-                Some(whole) => usize::from_le_bytes(*whole),
-                None => rest
-                    .iter()
-                    .rev()
-                    .fold(0, |word, byte| (word << 8) | usize::from(*byte)),
-            };
+        while let Some(whole) = self.values.get(at..).and_then(<[u8]>::first_chunk::<WORD>) {
+            let word = usize::from_le_bytes(*whole);
             if word != 0 {
                 // The first byte that is not zero is the lowest such of the word.
                 let place = word.trailing_zeros() >> 3;
@@ -320,6 +312,11 @@ impl PolicySet {
             }
             at = at.saturating_add(WORD);
         }
+        // The bytes short of a word, a byte each: gathered into one, they were a second loop whose
+        // counts every word before them kept.
+        let rest = self.values.get(at..)?;
+        let place = rest.iter().position(|byte| *byte != 0)?;
+        Some((at.checked_add(place)?, *rest.get(place)?))
     }
 
     /// Whether the set states nothing.

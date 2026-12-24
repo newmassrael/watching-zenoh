@@ -1194,6 +1194,12 @@ round. Under it only a limit stated by a typed door goes, which 7.3.2 leaves to 
 The value of a policy is searched in one body, `ValueNames::place_of`: it compares each id as it
 reads it, where the body it replaces looked for the end of the id first and then compared it.
 
+Read after RL-21 (`d52f9fdf917`): the document is 8,189, less by 1,322. Two of its rows grew, and
+RL-22 takes both back. `Lexer::member_name` went from 1,373 to 1,499: 21 instructions a letter, a
+test for each range of letters made into moves; a letter is one look-up in a set of 32 bytes.
+`compose_snapshots` went from 842 to 964: the policies short of a word were gathered into one, a
+loop whose counts every word before it kept; they are walked by bytes after the words.
+
 ### 7.4 The rest of the cell, by owner
 
 | Item | Bytes | Owner, structure |
