@@ -1011,12 +1011,13 @@ jobs:
   # the only reading of it.
   #
   # Steps, in this order because each later build replaces the library of the one before in the
-  # same target directory: the Windows host's own unit tests; the library on the cooperative
-  # engine alone and beside a transport the program supplies, which opens no socket of the
-  # host's; and a single-threaded C program run as two processes on one loopback port, a
-  # listening session with a subscriber and a queryable and a client that puts and gets until
-  # the answer says its put arrived (`WZ_PICO_PROGRAM_ROLES`, scripts/pico-c-program.sh); then the
-  # crate's own tests in the build the all-doors DLL is made from, without `std`.
+  # same target directory: the Windows host's own unit tests, and what the crates of its sockets ask
+  # its kernel; the library on the cooperative engine alone and beside a transport the program
+  # supplies, which opens no socket of the host's; and a single-threaded C program run as two
+  # processes on one loopback port, a listening session with a subscriber and a queryable and a
+  # client that puts and gets until the answer says its put arrived (`WZ_PICO_PROGRAM_ROLES`,
+  # scripts/pico-c-program.sh); then the crate's own tests in the build the all-doors DLL is made
+  # from, without `std`.
   #
   # A job of its own and not steps of `capi`, for the reason `capi-examples` is: that job's
   # budget is spent by what it gates, and a cooperative build is a second build of the library.
@@ -1123,6 +1124,19 @@ jobs:
             && host=PASS
           verdict "the host's unit tests (wz-runtime-posix):" "$host"
           [ "$host" = PASS ] || overall=FAIL
+          # Where a datagram was sent, and what a multicast socket was set to, is told by each kernel in
+          # its own words, so the two crates that read it ask the kernel of each host here (their
+          # tests/system, one test target each).
+          told=FAIL
+          _runci_guarded_test "capi-coop wz-dgram-dest on $RUNNER_OS" \
+            cargo test -p wz-dgram-dest --test wz_dgram_dest_system && told=PASS
+          verdict "where the host's kernel says a datagram was sent (wz-dgram-dest):" "$told"
+          [ "$told" = PASS ] || overall=FAIL
+          group=FAIL
+          _runci_guarded_test "capi-coop wz-host-net on $RUNNER_OS" \
+            cargo test -p wz-host-net --test wz_host_net_system && group=PASS
+          verdict "the multicast sockets read back from the host's kernel (wz-host-net):" "$group"
+          [ "$group" = PASS ] || overall=FAIL
           # The library without `std` stands on these: the host's lock, condition variable, parker,
           # threads and clocks (`wz-host-sync`: pthreads, or Win32 on Windows), and its global
           # allocator (`wz-cdylib-runtime`: the C library's heap, or the process heap on
