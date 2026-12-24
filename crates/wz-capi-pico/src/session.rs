@@ -203,7 +203,7 @@ impl<'cfg> ReadEndpoints<'cfg> {
     /// `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`).
     // The open reads them where it holds them ([`Self::fill`]): a second reading is the door's that
     // describes the open.
-    #[cfg(any(test, feature = "device-requires"))]
+    #[cfg(feature = "device-requires")]
     pub(crate) fn of(open: &OpenConfig<'cfg>, port_zero: bool) -> Self {
         let mut read = Self::unread();
         read.fill(open, port_zero);
@@ -211,7 +211,7 @@ impl<'cfg> ReadEndpoints<'cfg> {
     }
 
     /// The endpoints of a config not read yet, which [`Self::fill`] reads where they lie.
-    fn unread() -> Self {
+    pub(crate) fn unread() -> Self {
         Self {
             link: None,
             listens: ListenViews::new_static(),
@@ -228,7 +228,7 @@ impl<'cfg> ReadEndpoints<'cfg> {
     /// read into yet: no frame of this reading holds the rows a second time.
     // Out of line: the open's reading and the door that describes the open ask it.
     #[inline(never)]
-    fn fill(&mut self, open: &OpenConfig<'cfg>, port_zero: bool) {
+    pub(crate) fn fill(&mut self, open: &OpenConfig<'cfg>, port_zero: bool) {
         #[cfg(feature = "listen-set")]
         let listens = open.listen_each();
         #[cfg(not(feature = "listen-set"))]
@@ -353,7 +353,7 @@ mod group_endpoint_tests {
 // Out of line, as the questions it asks are: the open reads it at each step that tells a group from
 // the endpoints dialled, and each reading inlined carried the walk of its own.
 #[inline(never)]
-fn group_opened<'a>(
+pub(crate) fn group_opened<'a>(
     listen: Option<&'a str>,
     joined: bool,
     connect: crate::config::KeyValues<'a>,
@@ -383,18 +383,6 @@ fn group_opened<'a>(
     #[cfg(not(feature = "connect-joins-group"))]
     let _ = (connect, policy);
     None
-}
-
-/// [`group_opened`] of a listen locator read here, as the tests of that choice ask it.
-#[cfg(test)]
-pub(crate) fn opened_group<'a>(
-    listen: Option<&'a str>,
-    connect: crate::config::KeyValues<'a>,
-    policy: &SessionPolicy,
-) -> Option<&'a str> {
-    let joined =
-        listen.is_some_and(|endpoint| joins(listened_link(endpoint, &read_endpoint(endpoint))));
-    group_opened(listen, joined, connect, policy)
 }
 
 /// The batch size a unicast session of this ABI advertises in its InitSyn, on either engine:
@@ -498,19 +486,22 @@ fn pico_socket_timeout(limits: &SessionLimits) -> u32 {
     u32::try_from(limits.pico_socket_timeout_ms()).unwrap_or(u32::MAX)
 }
 
+/// How long one endpoint is given to complete the handshake: pico's `Z_TRANSPORT_CONNECT_TIMEOUT`
+/// (`PICO_CONNECT_TIMEOUT_MS`), one deadline over both of its receives.
+fn pico_open_timeout_ms(limits: &SessionLimits) -> u64 {
+    limits.pico_connect_timeout_ms() as u64
+}
+
 /// How long the cooperative engine's session machine gives a handshake, as the open's snapshot
-/// `limits` holds the two bounds: an inbound link's whole handshake is pico's
+/// `limits` holds the bound: an inbound link's whole handshake is pico's
 /// `Z_TRANSPORT_ACCEPT_TIMEOUT` (`PICO_ACCEPT_TIMEOUT_MS`), as the tokio engine's
-/// `pico_accept` reads it, and a dialled one's its `Z_TRANSPORT_CONNECT_TIMEOUT`
-/// (`PICO_CONNECT_TIMEOUT_MS`), one deadline over both of its receives, so the session machine
-/// holds the handshake to the bound the open holds the endpoint to and to no shorter one. The
-/// other windows are the machine's own.
+/// `pico_accept` reads it. A dialled one's is the open's ([`pico_open_timeout_ms`]). The other
+/// windows are the machine's own.
 fn pico_session_timeouts(
     limits: &SessionLimits,
 ) -> wz_session_core::session_timeouts::SessionTimeouts {
     wz_session_core::session_timeouts::SessionTimeouts {
         accepting_inactivity_ms: limits.pico_accept_timeout_ms() as u64,
-        opening_ms: limits.pico_connect_timeout_ms() as u64,
         ..wz_session_core::session_timeouts::SessionTimeouts::from_build()
     }
 }
@@ -2552,8 +2543,9 @@ mod open_persistence_tests {
     // The locators' tests read `tcp/` locators, which only a build with the link takes.
     #[cfg(feature = "link-tcp")]
     use super::{
-        judged_endpoints, open_config, opened_group, ReadEndpoints, ZResult, REGION_DIALS,
-        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
+        group_opened, joins, judged_endpoints, listened_link, open_config, read_endpoint,
+        OpenConfig, ReadEndpoints, ZResult, REGION_DIALS, Z_CONFIG_CONNECT_KEY,
+        Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
     };
     #[cfg(feature = "link-tcp")]
     use crate::endpoint::checked_endpoint;
@@ -2634,6 +2626,26 @@ mod open_persistence_tests {
         cfg
     }
 
+    /// The endpoints of `open`, read as the open reads them.
+    #[cfg(feature = "link-tcp")]
+    pub(super) fn endpoints_of<'a>(open: &OpenConfig<'a>, port_zero: bool) -> ReadEndpoints<'a> {
+        let mut read = ReadEndpoints::unread();
+        read.fill(open, port_zero);
+        read
+    }
+
+    /// [`group_opened`] of a listen locator read here.
+    #[cfg(feature = "link-tcp")]
+    fn opened_group<'a>(
+        listen: Option<&'a str>,
+        connect: crate::config::KeyValues<'a>,
+        policy: &super::SessionPolicy,
+    ) -> Option<&'a str> {
+        let joined =
+            listen.is_some_and(|endpoint| joins(listened_link(endpoint, &read_endpoint(endpoint))));
+        group_opened(listen, joined, connect, policy)
+    }
+
     #[cfg(feature = "link-tcp")]
     fn code(endpoint: &str) -> ZResult {
         checked_endpoint(endpoint).expect_err("the reading refuses it")
@@ -2654,7 +2666,7 @@ mod open_persistence_tests {
         let open = open_config(&cfg).expect("a mode pico takes");
         let mut stated = crate::config_limits::Stated::OPENING;
         let policy = super::resolve_open(&cfg, &mut stated).expect("the build takes the config");
-        let mut read = ReadEndpoints::of(&open, policy.listen_port_zero());
+        let mut read = endpoints_of(&open, policy.listen_port_zero());
         judged_endpoints(
             &open,
             &persistence,
@@ -2670,7 +2682,7 @@ mod open_persistence_tests {
         cfg: &ConfigState,
     ) -> Result<(Vec<&str>, wz_capi_coop::open_source::Counted), ZResult> {
         let open = open_config(cfg).expect("a mode pico takes");
-        let mut read = ReadEndpoints::of(&open, false);
+        let mut read = endpoints_of(&open, false);
         judged_endpoints(
             &open,
             &PASSING,
@@ -2690,7 +2702,7 @@ mod open_persistence_tests {
     #[cfg(feature = "link-tcp")]
     fn dialled(cfg: &ConfigState) -> Vec<&str> {
         let open = open_config(cfg).expect("a mode pico takes");
-        texts(&ReadEndpoints::of(&open, false))
+        texts(&endpoints_of(&open, false))
     }
 
     /// The open writes a view of each connect locator it takes in the order it dials them, one it
@@ -2910,7 +2922,7 @@ mod open_persistence_tests {
             let dials = [(Z_CONFIG_CONNECT_KEY, GOOD), (Z_CONFIG_CONNECT_KEY, UDP)];
             let cfg = config(&[&dials[..], listens].concat());
             let open = open_config(&cfg).expect("a mode pico takes");
-            let read = ReadEndpoints::of(&open, false);
+            let read = endpoints_of(&open, false);
             read.dialled.count
         };
         assert_eq!(read(&[(Z_CONFIG_LISTEN_KEY, ALSO_GOOD)]), 1);
@@ -3093,7 +3105,7 @@ mod open_persistence_tests {
             let open = open_config(&cfg).expect("a mode pico takes");
             let mut stated = crate::config_limits::Stated::OPENING;
             let policy = super::resolve_open(&cfg, &mut stated).expect("the build takes it");
-            let mut read = ReadEndpoints::of(&open, policy.listen_port_zero());
+            let mut read = endpoints_of(&open, policy.listen_port_zero());
             let passed = judged_endpoints(&open, &EXITING, None, &mut read)?;
             Ok::<_, ZResult>((!read.listens.is_empty(), passed))
         };
@@ -3223,9 +3235,10 @@ mod open_persistence_tests {
 /// values of the listen key in the list's order.
 #[cfg(all(test, feature = "listen-set", feature = "link-tcp"))]
 mod listen_set_open_tests {
+    use super::open_persistence_tests::endpoints_of;
     use super::{
-        judged_endpoints, open_config, read_open, ConfigState, OpenPersistence, OpenRefused,
-        ReadEndpoints, Side, ZResult, Z_CONFIG_LISTEN_KEY,
+        judged_endpoints, open_config, read_open, ConfigState, OpenPersistence, OpenRefused, Side,
+        ZResult, Z_CONFIG_LISTEN_KEY,
     };
     use crate::result::{Z_ERR_TRANSPORT_OPEN_FAILED, Z_OK};
     use wz_session_core::caps;
@@ -3318,7 +3331,7 @@ mod listen_set_open_tests {
     #[test]
     fn each_address_is_judged_on_its_own_under_the_one_flag() {
         let judged = |open: &super::OpenConfig<'_>, persistence| {
-            let mut read = ReadEndpoints::of(open, false);
+            let mut read = endpoints_of(open, false);
             let passed = judged_endpoints(open, persistence, None, &mut read)?;
             Ok::<_, ZResult>((!read.listens.is_empty(), read.dialled.count, passed))
         };
@@ -3332,7 +3345,7 @@ mod listen_set_open_tests {
         let open = open_config(&cfg).expect("a peer");
         assert_eq!(judged(&open, &PASSING), Ok((true, 0, None)));
         assert_eq!(judged(&open, &EXITING), Err(code));
-        let read = ReadEndpoints::of(&open, false);
+        let read = endpoints_of(&open, false);
         assert_eq!(*read.listens, [super::RowText::of(SECOND)]);
         assert_eq!(*read.listen_rows, [1], "its row in the list");
         let cfg = listening(&[SECOND, UNREAD]);
@@ -6115,7 +6128,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             // Built in the dialect below (`pico_link_policy`).
             tx_queue,
             timeouts: pico_session_timeouts(limits),
-            open_timeout_ms: limits.pico_connect_timeout_ms() as u64,
+            open_timeout_ms: pico_open_timeout_ms(limits),
             redial_ms: reconnect.map(|(wait, _)| wait),
             reconnect: reconnect.map_or(wz_capi_coop::Reconnect::AT_ONCE, |(_, pace)| pace),
             dial_from,
@@ -9139,13 +9152,13 @@ mod build_numbers {
         );
     }
 
-    /// `PICO_CONNECT_TIMEOUT_MS` with nothing stated: each open of an endpoint, and the
-    /// handshake the session machine holds, is bounded by the build's time.
+    /// `PICO_CONNECT_TIMEOUT_MS` with nothing stated: each open of an endpoint, its handshake
+    /// within it, is bounded by the build's time.
     #[test]
     fn pico_connect_timeout_ms_with_nothing_stated_holds_the_builds_value() {
         let limits = SessionLimits::defaults();
         let build = caps::PICO_CONNECT_TIMEOUT_MS as u64;
-        assert_eq!(pico_session_timeouts(&limits).opening_ms, build);
+        assert_eq!(pico_open_timeout_ms(&limits), build);
     }
 
     /// `PICO_CONNECT_TIMEOUT_MS` stated: each open of an endpoint, and its handshake, is bounded
@@ -9156,7 +9169,7 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_connect_timeout_ms(value),
             |limits| {
-                assert_eq!(pico_session_timeouts(&limits).opening_ms, value as u64);
+                assert_eq!(pico_open_timeout_ms(&limits), value as u64);
             },
         );
     }

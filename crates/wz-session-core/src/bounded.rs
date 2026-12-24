@@ -379,16 +379,14 @@ pub trait Storage: 'static {
     /// ends where it starts ([`HeapOnly::granted`]) and is not compiled into the policy's reads.
     type HeapForm: HeapOnly;
 
-    /// Where the peer's side of a table of this policy composes a key it cannot lend while it
-    /// delivers one of the peer's messages (a mapping's literal with the message's suffix after
-    /// it, or a literal of the session's own space): the delivering call's own buffer on the
-    /// growable and the static policy; a row inline in the table where the tables keep what the
-    /// peer writes inline ([`ComposeInline`](crate::wireexpr_resolve::ComposeInline)); and where
-    /// the session keeps it in its pools, the session's one row, kept with their directory
-    /// (`wireexpr_resolve::SessionRoom`), so a face holds no room of its own. Composing a key
-    /// takes no memory after the open on every bounded policy.
+    /// Where a session whose own tables are of this policy composes a key of a peer's it cannot
+    /// lend while it reads one of the peer's records (a mapping's literal with the record's suffix
+    /// after it, or a literal of the session's own space): the reading call's own buffer on the
+    /// growable and the static policy, and one row the session holds with its tables on every other
+    /// ([`ComposeInline`](crate::wireexpr_resolve::ComposeInline)). Composing a key takes no memory
+    /// after the open on every bounded policy.
     #[cfg(feature = "storage-profile")]
-    type Compose: crate::wireexpr_resolve::ComposeRoom<Self::Keys>;
+    type Compose: crate::wireexpr_resolve::ComposeRoom;
 }
 
 /// When a table of a [`Storage`] policy takes the memory its rows lie in ([`Storage::TAKEN`]): a
@@ -725,14 +723,13 @@ unsafe impl<T> ZeroEmpty for ZeroOption<T> {}
 pub unsafe trait ZeroSeqs: Storage {}
 
 /// A policy each of whose tables a peer writes is [`ZeroEmpty`] too: its tables of ids and its
-/// pooled sequences, whatever they hold, its handle to the key arena, its epoch and its room to
-/// compose keys in. A peer's tables of it are empty at all zero bytes, so they are made by their
-/// place written zero, as a region's are, and not field by field.
+/// pooled sequences, whatever they hold, its handle to the key arena and its epoch. A peer's tables
+/// of it are empty at all zero bytes, so they are made by their place written zero, as a region's
+/// are, and not field by field.
 ///
 /// # Safety
 /// `Self: ZeroSeqs`; for every `V`, `T` and `N`, `Self::Ids<V, N>` and `Self::Pooled<T, N>`
-/// are `ZeroEmpty`; `Self::Keys` is `ZeroEmpty`, `Self::Epoch` is zero-sized or `ZeroEmpty`,
-/// and, with `storage-profile`, `Self::Compose` is `ZeroEmpty`.
+/// are `ZeroEmpty`; `Self::Keys` is `ZeroEmpty`, and `Self::Epoch` is zero-sized or `ZeroEmpty`.
 pub unsafe trait ZeroTables: ZeroSeqs {}
 
 // SAFETY: heapless 0.8's `Vec` is its length and an array of `MaybeUninit` rows; a length of zero is
@@ -1176,7 +1173,7 @@ impl Storage for Heap {
     type Epoch = ();
     type HeapForm = ();
     #[cfg(feature = "storage-profile")]
-    type Compose = ();
+    type Compose = crate::wireexpr_resolve::ComposeInFrame;
 
     #[inline(always)]
     fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B> {
@@ -1229,7 +1226,7 @@ impl Storage for Static {
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
-    type Compose = ();
+    type Compose = crate::wireexpr_resolve::ComposeInFrame;
 
     #[inline(always)]
     fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B> {
@@ -1308,9 +1305,7 @@ impl Storage for Lent {
         crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
-    #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
-    type Compose = crate::wireexpr_resolve::ComposeInSession;
-    #[cfg(all(feature = "storage-profile", not(feature = "peer-row-pools")))]
+    #[cfg(feature = "storage-profile")]
     type Compose = crate::wireexpr_resolve::ComposeInline;
 
     #[inline(always)]
@@ -1332,8 +1327,8 @@ impl Storage for Lent {
 /// the region's [`KeyArena`](crate::key_arena::KeyArena), as [`Lent`]'s does in the arena's. A table
 /// a peer writes keeps its rows inline at its build capacity, as the static policy's do: the
 /// region holds one face, so there is no pool to share. A key composed while a peer's message is
-/// delivered is composed in a row inline in the table, the session's one as the region holds one
-/// face (`ComposeInline`).
+/// delivered is composed in the one row the session holds for it beside its own tables
+/// (`ComposeInline`).
 pub struct Region;
 
 impl Storage for Region {
@@ -1429,7 +1424,7 @@ unsafe impl ZeroEmpty for SetHandle {}
 /// ([`CountedSeq`](crate::row_pool::CountedSeq)), each NEW row a row of its kind of the session's
 /// budget too, so the session's peers hold what they write to the session's bounds together as a
 /// lent session's pools hold them. A key composed while a peer's message is delivered is composed
-/// in a row inline in the table, as on [`Region`].
+/// in the session's one row, as on [`Region`].
 #[cfg(feature = "alloc")]
 pub struct OnUse;
 
@@ -1567,13 +1562,11 @@ unsafe impl ZeroSeqs for Region {}
 #[cfg(feature = "alloc")]
 unsafe impl ZeroSeqs for OnUse {}
 // SAFETY: its ids are a `FixedIdMap` and its pooled sequences a `BoundedVec` of the static policy,
-// both `ZeroEmpty`; its key handle a `LentKeys` of none (`ZeroEmpty`); its epoch `()`; its room
-// to compose in a `ComposeInline` (`ZeroEmpty`).
+// both `ZeroEmpty`; its key handle a `LentKeys` of none (`ZeroEmpty`); its epoch `()`.
 unsafe impl ZeroTables for Region {}
 // SAFETY: with `peer-row-pools` its ids and its aliases are each a `PooledIdMap` and its pooled
 // sequences `PooledRows`, whose zero head is a table of a shared pool holding none (`ZeroEmpty`);
-// without it, as `Region`'s. Its key handle and its epoch as `Region`'s; its room to compose in
-// a `ComposeInSession`, of no bytes, with the pools, and without them a `ComposeInline`.
+// without it, as `Region`'s. Its key handle and its epoch as `Region`'s.
 unsafe impl ZeroTables for Lent {}
 
 /// The policy this build's features choose, and the default of every container's
@@ -8385,25 +8378,19 @@ mod tests {
         assert_eq!(Span::default().room(), 0);
     }
 
-    /// A room inline in a table composes a key in the row it holds, and of all zero bytes holds
-    /// none.
+    /// A room of one row composes a key in the row it holds, and of all zero bytes holds none.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn an_inline_room_composes_in_its_own_row() {
         use crate::wireexpr_resolve::{ComposeInline, ComposeRoom};
         let mut room = zeroed::<ComposeInline>();
-        // The trait ties the buffer to the frame's borrow, so each use takes it again.
-        assert_eq!(
-            ComposeRoom::<()>::buffer(&mut room, &(), &mut ()).as_str(),
-            ""
-        );
-        assert!(ComposeRoom::<()>::buffer(&mut room, &(), &mut ())
+        // The buffer borrows the room and the frame, so each use takes it again.
+        assert_eq!(room.buffer(&mut Default::default()).as_str(), "");
+        assert!(room
+            .buffer(&mut Default::default())
             .push_str("demo/key")
             .is_ok());
-        assert_eq!(
-            ComposeRoom::<()>::buffer(&mut room, &(), &mut ()).as_str(),
-            "demo/key"
-        );
+        assert_eq!(room.buffer(&mut Default::default()).as_str(), "demo/key");
     }
 
     /// A set's column holds the span its description lent it, not a pointer nor its bound: a list's

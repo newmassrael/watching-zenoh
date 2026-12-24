@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A monotonic get hands on a reply with no timestamp. The promise of the mode is that the times of a key's replies rise, and a reply with no time breaks it no way; wz read it as time zero and dropped the second of two, which zenoh-pico and zenoh both hand on (owner, 2026-12-24).
+'''
+changes = '''
+- crates/wz-session-core/src/reply_hold.rs: under the consolidation-tie first, a monotonic get forwards a reply with no timestamp and leaves the time held for its key, so an older stamped reply after it is still stale; of equal times the second is still dropped
+- Under last nothing changes: an unstamped reply is ordered below every stamped one, as zenoh orders it; a get that keeps the latest of a key keeps the same reply as before under both values
+- deploy/wz-config.toml, its Kconfig and the generated policy text say so of consolidation-tie
+- crates/wz-integration-tests: pico_reply_consolidation_twice_and_diff asks both libraries, under MONOTONIC and LATEST, for two unstamped replies and for unstamped ones among stamped ones
+- scripts/lib/nondefault_test_legs.toml: a leg runs the new unit test where the build allows both values
+- crates/wz-storage/src/replica_exchange.rs: a comment no longer credits the mode with the one reply a discovery takes; the asker takes the first alone, as before
+'''
+verification = '''
+- Before the fix the probe failed on wz alone: one of two unstamped replies handed on, both by the real library; with the fix it passes against the real library, 1 passed (both measured with the libclang fix merged beside the change)
+- wz-session-core: 6 unit tests of the rule passed at d5c7114e844, and 4 passed at 16afe8f04b3 in the build that allows both values
+- clippy over all targets of wz-session-core, wz-integration-tests, wz-storage and wz-capi-pico in their default forms: exit 0 at 16afe8f04b3, before main was merged in
+- The static gates of a lane at d5c7114e844: exit 0 each, except fact_owner_gate --entities, whose exit 1 names types this item does not touch
+- Size of d5c7114e844 against fa6266b094, with the node lists by role between them: nostd +16, pdef -96, api -96, ship -84, RAM +0; by symbols this change moves nostd 0, pdef -110, api -110, ship -61, and the +10 of nostd is enumerate_peers
+- Not run: Layer E whole, clippy of the build that allows both values
+'''
+carry = '''
+- A reply with no timestamp after a stamped one is dropped under last, as zenoh does, and handed on under first, as zenoh-pico does
+'''

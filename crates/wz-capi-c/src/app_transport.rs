@@ -266,6 +266,8 @@ fn refusal_code(refusal: InboundRefusal) -> ZResult {
         InboundRefusal::FactMissing => Z_EINVAL,
         // No storage of the link could hold it: handed in again it is refused again.
         InboundRefusal::TooLarge => Z_EINVAL,
+        // The call does not fit the loan of the link's place.
+        InboundRefusal::Lent => Z_EINVAL,
         // Every row the session took for its links holds one: room again once one closes.
         InboundRefusal::NoRoom => WZ_CAPI_C_E_FULL,
     }

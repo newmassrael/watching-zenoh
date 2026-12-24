@@ -36,6 +36,7 @@ use alloc::vec::Vec;
 use crate::payload::formats::{
     MessagePaths, PayloadField, PayloadFormat, PayloadFormatError, TypedValue,
 };
+use crate::payload_run::PayloadRun;
 use crate::value_limit::ValueLimit;
 
 /// The protobuf WIRE FORMAT, walked without a schema.
@@ -484,7 +485,7 @@ impl PayloadFormat for Json {
 ///
 /// # One grammar, not two
 ///
-/// The walk is `crate::payload_cbor::walk_cbor_within` (a code span and not a link, on
+/// The walk is `crate::payload_cbor::walk_cbor_run` (a code span and not a link, on
 /// this crate's own rule: that item is crate-private, and a link to it from a
 /// public doc is what Layer C1bz counts), the SAME scanner
 /// [`crate::payload::inspect`] validates with. A decoder with its own reading of
@@ -529,6 +530,15 @@ impl PayloadFormat for Cbor {
     fn decode_within(
         &self,
         payload: &[u8],
+        messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        self.decode_run(&PayloadRun::together(payload), messages, limit)
+    }
+
+    fn decode_run(
+        &self,
+        payload: &PayloadRun<'_>,
         _messages: &MessagePaths<'_>,
         limit: ValueLimit,
     ) -> Result<Vec<PayloadField>, PayloadFormatError> {
@@ -538,7 +548,9 @@ impl PayloadFormat for Cbor {
             // sends the reader to their mapping.
             return Err(PayloadFormatError::NotThisFormat);
         }
-        crate::payload_cbor::walk_cbor_within(payload, limit).map_err(|(at, why)| {
+        let walked = crate::payload_cbor::walk_cbor_run(payload, limit)
+            .ok_or(PayloadFormatError::NotHeld)?;
+        walked.map_err(|(at, why)| {
             // The same two-of-three split the JSON built-in makes, and for the
             // same reason: a document that ran out is a capture question, one
             // that broke at a byte inside it is a sender question.
@@ -614,12 +626,25 @@ impl PayloadFormat for Text {
     fn decode_within(
         &self,
         payload: &[u8],
+        messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        self.decode_run(&PayloadRun::together(payload), messages, limit)
+    }
+
+    /// The payload is the text: what the limit reads of it is all that is read.
+    fn decode_run(
+        &self,
+        payload: &PayloadRun<'_>,
         _messages: &MessagePaths<'_>,
         limit: ValueLimit,
     ) -> Result<Vec<PayloadField>, PayloadFormatError> {
-        let (text, size) = limit.of_utf8(payload).map_err(|at| {
+        let first = payload
+            .up_to(limit.reads())
+            .ok_or(PayloadFormatError::NotHeld)?;
+        let (text, size) = limit.of_utf8_front(&first, payload.len()).map_err(|at| {
             let ends_inside_a_character =
-                core::str::from_utf8(&payload[at..]).is_err_and(|e| e.error_len().is_none());
+                core::str::from_utf8(&first[at..]).is_err_and(|e| e.error_len().is_none());
             if ends_inside_a_character {
                 PayloadFormatError::Truncated(at)
             } else {
@@ -1493,7 +1518,7 @@ mod tests {
                 let walked_at = match err {
                     PayloadFormatError::Truncated(at) => *at,
                     PayloadFormatError::Malformed { at, .. } => *at,
-                    PayloadFormatError::NotThisFormat => continue,
+                    PayloadFormatError::NotThisFormat | PayloadFormatError::NotHeld => continue,
                 };
                 assert_eq!(
                     walked_at,

@@ -875,7 +875,7 @@ fn a_close_that_finds_the_seat_taken_leaves_the_rows_to_the_reader_as_it_stands_
 #[cfg(all(feature = "listen", feature = "threads", feature = "model"))]
 mod searches {
     use super::super::sim::every_schedule;
-    use super::CatchAll;
+    use super::{Arc, CatchAll};
     use wz_host_sync::{model::scope, Parker};
 
     /// A close beside the stand-up of the reader in the seat lets the links go by one of the two,
@@ -897,6 +897,36 @@ mod searches {
                     let letting = threads.spawn(|| let_on.unpark());
                     let_on.park();
                     letting.join();
+                    closing
+                });
+                closing.join();
+            });
+            assert_eq!(engine.links_held(), 0, "the links went with the close");
+        });
+    }
+
+    /// A reader that stands up while the close, on another thread, is between its mark and its drain
+    /// of the links leaves no link behind, whatever the schedule from there: the close holds in that
+    /// window until the reader is let go on, so one switch of threads reaches a close that tries the
+    /// seat at any step of the reader's stand-up, within the search's bound and not by its samples.
+    /// Turned red by a hand-over that asks the session closed alone (`Session::hand_over_close`).
+    #[test]
+    fn a_reader_that_stands_up_before_the_drain_hides_no_link_from_the_close() {
+        every_schedule(|sim| {
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(sim.config());
+            assert_eq!(engine.links_held(), 1, "CONTROL: the session's link");
+            let (marked, stands) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+            let (at_mark, at_stand) = (Arc::clone(&marked), Arc::clone(&stands));
+            engine.takes.close_marked.set(Box::new(move |_| {
+                at_mark.unpark();
+                at_stand.park();
+            }));
+            scope(|threads| {
+                let closing = engine.sit_as_reader(|| {
+                    let closing = threads.spawn(|| wz_capi_port::SessionDrive::close(&*engine));
+                    marked.park();
+                    stands.unpark();
                     closing
                 });
                 closing.join();

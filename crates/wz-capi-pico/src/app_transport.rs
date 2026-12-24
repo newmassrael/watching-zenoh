@@ -201,7 +201,7 @@ impl zext_owned_transport_t {
 }
 
 /// What a refused call of the program's returns.
-fn refusal_code(refusal: InboundRefusal) -> ZResult {
+pub(crate) fn refusal_code(refusal: InboundRefusal) -> ZResult {
     match refusal {
         InboundRefusal::NoSuchLink => crate::result::ZEXT_ERR_LINK_UNKNOWN,
         InboundRefusal::NotOpen => crate::result::ZEXT_ERR_LINK_NOT_OPEN,
@@ -214,6 +214,8 @@ fn refusal_code(refusal: InboundRefusal) -> ZResult {
         InboundRefusal::FactMissing => Z_EINVAL,
         // No storage of the link could hold it: handed in again it is refused again.
         InboundRefusal::TooLarge => Z_EINVAL,
+        // The call does not fit the loan of the link's place.
+        InboundRefusal::Lent => Z_EINVAL,
         // The session holds a link in every row it took for its links: zenoh-pico's answer to
         // storage it cannot take.
         InboundRefusal::NoRoom => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
