@@ -4338,10 +4338,15 @@ impl Sim {
     #[cfg(all(
         feature = "push",
         feature = "listen",
-        feature = "connectivity",
-        wz_joins_apart,
-        wz_face_places,
-        debug_assertions
+        any(
+            all(
+                feature = "connectivity",
+                wz_joins_apart,
+                wz_face_places,
+                debug_assertions
+            ),
+            all(feature = "query", feature = "queryable", feature = "std", wz_one_lock)
+        )
     ))]
     pub(super) fn quiet_wakes(&self) {
         for woken in self.net.state().wakes.values_mut() {
@@ -4353,10 +4358,15 @@ impl Sim {
     #[cfg(all(
         feature = "push",
         feature = "listen",
-        feature = "connectivity",
-        wz_joins_apart,
-        wz_face_places,
-        debug_assertions
+        any(
+            all(
+                feature = "connectivity",
+                wz_joins_apart,
+                wz_face_places,
+                debug_assertions
+            ),
+            all(feature = "query", feature = "queryable", feature = "std", wz_one_lock)
+        )
     ))]
     pub(super) fn woken_wakes(&self) -> usize {
         self.net
