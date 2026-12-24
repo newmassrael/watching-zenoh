@@ -2348,6 +2348,22 @@ mod one_thread_models {
     use super::{in_place, RawLock};
     use crate::model::{check, scope};
 
+    /// A flag two threads take, which keeps neither out, is a fault the search finds: the lock a
+    /// place the program's threads reach must not be. Turned red by a take of the flag that lets no
+    /// other thread run while it is held, on which every search of such a place passes.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a lock of a build of one thread is taken while it is held")]
+    fn a_flag_two_threads_take_is_refused() {
+        check(|| {
+            let count = in_place::Mutex::new(0_u32);
+            scope(|threads| {
+                threads.spawn(|| *count.lock() += 1);
+                *count.lock() += 1;
+            });
+        });
+    }
+
     /// A condition variable over the lock of threads is notified in a build of one thread: a wait
     /// answers what another thread told it. Turned red by a wait that keys on the build in place of
     /// the lock it is over, which no notification ends before its deadline.
