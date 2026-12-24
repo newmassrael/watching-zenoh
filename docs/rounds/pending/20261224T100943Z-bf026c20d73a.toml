@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A document of settings costs less to read, and one that states no key ends before the keys are written. A policy's value is found by one search that compares as it reads; a letter of a member's name is one look-up; the policies short of a word are walked after the words. The design note names the two calls where a name becomes a number, and the bytes an open reads after them: numbers and no name.
+'''
+changes = '''
+- ValueNames::position is deleted, its readers ask ValueNames::place_of, which takes the place of a scan for the end of each id and then a comparison
+- a config's document that states no key and no listener entry returns after its check, its policies and limits kept
+- Lexer::member_name reads a set of 32 bytes, and PolicySet's walk reads the bytes past the last word one by one
+'''
+verification = '''
+- of the 9,511 instructions of a document in the open call of session 2, 8,189 are left at d52f9fdf917 as counted; this tip is not counted yet, and about 6,500 is the estimate
+- wz-session-core with all features: 32 tests of policy_binding, 72 of policy_document and 63 of json5 passed
+- wz-capi-pico config_policy: 65 tests passed in the host form, 60 in the form of config-document, config-e2e, entity-link-table, gossip, key-wire-forms and session-groups, both before the last commit, which changes wz-session-core alone
+- clippy exit 0: wz-session-core all features, wz-capi-pico host form and default, wz-capi-coop default
+- images against 673a74dc849: nostd 16 B, pdef 208 B and api 80 B fewer, RAM as it was; these are the deltas of the queued d52f9fdf917 alone, so this step adds none
+- static gates of the lane's list exit 0; fact_owner_gate --entities exits 1 with the holders it names on main
+- not run: the ship image, the whole test suites, the counted scene
+'''
+carry = '''
+- the count of this tip in the open call, which the measuring lane takes
+- the search of the policies and the limits by an id, the largest body left in the document's reading (RL-23)
+'''
