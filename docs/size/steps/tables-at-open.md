@@ -713,7 +713,8 @@ face's row starts on the page the open's rows end on. A third page was estimated
 the face's row ends 1,670 B into a page, where the two fronts do not fit by the widest handshake
 message, so the buffers start the next. The messages of this session, 47 B of the two, would have
 fit; the place is judged by the widest one and not by them. Once `AO-face-head` has moved the row's
-end the place is judged again.
+end the place is judged again, and that reading is a condition of the finished replacement: the bare
+session's 24 KiB count one page for the two buffers and no page for a row that ends past the run.
 
 Every figure of this section not said to be read is an estimate. Nothing here allocates
 past the open: each place is in the open's one block. The order is `AO-link-page`, `AO-engine-tail`,
@@ -734,13 +735,25 @@ session at the 24 KiB of 6.8 the first would stand at 76.
 | the heap's first page under a wake of the links' waits, and one under the C library's output | 8 | | the first is read before it is judged; the second is the program's |
 | all | 60 | | 12 KiB, so 48 |
 
-The measurement session's reading by place at 17b10ac82a9 has 32 pages for the first session, 128 KiB,
-and 17 for one more, so 15 pages are the process's: 60 KiB, where the totals above leave 52. The two
-readings are 8 KiB apart and the cause is not known. By the larger, 24 and 48 are 72, 8 KiB over the
-target; by the smaller, 24 and 40 are 64, with nothing to spare. The two that are named are one step, `AO-process-page`: the pools' region starts with one page that holds its head,
-the head of its payload's free list, the mark at its end and the first engine's row. The nine pages of
-the C library and the loader are taken in any process that starts a thread, so a page of margin comes
-from the wake's allocation or from a session's own pages, and from nowhere else in this table.
+The measurement session's reading by place at 17b10ac82a9 has 32 pages for the first session and 17
+for one more, so 15 pages are the process's. Two of the 32 are the heap's, which the 120 and the
+target's 64 do not count: 30 pages are the 120. By that count 52 KiB are made once and 40 are left,
+and with a session's 24 they are 64: the target met with nothing to spare, which is not won. The
+heap's 8 are counted apart, for the target as for this form. The two that are named are one step,
+`AO-process-page`: the pools' region starts with one page that holds its head, the head of its
+payload's free list, the mark at its end and the first engine's row.
+
+The nine pages of the C library and the loader are taken in any process that starts a thread, so a
+margin comes from two places and no other:
+
+- *The process page itself.* What it holds, some 600 B and an engine's row, may lie in the library's
+  own static data, on a page the process has written before the first open: 4 KiB. Whether there is
+  such a page with the room is not read. `AO-process-page` reads it first, and takes this form if so.
+- *A page of the session's six.* The run is held to 12 B under three pages, the buffers' page is the
+  fourth and the stack's two are full, so none is named today.
+
+The finished replacement is judged on the first session at 64 and 72 with this margin read or its
+absence stated.
 
 ## 7. The steps
 
