@@ -666,6 +666,20 @@ if [[ -n "$staged_test_sets" ]] || (( merge_follows )); then
     fi
 fi
 
+# ─── Check 18: a test that goes is said by whoever takes it (2026-12-24) ─
+# grades: index-content
+#
+# A test a layer's record names goes only by a row of deploy/test-sets/removed.toml,
+# and the lane that ran next was who found a missing one, in a change of someone else
+# (scripts/lib/test_sets.py, "drops"). The commit that takes the fn away is asked
+# here, by its Rust files against its parent. A merge is not asked: what the other
+# side took away is that side's, and the landing asks the whole item
+# (land_preflight.py).
+staged_tests=$(_staged_matching '^crates/.+\.rs$') || exit 1
+if [[ -n "$staged_tests" ]] && (( ! merge_concludes )) && git rev-parse -q --verify HEAD >/dev/null; then
+    python3 -I scripts/lib/test_sets.py --check --range 'HEAD..:' || exit 1
+fi
+
 # ─── Check 13: a generated file still describes its sources (2026-12-10) ─
 # grades: index-content
 #

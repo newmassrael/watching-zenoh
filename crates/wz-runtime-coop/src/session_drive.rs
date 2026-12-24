@@ -3539,6 +3539,36 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         crate::dial::begin::<N, Self>(peer, self, begun, place)
     }
 
+    /// [`Self::resolves`] of the stack a link stated to ride `carrier` rides (`link-settings`),
+    /// which a listener's host is read for, as [`Self::begin_dial_on`] plans a dial by its own.
+    #[cfg(all(
+        feature = "link-settings",
+        feature = "listen-host-names",
+        feature = "alloc"
+    ))]
+    #[inline(always)]
+    fn resolves_on(&self, carrier: wz_session_core::link_settings::LinkCarrier) -> bool {
+        let _ = carrier;
+        self.resolves()
+    }
+
+    /// [`Self::resolve`] by the stack a link stated to ride `carrier` rides (`link-settings`).
+    #[cfg(all(
+        feature = "link-settings",
+        feature = "listen-host-names",
+        feature = "alloc"
+    ))]
+    #[inline(always)]
+    fn resolve_on(
+        &self,
+        carrier: wz_session_core::link_settings::LinkCarrier,
+        name: &crate::locator_text::NamedHost<'_>,
+        found: &mut [core::net::SocketAddr],
+    ) -> usize {
+        let _ = carrier;
+        self.resolve(name, found)
+    }
+
     /// [`Self::open_listener_for`] over the stack a link stated to ride `carrier` rides
     /// (`link-settings`), as [`Self::begin_dial_on`] dials.
     #[cfg(all(feature = "link-settings", feature = "alloc"))]

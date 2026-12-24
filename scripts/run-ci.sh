@@ -3801,11 +3801,18 @@ layer_c0_test_discipline() {
     # The deterministic test layer (docs/deterministic-tests.md section 5). A unit test is a
     # function of its script and its seed: a test module of the covered crates reaches no wall
     # clock, host socket, thread of its own, host entropy or process, directly or through the
-    # helpers it takes from another test module, unless its row of
-    # docs/deterministic-tests/system-layer.tsv declares it with a reason. A row whose module
-    # moved to the simulated world is stale.
+    # helpers it takes from another test module; one whose subject is the host lives in its crate's
+    # tests/system. That no other came to reach one is the landing's to say, against the main it lands
+    # on (pre-push gate 1g): here the tree is read, and how many are left is told.
     _runci_leg deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --selftest
     _runci_leg deterministic_test_layer_gate --after deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --check
+    # What a test may do on the host it reaches (docs/design/flake-zero.md section 5.4): it waits
+    # through one guard, and a module of the system layer's place reads no clock, sleeps, bounds no
+    # wait, reads no log line as readiness and writes or hands back no port outside it. That no
+    # crate gained such a site is the landing's to say, against the main it lands on (pre-push gate
+    # 1n): here the verdict is this tree's alone.
+    _runci_leg host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --selftest
+    _runci_leg host_test_rule_gate --after host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --check
     # The emulator's clock (docs/deterministic-tests.md section 12): QEMU starts only through
     # scripts/qemu-arm.sh, which runs a guest with no host peer on a clock that counts its
     # instructions and keeps a guest with one from running ahead of the host's clock.
@@ -4725,6 +4732,10 @@ layer_c0_test_discipline() {
     # The postsubmit tier of scripts/postsubmit.sh, which runs lanes and so is run by no lane: its
     # plan, its tip record and its outcomes, judged on literals.
     _runci_leg postsubmit.selftest -- python3 scripts/lib/postsubmit.py --selftest
+    # That tier's part of main's forms, which compiles in the fleet and so is run by no lane: a turn's
+    # order, what a kept verdict answers, whom a red is charged to and what it says of a hole, over a
+    # fixture repository with a fleet that stands in for the machines.
+    _runci_leg postsubmit_forms.selftest -- python3 scripts/lib/postsubmit_forms.py --selftest
     # What the postsubmit tier keeps of each tip's images (scripts/lib/measure_tier.py), which
     # measures in the fleet and so is run by no lane: its readings of the reports and the gates'
     # outputs, and its keys and inheritance over a fixture repository with a run it hands in. Its
@@ -6200,8 +6211,12 @@ layer_c0_test_discipline() {
     # makes a half copy read as stale, pruning and the source view against a
     # temporary store; `check` derives this tree's layout and reads no binary, so
     # it grades the same on a host with no oracle as on one with four.
-    _runci_leg oracle_store.selftest -- python3 scripts/lib/oracle_store.py selftest
-    _runci_leg oracle_store.check --after oracle_store.selftest -- python3 scripts/lib/oracle_store.py check
+    # Before it, what an oracle is made of (scripts/lib/zenohd_recipe.json): the steps a build runs
+    # are the steps in the store's key, and build-zenohd.sh holds no command that makes a product.
+    _runci_leg zenohd_recipe.selftest -- python3 scripts/lib/zenohd_recipe.py --selftest
+    _runci_leg zenohd_recipe.check --after zenohd_recipe.selftest -- python3 scripts/lib/zenohd_recipe.py --check
+    _runci_leg oracle_store.selftest -- python3 scripts/lib/oracle_store.py --selftest
+    _runci_leg oracle_store.check --after oracle_store.selftest -- python3 scripts/lib/oracle_store.py --check
     # The test fixtures (scripts/lib/fixtures.py): the store, its keys and the networks on a tree the
     # selftest makes, then the declaration held to this tree, and every test's door to a network of
     # its own to naming its test, which is how the planner gives that test's lane the stack.
@@ -6681,33 +6696,19 @@ layer_c0ld_lane_digests() {
 #
 # docs/design/flake-zero.md, 5.2. A test of the simulated world is a function of its seed
 # (`each_seed`, crates/wz-capi-coop/src/tests/sim.rs), so its verdict may move with nothing else.
-# The lane runs the world's tests, the modules of crates/wz-capi-coop/src/tests that
-# docs/deterministic-tests/system-layer.tsv names in no row (what the deterministic-test-layer
-# gate holds to reach no clock, socket, thread or entropy of the host), three times: under the
-# fixed seeds on one test thread, under them again on the harness's pool, and under sixteen
-# seeds more, named in WZ_SIM_SEEDS. A test red in any run is the finding, and its message names
+# The lane runs the world's tests, the modules of crates/wz-capi-coop/src/tests that reach no
+# clock, socket, thread or entropy of the host (simulated_world_modules, with the
+# deterministic-test-layer gate's reading), three times: under the fixed seeds on one test thread,
+# under them again on the harness's pool, and under sixteen seeds more, named in WZ_SIM_SEEDS. A test red in any run is the finding, and its message names
 # the seed it failed under; the line the lane prints first replays the third run.
 #
-# The further seeds are drawn from the crate's own sources and the table, which the lane's key
-# holds, so the verdict stays a function of that key (class D) and each change of the crate tries
+# The further seeds are drawn from the crate's own sources, which the lane's key holds, so the verdict stays a function of that key (class D) and each change of the crate tries
 # seeds no run tried before; nothing is drawn from the wall clock or the run.
-_runci_c1det_world_filters() {
-    local file name
-    for file in crates/wz-capi-coop/src/tests/*.rs; do
-        if ! awk -F '\t' -v path="$file" '$1 == path { found = 1 } END { exit !found }' \
-            docs/deterministic-tests/system-layer.tsv; then
-            name="${file##*/}"
-            printf 'tests::%s::\n' "${name%.rs}"
-        fi
-    done
-}
-
 _runci_c1det_seeds() {
     local digest round
     digest="$( (cd crates/wz-capi-coop &&
         find . -type f \( -name '*.rs' -o -name Cargo.toml \) -print | LC_ALL=C sort |
-        xargs sha256sum
-        sha256sum ../../docs/deterministic-tests/system-layer.tsv) | sha256sum)" || return 1
+        xargs sha256sum) | sha256sum)" || return 1
     digest="${digest%% *}"
     for round in 0 1 2 3; do
         printf '%s:%s' "$digest" "$round" | sha256sum |
@@ -6716,15 +6717,10 @@ _runci_c1det_seeds() {
 }
 
 layer_c1det_simulated_world_seeds() {
-    local seeds line
+    local seeds modules
     local -a filters=()
-    while IFS= read -r line; do
-        filters+=("$line")
-    done < <(_runci_c1det_world_filters)
-    if (( ${#filters[@]} == 0 )); then
-        echo "  C1det FAIL: no module of crates/wz-capi-coop/src/tests is out of the table's rows"
-        return 1
-    fi
+    modules="$(bash scripts/wz-verify.sh simulated_world_modules)" || return 1
+    mapfile -t filters <<<"$modules"
     if ! seeds="$(_runci_c1det_seeds)" || [[ -z "$seeds" ]]; then
         echo "  C1det FAIL: the seeds could not be drawn from the crate's sources"
         return 1
@@ -20389,17 +20385,11 @@ _runci_zenoh_c_fixture() {
     fi
 }
 
-# A zenohd product a lane reads is absent although the lane asked for its fixture. Only a router
-# built from crates.io (ZENOHD_FORCE_CRATES_IO=1, a choice of the caller's) lacks the plugins and
-# examples by design, so there the absence is a decline with that reason; anywhere else the
-# declaration and the recipe disagree, which fails the lane.
+# A zenohd product a lane reads is absent although the lane asked for its fixture: the declaration
+# and the recipe disagree, which fails the lane.
 _zenohd_fixture_lacks() {
-    if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" == 1 ]]; then
-        _z_unavailable "$1 (ZENOHD_FORCE_CRATES_IO=1: a crates.io zenohd carries no plugin and no example)" || return 1
-        return 0
-    fi
     echo "  FAIL — $1 is absent although its zenohd fixture was asked for" \
-         "(scripts/lib/fixtures.toml and scripts/build-zenohd.sh disagree, or a variable names it)" >&2
+         "(scripts/lib/fixtures.toml and scripts/lib/zenohd_recipe.json disagree, or a variable names it)" >&2
     return 1
 }
 
@@ -23177,35 +23167,35 @@ layer_msr_measurements() {
         --exact --ignored --nocapture --test-threads=1
     _runci_leg unchanged-heads -- _runci_guarded_test "Msr unchanged-heads" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::what_leaving_out_the_unchanged_heads_saves \
+        tests::benches::what_leaving_out_the_unchanged_heads_saves \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg row-facts-bytes -- _runci_guarded_test "Msr row-facts-bytes" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::where_a_row_facts_rows_bytes_go \
+        tests::benches::where_a_row_facts_rows_bytes_go \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg since-step -- _runci_guarded_test "Msr since-step" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::measure_since_step_cost_against_handle_size \
+        tests::benches::measure_since_step_cost_against_handle_size \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg selection-since-step -- _runci_guarded_test "Msr selection-since-step" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::measure_selection_since_step_cost_against_handle_size \
+        tests::benches::measure_selection_since_step_cost_against_handle_size \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg live-door -- _runci_guarded_test "Msr live-door" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::measure_live_door_costs_at_a_large_holding \
+        tests::benches::measure_live_door_costs_at_a_large_holding \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg live-steps -- _runci_guarded_test "Msr live-steps" \
         cargo test -p wz-capi-dissect --lib -- \
-        tests::measure_live_steps_over_many_flows \
+        tests::benches::measure_live_steps_over_many_flows \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg frames-four-times -- _runci_guarded_test "Msr frames-four-times" \
         cargo test -p wz-capture --lib -- \
-        agg::tests::m4_the_cost_of_walking_the_same_frames_four_times \
+        agg::tests::benches::m4_the_cost_of_walking_the_same_frames_four_times \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg keyexpr-matchers -- _runci_guarded_test "Msr keyexpr-matchers" \
         cargo test -p wz-keyexpr-match --lib -- \
-        tests::the_matchers_measured_on_the_shapes_a_router_meets \
+        tests::benches::the_matchers_measured_on_the_shapes_a_router_meets \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg status-get-loop -- _runci_guarded_test "Msr status-get-loop" \
         cargo test -p wz-session-mcu --features adminspace-fixed --lib -- \
@@ -26192,8 +26182,7 @@ layer_z_zenohd_interop() {
     # R311y392 — wz <-> zenohd UNIXPIPE cross-impl, BOTH directions (leg a: wz
     # dials zenohd's UnicastPipeListener; leg b: zenohd's UnicastPipeClient dials
     # wz's multi-client acceptor). Needs a UNIXPIPE-ENABLED zenohd — a SEPARATE
-    # source-only oracle (stock zenohd omits transport_unixpipe; crates.io cannot
-    # add it), built via `ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh` to
+    # oracle (stock zenohd omits transport_unixpipe), built via `ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh` to
     # target/zenohd-unixpipe/. Gated on its presence: a job that provisioned it runs
     # the legs; absent + WZ_Z_REQUIRE => FAIL (the proof must run in the required
     # job, ci.yml provisions it), absent otherwise => skip. The demo carries
@@ -26279,10 +26268,7 @@ layer_z_zenohd_interop() {
         _runci_leg zenohd-vsock.present -- _zenohd_fixture_lacks "the vsock zenohd ($zenohd_vsock)"
     fi
     # R311y501 (§5.26) — wz's REST bridge vs the REAL zenoh-plugin-rest. Needs
-    # the REST plugin cdylib, which only a SOURCE build produces (as for the
-    # storage-manager plugin below). MUST precede that leg: its plugin-absent
-    # branch `return 0`s out of the whole lane, so anything after it is dead on
-    # a crates.io-only zenohd.
+    # the REST plugin cdylib.
     #
     # --test-threads=1 for per-zenohd isolation, as every other leg in this
     # lane.
@@ -26316,13 +26302,11 @@ layer_z_zenohd_interop() {
         _runci_leg rest-plugin.present -- _zenohd_fixture_lacks "the REST plugin ($rest_plugin)"
     fi
     # R311wo (A10) — wz<->zenohd storage-manager REPLICATION interop. Needs the
-    # storage-manager plugin cdylib (built + installed by build-zenohd.sh from a
-    # checkout); SKIP if absent (a crates.io-only zenohd has no plugin .so).
+    # storage-manager plugin cdylib, which its fixture makes.
     local plugin="${WZ_STORAGE_MANAGER_SO:-$WZ_ARTIFACTS/target/zenohd/libzenoh_plugin_storage_manager.so}"
     _z_storage_manager() {
         [[ -f "$plugin" ]] && return 0
-        _zenohd_fixture_lacks "the storage-manager plugin ($plugin)" || return 1
-        _runci_leg_absent
+        _zenohd_fixture_lacks "the storage-manager plugin ($plugin)"
     }
     _runci_leg storage-manager -- _z_storage_manager
     wz_test_args wz-integration-tests wz_zenohd_storage_replication
@@ -30386,10 +30370,6 @@ _qa_zenohd_prereqs() {
         return 1
     fi
     if [[ ! -f "$(dirname "$zenohd")/libzenoh_plugin_rest.so" ]]; then
-        # Only a crates.io router (ZENOHD_FORCE_CRATES_IO=1, the caller's choice) has no plugin.
-        if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" == 1 ]]; then
-            _qa_unavailable "$label" "the REST plugin is not beside a crates.io zenohd" && return 10 || return 1
-        fi
         echo "  $label FAIL — the REST plugin is not beside $zenohd although its fixture was asked for" >&2
         return 1
     fi
