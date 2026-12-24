@@ -4878,6 +4878,130 @@
         "The tests of group.rs whose subject is a place held across two threads stay on read tasks: they are owed a move to the model checker's search",
         "The other files of this crate the register lists as pending stay as they are"
       ]
+    },
+    "Round 7014": {
+      "decision_summary": "A test of the pico library's one executable opens with a permit that counts the programs running at once, so the pools hold as many as they were made for. Four tests of the listen list came in without one. Each holds three sessions open, and now asks for the places of three. A fifth, of the replay cache, held its permit but took it after a function of its own, where the check does not read it; it now takes it first.",
+      "changes_bullets": [
+        "wz-capi-pico tests/it/files/listen_set_peers.rs and listen_set_sockets.rs: each of the four tests opens with the permit of its three sessions",
+        "wz-capi-pico tests/it/files/replay_cache_doors.rs: the test of a publisher asked after its link was told takes its permit first"
+      ],
+      "verification_bullets": [
+        "on b6ff6d1d5f9: the four tests of the permits passed in the leg's 31 features that failed on the hosted run; the listen list's tests passed, 2 in the world's leg and 2 in the sockets' leg; the replay test passed in its leg, 1",
+        "on 3aa12d43c41, with the listen list's permits alone, the same check still named the replay test, which is how it was found",
+        "clippy with warnings denied and all targets, exit 0: that leg's features on 3aa12d43c41, and on b6ff6d1d5f9 the same without the admin space and with the listen set, the datagram listener and the replay cache",
+        "the static gates and the ported gates a lane may run, exit 0",
+        "not built here: the admin space with the listen set, which does not compile on main 9abbb284680; its repair is 9cdca62f0f9, of another branch",
+        "not run: the whole suites, Layer C1bnl, sizes, a Windows host"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7015": {
+      "decision_summary": "A build of the pico library that keeps no table of its links has no address to name an ended link by, and its log says only that a link ended and why. The test of the log waited for the address in that build as well, and so waited out its ten seconds. It now reads the words the build has: with the table, the link by its address; without it, a link closed by its peer.",
+      "changes_bullets": [
+        "wz-capi-pico tests/log_sink.rs: the record waited for is chosen by the connectivity feature"
+      ],
+      "verification_bullets": [
+        "on c4d5833ff5d: the test passed in its leg's three features, which failed on the hosted run, and with connectivity beside them, 1 each; clippy in the leg's features with warnings denied and all targets, exit 0; the static gates and the ported gates a lane may run, exit 0",
+        "not run: the whole suites, Layer C1bnl, sizes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the test still runs over the host's loopback and holds its waits to the host's clock; its row of the system layer stays"
+      ]
+    },
+    "Round 7016": {
+      "decision_summary": "The test that eight listeners reserve no queue for a link they were not given reads the address space their opens added. The C library's allocator gives each new thread 64 MiB of addresses of its own while the host's processor count allows, so the measure held the host as well as the library: the hosted run read 604,721,152 bytes, which is eight times 64 MiB and an 8 MiB stack with 0.7 MiB beside, against a bound of 536,870,912. The test now holds the allocator to its first arena before it measures. The bound stays.",
+      "changes_bullets": [
+        "wz-capi-pico tests/app_transport_reserve.rs: the allocator is held to one arena before the first reading"
+      ],
+      "verification_bullets": [
+        "on 4189dde9804: the test passed in the features of the leg that failed on the hosted run, 1; clippy in the same features with warnings denied and all targets, exit 0; the static gates and the ported gates a lane may run, exit 0",
+        "the red was read from the hosted run's log; the test was not run here without the change, so that it turns red on this machine as well was not seen",
+        "not run: the whole suites, Layer C1bnl, sizes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7017": {
+      "decision_summary": "A session of the Rust library built without the UDP link refuses to listen on a multicast group. The engine once refused it because joining a group was not built; since the router tells its group's members, every build of the engine joins groups, and what is missing is the link. The refusal says that, and the test still asked for the old word. It now asks for the group's row and the missing link.",
+      "changes_bullets": [
+        "wz-zenoh src/api/session/coop_engine/group.rs: the test reads the refusal by its endpoint and its reason"
+      ],
+      "verification_bullets": [
+        "on 3879637c97a: the two tests of the module that the leg's build has passed, in the features that failed on the hosted run; clippy in the same features with warnings denied and all targets, exit 0; the static gates and the ported gates a lane may run, exit 0",
+        "not run: the whole suites, Layer C1bnl, sizes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7018": {
+      "decision_summary": "The readings of main, which open the rows of the reds and carry the records of its runs, waited on a timer that a person installs on a machine a person chooses. No landing of it was ever found, and the ledger of the reds last changed by hand nine days ago. The notes now give them to one command the landing queue runs after main moved, and say how a red gets a cause and an owner and when an unowned one holds a new feature. The notes gave the readings of main to a command run after a landing, which would have made a landing out of every reading. They now part the reading from its filing: the queue keeps what one declared command read under its hash, and a derive action of the candidate files it, so an item carries no record of main's runs and a bad reading returns no item. The refusal of a red nobody owns begins at a date kept as a value, and the suspect of a red is called the guess it is.",
+      "changes_bullets": [
+        "docs/design/red-lifecycle.md: section 5a, the step, what must hold for it, and the rule of the owner.",
+        "docs/design/bx-request-postsubmit.md: request 1 runs in the integrator and not in the submitter's clone.",
+        "docs/design/red-lifecycle.md: section 5a and the machine of the sheriff in section 12.",
+        "docs/design/bx-request-postsubmit.md: request 1, its reasons and how it is verified."
+      ],
+      "verification_bullets": [
+        "Documents only. The history of deploy/red-lanes.json and of the landings was read; whether a machine this session cannot see holds the timer was not.",
+        "The static gates: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "bx has no such step yet; the command, its selftest and the removal of deploy/red-sheriff come with it.",
+        "The network permission and the credential of a reading are the owner's to decide; bx holds the design as its debt 869."
+      ]
+    },
+    "Round 7019": {
+      "decision_summary": "The test of a write made before a new link's replay states how a get names its key in each form of the engine. Where each face keeps a place of its own and no plan is written, a get writes the link what it is owed before it names its key and names it by its declaration; the put before it names the key whole. The peer reads both. The test held the get to the put's name, which that form never promised.",
+      "changes_bullets": [
+        "wz-capi-coop tests/replay_names.rs: the gets are read by their own list and held to an exact name in each test, the form that tells first named by its settings; no expectation of a put moved"
+      ],
+      "verification_bullets": [
+        "cargo test by name on 4f395c726be (main 9abbb284680 and this one commit), none failed: wz-capi-coop replay_names in the form of the nightly's red leg (18 features, no threads) ran 4, one of which fails on that main; with threads, face-send-places, connectivity, listen, push, query, queryable and std ran 4",
+        "cargo clippy --all-targets -D warnings on the same tip, exit 0: wz-capi-coop default, and in the form of the red leg",
+        "Static gates on 4f395c726be: 18 exit 0. No product line moved, so no image was measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "One more test of the nightly was red in wz-capi-coop, a member's ask of a group it joined again; its cause is not known yet."
+      ]
+    },
+    "Round 7020": {
+      "decision_summary": "The tokio runtime's multicast tests could open no group link: they read the build's default policies, which are zenoh-pico's and refuse a multicast link whose locator names no interface. The tests of the group's data plane and of the host's facets state zenoh's terms, whose sessions they already open, under which such a link opens on the host's own interface. The scouting tests state the policy off for their socket: a scouting socket is no link, and the runtime's own scouting sockets are bound the same way.",
+      "changes_bullets": [
+        "multicast_pubsub_loopback.rs, multicast_host_roundtrip.rs: the group sockets are made from zenoh's policies",
+        "scouting_multicast_loopback.rs: the scouting socket reads no link policy"
+      ],
+      "verification_bullets": [
+        "wz-runtime-tokio, the group's host-facet, data-plane and scouting tests: 3, 2 and 6 passed, 0 failed (Linux)",
+        "clippy --all-targets of wz-runtime-tokio: clean"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-14-platform"
+      ],
+      "carry_forward_bullets": [
+        "Windows is the host that was red; its verdict is the Platform workflow's next run."
+      ]
     }
   },
   "inventory_entries": {
