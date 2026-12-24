@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test build of crates/wz-session-mcu reads the KeepAlive its sessions send each other. A session's first keep-alive tick ends as it is established, as zenoh-pico's does, so in a build with transport-keepalive each end was sent one at once, did not read it and ended its link before the node's Declares arrived.
+'''
+changes = '''
+- crates/wz-session-mcu/Cargo.toml: the test build turns on codec-keep-alive of the session core, as crates/wz-session-lwip's does for the same reason; the library's own features are the same
+'''
+verification = '''
+- the tip is d6ab953f1a3, over main 9abbb284680
+- the datagrams the far end read, printed on a branch that does not land: its handshake, a KeepAlive, then both Declares, each passed over by a session the KeepAlive had ended
+- cargo test of crates/wz-session-mcu in the leg's form, by the names admin_node::tests and dial::tests: exit 0, 9 passed, where one failed before
+- cargo test of crates/wz-session-mcu with client-node and transport-keepalive, by the name client_node::tests: exit 0, 2 passed
+- clippy with warnings denied, all targets, in the leg's form: exit 0
+- nineteen static gates on the tip: exit 0
+- not run: the entity-holders list, neutral_basis_gate, the crate's other test forms; no image links a dev-dependency
+'''
+carry = '''
+- the first tick ends at the establishment since commit c7e2ca13226, which is the intended pace; the test's build lacked the reader
+- the lane that runs this form is Layer C1bnl, the legs of the nondefault tests, and only the nightly runs it whole; the landing that moved the behaviour ran neither it nor a leg of crates/wz-session-mcu in the form
+- no manifest of an image sends a KeepAlive without reading one, so a node on a board does not show this; the features still allow it, transport-keepalive without codec-keep-alive, and such a build ends its link at its peer's first KeepAlive
+'''
