@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A step bounded at nothing ends at its look where a build joins multicast groups and listens on no port, as it does in a build that listens. Such a step made no look and turned every row of the face table, though nothing was owed: the return for a wait of no time was written when every pass turned the rows, and stayed when a pass that finds nothing came to end at its wait.
+
+The look is made only where the step may end at it. A step that owes a turn, one with something due, and one of a session that names groups turn their rows as before, with no look ahead of them.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/direct.rs: Session::seat_wait reads whether the pass is quiet ahead of its return for a wait of no time, and a build with group and no listen makes the look where it is
+- scripts/lib/nondefault_test_legs.toml: a leg runs the receive tests (tests::direct_receive) with app-transport, group, query and queryable; no leg ran them in a build with groups and no port
+'''
+verification = '''
+- red first: a_step_turns_the_row_of_a_link_owed_what_no_entry_brings fails at its control on main 4b5e47a8740 with groups and no port, one row walked where none is owed; with the change it passes, its numbers unchanged
+- wz-capi-coop with the change, on main fbd8ca1c57c and the receive lane merged: 47 receive tests with app-transport, group, query and queryable, 152 of the groups, the steps and the quiet reads in the same build, 44 receive tests in the build that listens
+- clippy of wz-capi-coop with warnings denied: that form there; the default and every feature on main 399f0a003b8
+- the four images of the change on main 399f0a003b8, before the receive lane was merged, flash: nostd 0, pdef 0, api -64, ship -64; RAM 0 in each
+- the static gates the lane may run exit 0 but the entity-holders verdict, exit 1, not compared with main's; the change adds no type
+- not run: the whole suite of wz-capi-coop; no instruction count was read
+'''
+carry = '''
+- In such a build over the system's sockets, a step bounded at nothing that finds input asks its sockets once before it reads them, as a build that listens does; the cost of neither step was measured.
+'''

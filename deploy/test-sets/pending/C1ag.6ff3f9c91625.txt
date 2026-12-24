@@ -1,0 +1,15 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"C1ag shm_put_with_no_resolver :: wz-session-core|src/lib.rs|pubsub::tests::shm_put_with_no_resolver_drops_observably" = ""
+"C1ag transport_compose_e2e :: wz-runtime-tokio|tests/it/main.rs|files::transport_compose_e2e::compression_still_wraps_when_lowlatency_is_not_negotiated" = ""
+"C1ag transport_compose_e2e :: wz-runtime-tokio|tests/it/main.rs|files::transport_compose_e2e::lowlatency_suppresses_the_compression_wrap_on_a_composed_session" = ""
+"C1ag transport_mode_pairs_e2e :: wz-runtime-tokio|tests/it/main.rs|files::transport_mode_pairs_e2e::a_batching_window_accumulates_nothing_on_a_lean_session" = ""
+"C1ag transport_mode_pairs_e2e :: wz-runtime-tokio|tests/it/main.rs|files::transport_mode_pairs_e2e::compression_wraps_the_prioritized_frame_when_qos_is_also_negotiated" = ""
+"C1ag transport_mode_pairs_e2e :: wz-runtime-tokio|tests/it/main.rs|files::transport_mode_pairs_e2e::the_prioritized_frame_leads_the_wire_when_compression_is_not_negotiated" = ""
+"C1ag transport_mode_pairs_e2e :: wz-runtime-tokio|tests/it/main.rs|files::transport_mode_pairs_e2e::the_same_batching_window_accumulates_one_frame_without_lowlatency" = ""
+"C1ag unit_ext :: wz-session-core|src/lib.rs|unit_ext::tests::a_shared_id_with_another_encoding_is_a_different_extension" = ""
+"C1ag unit_ext :: wz-session-core|src/lib.rs|unit_ext::tests::unit_ext_round_trips_and_detects" = ""
