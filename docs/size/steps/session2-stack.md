@@ -720,6 +720,72 @@ about 7,500, V2 (the call made once `lend_view` has returned) about 6,850, the c
 receive has returned about 5,600, S2Q-2b about 5,340. S2 is complete there only at 5,272 or less, and
 what takes the rest is named from the chain read after those steps.
 
+### 9.3 S2Q-7: a Query handed once its read has returned
+
+What a queryable is called for is the values a Request states and slices of its frame, not the view
+they were read from. `lend_request` leaves them (`RequestAsk`) in its own frame as `lend_view` reads
+the Request, and hands them once `lend_view` has returned: V2 of section 10, by a record of its own
+kind (`RecordView::Asked`) and not by a value the sink returns, so a sink that dispatches a record
+dispatches this one. A sink says it takes one (`EventSink::takes_asks`); the C libraries' and the
+slot profile's do. A publication sent as a Request is handed as its view, off which its subscribers
+are lent it, and so is a Request whose key is a group member's literal, lent for the hand alone.
+
+The chain of the form of one thread at its peak, main `9abbb284680` **M**, whole frames, against what
+each step leaves of it **E**. The judged peak is painted from 560 B under the program's call.
+
+| frame | now | S2Q-7 | the call after the receive | S2Q-2b |
+| --- | ---: | ---: | ---: | ---: |
+| `reply_query` | 832 | 832 | 832 | 832 |
+| `send_reply` of the ABI | 480 | 480 | 480 | 480 |
+| `run_peer_queryable` | 704 | 704 | 704 | 704 |
+| `hand` | 400 | 400 | 400 | 400 |
+| `call_pinned` | 416 | 416 | 416 | 416 |
+| `DirectSink::request` | 768 | 768 | 768 | about 512 |
+| `lend_view` | 816 | 0 | 0 | 0 |
+| `walk_lending_requests` | 176 | 176 and the ask | 0 | 0 |
+| `OnUnit` | 368 | 368 | 0 | 0 |
+| `receive` | 320 | 320 | 0 | 0 |
+| `take_held` | 192 | 192 | 0 | 0 |
+| judged peak | 7,768 **M** | about 6,950 and the ask | about 5,900 and the ask | about 5,640 and the ask |
+
+The target is 5,272, so 370 B and the ask are to be found in the first five rows: the parts of a
+reply held in `reply_query` and again in the ABI's `send_reply`, and the two frames of a walk's call,
+`hand` and `call_pinned`, which are one call. The step that calls after the receive names them with the
+bytes of each.
+
+Not taken: a reply left where it lies and written once its callback has returned. It takes the six
+frames of the socket, 608 B **E**, off the chain, and changes what the program is told: a reply the
+link does not take is answered as sent, where zenoh-pico answers its failed send in the call. A reply
+past the open frame is written in the callback all the same, so the bound does not move.
+`query-replies-with-final` is that form, under its own name.
+
+### 9.4 The call after the receive
+
+Read from the source; nothing of it is built. A walk of a batch its link keeps already stops before
+a Request a host leaves (`EventSink::leaves_request`), the link lends the batch again, and the reader
+goes on from the record noted (`DatagramResume::at`). The step takes that one path for every Query:
+
+1. The walk stops before the Request, `take_held` and `receive` return, and the batch lies at the front
+   of the link's buffer (`Asked::Keep`).
+2. The turn that called the walk borrows the front batch of the link, reads the one Request at the
+   place noted, and hands what it asks with nothing of the receive on the stack.
+3. The place is moved past the Request, and the walk goes on in the same turn.
+
+| what a program sees | now | after |
+| --- | --- | --- |
+| the order of records and callbacks | a record's callback returns before the next record is read | the same: the walk goes on only after the call |
+| a read made in the callback (`zp_read`) | reads nothing: a delivery marks its thread (`read_seated`, `delivers_here`), and the reader's seat is taken | the same: the call is a delivery, made inside the turn, under the seat |
+| a read of another thread meanwhile | finds the seat, or the row's read slot, taken | the same: the turn holds both across the call |
+| a close made in the callback | ends the walk before the next record (`reads_on`) | the same, asked before the walk goes on |
+
+One body in both thread forms: the turn is the same function in each. A link that keeps no input (lwIP,
+DTLS), a group and a batch inflated to a buffer of its own stay on the call under the walk, so
+their bound does not move and is not claimed.
+
+To settle before it is built: the borrow of the front batch beside the row's receive, which the
+callback's send must not alias; a build with no allocator, which notes no place to go on from; and the
+instructions of a batch lent twice for each Query, to be measured against the 34,499 of a query.
+
 ## 10. After S2: a Request's view under its delivery
 
 A client of the slot profile answers a query below `lend_view` of the Request, a frame of 568 B in the

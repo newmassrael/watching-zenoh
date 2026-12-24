@@ -1,0 +1,21 @@
+title = "a Query is handed to a queryable once the read of its Request has returned"
+design = "docs/size/steps/session2-stack.md"
+section = "9.3"
+status = "branch"
+branch = "s2-a3b-s2q6-1224"
+change = "I05e01d3fc47620cefa1364e9caca4a0e6caacfe4"
+families = ["query", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# The step called A3b in the design of the answer. The frames it moves, read of the one-thread form on
+# main 9abbb284680, a query answered in its callback, whose judged peak is 7,768 B against 5,272:
+# lend_view 816 to 0, off the chain; what is asked lies in walk_lending_requests, 176, instead.
+# The images and the stack are not read yet.
+estimate = [-100, 150]
+deletes = [
+    "the view of a Request under its queryable's callback, in every sink that dispatches one by what it asks: the C libraries' and the slot profile's",
+]
+adds = [
+    "RequestAsk::wire and its second read, where a host with a heap keeps a query as its own",
+]
+after = ["S2Q-6"]

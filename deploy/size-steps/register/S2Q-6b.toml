@@ -1,0 +1,18 @@
+title = "a lent Request leaves the bytes that follow it, and a walk's records end one way"
+design = "docs/size/steps/session2-stack.md"
+section = "9.2"
+status = "branch"
+branch = "s2-a3b-s2q6-1224"
+change = "I36f1c9745ff77545804e8086dab898584c3aacba"
+families = ["query", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# The third share of S2Q-6. walk_lending_requests is 458 B in the nostd image at main 9abbb284680. The
+# images are read together with S2Q-7, which is under it on its branch.
+estimate = [-100, -40]
+deletes = [
+    "the count lend_request made of a Request's bytes, with the second slicing of the payload by it",
+    "two of the three ways out of walk_lending_requests, each counting the bytes gone",
+]
+adds = []
+after = ["S2Q-7"]
