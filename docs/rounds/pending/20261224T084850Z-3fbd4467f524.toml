@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Thirteen files of handshake tests that ran on the tokio engine's runtime run over the session core alone now, on a clock and a link the tests hold, so removing the tokio engine takes none of them and none waits on a wall clock. The two that refuse a multilink key and a shared-memory commitment drive stand-ins that answer as the two hosts would.
+'''
+changes = '''
+- thirteen files move from wz-runtime-tokio's tests to wz-session-core tests/it/files/handshake, over one shared world of a held clock and link
+- a leg of its own and layer C1cb build and run them in the form their module asks for, session-extshm among it
+- the legs of the tokio engine that ran a moved file alone go, and deploy/test-sets/removed.toml says of the 61 recorded names where each runs now
+- wz-auth: a test of its own refuses a key the responder cannot read
+- the system-layer row the move empties is removed
+- no product code is changed
+'''
+verification = '''
+- wz-session-core files::handshake: 157 passed
+- nine mutations of the session core in three runs, 29 tests red, each of the first eleven files with at least one of its own; one mutation of the two reject arms, the one test of each of the last two files red
+- wz-auth a_responder_refuses_a_key_it_cannot_read passed; wz-runtime-tokio link_congestion_tests: 27 passed
+- clippy, all targets, exit 0: wz-session-core default, the leg's form and all features, wz-runtime-tokio and wz-auth default and all features
+- 18 static gates exit 0; fact_owner_gate --entities exit 1 on its list of duplicate names
+'''
+carry = '''
+- two files of the fifteen stay with the tokio engine and go with it: session_ingress_acl_e2e and transport_compose_e2e
+'''
