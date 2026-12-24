@@ -13,10 +13,12 @@ use crate::material::{rooted_in, Identity};
 use crate::opened::Opened;
 use crate::session::{a_put_crosses, dialled, dialling, listening, open, port_of};
 
-/// A peer that presents an identity of its own on `tls/`, that identity, and where it is dialled.
+/// A peer that presents an identity of its own on `tls/`, that identity, and where it is dialled. It
+/// listens on its host by the name it is dialled by, so a listener that reads an address alone turns
+/// every test here red.
 fn presenting() -> (Opened, Identity, String) {
     let own = Identity::of(localhost_cert_key_pem());
-    let peer = listening("tls/127.0.0.1:0", &own.presented());
+    let peer = listening("tls/localhost:0", &own.presented());
     let at = format!("tls/localhost:{}", port_of(&peer));
     (peer, own, at)
 }
