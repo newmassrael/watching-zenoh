@@ -1433,6 +1433,20 @@ const READ_UNREST: u32 = READ_HOLDS_INPUT
     | READ_WAITS_FOR_PLACE;
 
 impl ReadFacts {
+    /// What the read tells of an established link that is waited on for its input alone, no Close
+    /// staged and none come: what a step that took the input its link held leaves of a link whose
+    /// session it did not move ([`SiteFacts::tells_standing`]).
+    pub const STANDING: Self = Self {
+        established: true,
+        holds_input: false,
+        waits_for_buffer: false,
+        waits_for_place: false,
+        waits_for_room: false,
+        reads_stopped: false,
+        close_word: 0,
+        peer_closed: false,
+    };
+
     /// What the read tells of `link`, the link it steps, read as the type its pump reads it as,
     /// whose session is `established` and staged the Close its word `close_word` names
     /// (`CloseReason::word_of`).
@@ -1761,6 +1775,13 @@ impl SiteFacts {
             was: self.read.load(Ordering::Acquire),
             now: facts.word(),
         }
+    }
+
+    /// Whether the read last told [`ReadFacts::STANDING`]: a step that leaves the link so again has
+    /// nothing to tell.
+    #[inline(always)]
+    pub fn tells_standing(&self) -> bool {
+        self.read.load(Ordering::Acquire) == READ_ESTABLISHED
     }
 
     /// Tell the facts of the turn `step` ([`Self::step`]), as [`Self::tell`] tells them: a turn
@@ -10220,8 +10241,9 @@ mod tests {
 
     /// Every fact a read tells is read back as it was told, each Close by the session's own word
     /// of it and read as the reason that word names, and a word told over another replaces it
-    /// whole. Turned red by a word that shares a bit between two facts, or a Close word cut or
-    /// moved in the read's word.
+    /// whole. The one word that says a link stands says it of no other facts. Turned red by a word
+    /// that shares a bit between two facts, a Close word cut or moved in the read's word, or a
+    /// `tells_standing` that reads one bit of it.
     #[test]
     fn a_reads_word_holds_every_fact_it_was_told() {
         let facts = SiteFacts::new();
@@ -10245,6 +10267,11 @@ mod tests {
                 facts.tell(told);
                 assert_eq!(facts.read(), told);
                 assert_eq!(facts.read().close_reason(), reason, "{reason:?}");
+                assert_eq!(
+                    facts.tells_standing(),
+                    told == ReadFacts::STANDING,
+                    "{told:?}"
+                );
             }
         }
         facts.tell(ReadFacts::default());

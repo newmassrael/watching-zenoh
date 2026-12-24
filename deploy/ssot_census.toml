@@ -1393,20 +1393,6 @@ register = ["codec-tx-S7a"]
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:HeldHead"
-count = 2
-bytes = 190
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-coop/src/engine/owed.rs:68",
-  "crates/wz-capture/src/fields_json.rs:552",
-]
-source = "crates/wz-capture/src/fields_json.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:HeldLink"
 count = 3
 bytes = 310

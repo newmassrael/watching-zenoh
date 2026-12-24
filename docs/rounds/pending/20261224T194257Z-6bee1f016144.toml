@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The third part of AO-engine-tail: the replies a session made and could not send for want of room on their links leave the engine. Their store is the session core's now, as the store of the waits for an answer is, over rows and shared bytes the open lends it from the engine's row of the arena and does not write; the engine keeps the store's lock, its marks and its counts, 72 bytes of the 2,224 it held in the test build's form. The first reply held writes the bytes whole. The design note states the pages the open of two sessions was read to hold, 36 of the engine's for 7,265 bytes that are not zero, and that a session has to stand on two pages, not on the three it was designed for.
+'''
+changes = '''
+- crates/wz-session-core/src/unsent_replies.rs (new): the store, its order, its refusals and its bytes' length; crates/wz-capi-coop/src/engine/owed.rs keeps the lock, the marks and the counts over it
+- crates/wz-capi-coop/src/engine/table_rows.rs, engine.rs, build.rs: its rows and bytes are the first of the engine's row in the paged form, and inside the store in every other
+- deploy/fact_owners.json, tools/wz-verify fact_owner_gate.rs, deploy/ssot_census.toml: one holder waiting for its layer less (147 to 146) and one twin name less
+- docs/size/steps/listener-face-at-open.md sections 8.15 and 8.17; deploy/size-steps: the row AO-engine-owed with its pending record
+'''
+verification = '''
+- wz-capi-coop at 3beb6ff4f83, the paged form with the memory report: the store, the tables' rows, the engine's own tables, the open's unwritten pages and the queryable tests, 78 passed; the inline form with listen and group, 3 passed at 3a763d1ad9e
+- wz-session-core with all features, unsent_replies: 5 passed at 6fa19fd3757
+- clippy with warnings denied, exit 0: wz-capi-coop default at 3beb6ff4f83, all features, the queryable alone without std, and the tables-on-use library form at 6fa19fd3757, the paged form at 3a763d1ad9e; wz-session-core default and all features at 3a763d1ad9e
+- Images at 6fa19fd3757 against main 1c4cd2d0555, with the plan of the build, the engine's rows and the turn's marks this one stands on: nostd +32, pdef -736, api -824 flash, +0 RAM; ship not measured
+- 18 static gates exit 0; the entity holders' verdict is red with main's own holders
+'''
+carry = '''
+- The pages of a session after it are not read.
+- nostd's 32 bytes are of the four steps together: the turn's marks record 80 of their own there, owed by their note.
+- The third page of the engine's written part goes when the memory report's copy (672 B) leaves it; ended_by, the owners' rows and the run's assertion, now 8,192 B, are still owed by AO-engine-tail.
+- The census of twins was lowered by hand by the one row; its gate is a lane.
+'''

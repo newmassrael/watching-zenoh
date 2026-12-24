@@ -426,6 +426,33 @@ fn print_the_parts_of_a_sessions_image() {
     );
 }
 
+/// The engine's own tables keep their heads alone among the fields an open writes, whatever their
+/// rows come to: their rows are the arena's (`table_rows`). Turned red by a table that holds its
+/// rows again, or by one more pointer than its rows take.
+#[cfg(wz_rows_apart)]
+#[test]
+fn the_engines_own_tables_keep_their_heads_alone() {
+    let heads = [
+        #[cfg(wz_owes_answers)]
+        ("answers owed", size_of::<owed::OwedAnswers>()),
+        #[cfg(feature = "ticker")]
+        ("tickers", size_of::<Tickers>()),
+        #[cfg(feature = "replay-cache")]
+        ("answered", size_of::<answered::Answered<Abi>>()),
+        #[cfg(wz_pushes_apart)]
+        (
+            "published",
+            size_of::<push::published::PublishedRows<CoopSubscriber<Abi>>>(),
+        ),
+        #[cfg(wz_plans)]
+        ("plans", size_of::<plan::PlanRoom>()),
+    ];
+    for (name, bytes) in heads {
+        std::println!("engine-table: {name} {bytes}");
+        assert!(bytes <= 160, "{name} takes {bytes} bytes of the engine");
+    }
+}
+
 /// The tables of a row for each write filter, which the open does not write, end the engine one
 /// right after another, so no field the open writes lies past the first of them: only the engine's
 /// padding does. Turned red by a field declared after or between them.

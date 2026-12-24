@@ -272,10 +272,13 @@ use {
 #[cfg(feature = "queryable")]
 mod query;
 
+// The rows of the engine's own tables, which no open writes.
+#[cfg(wz_engine_tables)]
+mod table_rows;
+
 // What the program runs once the Final of an answer left.
 #[cfg(feature = "replay-cache")]
 mod answered;
-#[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
 mod owed;
 #[cfg(wz_owes_answers)]
 mod parked;
@@ -577,7 +580,14 @@ type JobMoves = wz_session_core::periodic_jobs::MoveCount;
 type JobMoves = wz_session_core::periodic_jobs::NoMoves;
 /// The session's periodic jobs ([`wz_capi_port::Tickers::start_ticker`]), a relation of its state.
 #[cfg(feature = "ticker")]
-type Tickers = wz_session_core::periodic_jobs::PeriodicJobs<Tick, JobHold, JobMoves>;
+type Tickers =
+    wz_session_core::periodic_jobs::PeriodicJobs<Tick, JobHold, JobMoves, table_rows::RowsHeld>;
+/// Their rows, which the open hands their maker.
+#[cfg(feature = "ticker")]
+type TickerRows = table_rows::TableRows<
+    wz_session_core::periodic_jobs::JobRow<Tick, JobHold>,
+    { caps::MAX_TICKERS },
+>;
 use wz_session_core::replay_pacing::ReplayPacing;
 
 #[cfg(any(
@@ -4110,6 +4120,9 @@ pub(crate) struct Takes {
     pub(crate) served_at_us: core::sync::atomic::AtomicU64,
     /// The faces a read stepped with no look (`direct`, `Session::row_turn`).
     pub(crate) quiet_steps: core::sync::atomic::AtomicUsize,
+    /// The steps of a face's pump that read its link's session for what the row tells of it
+    /// (`direct`, `DirectFace::tell_facts`): those after which a mark says it may have moved.
+    pub(crate) sessions_read: core::sync::atomic::AtomicUsize,
     /// The rows a pass of the pump walked to turn (`direct`, `Session::turn_rows`).
     #[cfg(any(not(wz_one_face_read), feature = "listen", feature = "group"))]
     pub(crate) face_passes: core::sync::atomic::AtomicUsize,
@@ -11422,6 +11435,10 @@ pub(crate) struct OpenHolds {
     /// their own.
     #[cfg(all(wz_leaders, not(wz_on_use)))]
     pub(crate) claim: usize,
+    /// The bytes of the rows of the engine's own tables, where they lie apart from their heads
+    /// (`table_rows::EngineRows::BYTES`).
+    #[cfg(wz_rows_apart)]
+    pub(crate) engine_rows: usize,
     /// The cell of the session's entropy source (`SessionEntropy::placed_by`), where the arena
     /// holds it: a session whose tables take their memory on use holds it in an allocation of its
     /// own.
@@ -11585,6 +11602,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_group_rows(holds.group_row);
     #[cfg(all(feature = "listen", not(wz_on_use)))]
     plan.lay_port_rows(holds.port_rows);
+    #[cfg(wz_rows_apart)]
+    plan.lay_engine_rows(holds.engine_rows);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(holds.links.wake_bytes);
     // The program's queues are the arena's last row: a memory that gives each link its own queues
@@ -14909,7 +14928,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
 /// The parts of an engine the open made apart from its place and its state, each written into
 /// the engine where it lies (`Session::engine_of`): the room a claimed read holds
-/// (`claim_room`), the Router of the dial role's link (`router`) or the rows of the faces' read
+/// (`claim_room`), the rows of the engine's own tables (`owed`, `waited`, `published`, `plans`), the Router of the dial role's link (`router`) or the rows of the faces' read
 /// slots (`taken`) where they lie inline in the engine, the bound of the node's clock, which is
 /// built where the engine keeps it (`node_clock`), the row
 /// the open claimed for it (`row`), the session's ingress rules (`ingress_rules`) and its judge
@@ -14917,6 +14936,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
     #[cfg(wz_leaders)]
     claim_room: direct::ClaimRoom<L, C, Abi>,
+    #[cfg(wz_owes_answers)]
+    owed: owed::HeldRows,
+    #[cfg(feature = "replay-cache")]
+    waited: answered::WaitedRows,
+    #[cfg(wz_pushes_apart)]
+    published: push::published::ListRows<CoopSubscriber<Abi>>,
+    #[cfg(wz_plans)]
+    plans: plan::PlanRows,
     #[cfg(all(
         not(any(feature = "listen", feature = "group")),
         feature = "reassembly-router"
@@ -15140,6 +15167,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             admission: core::mem::size_of::<Admission<C>>(),
             #[cfg(all(wz_leaders, not(wz_on_use)))]
             claim: direct::ClaimRoom::<L, C, Abi>::CLAIM_BYTES,
+            #[cfg(wz_rows_apart)]
+            engine_rows: table_rows::EngineRows::<Abi>::BYTES,
             #[cfg(not(wz_on_use))]
             entropy: entropy_cell_bytes::<L>(),
             #[cfg(all(feature = "group", not(wz_on_use)))]
@@ -15778,6 +15807,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             port_rows,
             #[cfg(wz_leaders)]
             claim_room,
+            #[cfg(wz_engine_tables)]
+            engine_rows,
             room,
             #[cfg(wz_on_use)]
             wait_rows,
@@ -16207,7 +16238,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ))]
             left_empty(addr_of_mut!((*at).engine.group_places_made));
             #[cfg(feature = "ticker")]
-            addr_of_mut!((*at).engine.tickers).write(Tickers::reserved(caps::MAX_TICKERS));
+            addr_of_mut!((*at).engine.tickers)
+                .write(Tickers::over(engine_rows.jobs.table(), caps::MAX_TICKERS));
             addr_of_mut!((*at).engine.session_time).write(session_time);
             #[cfg(feature = "link-admission")]
             addr_of_mut!((*at).holds._admission).write(admission);
@@ -16400,6 +16432,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             EngineParts {
                 #[cfg(wz_leaders)]
                 claim_room,
+                #[cfg(wz_owes_answers)]
+                owed: engine_rows.owed,
+                #[cfg(feature = "replay-cache")]
+                waited: engine_rows.waited,
+                #[cfg(wz_pushes_apart)]
+                published: engine_rows.published,
+                #[cfg(wz_plans)]
+                plans: engine_rows.plans,
                 #[cfg(all(
                     not(any(feature = "listen", feature = "group")),
                     feature = "reassembly-router"
@@ -16441,6 +16481,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let EngineParts {
             #[cfg(wz_leaders)]
             claim_room,
+            #[cfg(wz_owes_answers)]
+            owed,
+            #[cfg(feature = "replay-cache")]
+            waited,
+            #[cfg(wz_pushes_apart)]
+            published,
+            #[cfg(wz_plans)]
+            plans,
             #[cfg(all(
                 not(any(feature = "listen", feature = "group")),
                 feature = "reassembly-router"
@@ -16671,7 +16719,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "query")]
             addr_of_mut!((*at).query_form).write(query_form);
             #[cfg(feature = "replay-cache")]
-            answered::Answered::init_at(NonNull::new_unchecked(addr_of_mut!((*at).answered)));
+            answered::Answered::init_at(
+                NonNull::new_unchecked(addr_of_mut!((*at).answered)),
+                waited,
+            );
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
             #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
             addr_of_mut!((*at).declares_run).write(AtomicBool::new(false));
@@ -16686,6 +16737,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_plans)]
             plan::PlanRoom::init_at(
                 NonNull::new_unchecked(addr_of_mut!((*at).plans)),
+                plans,
                 plan_slots,
             );
             #[cfg(feature = "threads")]
@@ -16730,7 +16782,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).plane).write(plane);
             #[cfg(wz_owes_answers)]
-            owed::OwedAnswers::init_at(NonNull::new_unchecked(addr_of_mut!((*at).answers_owed)));
+            owed::OwedAnswers::init_at(
+                NonNull::new_unchecked(addr_of_mut!((*at).answers_owed)),
+                owed,
+            );
             #[cfg(wz_owes_answers)]
             addr_of_mut!((*at).owed_wait_us).write(owed_wait_us);
             #[cfg(feature = "connectivity")]
@@ -16787,9 +16842,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             Deliveries::init_at(NonNull::new_unchecked(addr_of_mut!((*at).deliveries)));
             #[cfg(wz_pushes_apart)]
-            push::published::PublishedRows::init_at(NonNull::new_unchecked(addr_of_mut!(
-                (*at).published
-            )));
+            push::published::PublishedRows::init_at(
+                NonNull::new_unchecked(addr_of_mut!((*at).published)),
+                published,
+            );
             #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
             addr_of_mut!((*at).rows_moved).write(push::rows_moved::RowsMoved::new());
             #[cfg(not(wz_on_use))]
