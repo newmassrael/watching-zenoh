@@ -716,7 +716,7 @@ unsafe fn count_puts(client: &z_owned_session_t) {
         ));
         put(SMALL, &mut |options| options.encoding = mv(&mut encoding));
     });
-    count("put-attached", || {
+    held("put-attached", || {
         let mut attachment = payload(SMALL);
         put(SMALL, &mut |options| {
             options.attachment = mv(&mut attachment)
@@ -781,7 +781,7 @@ unsafe fn count_puts(client: &z_owned_session_t) {
         });
     };
     held("publisher-put", || send(&mut |_| ()));
-    count("publisher-put-attached", || {
+    held("publisher-put-attached", || {
         let mut attachment = payload(SMALL);
         send(&mut |options| options.attachment = mv(&mut attachment));
     });
