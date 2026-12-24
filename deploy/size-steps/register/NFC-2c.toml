@@ -10,8 +10,10 @@ owner = "router-swap-1223"
 after = ["NFC-2b"]
 # Step 2 of 4 of the replacement node-on-first-client, its part c, judged with the replacement
 # finished. It takes a block of the heap from a token of a node, 3.8 to 2.5 past the 64th, and
-# puts 51 bytes on it (the note, section 10), which the one index of every plane gives back. No
-# image of the verdict carries a router.
+# puts 51 bytes on it (the note, section 10). No image of the verdict carries a router.
+# The replacement is done when a token of a node from the 64th on takes no more heap than part a
+# left it, 293 bytes. What gives the 51 back is part d of step 2, the one index of section 4, whose
+# row a key has once for every plane. A replacement that ends with a token above 293 is refused.
 deletes = [
   "Tables::advertised_tokens' map of sets, a set of texts a region",
   "PersistentSet, whose last user it was",

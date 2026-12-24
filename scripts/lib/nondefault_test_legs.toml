@@ -1222,6 +1222,9 @@
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584" = "wz-capi-coop|hook|engine::filter_scope::query_tests::|"
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584 get-to-peer" = ""
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584 listen" = ""
+"wz-capi-coop:engine::filter_scope::query_tests:::81d94584 liveliness" = ""
+"wz-capi-coop:engine::filter_scope::query_tests:::81d94584 liveliness-get" = ""
+"wz-capi-coop:engine::filter_scope::query_tests:::81d94584 liveliness-to-self" = ""
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584 local-queryable" = ""
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584 query" = ""
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584 queryable" = ""
@@ -1529,6 +1532,9 @@
 "wz-capi-coop:link_sets:::81d94584" = "wz-capi-coop|hook|link_sets::|"
 "wz-capi-coop:link_sets:::81d94584 get-to-peer" = ""
 "wz-capi-coop:link_sets:::81d94584 listen" = ""
+"wz-capi-coop:link_sets:::81d94584 liveliness" = ""
+"wz-capi-coop:link_sets:::81d94584 liveliness-get" = ""
+"wz-capi-coop:link_sets:::81d94584 liveliness-to-self" = ""
 "wz-capi-coop:link_sets:::81d94584 local-queryable" = ""
 "wz-capi-coop:link_sets:::81d94584 query" = ""
 "wz-capi-coop:link_sets:::81d94584 queryable" = ""
@@ -1871,6 +1877,13 @@
 "wz-capi-coop:tests::arena:747397d5" = "wz-capi-coop|hook|tests::arena|"
 "wz-capi-coop:tests::arena:747397d5 link-pipeline" = ""
 "wz-capi-coop:tests::arena:747397d5 listen" = ""
+
+# A build whose config may state its limits (`runtime-plan`) and whose sessions report no memory,
+# the form the C libraries build for it: an open's plan lists no row there, and a region's plan is
+# compared with it (`tests::arena::`). The other legs of `runtime-plan` take the memory on use,
+# or run other tests.
+"wz-capi-coop:tests::arena:::06b6484d" = "wz-capi-coop|hook|tests::arena::|"
+"wz-capi-coop:tests::arena:::06b6484d runtime-plan" = ""
 
 # The same tables on use in the form that keeps the round (`WZ_COOP_VALUE_LOCKS=off`, rows
 # below): the one build of a session that listens and keeps the publishes a held session
@@ -2280,13 +2293,35 @@
 # (`tests::get_target::`, with `local-queryable` so the test of the session's own queryable is
 # built), the reach of an addressed get (`engine::filter_scope::query_tests::`), and the
 # refusals of a stated get that read the feature (`link_sets::`, the engine's and the tests').
-# One build for the three rows.
+# A liveliness get addressed to one node is asked in the peer's (`tests::south_interest::`), with
+# `liveliness-to-self` for the tokens of the session itself. One build for the four rows.
 "wz-capi-coop:tests::get_target:::81d94584" = "wz-capi-coop|hook|tests::get_target::|"
 "wz-capi-coop:tests::get_target:::81d94584 get-to-peer" = ""
 "wz-capi-coop:tests::get_target:::81d94584 listen" = ""
+"wz-capi-coop:tests::get_target:::81d94584 liveliness" = ""
+"wz-capi-coop:tests::get_target:::81d94584 liveliness-get" = ""
+"wz-capi-coop:tests::get_target:::81d94584 liveliness-to-self" = ""
 "wz-capi-coop:tests::get_target:::81d94584 local-queryable" = ""
 "wz-capi-coop:tests::get_target:::81d94584 query" = ""
 "wz-capi-coop:tests::get_target:::81d94584 queryable" = ""
+
+# The gossip's tests the leg of `gossip` alone does not compile, in the build of the start
+# conditions: a router made while a list is owed, and a put on a thread of its own that meets a new
+# face, in every schedule the model checker searches (`model`), 102 s of the 103 the module took.
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb" = "wz-capi-coop|hook|tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends|"
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb gossip" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb liveliness" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb model" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb open-plan" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb router" = ""
+"wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb std" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb" = "wz-capi-coop|lane|tests::gossip::searches::|"
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb gossip" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb liveliness" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb model" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb open-plan" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb router" = ""
+"wz-capi-coop:tests::gossip::searches:::32dbcbdb std" = ""
 
 # The multicast groups a session joins with their batches compressed (`transport-compression`):
 # a put crosses a compressing group only compressed, and a member hears another's Close behind
@@ -3808,6 +3843,18 @@
 "wz-capi-coop:tests::south_bound:::fe17ec2e gossip" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e router" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e south-bound" = ""
+
+# What a peer asks of the nodes it stands north of, and a liveliness get addressed to one node
+# (`get-to-peer`), in the build of `tests::get_target::`.
+"wz-capi-coop:tests::south_interest:::1a77d430" = "wz-capi-coop|hook|tests::south_interest::|"
+"wz-capi-coop:tests::south_interest:::1a77d430 get-to-peer" = ""
+"wz-capi-coop:tests::south_interest:::1a77d430 listen" = ""
+"wz-capi-coop:tests::south_interest:::1a77d430 liveliness" = ""
+"wz-capi-coop:tests::south_interest:::1a77d430 liveliness-get" = ""
+"wz-capi-coop:tests::south_interest:::1a77d430 liveliness-to-self" = ""
+"wz-capi-coop:tests::south_interest:::1a77d430 local-queryable" = ""
+"wz-capi-coop:tests::south_interest:::1a77d430 query" = ""
+"wz-capi-coop:tests::south_interest:::1a77d430 queryable" = ""
 "wz-capi-coop:tests::start_conditions:::32dbcbdb" = "wz-capi-coop|hook|tests::start_conditions::|"
 "wz-capi-coop:tests::start_conditions:::32dbcbdb gossip" = ""
 "wz-capi-coop:tests::start_conditions:::32dbcbdb liveliness" = ""
@@ -4431,6 +4478,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 ext-body-rules" = ""
 "wz-capi-pico:--test-target=it:80ccec16 face-send-places" = ""
 "wz-capi-pico:--test-target=it:80ccec16 get-legs-by-face" = ""
+"wz-capi-pico:--test-target=it:80ccec16 get-options" = ""
 "wz-capi-pico:--test-target=it:80ccec16 get-to-peer" = ""
 "wz-capi-pico:--test-target=it:80ccec16 handshake-regions" = ""
 "wz-capi-pico:--test-target=it:80ccec16 handshake-sieve" = ""
@@ -4744,17 +4792,6 @@
 "wz-capi-pico:--test=object_pool_unread_limits:a031b592 object-pool" = ""
 "wz-capi-pico:--test=object_pool_unread_limits:a031b592 session-step" = ""
 "wz-capi-pico:--test=object_pool_unread_limits:a031b592 time-base" = ""
-
-# The scout of an image (`scout-mcu`), over one datagram socket of the cooperative engine's
-# stack, here the host's: an open that names no locator scouts for the budget and finds nobody,
-# where a build that cannot scout answers at once. The C1co lane runs the same file with `scout`.
-"wz-capi-pico:--test=open_scouts_for_a_locator:71be70df" = "wz-capi-pico|hook|--test=open_scouts_for_a_locator|"
-"wz-capi-pico:--test=open_scouts_for_a_locator:71be70df -default" = ""
-"wz-capi-pico:--test=open_scouts_for_a_locator:71be70df link-tcp" = ""
-"wz-capi-pico:--test=open_scouts_for_a_locator:71be70df link-udp" = ""
-"wz-capi-pico:--test=open_scouts_for_a_locator:71be70df object-pool" = ""
-"wz-capi-pico:--test=open_scouts_for_a_locator:71be70df os-host" = ""
-"wz-capi-pico:--test=open_scouts_for_a_locator:71be70df scout-mcu" = ""
 
 # Open-debt item 911 -- `z_open` with a `reth/` listen endpoint opens pico's raweth
 # transport, or fails as its raw socket does where `CAP_NET_RAW` is absent. The target is
@@ -5597,13 +5634,6 @@
 "wz-capi-pico:files::open_declared_sessions:::d7fc8de2 session-step" = ""
 "wz-capi-pico:files::open_declared_sessions:::d7fc8de2 time-base" = ""
 
-# The files of the merged target `it` are built only with the pools' door, which the two rows
-# above leave out: the scouting window of the program's time runs with it, over the build of
-# the `time_base_accept` row.
-"wz-capi-pico:files::open_scouts_for_a_locator:::219bed2b" = "wz-capi-pico|hook|files::open_scouts_for_a_locator::|"
-"wz-capi-pico:files::open_scouts_for_a_locator:::219bed2b object-pool" = ""
-"wz-capi-pico:files::open_scouts_for_a_locator:::219bed2b time-base" = ""
-
 # What a peer sees of the library's defaults, over the program's transport on the program's time:
 # no default leg builds the four doors its world steps by.
 "wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054" = "wz-capi-pico|hook|files::pico_defaults_on_the_wire::|"
@@ -5664,13 +5694,6 @@
 "wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 replay-cache" = ""
 "wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 session-step" = ""
 "wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 time-base" = ""
-
-# A scout through `zext_scout_in` over storage the test lends (`scout-storage`): the Hellos
-# `z_scout` finds, the same again over the storage zeroed, and a scout on another thread over
-# its own storage that does not wait; the file's `z_scout` tests ride along.
-"wz-capi-pico:files::scout_window_storage:::fa9bebb7" = "wz-capi-pico|hook|files::scout_window_storage::|"
-"wz-capi-pico:files::scout_window_storage:::fa9bebb7 object-pool" = ""
-"wz-capi-pico:files::scout_window_storage:::fa9bebb7 scout-storage" = ""
 
 # The `serial/` link on the cooperative engine, the default one: the host's ttys beside its
 # sockets, a sample across two pty pairs this process pumps into each other, and a pin pair,
@@ -6223,6 +6246,23 @@
 "wz-capi-pico:scout::tests:::7cf6240d" = "wz-capi-pico|hook|scout::tests::|"
 "wz-capi-pico:scout::tests:::7cf6240d config-policy" = ""
 "wz-capi-pico:scout::tests:::7cf6240d scout-storage" = ""
+
+# The scouts and the scouting opens over a scouting group the test stands up (`scout_world::`), on
+# the program's time (`time-base`): a window in `z_scout`'s frame and in storage the program
+# lends (`scout-storage`). The C1co lane runs them in a client-only build.
+"wz-capi-pico:scout_world:::e7927709" = "wz-capi-pico|hook|scout_world::|"
+"wz-capi-pico:scout_world:::e7927709 scout-storage" = ""
+"wz-capi-pico:scout_world:::e7927709 time-base" = ""
+
+# The scout of an image (`scout-mcu`), over one datagram socket: the scouts and the scouting opens
+# of the row above in a build with no `scout`, whose window and lookup are other bodies.
+"wz-capi-pico:scout_world:::fac40d3f" = "wz-capi-pico|hook|scout_world::|"
+"wz-capi-pico:scout_world:::fac40d3f -default" = ""
+"wz-capi-pico:scout_world:::fac40d3f link-tcp" = ""
+"wz-capi-pico:scout_world:::fac40d3f link-udp" = ""
+"wz-capi-pico:scout_world:::fac40d3f os-host" = ""
+"wz-capi-pico:scout_world:::fac40d3f scout-mcu" = ""
+"wz-capi-pico:scout_world:::fac40d3f time-base" = ""
 "wz-capi-pico:segment_sender::tests:::6056c827" = "wz-capi-pico|hook|segment_sender::tests::|"
 "wz-capi-pico:segment_sender::tests:::6056c827 object-pool" = ""
 "wz-capi-pico:segment_sender::tests:::6056c827 peer" = ""
@@ -6363,10 +6403,8 @@
 
 # A time base the program supplies (`zext_time_base_*`): the doors' refusals and ownership
 # and a listening session that runs on the program's time with its control on the system's
-# (`time_base::`), a silent inbound link held to the accept timeout of the program's time
-# (`files::time_base_accept::`) and an open's scouting window of the program's time
-# (`files::open_scouts_for_a_locator::an_open_on_a_time_base_...`): every name says
-# `time_base`, which is the filter. The default build first, then the multi-threaded peer,
+# (`time_base::`) and a silent inbound link held to the accept timeout of the program's time
+# (`files::time_base_accept::`): every name says `time_base`, which is the filter. The default build first, then the multi-threaded peer,
 # where the session's clock itself and its read's word run too.
 "wz-capi-pico:time_base:0a17fd74" = "wz-capi-pico|hook|time_base|"
 "wz-capi-pico:time_base:0a17fd74 time-base" = ""

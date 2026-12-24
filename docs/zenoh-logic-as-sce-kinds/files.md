@@ -332,6 +332,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/seat.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/standing.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/state_places.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/table_rows.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/transport.rs` | S7 | |
 | `crates/wz-capi-coop/src/form.rs` | S7 | |
@@ -721,6 +722,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/revision_generated.rs` | excluded: generated | The ABI major, released majors and revision, written by `scripts/lib/abi_register.py` from `docs/abi/capi-pico/register.toml`; read with `revision.rs`, which includes it. |
 | `crates/wz-capi-pico/src/sample_miss.rs` | S7 | |
 | `crates/wz-capi-pico/src/scout.rs` | S7 | |
+| `crates/wz-capi-pico/src/scout_world.rs` | excluded: test | The scouting group a unit test stands up for a scout's window and an open's lookup, and the tests over it; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/segment_sender.rs` | S7 | |
 | `crates/wz-capi-pico/src/send_failure_world.rs` | excluded: test | Tests of a client of the simulated world whose link fails a write's send, holds no transport, or whose session is closed; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/serde.rs` | S7 | |
@@ -762,6 +764,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/vacated_entities.rs` | excluded: test | test-only by its declaration in `lib.rs`: what the doors that take a loaned entity answer once it is let go of |
 | `crates/wz-capi-pico/src/version_info.rs` | S7 | |
 | `crates/wz-capi-pico/src/whatami.rs` | S7 | |
+| `crates/wz-capi-pico/src/world_time.rs` | excluded: test | The time base a unit test's sessions and scouts run on; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/write_filter.rs` | S7 | |
 | `crates/wz-capi-pico/src/zid.rs` | S7 | |
 | `crates/wz-capi-port/src/abi_places.rs` | S7 | |
@@ -1028,6 +1031,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/linkstate_pending.rs` | S4 | |
 | `crates/wz-router-core/src/linkstate_routes.rs` | S4 | |
 | `crates/wz-router-core/src/local_face.rs` | S4 | |
+| `crates/wz-router-core/src/member_rows.rs` | S4 | |
 | `crates/wz-router-core/src/net_handle.rs` | S4 | |
 | `crates/wz-router-core/src/persistent_map.rs` | S5 | |
 | `crates/wz-router-core/src/route_cache.rs` | S4 | |

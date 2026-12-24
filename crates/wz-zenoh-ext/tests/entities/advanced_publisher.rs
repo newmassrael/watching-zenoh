@@ -22,6 +22,7 @@
 
 use wz_host_test_support::seeds::each_seed;
 use zenoh::{
+    sample::SampleKind,
     test_support::World,
     time::{Timestamp, TimestampId, NTP64},
     Wait,
@@ -159,6 +160,33 @@ fn a_timestamp_set_on_a_put_is_the_one_it_arrives_and_is_kept_with() {
         assert_eq!(kept[1].timestamp(), Some(stamped));
         let restamped = kept[2].timestamp().expect("the cache keeps a stamp");
         assert_eq!(restamped.get_id().to_le_bytes(), writer.zid().to_le_bytes());
+    });
+}
+
+/// A timestamp set on a delete's builder is the one the cache keeps the delete with, and one that
+/// sets none is kept with the publisher's stamp. Turned red by a cache told of no given stamp.
+#[test]
+fn a_timestamp_set_on_a_delete_is_the_one_it_is_kept_with() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [writer, reader] = pair(&world);
+        let key = "zext/given/delete";
+        let publisher = writer
+            .declare_publisher(key)
+            .cache(CacheConfig::default().max_samples(2))
+            .wait()
+            .expect("a cache on a node that stamps is declared");
+        let id = TimestampId::try_from(&[0x07u8][..]).expect("an id");
+        let given = Timestamp::new(NTP64(42 << 32), id);
+        publisher.delete().timestamp(given).wait().expect("delete");
+        publisher.delete().wait().expect("delete");
+        world.turns_to_rest();
+        let kept = cached(&world, &reader, key);
+        let kinds: Vec<_> = kept.iter().map(|sample| sample.kind()).collect();
+        assert_eq!(kinds, [SampleKind::Delete, SampleKind::Delete]);
+        assert_eq!(kept[0].timestamp(), Some(&given));
+        let stamped = kept[1].timestamp().expect("the publisher's stamp");
+        assert_eq!(stamped.get_id().to_le_bytes(), writer.zid().to_le_bytes());
     });
 }
 
