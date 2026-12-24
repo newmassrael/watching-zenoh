@@ -32,12 +32,14 @@
 
 use crate::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::cell::UnsafeCell;
-use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 use core::ptr::NonNull;
 
 use wz_platform::os;
+use wz_session_core::caps::MAX_SUBSCRIPTIONS as MOST_NAMED;
 use wz_session_core::session_tables::RowsPublished;
+
+use crate::engine::table_rows::{EngineTable, TableRows};
 
 /// The spins a writer waits for a reader of the side it turned the readers from, for each row a
 /// reader's walk reads there and once more for a walk of none, before it sleeps on the gate: a
@@ -74,6 +76,11 @@ pub(crate) struct PublishedRows<Row> {
     sleeps: AtomicUsize,
 }
 
+/// A row a list names, and its place.
+pub(in crate::engine) type Named<Row> = (usize, *const Row);
+/// The rows of the two lists, which the engine's open hands their maker.
+pub(in crate::engine) type ListRows<Row> = [TableRows<Named<Row>, MOST_NAMED>; 2];
+
 /// One of the two lists, and the count of the readers that hold it.
 struct Side<Row> {
     readers: AtomicUsize,
@@ -85,9 +92,7 @@ struct RowList<Row> {
     /// The rows named, at most the build's bound of subscribers, to which the tables hold their
     /// subscribers' rows. A row told past it leaves the lists short of a row for good, and a
     /// reader then pins under the session's hold instead (`Reading::rows`).
-    /// Its first `len` are written, and no other is read.
-    rows: [MaybeUninit<(usize, *const Row)>; wz_session_core::caps::MAX_SUBSCRIPTIONS],
-    len: usize,
+    rows: EngineTable<Named<Row>, MOST_NAMED>,
     /// A row was told that the list had no room for: it names fewer than the tables hold.
     short: bool,
     /// Whether the key gate admits a peer's message without asking anything of it.
@@ -106,21 +111,22 @@ unsafe impl<Row> Sync for PublishedRows<Row> {}
 unsafe impl<Row> Send for PublishedRows<Row> {}
 
 impl<Row> PublishedRows<Row> {
-    /// Make the lists at `at`, where they stay: the gate's lock and condition are made in place,
-    /// as a kernel's objects are not moved once made.
+    /// Make the lists at `at`, where they stay, over `rows`: the gate's lock and condition are made
+    /// in place, as a kernel's objects are not moved once made.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The lists are not moved from `at` until they are dropped there.
-    pub(in crate::engine) unsafe fn init_at(at: NonNull<Self>) {
+    pub(in crate::engine) unsafe fn init_at(at: NonNull<Self>, rows: ListRows<Row>) {
         let at = at.as_ptr();
+        let [first, second] = rows;
         // SAFETY: the caller's. Each field is written once where it stays, by its address, as no
         // `Self` is there to borrow yet; the rows of the two lists are left unwritten, which is a
         // value of theirs.
         unsafe {
             addr_of_mut!((*at).active).write(AtomicUsize::new(0));
-            Side::init_at(addr_of_mut!((*at).first));
-            Side::init_at(addr_of_mut!((*at).second));
+            Side::init_at(addr_of_mut!((*at).first), first);
+            Side::init_at(addr_of_mut!((*at).second), second);
             addr_of_mut!((*at).asleep).write(AtomicBool::new(false));
             #[cfg(wz_push_runs)]
             addr_of_mut!((*at).moves).write(AtomicUsize::new(0));
@@ -241,7 +247,7 @@ impl<Row> PublishedRows<Row> {
         // readers turned away and leaves it unread.
         let written = unsafe { &mut *self.side(other).list.get() };
         change(written);
-        let rows = written.len;
+        let rows = written.rows.len();
         self.active.store(other, Ordering::SeqCst);
         let old = self.side(at);
         self.wait_off(old, rows);
@@ -257,12 +263,12 @@ impl<Row> Side<Row> {
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and nothing borrows it.
-    unsafe fn init_at(at: *mut Self) {
+    unsafe fn init_at(at: *mut Self, rows: TableRows<Named<Row>, MOST_NAMED>) {
         // SAFETY: the caller's; an `UnsafeCell` lies as what it holds does.
         unsafe {
             addr_of_mut!((*at).readers).write(AtomicUsize::new(0));
             let list = addr_of_mut!((*at).list).cast::<RowList<Row>>();
-            addr_of_mut!((*list).len).write(0);
+            addr_of_mut!((*list).rows).write(rows.table());
             addr_of_mut!((*list).short).write(false);
             addr_of_mut!((*list).gate_open).write(false);
             #[cfg(wz_push_runs)]
@@ -272,40 +278,29 @@ impl<Row> Side<Row> {
 }
 
 impl<Row> RowList<Row> {
-    /// The live part of the list.
-    fn live(&self) -> &[(usize, *const Row)] {
-        let rows = self.rows.get(..self.len).unwrap_or(&[]);
-        // SAFETY: the first `len` rows are written: `len` starts at none and grows by one in
-        // `write` alone, once the row it takes in is written and those after it are moved up; a
-        // `MaybeUninit` lies as what it holds does.
-        unsafe { &*(core::ptr::from_ref(rows) as *const [(usize, *const Row)]) }
-    }
-
     /// Name `row` at `place`, in the order of places.
     fn write(&mut self, place: usize, row: *const Row) {
-        match self.live().binary_search_by_key(&place, |(at, _)| *at) {
-            Ok(found) => {
-                if let Some(entry) = self.rows.get_mut(found) {
-                    entry.write((place, row));
-                }
-            }
-            Err(_) if self.len == self.rows.len() => self.short = true,
+        let at = match self.rows.binary_search_by_key(&place, |(at, _)| *at) {
+            Ok(found) => found,
             Err(at) => {
-                self.rows.copy_within(at..self.len, at.saturating_add(1));
-                if let Some(entry) = self.rows.get_mut(at) {
-                    entry.write((place, row));
+                let len = self.rows.len();
+                if self.rows.push((place, row)).is_err() {
+                    self.short = true;
+                    return;
                 }
-                self.len = self.len.saturating_add(1);
+                self.rows.copy_within(at..len, at.saturating_add(1));
+                at
             }
+        };
+        if let Some(entry) = self.rows.get_mut(at) {
+            *entry = (place, row);
         }
     }
 
     /// Name no row at `place`.
     fn withdraw(&mut self, place: usize) {
-        if let Ok(found) = self.live().binary_search_by_key(&place, |(at, _)| *at) {
-            self.rows
-                .copy_within(found.saturating_add(1)..self.len, found);
-            self.len = self.len.saturating_sub(1);
+        if let Ok(found) = self.rows.binary_search_by_key(&place, |(at, _)| *at) {
+            self.rows.take(found);
         }
     }
 }
@@ -345,7 +340,7 @@ impl<Row> Reading<'_, Row> {
         if list.short {
             return None;
         }
-        Some(list.live().iter().map(|&(place, row)| {
+        Some(list.rows.iter().map(|&(place, row)| {
             // SAFETY: a row the list names was told written and not withdrawn, and a withdrawal
             // returns only once no reading holds a list that names it, before the row is retired
             // or leaves its slot; the row is read shared alone (the module's doc).
@@ -411,11 +406,16 @@ unsafe impl<Row> RowsPublished<Row> for PublishedTo<Row> {
 mod tests {
     use super::*;
 
+    /// Rows of other bytes for the two lists.
+    fn rows() -> ListRows<u32> {
+        [TableRows::for_a_test(0xa5), TableRows::for_a_test(0xa5)]
+    }
+
     /// Lists made in place, as the engine makes them.
     fn lists() -> std::boxed::Box<PublishedRows<u32>> {
         let mut place = std::boxed::Box::<PublishedRows<u32>>::new_uninit();
         // SAFETY: the box's place is valid for writes of the lists and aligned for them.
-        unsafe { PublishedRows::<u32>::init_at(NonNull::from(&mut *place).cast()) };
+        unsafe { PublishedRows::<u32>::init_at(NonNull::from(&mut *place).cast(), rows()) };
         // SAFETY: written whole just above.
         unsafe { place.assume_init() }
     }
@@ -429,7 +429,7 @@ mod tests {
         // SAFETY: the box's place is valid for writes of its size.
         unsafe { place.as_mut_ptr().write_bytes(0xa5, 1) };
         // SAFETY: the box's place is valid for writes of the lists and aligned for them.
-        unsafe { PublishedRows::<u32>::init_at(NonNull::from(&mut *place).cast()) };
+        unsafe { PublishedRows::<u32>::init_at(NonNull::from(&mut *place).cast(), rows()) };
         // SAFETY: made just above: every field written, and a row of a list is a value unwritten.
         let lists = unsafe { place.assume_init() };
         assert_eq!(lists.active.load(Ordering::SeqCst), 0);
@@ -438,7 +438,10 @@ mod tests {
             assert_eq!(side.readers.load(Ordering::SeqCst), 0);
             // SAFETY: no writer is at work.
             let list = unsafe { &*side.list.get() };
-            assert_eq!((list.len, list.short, list.gate_open), (0, false, false));
+            assert_eq!(
+                (list.rows.len(), list.short, list.gate_open),
+                (0, false, false)
+            );
             #[cfg(wz_push_runs)]
             assert_eq!(list.moves, 0);
         }
