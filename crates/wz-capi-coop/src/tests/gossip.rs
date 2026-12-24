@@ -115,11 +115,16 @@ fn hearing(session: &IpEngine) -> Arc<Mutex<Vec<Vec<u8>>>> {
 
 /// `from` puts `text` on `demo/gossip/x`, remote only.
 fn put(from: &IpEngine, text: &[u8]) {
+    put_as(from, text, &PublishOptions::put());
+}
+
+/// [`put`] under `options`.
+fn put_as(from: &IpEngine, text: &[u8], options: &PublishOptions) {
     from.publish_on_wire_all(
         "demo/gossip/x",
         &WireKey::literal(),
         text,
-        &PublishOptions::put().with_locality(Locality::Remote),
+        &options.clone().with_locality(Locality::Remote),
     )
     .expect("a put the links carry");
 }
@@ -611,15 +616,109 @@ fn a_face_that_takes_nothing_holds_back_no_other_and_hears_the_list_first() {
     });
 }
 
+/// A put that waits for the room of a face owed a list writes the list once the link has room and
+/// goes behind it, in the wait and not once the wait is spent: A takes no byte until M's put, which
+/// blocks, waits for it, and the clock stands still from then on. Turned red by a list passed over
+/// for the send that waits behind it (`Session::write_told_of`), or by a wait whose passes ask for
+/// the room alone (`Session::passes_until_room`).
+#[cfg(all(wz_send_waits, not(wz_told_at_once)))]
+#[test]
+fn a_put_that_waits_for_room_goes_behind_the_list_it_writes() {
+    use wz_session_core::qos::CongestionControl;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let told = Told::new(&sim);
+        sim.withhold_room(told.a_end);
+        let _c = told.joined(&sim);
+        sim.turns_until("M to hold C", || told.m.faces_up() == 2);
+        let given_ms = Arc::new(Mutex::new(None));
+        sim.beside_withheld_room({
+            let (a_end, given_ms, clock) = (told.a_end, Arc::clone(&given_ms), sim.clock());
+            move || {
+                super::sim::room_again(a_end);
+                *given_ms.lock().unwrap() = Some(clock.now_us() / 1000);
+            }
+        });
+        let blocking = PublishOptions::put().with_congestion_control(CongestionControl::Block);
+        put_as(&told.m, b"waited", &blocking);
+        let ended_ms = sim.clock().now_us() / 1000;
+        let given_ms = given_ms.lock().unwrap().take();
+        let given_ms = given_ms.expect("CONTROL: the put waited for room");
+        assert!(
+            ended_ms - given_ms < 100,
+            "seed {seed:#x}: the put went {} ms after its link had room",
+            ended_ms - given_ms
+        );
+        let written = sim.recorded_writes();
+        let list = first_of(&written[0], &[C_ZID; 4]).expect("A is told of C");
+        let data = first_of(&written[0], b"waited").expect("A is sent the put");
+        assert!(
+            list < data,
+            "seed {seed:#x}: the put at byte {data} overtook the list at {list}"
+        );
+        sim.turns_to_rest();
+        assert_eq!(
+            told.heard.lock().unwrap().as_slice(),
+            [b"waited".to_vec()],
+            "seed {seed:#x}: once"
+        );
+    });
+}
+
+/// A router made while a face is owed a list holds back no send of the router's behind it: the
+/// session's gossip speaks no more, so the list it owed A is no one's to write. Turned red by a
+/// list left owed as the router is made (`Replays::quiet_replays`), or by a link left held for one
+/// (`Session::note_owing` left out there): A never hears the put.
+#[cfg(all(feature = "router", not(wz_told_at_once)))]
+#[test]
+fn a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let told = Told::new(&sim);
+        sim.withhold_room(told.a_end);
+        let _c = told.joined(&sim);
+        sim.turns_until("M to hold C", || told.m.faces_up() == 2);
+        assert_eq!(
+            sim.recorded_writes().len(),
+            1,
+            "seed {seed:#x}: CONTROL: A is owed the list"
+        );
+        assert_eq!(told.m.route_faces(), 2, "the router holds both faces");
+        super::sim::room_again(told.a_end);
+        put(&told.m, b"routed");
+        sim.turns_until("A to hear the put the router sent it", || {
+            !told.heard.lock().unwrap().is_empty()
+        });
+    });
+}
+
 /// A put on another thread beside the turns that bring C up on M, in every order they meet in.
 #[cfg(all(feature = "threads", feature = "model", not(wz_told_at_once)))]
 mod searches {
-    use super::super::sim::{every_schedule, recorded_beside};
+    use super::super::sim::{every_schedule, recorded_beside, StandIn};
     use super::super::CatchAll;
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use wz_host_sync::model::scope;
     use wz_host_sync::Parker;
+
+    /// M, and A up beside it, what M writes recorded from here on: A's stream is made first, so it
+    /// is read first. With the endpoint M is bound to.
+    fn m_and_a(sim: &Sim) -> (HandedSession, StandIn, SocketAddr) {
+        let (m, m_at) = peer(sim, 2, 0xa1, None, told_of_every_node());
+        let m_at = m_at.strip_prefix("tcp/").expect("a tcp endpoint");
+        let m_at = m_at.parse().expect("an address");
+        let a = dialling(sim, 3, 0xb2, m_at);
+        sim.turns_until("M to hold A", || m.faces_up() == 1);
+        sim.turns_to_rest();
+        sim.record_writes_from(host(2));
+        (m, a, m_at)
+    }
+
+    /// A peer that runs no engine, whose steps the search would order too, dialling `to`.
+    fn dialling(sim: &Sim, last: u8, zid: u8, to: SocketAddr) -> StandIn {
+        sim.tcp_stand_in_dialling_with(host(last), to, zid, WhatAmI::Peer, CatchAll::Held)
+    }
 
     /// Wherever the put reaches C, which it does only once M holds C's face up, A was told of C
     /// before it. The put sleeps until C answered M's first message, the last M waits for, so the
@@ -632,17 +731,7 @@ mod searches {
         let seen: Arc<[AtomicUsize; 2]> = Arc::default();
         let counted = Arc::clone(&seen);
         every_schedule(move |sim| {
-            let (m, m_at) = peer(sim, 2, 0xa1, None, told_of_every_node());
-            let m_at = m_at.strip_prefix("tcp/").expect("a tcp endpoint");
-            let m_at = m_at.parse().expect("an address");
-            let peer_of_m = |last, zid| {
-                sim.tcp_stand_in_dialling_with(host(last), m_at, zid, WhatAmI::Peer, CatchAll::Held)
-            };
-            let _a = peer_of_m(3, 0xb2);
-            sim.turns_until("M to hold A", || m.faces_up() == 1);
-            sim.turns_to_rest();
-            // What M writes from here on: A's stream was made first, so it is read first.
-            sim.record_writes_from(host(2));
+            let (m, _a, m_at) = m_and_a(sim);
             let m: &IpEngine = &m;
             let answered = Arc::new(Parker::new());
             let mut since_m_spoke = 0;
@@ -662,7 +751,7 @@ mod searches {
                     answered.park();
                     put(m, b"beside");
                 });
-                let c = peer_of_m(4, C_ZID);
+                let c = dialling(sim, 4, C_ZID, m_at);
                 sim.turns_until("M to hold C beside the put", || m.faces_up() == 2);
                 putting.join();
                 c
@@ -684,5 +773,45 @@ mod searches {
                 "CONTROL: a schedule's put {reached}"
             );
         }
+    }
+
+    /// A list written to a face whose link has no room for it stands ahead of a put on another
+    /// thread that finds the room made meanwhile, wherever the put meets the writer: A takes no
+    /// byte, so the list that names C is owed it, and M declares a subscriber, which writes A what
+    /// it is owed first, beside the put, made once A takes bytes again. Turned red by sends let go
+    /// for the list and not held again where the link had no room for it (`replay::OwedSend`).
+    #[test]
+    fn a_put_beside_a_list_its_link_had_no_room_for_stands_behind_it() {
+        every_schedule(|sim| {
+            let (m, _a, m_at) = m_and_a(sim);
+            let m: &IpEngine = &m;
+            let a_end = sim
+                .dialled_from(host(3), m_at)
+                .expect("the stream A dialled");
+            sim.withhold_room(a_end);
+            let _c = dialling(sim, 4, C_ZID, m_at);
+            sim.turns_until("M to hold C", || m.faces_up() == 2);
+            assert_eq!(
+                sim.recorded_writes().len(),
+                1,
+                "CONTROL: A is owed the list"
+            );
+            scope(|threads| {
+                let putting = threads.spawn(|| {
+                    sim.give_room(a_end);
+                    put(m, b"beside");
+                });
+                hearing(m);
+                putting.join();
+            });
+            sim.turns_to_rest();
+            let written = sim.recorded_writes();
+            let list = first_of(&written[0], &[C_ZID; 4]).expect("A is told of C");
+            let data = first_of(&written[0], b"beside").expect("A is sent the put");
+            assert!(
+                list < data,
+                "the put at byte {data} overtook the list at {list}"
+            );
+        });
     }
 }
