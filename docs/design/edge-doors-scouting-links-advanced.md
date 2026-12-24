@@ -448,7 +448,7 @@ adds its own. "Red if" names the change of the step's code that turns the test r
 | DK1 | the key expressions | U1 P1 | doors -1,300 / -1,780 twin, -2,920 / -3,400 client | a composed key is held once and its view is the arena's bytes (red if the owned block keeps a text); a clone is a hold dropped once; a full arena refuses with its code and writes the null key; the pure-function oracle's key rows unchanged |
 | DS1 | the kept sample | U2 A1 | client doors -700 / -840, twin 0 / -50 | a kept sample's payload shares the block and counts it (red if the payload is copied or not counted); its fixed fields read as the lent sample's; a sample kept past its session reads the same |
 | SW1 | the hello doors as rows | edge S2, U2 R1 | scouting -100 / -300 | each hello row reads its field from the row (red if a row reads another's offset); a clone outlives the scouted hello; the hello closure's drop runs once |
-| SW2 | the scout door and the lookup over one delivery | edge S1, S3; TD4 D1 | scouting -2,500 / -2,800 | the delivery hands newest first (red if oldest first); the open's lookup and `z_scout` read one table; `two_threads_that_scout_at_once_both_complete` and `the_static_table_is_waited_for_and_refused_only_to_its_own_thread` unchanged |
+| SW2 | the scout door and the lookup over one delivery | edge S1, S3; TD4 D1 | scouting -2,500 / -2,800 | the delivery hands newest first (red if oldest first); the open's lookup and `z_scout` read one table; `a_scout_does_not_wait_for_one_that_runs` and `the_static_table_is_waited_for_and_refused_only_to_its_own_thread` unchanged |
 | LK1 | the open from its plan | U3 TL1b (U1 K4e), U1 R1 | links -1,950 / -2,150 twin, -1,650 / -1,850 client | a plan of each carriage opens into its row (red if a datagram plan connects); a resolve that answers nothing refuses the open with no socket left; the dial tests of `ip_stack` unchanged |
 | LK2 | the send | U1 K4c, U3 TL1c, transport-l2 TR1 | links -2,550 / -2,750 twin, -900 / -1,100 client | a stream's short write keeps the owed tail and sends it first (red if the tail is dropped or sent after the next batch); a datagram's send is whole or refused; the send's instruction count read before and after |
 | LK3 | the stream carriage's read | U1 S1 | links -750 / -1,350 twin, -900 / -1,000 client, beyond U1 S1 | a batch split across two reads is handed once whole (red if handed at the first read); two batches in one read are handed in order; a length past the buffer closes the link |
@@ -767,7 +767,7 @@ and its callees, four things are still said twice:
 - `Scouting::begin` and the window it opens are inlined in the lookup's walk and in `z_scout`.
 
 Tests: `a_scout_hands_its_hellos_newest_first` over the one `deliver(table, closure)`, and
-`an_integer_is_read_as_cores_reader_reads_it`; `two_threads_that_scout_at_once_both_complete`
+`an_integer_is_read_as_cores_reader_reads_it`; `a_scout_does_not_wait_for_one_that_runs`
 unchanged. The table the lookup reads stays its own record of one Hello (`FirstHello`), which holds
 a Hello a table's arena would not. Estimate twin -600 / -1,200.
 
