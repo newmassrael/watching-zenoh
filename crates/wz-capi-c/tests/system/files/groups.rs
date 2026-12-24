@@ -303,8 +303,12 @@ fn two_peers_on_one_group_carry_a_put() {
     use wz_capi_c::result::Z_OK;
     use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
-    let this = libtest_name!(two_peers_on_one_group_carry_a_put);
-    if enter_network("multicast-loopback", &this, &[]) == NetworkRun::RanInChild {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(two_peers_on_one_group_carry_a_put),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
         return;
     }
     let at = "udp/239.255.77.14:7533";
