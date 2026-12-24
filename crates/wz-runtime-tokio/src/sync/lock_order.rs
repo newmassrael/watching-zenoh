@@ -329,7 +329,15 @@ thread_local! {
     /// The locks set aside while this thread runs a turn that stands for another thread's
     /// ([`set_aside`]).
     static ASIDE: RefCell<List<Holding>> = const { RefCell::new(list()) };
+
+    /// How many of the turn's tries found one of [`ASIDE`]'s locks held.
+    static REFUSED: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
+
+/// The most tries of a turn at locks set aside before it is judged to spin on one: a sender that
+/// tries again asks its link for room between two tries, so a few are its way out and no more.
+#[cfg(test)]
+const ASIDE_TRIES: u32 = 100;
 
 /// Set aside the locks this thread holds until the returned guard is dropped
 /// ([`super::as_another_thread`]). One turn at a time.
@@ -340,6 +348,7 @@ pub(super) fn set_aside() -> SetAside {
         let before = core::mem::replace(&mut *aside.borrow_mut(), held);
         assert!(before.is_empty(), "a turn inside a turn");
     });
+    REFUSED.with(|refused| refused.set(0));
     SetAside(core::marker::PhantomData)
 }
 
@@ -355,17 +364,42 @@ impl Drop for SetAside {
     }
 }
 
-/// Fail a turn that waits for a lock the thread it stands beside keeps.
+/// Where the lock `instance` was taken, if it is one set aside.
 #[cfg(test)]
-fn refuse_what_is_aside(instance: u64, waited_at: &'static Location<'static>) {
-    let taken_at = ASIDE.with(|aside| {
+fn aside_since(instance: u64) -> Option<&'static Location<'static>> {
+    ASIDE.with(|aside| {
         let aside = aside.borrow();
         aside
             .iter()
             .find(|one| one.instance == instance)
             .map(|one| one.taken_at)
+    })
+}
+
+/// Fail a turn that tries for ever a lock the thread it stands beside keeps: that thread goes on
+/// only once the turn is done, so no try of it finds the lock free.
+#[cfg(test)]
+#[track_caller]
+pub(super) fn try_refused(instance: u64) {
+    let Some(taken_at) = aside_since(instance) else {
+        return;
+    };
+    let tries = REFUSED.with(|refused| {
+        refused.set(refused.get() + 1);
+        refused.get()
     });
-    if let Some(taken_at) = taken_at {
+    assert!(
+        tries <= ASIDE_TRIES,
+        "another thread tries at {} without end the lock this one keeps across its wait, taken \
+         at {taken_at}",
+        Location::caller()
+    );
+}
+
+/// Fail a turn that waits for a lock the thread it stands beside keeps.
+#[cfg(test)]
+fn refuse_what_is_aside(instance: u64, waited_at: &'static Location<'static>) {
+    if let Some(taken_at) = aside_since(instance) {
         panic!(
             "another thread waits at {waited_at} for the lock this one keeps across its wait, \
              taken at {taken_at}"
@@ -814,6 +848,32 @@ mod tests {
             .expect("a queued read under a read");
         assert!(refused.contains("it waits for itself"), "{refused}");
         drop(outer);
+    }
+
+    /// A turn that stands for another thread's may not wait for a lock this thread keeps, nor try
+    /// it without end, which on two threads would last until this one goes on: each is refused
+    /// where it would hang. A turn that tries it once, or takes another lock, goes through.
+    #[test]
+    fn a_turn_beside_this_thread_is_refused_a_lock_it_keeps() {
+        use super::super::{as_another_thread, PlainMutex};
+        if !checking() {
+            return;
+        }
+        let (kept, other) = (PlainMutex::new(0u8), PlainMutex::new(0u8));
+        kept.with(|_| {
+            as_another_thread(|| {
+                assert!(kept.try_with(|_| ()).is_none());
+                other.with(|_| ());
+            });
+            let waits = refusal(|| as_another_thread(|| kept.with(|_| ())));
+            let spins = refusal(|| {
+                as_another_thread(|| while kept.try_with(|_| ()).is_none() {});
+            });
+            for (refused, said) in [(waits, "waits at"), (spins, "tries at")] {
+                let refused = refused.expect("the lock is not let go of");
+                assert!(refused.contains(said), "{refused}");
+            }
+        });
     }
 
     /// A lock taken without waiting orders nothing before it: the other order, waited for, is

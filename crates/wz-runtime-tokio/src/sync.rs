@@ -133,7 +133,10 @@ impl<T> PlainMutex<T> {
     /// it.
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn try_lock_guard(&self) -> Option<PlainGuard<'_, T>> {
-        let guard = self.lock.try_lock()?;
+        let Some(guard) = self.lock.try_lock() else {
+            self.made.try_refused();
+            return None;
+        };
         Some(PlainGuard {
             guard,
             holds: self.made.taken(Held::Exclusive),
@@ -360,6 +363,17 @@ impl Holds {
 
     #[inline(always)]
     fn resume(&self, _suspended: Suspended) {}
+}
+
+impl Made {
+    /// A try that found the lock held, told to the checker of a test's turn
+    /// ([`as_another_thread`]) and to nothing else.
+    #[cfg_attr(debug_assertions, track_caller)]
+    #[inline(always)]
+    fn try_refused(&self) {
+        #[cfg(all(test, debug_assertions))]
+        lock_order::try_refused(self.id());
+    }
 }
 
 #[cfg(debug_assertions)]
