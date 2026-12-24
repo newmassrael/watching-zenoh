@@ -177,9 +177,9 @@ mod tests {
     const LANES: &str = "python3 scripts/lib/base_gate.py --check\n";
     const REGISTER: &str = "deploy/fact_owners.json";
     const REGISTERED: &str = r#"{"layers": [{"crate": "wz-capi-demo", "layer": "L4",
- "basis": {"at": "docs/design.md:1", "quote": "The doors"}}], "outside": [], "primitives": [],
+ "basis": {"at": "docs/c-abi-architecture.md:1", "quote": "The doors"}}], "outside": [], "primitives": [],
  "facts": [{"id": "places", "what": "the places", "owner": "L4", "modules": ["wz-capi-demo::places"],
- "basis": {"at": "docs/design.md:1", "quote": "the places"}}], "repay": [], "paid": [],
+ "basis": {"at": "docs/c-abi-architecture.md:1", "quote": "the places"}}], "repay": [], "paid": [],
  "entities": [], "duplicates": [], "carried": []}"#;
     const LAYERS: &str = "deploy/crate_layers.toml";
     const FORMS: &str = "deploy/image_forms.toml";
@@ -194,10 +194,13 @@ mod tests {
                 // A round-fed gate a lane runs, so the population is not empty.
                 (
                     "scripts/lib/base_gate.py",
-                    Some("SUBJECT = \"docs/design.md\"\n"),
+                    Some("SUBJECT = \"docs/c-abi-architecture.md\"\n"),
                 ),
                 ("scripts/run-ci.sh", Some(LANES)),
-                ("docs/design.md", Some("The doors keep the places.\n")),
+                (
+                    "docs/c-abi-architecture.md",
+                    Some("The doors keep the places.\n"),
+                ),
                 (REGISTER, Some(REGISTERED)),
                 (
                     LAYERS,

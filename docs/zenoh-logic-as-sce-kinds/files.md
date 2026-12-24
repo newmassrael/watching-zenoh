@@ -42,6 +42,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ap-demo/src/sessions.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions_access.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions_coop.rs` | S10 | |
+| `crates/wz-ap-demo/src/sessions_driver/meeting_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ap-demo/src/sessions_driver/mod.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions_driver/port.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions_driver/roles/advanced_publish.rs` | S10 | |
@@ -988,6 +989,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-rest/src/json.rs` | S10 | |
 | `crates/wz-rest/src/lib.rs` | S10 | |
 | `crates/wz-rest/src/sse.rs` | S10 | |
+| `crates/wz-rest/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/client_store.rs` | S5 | |
 | `crates/wz-router-core/src/declared_rows.rs` | S5 | |
 | `crates/wz-router-core/src/face.rs` | S4 | |
@@ -2195,8 +2197,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/session/coop_engine/group.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/coop_engine/links.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/coop_engine/links/serial_wire.rs` | excluded: test | The serial wire of the links' tests, reached only by `mod serial_wire` under `all(test, target_os = "linux")` (coop_engine/links.rs). |
-| `crates/wz-zenoh/src/api/session/coop_engine/tests/access_rules.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/auth.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh/src/api/session/coop_engine/tests/callbacks.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/compression.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/gossip.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/handshake.rs` | excluded: test | Test-only file by its name. |
@@ -2204,16 +2206,16 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/known_tokens.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/lean_transport.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/links.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-zenoh/src/api/session/coop_engine/tests/links_host.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-zenoh/src/api/session/coop_engine/tests/listen_names.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/multilink.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/node_admin.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh/src/api/session/coop_engine/tests/own_puts.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/peer_admin.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh/src/api/session/coop_engine/tests/plugins.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/queries.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/regions.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/router_clients.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/router_rules.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-zenoh/src/api/session/coop_engine/tests/router_rules_host.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh/src/api/session/coop_engine/tests/shared_memory.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/two_peers.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/port_glue.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/publication_stamps.rs` | excluded: test | The timestamp tests both engines' session tests share; reached only by `mod publication_stamps` under `all(test, wz_engine)` (`session.rs`). |

@@ -13207,8 +13207,9 @@ mod unicast_transport {
     /// the host is handed the Query from its place, and the next lend reads what follows, telling
     /// of no record twice and of no empty frame. The CONTROL is a datagram its link does not keep,
     /// whose Query is handed by its walk. Turned red by a walk that goes on past a Query left
-    /// (`driver_loop::left_ask` in `walk_lending_requests` or in `unit_walk::walk_units`), and by
-    /// a Query left off a datagram that is not kept (`driver_loop::lend_request`).
+    /// (what `lend_request` answers, in `walk_lending_requests`), by one that goes on inside a `Frame`
+    /// it read to its end (`unit_walk::walk_units`, which would tell of an empty frame), and by a
+    /// Query left off a datagram that is not kept (`driver_loop::lend_request`).
     #[cfg(all(
         wz_asked_requests,
         feature = "rx-in-place",
@@ -13271,12 +13272,17 @@ mod unicast_transport {
         let mut followed = frame(&[&query(3)]);
         followed.extend_from_slice(&keep_alive);
         let alone = frame(&[&query(4)]);
-        // Each datagram, the ids its lends hand, one a lend, and the events the last lend tells.
-        for (kept, datagram, ids, lends, events) in [
-            (true, &two, &[1, 2][..], 3, 0),
-            (true, &followed, &[3], 2, 1),
-            (true, &alone, &[4], 2, 0),
-            (false, &two, &[1, 2], 1, 0),
+        // Each datagram, whether its link passes over one that ended in a Query
+        // (`UnicastTransport`'s `InputTurn::ends_datagram`), the ids its lends hand, one a lend, and
+        // the events the last lend tells.
+        for (kept, passes, datagram, ids, lends, events) in [
+            (true, false, &two, &[1, 2][..], 3, 0),
+            (true, false, &followed, &[3], 2, 1),
+            (true, false, &alone, &[4], 2, 0),
+            (true, true, &two, &[1, 2], 2, 0),
+            (true, true, &followed, &[3], 2, 1),
+            (true, true, &alone, &[4], 1, 0),
+            (false, false, &two, &[1, 2], 1, 0),
         ] {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions, OPEN);
@@ -13306,17 +13312,28 @@ mod unicast_transport {
                     actions.kernel_peer(),
                     &mut host,
                 );
+                let resumes = turn.resumes_datagram();
+                let ended = passes && turn.ends_datagram(datagram.len());
+                assert_eq!(
+                    turn.resumes_datagram(),
+                    resumes && !ended,
+                    "the stop at the end alone is let go of"
+                );
                 host.lent = false;
                 made += 1;
                 host.hand_asked();
-                if !turn.resumes_datagram() {
+                if !resumes || ended {
                     break;
                 }
                 assert_eq!(host.handed.len(), made, "one Query a lend");
             }
             let expected: Vec<_> = ids.iter().map(|id| (*id, kept)).collect();
             assert_eq!(host.handed, expected, "kept {kept}, {datagram:?}");
-            assert_eq!((made, host.events), (lends, events), "kept {kept}");
+            assert_eq!(
+                (made, host.events),
+                (lends, events),
+                "kept {kept}, passes {passes}"
+            );
         }
     }
 
