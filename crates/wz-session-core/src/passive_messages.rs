@@ -1285,6 +1285,15 @@ impl MessageList {
             }),
             _ => None,
         };
+        let length = |offset: u64| match &frame.carried {
+            // The completed message ends with this piece. A reading by a front
+            // that stopped inside the piece says how much it left of the message
+            // alone ([`PassiveFrame::payload_unread`]).
+            Carried::Reassembled { joined, .. } => {
+                ((joined.len() + frame.payload_unread) as u64).saturating_sub(offset)
+            }
+            _ => (payload.len() + frame.payload_unread) as u64,
+        };
         Some(ChainFact {
             outcome: row.outcome,
             chain_id: row.chain_id,
@@ -1292,7 +1301,7 @@ impl MessageList {
             placed: row.placed.map(|(index, offset)| Placed {
                 index,
                 offset,
-                length: payload.len() as u64,
+                length: length(offset),
             }),
             held_at_abort,
         })
@@ -6593,6 +6602,16 @@ mod tests {
                 assert_eq!(RowHead::of(&front), RowHead::of(&whole), "{what}");
                 assert_eq!(front.body, whole.body, "{what}");
                 assert!(front.reads_alike(&whole), "{what}: {:?}", *front);
+                let place = |row: &PassiveFrame| {
+                    let fact = list.chain_of(k as u64, row)?;
+                    Some((fact.placed?, fact))
+                };
+                assert_eq!(place(&front), place(&whole), "{what}");
+                if let (Some((placed, _)), Ok(InboundFrame::Fragment { payload, .. })) =
+                    (place(&whole), &whole.frame)
+                {
+                    assert_eq!(placed.length, payload.len() as u64, "{what}");
+                }
                 let (read, sent) = (carried(&front), carried(&whole));
                 assert_eq!(read.len() + front.payload_unread, sent.len(), "{what}");
                 assert_eq!(read, &sent[..read.len()], "{what}");
