@@ -412,8 +412,8 @@ struct NetState {
     /// The ends each multicast group's datagrams reach (`SimUdpSocket::receive_group`).
     members: BTreeMap<SocketAddr, BTreeSet<SocketAddr>>,
     /// The hosts the resolver of the world answers, each with its addresses in the order it answers
-    /// them (`Sim::name_host`).
-    named: BTreeMap<String, Vec<IpAddr>>,
+    /// them, behind how many askings it answers with none first (`Sim::name_host_after`).
+    named: BTreeMap<String, (usize, Vec<IpAddr>)>,
     streams: BTreeMap<usize, StreamEnd>,
     listeners: BTreeMap<usize, Listening>,
     /// How often the network has moved: a datagram sent or taken, a connection made, taken or
@@ -1470,7 +1470,9 @@ impl SessionDatagramLink for SimEnd {
             uncounted(|| run_beside_the_last_receive(&self.net, self.local));
         }
         self.keeping.set(false);
+        WORLD.with(|world| world.lending.set(true));
         f(rx.as_slice());
+        WORLD.with(|world| world.lending.set(false));
         self.kept.set(self.keeping.replace(false));
         true
     }
@@ -2586,8 +2588,15 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
     ) -> usize {
         uncounted(|| {
             let net = WORLD.with(World::net);
-            let state = net.state();
-            let said = state.named.get(name.host()).map_or(&[][..], Vec::as_slice);
+            let mut state = net.state();
+            let said: &[IpAddr] = match state.named.get_mut(name.host()) {
+                Some((0, hosts)) => hosts,
+                Some((unanswered, _)) => {
+                    *unanswered -= 1;
+                    &[]
+                }
+                None => &[],
+            };
             found
                 .iter_mut()
                 .zip(said)
@@ -2919,6 +2928,8 @@ struct World {
     blocks: Cell<bool>,
     /// Whether the world's links keep no datagram (`Sim::links_keep_nothing`).
     keeps_nothing: Cell<bool>,
+    /// Whether a link of the world is lending a datagram now (`link_lends`).
+    lending: Cell<bool>,
     /// How many datagrams the world's links were asked to read on from (`Sim::read_ons`).
     read_ons: Cell<usize>,
     /// What the test runs inside the first such wait once its moment holds
@@ -2958,6 +2969,13 @@ fn owners_made_by(pool: PoolKey) -> Vec<Box<dyn DrivenOwner>> {
         *made = others;
         ours.into_iter().map(|(_, owner)| owner).collect()
     })
+}
+
+/// Whether a link of this thread's world is lending a datagram now: what a callback asks to know
+/// that it runs under its link's receive.
+#[cfg(all(feature = "push", feature = "queryable"))]
+pub(super) fn link_lends() -> bool {
+    WORLD.with(|world| world.lending.get())
 }
 
 /// [`Sim::beside_idle_wait`] with no hold of the simulation, for the world of this thread: what a
@@ -3353,6 +3371,7 @@ impl Sim {
             world.spends_idle.set(false);
             world.blocks.set(false);
             world.keeps_nothing.set(false);
+            world.lending.set(false);
             world.read_ons.set(0);
             #[cfg(all(feature = "router", debug_assertions))]
             drop(world.steps_inside.take());
@@ -3742,10 +3761,17 @@ impl Sim {
     /// Have the world's resolver answer `name` with `hosts`, in that order.
     #[cfg(feature = "listen-host-names")]
     pub(super) fn name_host(&self, name: &str, hosts: &[IpAddr]) {
+        self.name_host_after(0, name, hosts);
+    }
+
+    /// [`Self::name_host`] by a resolver that answers the first `unanswered` askings with no
+    /// address, as a host's does until its network is up.
+    #[cfg(feature = "listen-host-names")]
+    pub(super) fn name_host_after(&self, unanswered: usize, name: &str, hosts: &[IpAddr]) {
         self.net
             .state()
             .named
-            .insert(name.to_owned(), hosts.to_vec());
+            .insert(name.to_owned(), (unanswered, hosts.to_vec()));
     }
 
     /// What the open of `config` over the engine's own IP links on the session's host was
@@ -4326,10 +4352,15 @@ impl Sim {
     #[cfg(all(
         feature = "push",
         feature = "listen",
-        feature = "connectivity",
-        wz_joins_apart,
-        wz_face_places,
-        debug_assertions
+        any(
+            all(
+                feature = "connectivity",
+                wz_joins_apart,
+                wz_face_places,
+                debug_assertions
+            ),
+            all(feature = "query", feature = "queryable", feature = "std", wz_one_lock)
+        )
     ))]
     pub(super) fn quiet_wakes(&self) {
         for woken in self.net.state().wakes.values_mut() {
@@ -4341,10 +4372,15 @@ impl Sim {
     #[cfg(all(
         feature = "push",
         feature = "listen",
-        feature = "connectivity",
-        wz_joins_apart,
-        wz_face_places,
-        debug_assertions
+        any(
+            all(
+                feature = "connectivity",
+                wz_joins_apart,
+                wz_face_places,
+                debug_assertions
+            ),
+            all(feature = "query", feature = "queryable", feature = "std", wz_one_lock)
+        )
     ))]
     pub(super) fn woken_wakes(&self) -> usize {
         self.net

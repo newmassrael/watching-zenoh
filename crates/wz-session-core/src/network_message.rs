@@ -4565,7 +4565,9 @@ impl<'k> RecordClass<'k> {
             }
             // No walk lends one: the Request it is of was counted as the walk read it.
             #[cfg(wz_asked_requests)]
-            WalkedRecord::Lent(crate::driver_loop::RecordView::Asked(_)) => None,
+            WalkedRecord::Lent(
+                crate::driver_loop::RecordView::Asked(..) | crate::driver_loop::RecordView::Left,
+            ) => None,
             // No walk lends one; the Request it is the publication of is counted as its kind.
             #[cfg(wz_request_publication)]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Publication(request)) => {
