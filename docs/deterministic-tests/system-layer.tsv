@@ -316,7 +316,6 @@ crates/wz-runtime-tokio/src/session_glue.rs::link_congestion_tests	pending	clock
 crates/wz-runtime-tokio/src/session_glue.rs::link_priority_tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/session_glue.rs::tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/session_open.rs::tests	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/src/storage_gc_service.rs::tests	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/storage_replication_service.rs::tests	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/stream_link.rs::ring_selection	pending	clock,socket	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/stream_link.rs::tests	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
