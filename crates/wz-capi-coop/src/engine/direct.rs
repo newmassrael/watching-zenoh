@@ -18245,6 +18245,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         asked.store(true, Ordering::Release);
     }
 
+    /// Write what the faces are owed as an operation's decision does (`Self::write_told_decided`),
+    /// and answer how many links hold their other sends back once each face's place was let go of
+    /// and before the faces are noted again (`Self::note_owing`): what a put that takes a place and
+    /// nothing of the session, a prepared one, finds there.
+    #[cfg(all(test, feature = "gossip", feature = "push", wz_plans))]
+    pub(crate) fn held_behind_a_decided_write(&self) -> Option<usize> {
+        let Planning { slot, mut held, .. } = self.begin_plan()?;
+        let core = &mut held.0 .0;
+        let _ = self.write_told_decided(core, &slot);
+        let holds = self
+            .direct
+            .iter()
+            .filter(|face| {
+                matches!(
+                    face.try_lend_actions(|actions| actions.sends_held()),
+                    Lend::Lent(true)
+                )
+            })
+            .count();
+        let _ = self.note_owing(core);
+        Some(holds)
+    }
+
     /// Take the debt of the declarations off the first face a read turns, as a read's take of the
     /// face's word does, have the tables owe that face, and note the faces owing
     /// (`Self::note_owing`) twice: whether the first set the face's bit again, how many reads the
