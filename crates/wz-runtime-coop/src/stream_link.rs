@@ -3897,13 +3897,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let start = self.rx.spent.get();
         let held = self.rx.held.get();
         let unread = held.saturating_sub(start);
+        // A batch its session keeps may be borrowed until the next receive
+        // (`SessionDatagramLink::keep`).
+        let lent = self.rx.asked.get() == Asked::Keep;
         let posted = self.stream_socket().completes_into_buffer()
             && self.stream_socket().posted_read() != PostedRead::None;
         #[cfg(feature = "handshake-sieve")]
         let sifting = self.reading_through();
         #[cfg(not(feature = "handshake-sieve"))]
         let sifting = false;
-        if !buf.is_kept() || sifting || posted || unread > len {
+        if !buf.is_kept() || lent || sifting || posted || unread > len {
             return;
         }
         let Some(mut kept) = RxRegion::kept(buffers, len) else {

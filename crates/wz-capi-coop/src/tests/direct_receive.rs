@@ -6,8 +6,7 @@
 //! leaves while the rest of the frame waits, a read it makes reads nothing, and a close it makes
 //! ends the read and lets the link go once. And what the read owes the session's peer while it
 //! reads: a stream of input holds off neither the keep-alive nor the records that are not samples.
-//! Every test runs in a build of one thread as in one of threads: the read of one thread hands each
-//! record out from inside its receive, the read of threads after it.
+//! Every test runs in a build of one thread as in one of threads.
 //!
 //! Each test runs in the simulated world (`tests::sim`) under each seed of its list: the router is
 //! the world's stand-in, a lease and a deadline are the session's clock, which the test moves, and
@@ -31,6 +30,8 @@ use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "push")]
 use wz_session_core::sink::SampleRef;
 
+#[cfg(all(feature = "push", feature = "queryable"))]
+use super::sim::link_lends;
 use super::sim::{each_seed, Sim, STAND_IN_AT};
 use super::{CatchAll, Command};
 use crate::CoopConfig;
@@ -219,6 +220,98 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
             engine.queries_handed_by_the_read(),
             2,
             "the read handed the query itself"
+        );
+    });
+}
+
+/// A query's callback runs once its link's receive has returned, none of the receive's frames
+/// under it, and a read it makes reads nothing: every query of the peer is handed once, in order,
+/// by the read that was under way, and answered. The CONTROL is a sample's callback, which its
+/// link's lend is under. Turned red by a query handed by the walk that read it
+/// (`EventSink::ask_place` of `DirectSink` answering none), by a walk that goes on past a query it
+/// left (`driver_loop::left_ask`), and by a read of a callback that takes input.
+#[cfg(all(feature = "push", feature = "queryable"))]
+#[test]
+fn a_query_is_called_for_once_the_receive_has_returned() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let lent: Arc<Mutex<Vec<(&'static str, bool)>>> = Arc::default();
+        let inside = Arc::new(AtomicUsize::new(0));
+        let deepest = Arc::new(AtomicUsize::new(0));
+        let declares_before = router.seen(|s| s.declares);
+        let sampled = lent.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/s",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        sampled.lock().unwrap().push(("sample", link_lends()));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        let session = EngineHold::downgrade(&engine);
+        let asked = lent.clone();
+        let (now, most) = (inside.clone(), deepest.clone());
+        engine
+            .declare_entity_on_wire(
+                "demo/a",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&engine, move |query, out| {
+                        most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                        asked.lock().unwrap().push(("query", link_lends()));
+                        if let Some(engine) = session.upgrade() {
+                            assert!(SessionDrive::read(&*engine, false).is_ok());
+                        }
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr,
+                            b"q",
+                        ))
+                        .expect("a reply on the query's own key");
+                        now.fetch_sub(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        sim.reads_until(&engine, "the router to see the declarations", || {
+            router.seen(|s| s.declares) >= declares_before + 2
+        });
+        for id in 0..3 {
+            router.send(Command::Query(id, "demo/a"));
+        }
+        router.send(Command::Push("demo/s", b"p"));
+        sim.reads_until(&engine, "the answers and the sample", || {
+            router.seen(|s| s.answers.len()) >= 6
+                && lent.lock().unwrap().contains(&("sample", true))
+        });
+        assert_eq!(
+            *lent.lock().unwrap(),
+            [
+                ("query", false),
+                ("query", false),
+                ("query", false),
+                ("sample", true)
+            ],
+            "each query once, off the link's lend, before the sample behind it"
+        );
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            ["reply", "final", "reply", "final", "reply", "final"]
+        );
+        assert_eq!(
+            deepest.load(Ordering::SeqCst),
+            1,
+            "a callback ran inside another"
         );
     });
 }

@@ -334,6 +334,14 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.takes_asks()
     }
 
+    fn ask_place(&mut self) -> Option<&mut crate::driver_loop::AskPlace> {
+        self.0.ask_place()
+    }
+
+    fn hand_asked(&mut self) {
+        self.0.hand_asked();
+    }
+
     fn fragment(&mut self, fragment: crate::driver_loop::InPlaceFragment<'_>) {
         self.0.fragment(fragment);
     }
@@ -507,7 +515,11 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // handshake's deadline goes and the lease's and keep-alive's are read from the establishment,
     // which the session stamped by its own reading as it took the unit; a deadline that reading
     // has not reached yet stands in the link's due for the next walk.
+    //
+    // A Query a take left the hand is handed here, on none of the take's frames, before what
+    // followed it is read (`EventSink::ask_place`).
     let mut run = rx.take_held(now_ms, RUN_UNITS, hand);
+    hand.hand_asked();
     let took = run != 0;
     *taken = taken.wrapping_add(run);
     let opened = took && !settled && rx.established();
@@ -522,6 +534,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
     }
     while took && settled && !left && rx.takes_on(run) && hand.reads_on() {
         let units = rx.take_held(now_ms, RUN_UNITS.saturating_sub(run), hand);
+        hand.hand_asked();
         if units == 0 {
             break;
         }

@@ -1809,6 +1809,20 @@ pub trait EventSink {
         false
     }
 
+    /// Where this host has the walk of a datagram its link keeps leave a Query it takes as what it
+    /// asks ([`Self::takes_asks`]), to be handed it once the take of the link's input has returned
+    /// ([`Self::hand_asked`]), so its queryables are called under none of the receive's frames. The
+    /// walk ends after the Query left, and the face's read goes on from there. `None`, the default,
+    /// for a host that is handed each Query by the walk that read it.
+    fn ask_place(&mut self) -> Option<&mut AskPlace> {
+        None
+    }
+
+    /// Hand this host the Query left in its place ([`Self::ask_place`]), if one was: asked by the
+    /// face's read after each take of the link's input, before anything else is read or served.
+    /// Nothing for a host with no place.
+    fn hand_asked(&mut self) {}
+
     /// Whether this host keeps a Request to dispatch later and lends it again
     /// ([`LentWalk::kept`]). One that answers `false` is lent none so, and its read of a Request
     /// is compiled with neither the key a kept one is named by nor the hand of one
@@ -2192,6 +2206,98 @@ fn leave_asked<'f, S: EventSink + ?Sized>(
         *left = crate::query::RequestAsk::of_query(read, record.effective_qos());
     }
     left.is_some()
+}
+
+/// A Query a walk left for its host ([`EventSink::ask_place`]): what it asks, off a datagram its link
+/// keeps, and what its frame says of it.
+#[cfg(wz_asked_requests)]
+struct LeftAsk {
+    ask: crate::query::RequestAsk<'static>,
+    reliable: bool,
+    sn: u64,
+    priority: crate::qos::Priority,
+}
+
+/// Where a walk leaves the Query it read last for a host that is handed it once the take of its
+/// link's input has returned ([`EventSink::ask_place`]). At most one lies here: the walk ends after
+/// it, and the face's read hands it before it takes more.
+pub struct AskPlace {
+    #[cfg(wz_asked_requests)]
+    left: Option<LeftAsk>,
+}
+
+impl AskPlace {
+    /// A place with no Query left in it.
+    ///
+    /// # Safety
+    ///
+    /// A Query left here borrows the datagram it was read from past the lend of it. Whoever makes a
+    /// place answers for what is left in it being handed or dropped before the datagram's link is
+    /// next asked to receive or let go of: a datagram its link keeps
+    /// ([`LentDatagram::kept`](crate::drive::LentDatagram::kept)) lies unwritten until then, and a
+    /// Query of any other is never left.
+    pub const unsafe fn new() -> Self {
+        Self {
+            #[cfg(wz_asked_requests)]
+            left: None,
+        }
+    }
+
+    /// Whether a Query lies here.
+    #[inline(always)]
+    pub fn holds(&self) -> bool {
+        #[cfg(wz_asked_requests)]
+        {
+            self.left.is_some()
+        }
+        #[cfg(not(wz_asked_requests))]
+        {
+            false
+        }
+    }
+
+    /// Leave `ask`, a Query of `place`, off a datagram its link keeps.
+    #[cfg(wz_asked_requests)]
+    #[inline(always)]
+    fn leave(&mut self, ask: crate::query::RequestAsk<'_>, place: &RecordPlace<'_, '_>) {
+        // SAFETY: the lifetime alone is changed. The caller's datagram is one its link keeps, whose
+        // bytes lie unwritten until the link next receives, before which the place's maker has the
+        // Query handed or dropped (`Self::new`).
+        let ask = unsafe {
+            core::mem::transmute::<crate::query::RequestAsk<'_>, crate::query::RequestAsk<'static>>(
+                ask,
+            )
+        };
+        self.left = Some(LeftAsk {
+            ask,
+            reliable: place.reliable,
+            sn: place.sn,
+            priority: place.priority,
+        });
+    }
+
+    /// Hand `sink` the Query left here, if one was, as the record its walk would have handed
+    /// ([`EventSink::record`]), and let go of it.
+    pub fn hand<S: EventSink + ?Sized>(&mut self, sink: &mut S) {
+        #[cfg(wz_asked_requests)]
+        if let Some(left) = &self.left {
+            report_asked(
+                &left.ask,
+                RecordPlace::of_frame(left.reliable, left.sn, left.priority),
+                sink,
+            );
+            self.left = None;
+        }
+        #[cfg(not(wz_asked_requests))]
+        let _ = sink;
+    }
+}
+
+/// Whether the walk just made left its host a Query ([`EventSink::ask_place`]), after which nothing
+/// more is read before the host is handed it.
+#[inline(always)]
+pub(crate) fn left_ask<S: EventSink + ?Sized>(sink: &mut S) -> bool {
+    sink.ask_place().is_some_and(|place| place.holds())
 }
 
 /// Hand `ask`, a Query [`leave_asked`] left, to `sink` as the record of `place` it is, judged as it
@@ -3290,16 +3396,26 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
             None => None,
         },
     )?;
-    // Handed here, before the walk goes on: no record of the frame is read between a Query and its
-    // hand, so the aliases and the declarations it is dispatched against are those it was sent
-    // under.
+    // Handed here, before the walk goes on, or left for the host to be handed before the link's
+    // next take: no record of the frame is read between a Query and its hand, so the aliases and
+    // the declarations it is dispatched against are those it was sent under.
     #[cfg(wz_asked_requests)]
-    if let Some(ask) = &asked {
-        report_asked(ask, walk.place, on_event);
-        // As after a record (`LentRecords::take_record`).
-        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-        if reaches {
-            on_event.hold();
+    if let Some(ask) = asked {
+        // Left for later only off a datagram the link keeps where it lies, the walks that may
+        // stop, and in no frame lent as shareable storage, which is the lend's.
+        let later = walk.may_stop;
+        #[cfg(feature = "rx-shared-bytes")]
+        let later = later && walk.place.frame.is_none();
+        match on_event.ask_place().filter(|_| later) {
+            Some(place) => place.leave(ask, &walk.place),
+            None => {
+                report_asked(&ask, walk.place, on_event);
+                // As after a record (`LentRecords::take_record`).
+                #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+                if reaches {
+                    on_event.hold();
+                }
+            }
         }
     }
     walk.payload = left;
@@ -3372,7 +3488,8 @@ pub fn walk_lending_requests<F: EventSink + ?Sized>(
                 .payload
                 .first()
                 .is_some_and(|header| !crate::network_message::is_transport_mid(header & 0x1F));
-            let stopped = left || (follows && walk.may_stop && !sink.takes_another());
+            let stopped =
+                left || (follows && walk.may_stop && (left_ask(sink) || !sink.takes_another()));
             if !follows || stopped {
                 break stopped;
             }

@@ -122,6 +122,8 @@ use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{
     kernel_params, LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RowLink,
 };
+#[cfg(feature = "queryable")]
+use wz_session_core::driver_loop::AskPlace;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(wz_push_runs)]
 use wz_session_core::driver_loop::RepeatSink;
@@ -963,6 +965,11 @@ struct DirectSink<
     /// handed neither.
     #[cfg(feature = "query")]
     read_us: u64,
+    /// Where a link's walk leaves the Query it read last, for its queryables to be called once the
+    /// take of the link's input has returned (`EventSink::ask_place`). None in a group's sink and
+    /// in the hand of a kept Request, whose walks hand each Query as they read it.
+    #[cfg(feature = "queryable")]
+    asked: Option<&'a mut AskPlace>,
     /// Whether the sink is handed the units of one take (`EventSink::takes_units`), within which
     /// the hold of a Declare that called nothing is kept for the record after it
     /// (`Self::end_declare`).
@@ -999,6 +1006,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(wz_owes_answers)] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut LinkRecords<C, SinkOf<L>, Abi>,
         #[cfg(feature = "query")] read_us: u64,
+        #[cfg(feature = "queryable")] asked: Option<&'a mut AskPlace>,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Self {
         #[cfg(wz_owes_answers)]
@@ -1022,6 +1030,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             kept_left: super::push::repeats::KEPT_A_FRAME,
             #[cfg(feature = "query")]
             read_us,
+            #[cfg(feature = "queryable")]
+            asked,
             #[cfg(feature = "threads")]
             in_take: false,
         }
@@ -1083,6 +1093,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             kept_left: 0,
             #[cfg(feature = "query")]
             read_us,
+            #[cfg(feature = "queryable")]
+            asked: None,
             #[cfg(feature = "threads")]
             in_take: false,
         }
@@ -2624,6 +2636,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // of the view it was read by.
     fn takes_asks(&self) -> bool {
         true
+    }
+
+    #[cfg(feature = "queryable")]
+    fn ask_place(&mut self) -> Option<&mut AskPlace> {
+        self.asked.as_deref_mut()
+    }
+
+    // The place is out of the sink while its Query is handed, for the record borrows it.
+    #[cfg(feature = "queryable")]
+    #[inline(always)]
+    fn hand_asked(&mut self) {
+        if let Some(asked) = self.asked.take() {
+            if asked.holds() {
+                asked.hand(self);
+            }
+            self.asked = Some(asked);
+        }
     }
 
     // No plane reads a fragment, and the chain it completes is handed out as records. Handed to
@@ -14672,6 +14701,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The row's receive judges each unit by the gates of the row's peer.
         // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
         let as_rx = |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() });
+        // SAFETY: the walk hands the Query left here after the take that left it
+        // (`FaceRead`'s run), before the link is asked for more, and the row's read slot, held for
+        // the walk, keeps the link and its buffer from every other reader and from their end.
+        #[cfg(feature = "queryable")]
+        let mut asked = unsafe { AskPlace::new() };
         #[cfg(not(feature = "router"))]
         {
             read.walk_beside(input, pass.now_ms, as_rx, |records| {
@@ -14681,6 +14715,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     records,
                     #[cfg(feature = "query")]
                     pass.now_us,
+                    #[cfg(feature = "queryable")]
+                    Some(&mut asked),
                     #[cfg(feature = "threads")]
                     held,
                 )
@@ -14699,6 +14735,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         records,
                         #[cfg(feature = "query")]
                         pass.now_us,
+                        #[cfg(feature = "queryable")]
+                        Some(&mut asked),
                         held,
                     )
                 },
@@ -14729,6 +14767,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 records,
                 #[cfg(feature = "query")]
                 0,
+                #[cfg(feature = "queryable")]
+                None,
                 #[cfg(feature = "threads")]
                 None,
             )
@@ -14746,6 +14786,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owes_answers)] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut RowRecords<L, C, Abi>,
         #[cfg(feature = "query")] read_us: u64,
+        #[cfg(feature = "queryable")] asked: Option<&'a mut AskPlace>,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Option<DirectSink<'a, L, C, Abi>> {
         match records {
@@ -14756,6 +14797,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 records,
                 #[cfg(feature = "query")]
                 read_us,
+                #[cfg(feature = "queryable")]
+                asked,
                 #[cfg(feature = "threads")]
                 held,
             )),
@@ -15117,6 +15160,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             records,
             #[cfg(feature = "query")]
             0,
+            #[cfg(feature = "queryable")]
+            None,
             #[cfg(feature = "threads")]
             None,
         )
