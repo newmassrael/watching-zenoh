@@ -391,10 +391,7 @@ pub(crate) mod transport {
     /// of the session itself is handed, where a buffer the application gave is handed as itself.
     #[cfg(all(test, feature = "unstable"))]
     mod promoter_tests {
-        use std::{
-            cell::Cell,
-            time::{Duration, Instant},
-        };
+        use std::cell::Cell;
 
         use zenoh_config::DataMessage;
         use zenoh_core::Wait;
@@ -421,14 +418,11 @@ pub(crate) mod transport {
                 .expect("defaults the engine compiles")
                 .shm_promotion;
             let provider = super::super::provider_of(&config).expect("a provider");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !matches!(
-                provider.state(),
-                crate::net::runtime::ShmProviderState::Ready(_)
-            ) {
-                assert!(Instant::now() < deadline, "the provider was never made");
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            let made = provider.made_here();
+            assert!(
+                matches!(made, crate::net::runtime::ShmProviderState::Ready(_)),
+                "{made:?}"
+            );
             Promoter::new(promotion, Some(&provider)).expect("a promoter")
         }
 
@@ -520,7 +514,7 @@ pub(crate) use lazy::{provider_of, LazyShmProvider};
 mod lazy {
     use std::{
         num::NonZeroUsize,
-        sync::{Arc, Mutex},
+        sync::{Arc, Mutex, MutexGuard},
     };
 
     use zenoh_core::Wait;
@@ -543,9 +537,61 @@ mod lazy {
         Error,
     }
 
+    fn held(stage: &Mutex<Stage>) -> MutexGuard<'_, Stage> {
+        stage
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The making of a session's provider, which the first ask for it starts. It leaves what it made
+    /// in the stage, where the next ask finds it whoever waited, and tells each who waits.
+    struct Making {
+        size: usize,
+        stage: Arc<Mutex<Stage>>,
+        told: flume::Sender<Made>,
+    }
+
+    impl Making {
+        fn run(self) {
+            let made = match ShmProviderBuilder::default_backend(self.size).wait() {
+                Ok(provider) => Some(Arc::new(provider)),
+                Err(error) => {
+                    tracing::error!("Error creating lazy ShmProvider: {error}");
+                    None
+                }
+            };
+            let mut stage = held(&self.stage);
+            *stage = match &made {
+                Some(provider) => Stage::Ready(provider.clone()),
+                None => Stage::Error,
+            };
+            // The stage lends no receiver from here on, so each there is has a word of its own.
+            for _ in 0..self.told.receiver_count() {
+                let _ = self.told.send(made.clone());
+            }
+        }
+
+        /// Run it on a thread of its own.
+        fn beside(self) -> std::io::Result<()> {
+            static PROVIDER: wz_host_sync::ThreadRole =
+                wz_host_sync::ThreadRole::new("zext-shmpool");
+            PROVIDER.builder().spawn(move || self.run()).map(drop)
+        }
+    }
+
+    impl Drop for Making {
+        /// A making that ended with nothing made, as one no thread ran, is an error that stays.
+        fn drop(&mut self) {
+            let mut stage = held(&self.stage);
+            if matches!(*stage, Stage::Initializing(_)) {
+                *stage = Stage::Error;
+            }
+        }
+    }
+
     /// The provider of a session, lazily made.
     pub(crate) struct LazyShmProvider {
-        stage: Mutex<Stage>,
+        stage: Arc<Mutex<Stage>>,
     }
 
     impl std::fmt::Debug for LazyShmProvider {
@@ -557,54 +603,54 @@ mod lazy {
     impl LazyShmProvider {
         pub(crate) fn new(pool_size: NonZeroUsize) -> Self {
             Self {
-                stage: Mutex::new(Stage::Enabled(pool_size)),
+                stage: Arc::new(Mutex::new(Stage::Enabled(pool_size))),
             }
         }
 
         /// The provider as it is now: the first ask starts it, and a later one finds it made.
         pub(crate) fn state(&self) -> ShmProviderState {
-            let mut stage = self
-                .stage
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match &*stage {
-                Stage::Enabled(size) => {
-                    let size = size.get();
-                    let (sender, receiver) = flume::bounded(1);
-                    static PROVIDER: wz_host_sync::ThreadRole =
-                        wz_host_sync::ThreadRole::new("zext-shmpool");
-                    let spawned = PROVIDER.builder().spawn(move || {
-                        let _ =
-                            sender.send(match ShmProviderBuilder::default_backend(size).wait() {
-                                Ok(provider) => Some(Arc::new(provider)),
-                                Err(error) => {
-                                    tracing::error!("Error creating lazy ShmProvider: {error}");
-                                    None
-                                }
-                            });
-                    });
-                    if let Err(error) = spawned {
-                        tracing::error!("Error creating lazy ShmProvider: {error}");
-                        *stage = Stage::Error;
-                        return ShmProviderState::Error;
-                    }
-                    *stage = Stage::Initializing(receiver.clone());
-                    ShmProviderState::Initializing(receiver)
+            self.state_started_by(Making::beside)
+        }
+
+        /// The provider made before this returns, on the caller's thread, or why it could not be.
+        #[cfg(test)]
+        pub(crate) fn made_here(&self) -> ShmProviderState {
+            self.state_started_by(|making| {
+                making.run();
+                Ok(())
+            });
+            self.state()
+        }
+
+        /// [`Self::state`], whose first ask starts the provider's making by `start`.
+        fn state_started_by(
+            &self,
+            start: impl FnOnce(Making) -> std::io::Result<()>,
+        ) -> ShmProviderState {
+            let mut stage = held(&self.stage);
+            let size = match &*stage {
+                Stage::Enabled(size) => size.get(),
+                Stage::Initializing(receiver) => {
+                    return ShmProviderState::Initializing(receiver.clone())
                 }
-                Stage::Initializing(receiver) => match receiver.try_recv() {
-                    Ok(Some(provider)) => {
-                        *stage = Stage::Ready(provider.clone());
-                        ShmProviderState::Ready(provider)
-                    }
-                    Ok(None) => {
-                        *stage = Stage::Error;
-                        ShmProviderState::Error
-                    }
-                    Err(_) => ShmProviderState::Initializing(receiver.clone()),
-                },
-                Stage::Ready(provider) => ShmProviderState::Ready(provider.clone()),
-                Stage::Error => ShmProviderState::Error,
+                Stage::Ready(provider) => return ShmProviderState::Ready(provider.clone()),
+                Stage::Error => return ShmProviderState::Error,
+            };
+            let (told, receiver) = flume::unbounded();
+            *stage = Stage::Initializing(receiver.clone());
+            // The making takes the stage, so it is let go of before one is started.
+            drop(stage);
+            let making = Making {
+                size,
+                stage: Arc::clone(&self.stage),
+                told,
+            };
+            if let Err(error) = start(making) {
+                // Let go of unstarted, the making left the error in the stage.
+                tracing::error!("Error creating lazy ShmProvider: {error}");
+                return ShmProviderState::Error;
             }
+            ShmProviderState::Initializing(receiver)
         }
     }
 
@@ -625,8 +671,6 @@ mod lazy {
 
     #[cfg(test)]
     mod tests {
-        use std::time::{Duration, Instant};
-
         use super::*;
 
         fn expanded(shared_memory: &str) -> zenoh_config::ExpandedConfig {
@@ -636,21 +680,6 @@ mod lazy {
             .expect("a configuration zenoh reads")
             .0
             .expanded()
-        }
-
-        /// Ask `provider` until its state is one `done` accepts, for five seconds at most.
-        fn until(
-            provider: &LazyShmProvider,
-            done: impl Fn(&ShmProviderState) -> bool,
-        ) -> ShmProviderState {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                let state = provider.state();
-                if done(&state) || Instant::now() > deadline {
-                    return state;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
         }
 
         #[test]
@@ -673,44 +702,103 @@ mod lazy {
             );
         }
 
+        fn of_pool(size: usize) -> LazyShmProvider {
+            LazyShmProvider::new(NonZeroUsize::new(size).expect("a pool of a size"))
+        }
+
+        /// The first ask starts the one making of the provider, held here by hand: every ask until
+        /// it is done finds the provider being made, and every ask after it finds it there. Turned
+        /// red by an ask that starts a second making, or by one that does not take what was made.
         #[test]
-        fn the_first_ask_starts_the_provider_and_it_is_there_a_moment_later() {
-            let provider = LazyShmProvider::new(NonZeroUsize::new(1 << 20).unwrap());
-            let first = provider.state();
-            assert!(
-                matches!(first, ShmProviderState::Initializing(_)),
-                "{first:?}"
-            );
-            assert!(first.into_option().is_none(), "into_option never waits");
-            let ready = until(&provider, |state| {
-                matches!(state, ShmProviderState::Ready(_))
+        fn the_first_ask_starts_the_provider_and_it_is_there_once_it_is_made() {
+            let provider = of_pool(1 << 20);
+            let mut started = Vec::new();
+            for _ in 0..2 {
+                let state = provider.state_started_by(|making| {
+                    started.push(making);
+                    Ok(())
+                });
+                assert!(
+                    matches!(state, ShmProviderState::Initializing(_)),
+                    "{state:?}"
+                );
+                assert!(state.into_option().is_none(), "into_option never waits");
+            }
+            let [making] = <[Making; 1]>::try_from(started)
+                .unwrap_or_else(|started| panic!("{} makings are started", started.len()));
+            making.run();
+            for _ in 0..2 {
+                let state = provider.state();
+                assert!(matches!(state, ShmProviderState::Ready(_)), "{state:?}");
+            }
+        }
+
+        /// Each who waits is given the one provider, and the next ask finds it there though their waits
+        /// took what the making told. Turned red by a making that tells one waiter, or one whose
+        /// outcome the next ask learns from what a waiter may have taken.
+        #[test]
+        fn each_who_waits_is_given_the_provider_and_the_next_ask_finds_it() {
+            let provider = of_pool(1 << 20);
+            let mut started = None;
+            let waiters = [(), ()].map(|()| {
+                provider.state_started_by(|making| {
+                    started = Some(making);
+                    Ok(())
+                })
             });
-            assert!(matches!(ready, ShmProviderState::Ready(_)), "{ready:?}");
+            started.expect("the first ask starts the making").run();
+            let [first, second] =
+                waiters.map(|state| state.wait().expect("a waiter is given the provider"));
+            assert!(Arc::ptr_eq(&first, &second), "one provider");
+            let found = provider.state();
             assert!(
-                matches!(provider.state(), ShmProviderState::Ready(_)),
-                "it stays ready"
+                matches!(&found, ShmProviderState::Ready(held) if Arc::ptr_eq(held, &first)),
+                "{found:?}"
             );
         }
 
+        /// A making that ends with no provider, as one whose thread panicked, lets its waiter go with
+        /// none and is an error to the next ask.
+        #[test]
+        fn a_making_let_go_is_an_error_to_its_waiter_and_to_the_next_ask() {
+            let provider = of_pool(1 << 20);
+            let mut started = None;
+            let waiter = provider.state_started_by(|making| {
+                started = Some(making);
+                Ok(())
+            });
+            drop(started.expect("the first ask starts the making"));
+            assert!(waiter.wait().is_none());
+            let found = provider.state();
+            assert!(matches!(found, ShmProviderState::Error), "{found:?}");
+        }
+
+        /// The thread an ask starts makes the provider with nothing else asked of it. Turned red by
+        /// a making no thread runs, whose waiter is let go with no provider.
         #[test]
         fn waiting_for_the_first_ask_gives_the_provider() {
-            let provider = LazyShmProvider::new(NonZeroUsize::new(1 << 20).unwrap());
-            assert!(provider.state().wait().is_some());
+            assert!(of_pool(1 << 20).state().wait().is_some());
         }
 
         #[test]
-        fn a_pool_no_system_gives_is_an_error_that_stays() {
-            let provider = LazyShmProvider::new(NonZeroUsize::new(1 << 62).unwrap());
-            assert!(matches!(
-                provider.state(),
-                ShmProviderState::Initializing(_)
-            ));
-            let failed = until(&provider, |state| matches!(state, ShmProviderState::Error));
+        fn a_pool_no_system_gives_and_a_making_not_started_are_errors_that_stay() {
+            let never = |_| panic!("it does not try again");
+            let provider = of_pool(1 << 62);
+            let failed = provider.made_here();
             assert!(matches!(failed, ShmProviderState::Error), "{failed:?}");
-            assert!(
-                matches!(provider.state(), ShmProviderState::Error),
-                "it does not try again"
-            );
+            assert!(matches!(
+                provider.state_started_by(never),
+                ShmProviderState::Error
+            ));
+
+            let provider = of_pool(1 << 20);
+            let refused = provider
+                .state_started_by(|_| Err(std::io::Error::from(std::io::ErrorKind::WouldBlock)));
+            assert!(matches!(refused, ShmProviderState::Error), "{refused:?}");
+            assert!(matches!(
+                provider.state_started_by(never),
+                ShmProviderState::Error
+            ));
         }
     }
 }

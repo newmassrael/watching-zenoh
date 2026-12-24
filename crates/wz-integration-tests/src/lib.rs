@@ -3976,6 +3976,28 @@ pub mod common {
             &self.label
         }
 
+        /// What a failing test is told of the child itself: the threads of one still running, or
+        /// how one that is gone ended. A peer that aborted is told apart by its signal from one
+        /// that never answered, which is all its counterparty can say of it.
+        pub(crate) fn state_at_failure(&mut self) -> String {
+            let pid = self.child.id();
+            match self.child.try_wait() {
+                Ok(None) => format!(
+                    "--- `{}` (pid {pid}) was still running when the test failed; its threads ---\n{}",
+                    self.label,
+                    crate::bounded::threads_of(pid)
+                ),
+                Ok(Some(status)) => format!(
+                    "--- `{}` (pid {pid}) had ended before the test failed: {status} ---",
+                    self.label
+                ),
+                Err(e) => format!(
+                    "--- `{}` (pid {pid}) could not be asked how it stands: {e} ---",
+                    self.label
+                ),
+            }
+        }
+
         /// What a failing test is told of the captures: the end of each, printed, and the whole
         /// of each written into the test's directory when there is one. A failure to write is
         /// said and passed over: this runs while the test unwinds.
@@ -4078,14 +4100,7 @@ pub mod common {
             // nothing.
             let failing = std::thread::panicking();
             if failing {
-                if let Ok(None) = self.child.try_wait() {
-                    eprintln!(
-                        "--- `{}` (pid {}) was still running when the test failed; its threads ---\n{}",
-                        self.label,
-                        self.child.id(),
-                        crate::bounded::threads_of(self.child.id())
-                    );
-                }
+                eprintln!("{}", self.state_at_failure());
             }
             let _ = self.child.kill();
             let _ = self.child.wait();
@@ -9451,6 +9466,38 @@ mod tests {
             .expect("read the root")
             .collect();
         assert!(left.is_empty(), "a passing test kept {left:?}");
+    }
+
+    /// A failing test is told how a child that is gone ended: a child killed by a signal names
+    /// it, even when the test killed the child again afterwards, and one still running is said to
+    /// be.
+    #[test]
+    fn a_failing_test_is_told_how_its_child_ended() {
+        let aborted = Command::new("sh")
+            .args(["-c", "kill -ABRT $$"])
+            .spawn()
+            .expect("spawn sh");
+        let mut aborted = ChildGuard::wrap("aborted child", aborted);
+        aborted.child_mut().wait_bounded().expect("wait for sh");
+        let _ = aborted.child_mut().kill();
+        let said = aborted.state_at_failure();
+        assert!(
+            said.contains("`aborted child`")
+                && said.contains("had ended")
+                && said.contains("signal: 6"),
+            "an aborted child is told by its signal: {said}"
+        );
+
+        let running = Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("spawn sleep");
+        let mut running = ChildGuard::wrap("running child", running);
+        let said = running.state_at_failure();
+        assert!(
+            said.contains("`running child`") && said.contains("was still running"),
+            "a running child is told so: {said}"
+        );
     }
 
     /// The end of a capture is printed from the start of a line inside it, and a capture no

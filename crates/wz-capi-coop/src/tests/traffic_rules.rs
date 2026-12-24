@@ -330,6 +330,57 @@ mod size {
             );
         });
     }
+
+    /// A publisher's plain put, which brings no options and is written by the shortest way the build
+    /// has, is judged by the size limit on the way out as any other put is. The CONTROL is the same
+    /// two puts under no policy, which are both heard. Turned red by a plain way that writes a link
+    /// without asking its gate.
+    #[test]
+    fn a_publishers_plain_put_above_the_size_limit_is_refused_on_the_way_out() {
+        use wz_capi_port::FilterPlane;
+
+        for (policy, heard_of_it) in [
+            (None, &[&b"12345"[..], b"1234"][..]),
+            (
+                Some(at_most_four_bytes(InterceptorFlow::Egress)),
+                &[&b"1234"[..]][..],
+            ),
+        ] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let (listener, endpoint) = listener(&sim, client_config());
+                let heard = hear(&listener, "lab/**");
+                let client = client(&sim, &listener, &endpoint, (0xc1, 3), policy.clone(), 1);
+                let filter = client
+                    .declare_write_filter(
+                        FilterPlane::Subscribers,
+                        "lab/size/a",
+                        &WireKey::literal(),
+                        None,
+                        Locality::Remote,
+                        None,
+                    )
+                    .expect("a session with ids left declares")
+                    .id;
+                assert!(
+                    client.lift_write_filter(filter),
+                    "sent whatever is declared"
+                );
+                let plain = PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .plain_put_params()
+                    .expect("a plain put");
+                for payload in [&b"12345"[..], b"1234"] {
+                    let _ = client.put_plain_filtered(filter, payload, &plain);
+                }
+                put(&client, "lab/open/end", b"e");
+                sim.turns_until("the listener to hear the put after the two", || {
+                    has_heard(&heard, "lab/open/end")
+                });
+                assert_eq!(payloads_on(&heard, "lab/size/a"), heard_of_it);
+            });
+        }
+    }
 }
 
 #[cfg(feature = "access-qos-overwrite")]
