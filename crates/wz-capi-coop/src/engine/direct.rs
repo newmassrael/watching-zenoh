@@ -12883,10 +12883,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let kept_us = u64::MAX;
             (kept_us, u64::MAX, false)
         };
-        // Bounded at nothing, the wait is still made where a step reads only what a wait found
-        // ready, as a look of no time: a port is asked for a connection once a wait found it
-        // ready, so steps that made no wait would ask it no more. Elsewhere a step reads every
-        // link and group as it is.
+        // Bounded at nothing, the wait is still made where the build takes faces, as a look of no
+        // time: a dial's answer is read, and a port asked for a connection, once a wait found it,
+        // so steps that made no wait would read neither. A build of the one face reads its link as
+        // it is, and asks its dial before the read (`Self::ask_dial_at_step`).
         // A timer a link's or a port's stack keeps of its own steps it when it falls due, as a due
         // of the rows does.
         let stack_us = faces_stack_us.min(ports_stack_us);
@@ -12898,7 +12898,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let left_us = session_us.min(stack_us);
-        #[cfg(not(feature = "listen"))]
+        #[cfg(not(any(feature = "listen", feature = "group")))]
         if left_us == 0 {
             return Some((None, None));
         }
@@ -12921,6 +12921,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .any(|group| group.awaits(only))
                 })
             {
+                // With no time to wait there the receive reads one datagram, and a step of no wait
+                // reads what the group holds up to its bound.
+                if most_us == 0 {
+                    return Some((None, None));
+                }
                 *awaits = Some(most_us);
             }
         }

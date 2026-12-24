@@ -1501,6 +1501,54 @@ fn an_owner_turns_a_group_read_to_its_bound_again_whatever_its_wait_found() {
     SessionDrive::close(&*engine);
 }
 
+/// A step bounded at nothing reads what its group holds up to the reads of one step, in every build
+/// that holds a group: it has no time to wait in the group's receive, whose run reads one datagram
+/// after each wait. The CONTROLs are the step before the datagrams, which reads none, and the step
+/// after the bound, which reads the rest. Turned red by a read that waits in the receive for no
+/// time (`Session::seat_wait` awaiting a group with nothing left to wait).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_step_bounded_at_nothing_reads_its_group_to_the_bound_of_a_step() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    const BOUND: usize = wz_session_core::caps::GROUP_READS_PER_MOVE;
+    const PAST: usize = 1;
+
+    let port = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|probe| probe.local_addr())
+        .expect("a free port")
+        .port();
+    let endpoint = format!("udp/224.0.0.1:{port}#iface=lo");
+    // No JOIN of the group's own falls inside the test.
+    let engine = open_member_with(1, &endpoint, SessionPolicy::defaults(), |config| {
+        config.lease_ms = 240_000;
+        for group in &mut config.groups {
+            group.profile.lease_ms = 240_000;
+            group.profile.join_interval_ms = 60_000;
+        }
+    });
+    let read_by_a_step = || {
+        let before = engine.takes.group_walk_units.load(SeqCst);
+        wz_capi_port::SessionDrive::step_once(&*engine, 0).expect("no read task steps a member");
+        engine.takes.group_walk_units.load(SeqCst) - before
+    };
+    // The JOIN the open sent comes back to a socket whose group loops back what it sends.
+    for _ in 0..4 {
+        read_by_a_step();
+    }
+    assert_eq!(read_by_a_step(), 0, "CONTROL: a group that sent nothing");
+    let sender = UdpSocket::bind("127.0.0.1:0").expect("a sender on the loopback");
+    for _ in 0..BOUND + PAST {
+        // A keep-alive of no member, which a step reads whole and tells nobody of.
+        sender
+            .send_to(&[0x04], ("224.0.0.1", port))
+            .expect("a datagram to the group");
+    }
+    assert_eq!(read_by_a_step(), BOUND, "one step reads to its bound");
+    assert_eq!(read_by_a_step(), PAST, "CONTROL: the next step the rest");
+    wz_capi_port::SessionDrive::close(&*engine);
+}
+
 /// A row's mark holds its run's low bits alone (`owners::RUN_MARKS`), so a row given to the same
 /// owner as many runs later reads by its mark as the earlier run's. An owner of the earlier run
 /// does not take it for its own: its compare reads the engine's run in full, and its pass, made
