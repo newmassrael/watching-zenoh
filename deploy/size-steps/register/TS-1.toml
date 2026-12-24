@@ -1,0 +1,13 @@
+title = "a stamped put's time given by one word: the node clock's last stamp is the session's last time"
+design = "docs/size/steps/put-locks.md"
+section = "8"
+status = "branch"
+branch = "stamp-one-read-1224"
+change = "Ie222359d8d8994bab52739f11fb8865b5b7e3e2e"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# Read-modify-writes a stamp, not bytes: four before, one after.
+# Images: not measured.
+deletes = ["SessionTime::give_learned", "SessionTime::order_data_stamp"]
+after = []

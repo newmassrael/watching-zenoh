@@ -208,3 +208,39 @@ the lease. The bound `docs/size/steps/links-pico.md` section 7 names, `min(wait,
 not the one `blocking_wait_us` computes; that bound is the link lane's.
 
 PL-4 is not built. One face's wait would put off the placing of another's link, and what that costs is not measured.
+
+## 8. The time of a stamped put
+
+Read at `9abbb284680`, in a build with `advanced` or `clock-source`, whose sessions' nodes hold a clock. A program
+that stamps its put asks `z_timestamp_new` first; zenoh-pico holds the session's mutex round one comparison and one
+store there (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_timestamp_new(`).
+
+| | read-modify-writes before | after |
+|---|---:|---:|
+| the lock of the session's last time given, taken and let go | 2 | 0 |
+| the node clock's word, stamping and then learning the time given | 2 | 1 |
+| the clock's source read | 2 with a clock registered, 1 on the wall clock | 1, 0 |
+
+The promise is zenoh-pico's: a session's time is past the last one it gave, else that one plus one, and it is
+refused once the greatest time was given. A second one is the node clock's: a time it gives is past every time it
+absorbed from another node. The second read of the source kept neither of them. It judged how far ahead of the
+clock the session's own time was, a bound that is for another node's times.
+
+**One word keeps both.** The last time given of a session whose node holds a clock is that clock's last stamp. A
+stamp of the clock is given as it was made; a wall clock's reading is given by the clock (`HlcCore::give`). A node
+that holds no clock leaves the word to the session (`LastTimestamp`), advanced by one compare-and-swap.
+
+**A history clock is another line of time**, a recording's or a simulation's, far behind the node's or far ahead. A
+session that is given one keeps its own word from then on, under the lock its setting is guarded by, and starts it
+from the node clock's last stamp only where that clock gave the session a time.
+
+| what holds the order | test |
+|---|---|
+| a program's and a publisher's stamps, across a change of clock | `a_programs_and_a_publishers_stamps_are_one_order_across_a_change_of_clock` |
+| a stamp is past what the node absorbed | `a_stamp_is_past_a_time_the_node_learned` |
+| two threads stamping one session, in every schedule searched | `programs_and_publishers_on_threads_are_given_distinct_increasing_times` |
+| a history clock set beside a stamping program, likewise | `a_history_clock_set_beside_a_stamping_program_keeps_one_order` |
+
+**Left: the registry's lock**, taken and let go once for each read of a registered clock. Unregistering a clock
+promises that no read of it runs afterwards, on whichever thread, so a reader has to be seen by the one who
+unregisters. A program that registers no clock does not take it.
