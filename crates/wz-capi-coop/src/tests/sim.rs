@@ -4897,6 +4897,24 @@ impl Sim {
         self.net.state().stream_reads
     }
 
+    /// Whether a driver told to wait on `waits` would turn again now: one of them is ready
+    /// (`NetState::drive_ready`).
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "open-plan",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "scout-autoconnect",
+        feature = "std"
+    ))]
+    pub(super) fn ends_a_drivers_wait(&self, waits: &[DriveHandle]) -> bool {
+        let state = self.net.state();
+        waits.iter().any(|&wait| state.drive_ready(wait))
+    }
+
     /// What waits at the session's host, read by none of its steps yet (`Net::waiting_on`).
     #[cfg(any(wz_owes_answers, feature = "push"))]
     pub(super) fn waiting_for_the_session(&self) -> usize {
@@ -6610,7 +6628,9 @@ fn a_face_dialled_beside_after_the_open_comes_up_on_its_dials_answer() {
 
 /// A subscriber on `demo/**` of `engine` that counts what it is handed.
 #[cfg(any(feature = "dial-in-flight", feature = "link-times", feature = "push"))]
-fn counting_subscriber<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> Arc<AtomicUsize> {
+pub(super) fn counting_subscriber<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
+) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine
