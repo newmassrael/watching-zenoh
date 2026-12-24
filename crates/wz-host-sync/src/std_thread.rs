@@ -51,6 +51,22 @@ pub fn spawn(
     role: &'static ThreadRole,
     body: impl FnOnce() + Send + 'static,
 ) -> io::Result<StdThread> {
+    start(role, cfg!(feature = "thread-names"), body)
+}
+
+/// [`spawn`], the thread named by its role in every build, as [`ThreadRole::builder`]'s is.
+pub fn spawn_named(
+    role: &'static ThreadRole,
+    body: impl FnOnce() + Send + 'static,
+) -> io::Result<StdThread> {
+    start(role, true, body)
+}
+
+fn start(
+    role: &'static ThreadRole,
+    named: bool,
+    body: impl FnOnce() + Send + 'static,
+) -> io::Result<StdThread> {
     #[cfg(feature = "model")]
     let body = match crate::model::spawn_named(&role.next_name(), body) {
         Ok(started) => {
@@ -69,7 +85,7 @@ pub fn spawn(
             crate::host::Lent::bound().map_err(|code| io::Error::from_raw_os_error(code as i32))?;
         move || lent.run(body)
     };
-    let builder = if cfg!(feature = "thread-names") {
+    let builder = if named {
         role.builder()
     } else {
         Builder::new()
@@ -90,6 +106,11 @@ impl StdThread {
             crate::model::join_place(place);
         }
         self.handle.join()
+    }
+
+    /// Whether the calling thread is this one, which cannot wait for its own end.
+    pub fn is_current(&self) -> bool {
+        self.handle.thread().id() == std::thread::current().id()
     }
 
     /// Whether the thread's body has returned, without waiting for it.
