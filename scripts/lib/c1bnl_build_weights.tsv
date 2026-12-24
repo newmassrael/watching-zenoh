@@ -861,7 +861,7 @@ wz-runtime-posix:3114ffef 8
 wz-runtime-posix:99794072 2
 wz-runtime-posix:b04a22a4 8
 wz-runtime-posix:f7eaebd9 7
-wz-runtime-posix:--test=wz_runtime_posix_system:601e6680 15 wz-runtime-posix:f615049e
+wz-runtime-posix:--test=stream:601e6680 15 wz-runtime-posix:f615049e
 wz-runtime-posix:interfaces::tests::posix:::5290b278 13 wz-runtime-posix:37c0029c
 wz-runtime-posix:multicast::tests::a_:20b2b541 15 wz-runtime-posix:ab6484a3
 wz-runtime-posix:multicast::tests::a_link_:cb51fec3 19 wz-runtime-posix:df3cd4f8

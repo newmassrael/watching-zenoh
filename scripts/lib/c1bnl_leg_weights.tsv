@@ -773,7 +773,7 @@ wz-runtime-posix:*:5d6a678e 5  # wz-runtime-posix --features <2> <whole crate>
 wz-runtime-posix:*:a964664f 5  # wz-runtime-posix --features <1> <whole crate>
 wz-runtime-posix:*:c61cb023 5  # wz-runtime-posix --features <1> <whole crate>
 wz-runtime-posix:*:d866f4e4 5  # wz-runtime-posix --features <1> <whole crate>
-wz-runtime-posix:--test=wz_runtime_posix_system:601e6680 0  # wz-runtime-posix --features <1> --test=wz_runtime_posix_system
+wz-runtime-posix:--test=stream:601e6680 0  # wz-runtime-posix --features <1> --test=stream
 wz-runtime-posix:interfaces::tests::posix:::5290b278 0  # wz-runtime-posix --features <2> interfaces::tests::posix::
 wz-runtime-posix:multicast::tests::a_:20b2b541 0  # wz-runtime-posix --features <2> multicast::tests::a_
 wz-runtime-posix:multicast::tests::a_link_:cb51fec3 0  # wz-runtime-posix --features <2> multicast::tests::a_link_

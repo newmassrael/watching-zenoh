@@ -7426,8 +7426,8 @@
 # The host's TCP dial and listener size each socket as its endpoint states, and a dial of a link
 # kind's layer with it beneath the endpoint's own (`stream-socket-buffers`), read back from the
 # kernel against a socket set directly.
-"wz-runtime-posix:--test=wz_runtime_posix_system:601e6680" = "wz-runtime-posix|hook|--test=wz_runtime_posix_system|"
-"wz-runtime-posix:--test=wz_runtime_posix_system:601e6680 stream-socket-buffers" = ""
+"wz-runtime-posix:--test=stream:601e6680" = "wz-runtime-posix|hook|--test=stream|"
+"wz-runtime-posix:--test=stream:601e6680 stream-socket-buffers" = ""
 
 # The host's interface walk read from Linux's routing socket (`interface-list-no-heap`): the
 # walk and the `getifaddrs` table read the same entries in the same order, and each question
