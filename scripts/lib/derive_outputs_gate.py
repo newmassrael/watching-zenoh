@@ -114,6 +114,7 @@ SEGMENT = "ledger/segment-*.json"
 FILE_ROUND_RUN = "bash scripts/file-round.sh"
 ABI_FILE_RUN = "bash scripts/abi-file.sh"
 TEST_SETS_RUN = re.compile(r"python3 -I scripts/lib/test_sets\.py --file-pending (\S+)")
+CENSUS_COUNT_RUN = test_sets.COUNT_RUN
 SIZE_VIEW_RUN = size_register_gate.WRITE_VIEW_RUN
 SIZE_FILE_RUN = size_register_gate.FILE_LANDED_RUN
 CROSSIMPL_RUN = crossimpl_links.FILE_RUN
@@ -261,7 +262,7 @@ def test_sets_writes(run: str) -> Writes:
         raise Unreadable(f"{run!r} is not `python3 -I scripts/lib/test_sets.py --file-pending <dir>`")
     pending = m.group(1).rstrip("/")
     return writes([(f"{rel(test_sets.RECORD_DIR)}/*.txt", WHOLE), (f"{rel(test_sets.TIMES_DIR)}/*.txt", WHOLE),
-                   (f"{rel(test_sets.SHARDS_DIR)}/*.txt", WHOLE), (f"{pending}/*.txt", CONSUMED), (f"{pending}/{test_sets.GONE_DIR}/*.txt", CONSUMED),
+                   (f"{pending}/*.txt", CONSUMED), (f"{pending}/{test_sets.GONE_DIR}/*.txt", CONSUMED),
                    (f"{pending}/{test_sets.TIMES_DIR.name}/*.txt", CONSUMED)])
 
 
@@ -284,6 +285,8 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
         return abi_file_writes(read(Path("scripts/abi-file.sh")), read)
     if TEST_SETS_RUN.fullmatch(run.strip()):
         return test_sets_writes(run)
+    if run.strip() == CENSUS_COUNT_RUN:
+        return writes([(f"{rel(test_sets.SHARDS_DIR)}/{test_sets.CENSUS_LAYER}.txt", WHOLE)])
     if run.strip() == SIZE_VIEW_RUN:
         return writes([(size_register_gate.VIEW.as_posix(), WHOLE)])
     if run.strip() == SIZE_FILE_RUN:
@@ -349,7 +352,7 @@ def check(bx_text: str, read: Read, segments: list[str], generated: Generated | 
             pattern = (atomic_ledger.STORE.parent / SEGMENT).as_posix()
             findings += [f"{seg}: a ledger segment the store lists and {pattern!r} does not cover"
                          for seg in segments if not covers(pattern, seg)]
-    return findings + chain_findings(actions, consumed)
+    return findings + chain_findings(actions, consumed) + cycle_findings(actions)
 
 
 def chain_findings(actions: dict, consumed: dict[str, set[str]]) -> list[str]:
@@ -381,6 +384,30 @@ def chain_findings(actions: dict, consumed: dict[str, set[str]]) -> list[str]:
                             "is not cached, and no `when` of pending inputs main never holds keeps it idle, "
                             f"so every run of {later} runs it and bx serves no keyless action of a chain")
     return findings
+
+
+def cycle_findings(actions: dict) -> list[str]:
+    """The first cycle of the order bx puts the actions in (its `action_graph::edges`): one runs after
+    each it names in `deps` and each whose outputs or products its inputs can meet, its own left out. bx
+    reads no declaration that has one, so one on main stops every landing."""
+    named = {name: a for name, a in sorted(actions.items()) if isinstance(a, dict)}
+    before = {name: [other for other, b in named.items() if other in (a.get("deps") or []) or other != name and any(
+        may_overlap(i, o) for i in a.get("inputs") or [] for o in (b.get("outputs") or []) + (b.get("products") or []))]
+        for name, a in named.items()}
+    done: set[str] = set()
+
+    def walk(name: str, path: list[str]) -> list[str]:
+        if name in path:
+            return [*path[path.index(name):], name]
+        if name in done:
+            return []
+        found = next((c for other in before[name] if (c := walk(other, [*path, name]))), [])
+        done.add(name)
+        return found
+
+    found = next((c for name in named if (c := walk(name, []))), [])
+    return [f"bx.toml: the actions {' -> '.join(found)} each read what the next writes, or name it in `deps`: bx "
+            "reads no declaration with such a cycle. Name in each action's inputs only what its run reads"] if found else []
 
 
 def tree_read(root: Path) -> Read:
@@ -539,10 +566,27 @@ def selftest() -> int:
     expect("the test records' filing writes the records, their timings, the census's count and the "
            "pending files",
            sorted(test_sets_writes(run)) == sorted(["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt",
-                                            "deploy/test-sets/shards/*.txt",
                                             "deploy/test-sets/pending/*.txt",
                                             "deploy/test-sets/pending/gone/*.txt",
                                             "deploy/test-sets/pending/times/*.txt"]), test_sets_writes(run))
+    # Red if two actions that read each other are taken: on main bx reads none of the file, and no item lands.
+    records = {"inputs": ["t/**"], "outputs": ["t/*.txt"]}
+    count_of = {"inputs": ["t/a.txt", "t/n/c.txt"], "outputs": ["t/n/c.txt"]}
+    round_trip = cycle_findings({"count": count_of, "records": records})
+    expect("two actions that read what each other writes are a cycle, and named",
+           len(round_trip) == 1 and "count -> records -> count" in round_trip[0], round_trip)
+    expect("an action that reads its own output, after one that reads none of it, is no cycle",
+           cycle_findings({"count": count_of, "records": {**records, "inputs": ["t/*.txt"]}}) == [])
+    expect("a cycle through deps is one",
+           len(cycle_findings({"a": {"deps": ["b"]}, "b": {"deps": ["c"]}, "c": {"deps": ["a"]}})) == 1)
+    tree_decl = read_decl_toml(tree_read(ROOT)(BX_TOML))
+    count = [tree_decl["actions"][name] for name in tree_decl["land"]["derive"]
+             if tree_decl["actions"][name].get("run", "").strip() == CENSUS_COUNT_RUN]
+    # Red if a landing that adds a leg and nothing pending leaves the census's count behind: bx calls a
+    # derive for a candidate that moves one of its inputs, and `when` would leave it out again.
+    expect("the landing derives the census's count from the legs, a pending file or none",
+           len(count) == 1 and "when" not in count[0] and {test_sets.LEGS_TABLE, test_sets.CENSUS_WEIGHTS}
+           <= set(count[0]["inputs"]), count)
     view = writes_of(SIZE_VIEW_RUN, read)
     # Red if the view is read as a file an item edits the rest of: it is the register rendered,
     # written whole, so a conflict there is settled by deriving it again.

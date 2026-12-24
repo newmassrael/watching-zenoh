@@ -79,7 +79,7 @@ fn publish_shm_and_capture(
 /// lowlatency + compression + shm on ONE session: all three negotiate, and the
 /// wire is the LEAN bare Push with NO compression BatchHeader — the zenoh
 /// semantics, where a negotiated 0x6 is inert on a lean link.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn lowlatency_suppresses_the_compression_wrap_on_a_composed_session() {
     let pair = establish_capability_pair(true, true, |a| {
         a.set_lowlatency_offer(true);
@@ -130,7 +130,7 @@ async fn lowlatency_suppresses_the_compression_wrap_on_a_composed_session() {
 /// The option-atom TWIN: the SAME offers MINUS lowlatency. Compression is then
 /// active, so the wire is `BatchHeader || Frame(shm-descriptor Put)`. This is what
 /// catches an over-broad suppression that killed the wrap everywhere.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn compression_still_wraps_when_lowlatency_is_not_negotiated() {
     let pair = establish_capability_pair(true, true, |a| {
         a.set_compression_offer(true);

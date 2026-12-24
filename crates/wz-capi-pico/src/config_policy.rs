@@ -1160,7 +1160,6 @@ impl DocumentRows {
         let (Some(node), Some(catalog)) = (node, catalog) else {
             return Err(Refused);
         };
-        let catalog = core::str::from_utf8(catalog).map_err(|_| Refused)?;
         let statement = crate::config_e2e::E2eStatement::read(&node, catalog).ok_or(Refused)?;
         self.e2e = Some(alloc::sync::Arc::new(statement));
         Ok(())

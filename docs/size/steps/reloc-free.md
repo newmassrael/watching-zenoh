@@ -1085,6 +1085,20 @@ goes past the configuration's reading, and is in the order its steps are made. "
 | 11 | K | `tell_groups_declared`, 6 calls in a session that joins no group | 1,147 | 1,100 |
 | | | sum | | 30,810 |
 
+C and E are made in one change (RL-10ce): `ReadEndpoints` cuts and judges each endpoint once and
+every reader of the open takes its rows. Measured at 783cb3c1e25: the call of session 2 is 60,701
+and of session 1 59,549, so 7,316 and 9,091 less than RL-10's step 1, against the 7,300 estimated.
+The one-session stack grew by 392 B with them and is over the reference; that is paid back before F.
+
+D, H, I and K are made in one change (RL-10dhik), each work left out and none moved. A key's row is
+found by one search, which its read, its walk and its insert take, and the walk of a key the config
+does not hold ends there: that is D without a filled structure, as nine keys of an open are left
+once H is made. H asks once whether the config states any of the twelve TLS keys and reads none of
+them where it does not. The endpoints' kinds are not asked: a node learnt after the open can be
+dialled over `tls/` with the session's material, and a file the config names and the open cannot
+read refuses the open as before. I reads the id a byte at a time. K looks for a group before the
+declared row is read.
+
 The end is 38,500 (estimate), 5 % under the reference, which is less than these estimates can
 promise. So each step is measured at its tip, the call of both sessions and the images, and a step
 that saves less than its line stops the list until the table is corrected. Step 1 of RL-10 was not
@@ -1397,8 +1411,46 @@ more, which leaves 3,547. All of it is estimated.
 | sum | 3,547 | |
 
 So with every step above at its fullest (1,676, 366 and 421) the section is still 1,084 B over.
-No step covers that share: it needs a design of its own, of the jump tables first, the
-generated machines' 1,216 B and the 3,832 B of wz's own matches.
+At main 28cedd4587 it was 36,015 B; the pools' payback, landed since, was measured at 34,415 B,
+128 over the library this table stands on, so 1,212 B are left with no step. 7.11 covers them.
+
+### 7.11 The share no step covered: a match in one body, a key's bytes by a mask (RL-tables)
+
+Read by a scan of the disassembly of the package library at 28cedd4587 for a jump through a table
+of 32-bit offsets, none left unresolved: 178 tables in 137 functions, 5,776 B (488 of them the TLS
+library's own), against the reference library's 49 in 42, 5,380 B. The two hold nearly the same
+bytes, so the tables are not why the section is over; they are where the rest of it can be taken.
+
+A. One match, one body (1,000 B, estimated). A match inlined in several functions leaves its
+table in each:
+
+| Match | Copies | Bytes past the first |
+|---|---:|---:|
+| `SendWireError` to `PublishError` (`publish_options.rs`) | 4 | 144 |
+| `leg_outcome` (`push/put.rs`) | 4 | 144 |
+| `TlsError::of` (`wz-tls-mbedtls`, `channel.rs`) | 8 | 112 |
+| `ChainAdmission::named` (`ext_admit/chain.rs`) | 6 | 100 |
+| `SendDeclareError::from` in `send_declare_entity_in` | 3 | 96 |
+| `SessionTables::slots_of` | 3 | 56 |
+| the other 12 matches | 2 or 3 each | 300 |
+
+The body goes out of line and only the error reaches it: a success is answered before the call,
+so a put that is sent pays nothing. `leg_outcome` reads the wire error twice, itself and through
+`PublishError`; one match from `SendWireError` to the answer takes 48 B more.
+
+B. A key's bytes (464 B to 0, estimated). `judge` (two copies) and `Pass::byte`
+(`keyexpr_canon/pass.rs`) and `validate_keyexpr` each hold a table of 29 entries, `#` to `?`, of
+which 24 or 25 are the default. The bytes that are only refused are tested first against one
+64-bit mask; at most three values are left, and the compiler makes no table of fewer than four.
+
+A and B leave the section 252 B under the reference (estimated), on the condition that every step
+of 7.10 lands at its fullest. In reserve, and not planned: the generated machines' selects, 808 B
+to about 424 with the transitions as one table of rows, which is SCE's to generate. No switch of
+the compiler is used: it would move every function's code.
+
+Proof: the scan again on the built library, the tables of A at one copy and none of B; the four
+images; and the instructions of a put, a receive and a declare no higher. After RL-10's steps C
+and E.
 
 ## 8. The imports of the package library
 

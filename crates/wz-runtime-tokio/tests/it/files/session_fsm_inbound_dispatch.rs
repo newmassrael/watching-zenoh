@@ -1022,7 +1022,7 @@ fn r311td_peer_whatami_captures_the_remote_role_both_directions() {
 /// a parse alone takes nothing, which is what stops a replayed OpenAck after
 /// `Established` from rewriting the lease.
 #[cfg(all(feature = "session-unicast-open", feature = "codec-open-body"))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn inbound_openack_captures_peer_advertised_lease_ms() {
     use wz_runtime_tokio::session_glue::poll_and_dispatch_one;
     use wz_runtime_tokio::{LinkEvent, RxFrame};

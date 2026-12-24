@@ -749,6 +749,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_retired_limits(data)
     out += validate_profiles(data.get("profile", []), data.get("policy", []))
     out += validate_facts(data.get("protocol_fact", []))
+    out += basis_shape_findings(data)
     out += validate_images(data)
     out += validate_policy_images(data)
     carrier_problems = validate_policy_capabilities(data)
@@ -783,7 +784,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
 IMAGE_KEYS = {"id", "dir"}
 AXIS_KEYS = {"id", "image", "kconfig", "prompt", "default", "help"}
 OPTION_KEYS = {"id", "axis", "kconfig", "prompt", "requires", "implies", "upstream_on", "features",
-               "help"}
+               "help", "basis"}
 RULE_KEYS = {"image", "when", "features", "defaults"}
 
 
@@ -2159,7 +2160,7 @@ LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "read_by_feature", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
               "pico", "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
-              "derived", "opening", "no_os", "default_from", "layers_owed", "capability", "grows_with"}
+              "derived", "opening", "no_os", "default_from", "layers_owed", "capability", "grows_with", "basis"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
 # from the build would be taken and never read, so a reader of a document refuses it by name.
@@ -3502,7 +3503,7 @@ POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "brought_by", "held_on_by", PACKAGE_ITEM_KEY}
+               "original_default", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis"}
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -3739,7 +3740,7 @@ def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
     return allowed
 
 
-FACT_KEYS = {"id", "pico", "c", "holds", "lacks", "help"}
+FACT_KEYS = {"id", "pico", "c", "holds", "lacks", "help", "basis"}
 FACT_ABIS = ("pico", "c")
 
 
@@ -3977,6 +3978,46 @@ def wire_code_problems(pid: str, pol: dict, choices: list) -> list[str]:
     return []
 
 
+def policy_values(pol: dict) -> list[str]:
+    """The values a policy runs with: a bool's `off` and `on`, a choice's `choices`."""
+    if pol.get("kind") == "bool":
+        return ["off", "on"]
+    return [str(c) for c in pol.get("choices", [])]
+
+
+#: The basis of a value wz declares (docs/design/neutral-basis.md, "Where the basis lives"): the
+#: string of a row of each of `BASIS_ROWS`, and on a policy a table of each of its values to one.
+#: This reader holds where it is and its shape; what a basis says is `neutral_basis_gate.py`'s.
+BASIS_KEY = "basis"
+BASIS_ROWS = ("capability", "axis_option", "limit", "protocol_fact", "profile")
+
+
+def basis_shape_findings(data: dict) -> list[str]:
+    """What is wrong with where a basis is written: a row's is a sentence, and a policy's a table
+    of its own values, each to a sentence."""
+    out: list[str] = []
+    for kind in BASIS_ROWS:
+        for row in data.get(kind, []):
+            said = row.get(BASIS_KEY)
+            if BASIS_KEY in row and (not isinstance(said, str) or not said.strip()):
+                out.append(f"{kind} `{row.get('id', '?')}`: `{BASIS_KEY}` is a sentence, not {said!r}")
+    for pol in data.get("policy", []):
+        if BASIS_KEY not in pol:
+            continue
+        where = f"policy `{pol.get('id', '?')}`"
+        table = pol[BASIS_KEY]
+        if not isinstance(table, dict) or not table:
+            out.append(f"{where}: `{BASIS_KEY}` is a table of each of its values to its basis")
+            continue
+        values = policy_values(pol)
+        for value, said in sorted(table.items()):
+            if value not in values:
+                out.append(f"{where}: `{BASIS_KEY}` names {value!r}, which is not one of its values")
+            elif not isinstance(said, str) or not said.strip():
+                out.append(f"{where}: the basis of {value!r} is a sentence, not {said!r}")
+    return out
+
+
 def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) -> list[str]:
     """What is wrong with a policy's `original_default`: a table of an original (`BASE_ABI`) to
     the value its own build gives the policy, one of the policy's values; zenoh-pico's the
@@ -3991,8 +4032,7 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
     own = pol[ORIGINAL_DEFAULT_KEY]
     if not isinstance(own, dict) or not own:
         return [f"{where}: `{ORIGINAL_DEFAULT_KEY}` is a table of an original to its own value"]
-    values = (["off", "on"] if pol.get("kind") == "bool"
-              else [str(c) for c in pol.get("choices", [])])
+    values = policy_values(pol)
     out: list[str] = []
     for original, value in sorted(own.items()):
         if original not in BASE_ABI:
@@ -4067,7 +4107,7 @@ def note_original_value_problems(pid: str, pol: dict) -> list[str]:
     return out
 
 
-PROFILE_KEYS = {"id", "help", "policies"}
+PROFILE_KEYS = {"id", "help", "policies", "basis"}
 # The profile that states every policy at its `default`, zenoh-pico's own value.
 STANDARD_PROFILE = "standard"
 # The version of the document's format the readers read, and the values of `zext/transport`, the
@@ -13378,6 +13418,30 @@ def cmd_selftest() -> int:
     expect("a `since` past the catalogue is refused",
            policy_refused('since = 3\nhelp = \'\'\'\nFlush early.', 'since = 9\nhelp = \'\'\'\nFlush early.',
                           "`since`"))
+    def with_basis(kind: str, row_id: str, said: object) -> dict:
+        raw = read_decl_toml(with_policy)
+        next(r for r in raw[kind] if r["id"] == row_id)["basis"] = said
+        return raw
+
+    expect("a policy's basis of each of its values validates, read from its subtable",
+           validate_decl(read_decl_toml(
+               with_policy.replace("since = 3\nhelp = '''\nFlush early.\n'''\n",
+                                   "since = 3\nhelp = '''\nFlush early.\n'''\n"
+                                   '\n[policy.basis]\non = "use: flush at once."\n'))) == []
+           and validate_decl(with_basis("policy", "wire-mode", {"os-default": "use: x."})) == [])
+    expect("a policy's basis that names no value of it is refused",
+           any("`basis` names 'loud'" in p
+               for p in validate_decl(with_basis("policy", "wire-mode", {"loud": "use: x."}))))
+    expect("a policy's basis that is not a table of its values is refused",
+           any("`basis` is a table" in p
+               for p in validate_decl(with_basis("policy", "wire-mode", "use: x.")))
+           and any("the basis of 'off' is a sentence" in p
+                   for p in validate_decl(with_basis("policy", "wire-mode", {"off": " "}))))
+    cap_id = read_decl_toml(with_policy)["capability"][0]["id"]
+    expect("a row's basis is a sentence",
+           validate_decl(with_basis("capability", cap_id, "use: x.")) == []
+           and any(f"capability `{cap_id}`: `basis` is a sentence" in p
+                   for p in validate_decl(with_basis("capability", cap_id, ["use: x."]))))
     expect("a choice listing a value twice is refused",
            policy_refused('["os-default", "on", "off"]', '["os-default", "on", "on"]', "listed twice"))
     expect("a policy declared twice is refused",
