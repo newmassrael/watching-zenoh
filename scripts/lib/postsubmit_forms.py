@@ -24,10 +24,12 @@ newest tip:
 
 1. The landings since the last one read are read, each alone, for every form its change asks for
    (`leg_forms.forms`): those forms are OWED, with the landing that asked first.
-2. The forms are taken in this order: the red ones, the owed ones, then the one that has gone longest without an
-   answer. `TURN_FORMS` of them are compiled.
+2. The forms are taken in this order: the red ones, the owed ones (each landing's first `leg_forms.LAND_FIRST`
+   before the rest of any), then the one that has gone longest without an
+   answer, one of which goes after each `OLDEST_AFTER` owed ones. `TURN_FORMS` of them are compiled.
 3. A form that compiled over the same command and the same inputs (`leg_forms.read_key`, the derivation its bx unit
-   is given) is answered by that verdict and compiled no more. The verdicts are this tier's receipts, beside its
+   is given) is answered by that verdict and compiled no more. One whose run read past those inputs answers no
+   other tree (`leg_forms.judged_key`). The verdicts are this tier's receipts, beside its
    others in the clone's store; bx's own cache is not asked and not changed.
 
 Main moves faster than its forms compile, so a tip is given an answer of some forms and never of all: what is said
@@ -56,6 +58,7 @@ import argparse
 import contextlib
 import datetime as dt
 import io
+import itertools
 import json
 import os
 import re
@@ -83,6 +86,9 @@ KNOWN, LOG = "known.json", "log"
 MAIN_REF = "refs/wz/postsubmit-forms/main"
 #: How many forms a turn compiles.
 TURN_FORMS = 10
+#: After how many forms a landing asked for one goes that has waited longest: landings may ask for forms
+#: faster than turns compile them, and a form none of them asks for would then never be compiled.
+OLDEST_AFTER = 4
 #: How many landings a turn reads, and the seconds it gives to choosing: what is left is the next turn's.
 TURN_LANDINGS, CHOOSE_SECS = 20, 300.0
 #: What the queue does with a candidate while no turn starts, and how often and how long a turn waits for its end.
@@ -133,13 +139,21 @@ class Chosen(NamedTuple):
 
 
 def order(doc: dict, every: dict[str, leg_forms.Form]) -> list[str]:
-    """The forms in the order a turn takes them: the red ones, the owed ones, then the longest unanswered first."""
+    """The forms in the order a turn takes them: the red ones, then the owed ones, what a landing ranks among its first
+    `leg_forms.LAND_FIRST` before what any ranks past them, with one of the others after each `OLDEST_AFTER` of them,
+    then the rest of the others, the longest unanswered first."""
     def since(unit: str) -> tuple[float, str]:
         return doc["passed"].get(unit, {}).get("at", 0), unit
 
-    red = sorted(u for u in doc["red"] if u in every)
-    owed = [u for u in doc["owed"] if u in every and u not in doc["red"]]
-    return red + owed + sorted((u for u in every if u not in doc["red"] and u not in doc["owed"]), key=since)
+    out = sorted(u for u in doc["red"] if u in every)
+    others = iter(sorted((u for u in every if u not in doc["red"] and u not in doc["owed"]), key=since))
+    owed = sorted((u for u in doc["owed"] if u in every and u not in doc["red"]),
+                  key=lambda u: doc["owed"][u]["rank"] > leg_forms.LAND_FIRST)
+    for n, unit in enumerate(owed, 1):
+        out.append(unit)
+        if n % OLDEST_AFTER == 0:
+            out += itertools.islice(others, 1)
+    return out + list(others)
 
 
 def choose(doc: dict, every: dict[str, leg_forms.Form], tip: str, now: float, key_of: Callable[[leg_forms.Form], str],
@@ -175,8 +189,9 @@ def owe(root: Path, doc: dict, tip: str, report_of: Callable[[str], leg_forms.Re
         return said
     for landing in _first_parents(root, last, tip)[:TURN_LANDINGS]:
         try:
-            for _, form, _ in report_of(landing).part():
-                doc["owed"].setdefault(form.unit_id(), landing)
+            for rank, form, _ in report_of(landing).part():
+                row = doc["owed"].setdefault(form.unit_id(), {"by": landing, "rank": rank})
+                row["rank"] = min(row["rank"], rank)
         except (GitError, leg_forms.Unread, ValueError) as err:
             said.append(f"the forms the landing {landing[:12]} asks for could not be read: {err}")
         doc["read"] = landing
@@ -208,7 +223,7 @@ def blame(root: Path, doc: dict, tip: str, broke: list[tuple[leg_forms.Form, str
         unit = form.unit_id()
         low = doc["passed"].get(unit, {}).get("commit", "")
         if not low and unit in doc["owed"]:
-            low = git(root, "rev-parse", f"{doc['owed'][unit]}^1").decode().strip()
+            low = git(root, "rev-parse", f"{doc['owed'][unit]['by']}^1").decode().strip()
         if low and low != tip and ledger.is_ancestor(root, low, tip):
             known.setdefault(low, []).append(form)
     where: dict[str, tuple[str, str]] = {}
@@ -251,6 +266,7 @@ def judge(root: Path, tip: str, doc: dict, now: float, clock: Callable[[], float
         broke = []
         for form, key in chosen.run:
             unit = form.unit_id()
+            key = leg_forms.judged_key(form, key, ran.results.get(unit, {}), tree)
             if ran.results.get(unit, {}).get("exit") == 0:
                 doc["passed"][unit] = {"key": key, "commit": tip, "at": now}
                 doc["red"].pop(unit, None)
@@ -468,6 +484,7 @@ def selftest() -> int:
     asked: list[tuple[str, list[str]]] = []
     silent: set[str] = set()
     wordless: set[str] = set()
+    noted: set[str] = set()
 
     def fleet(root: Path, commit: str, units: list[dict]) -> leg_forms.Ran:
         """Compiles nothing: says of each unit what a compiler would of its package (`queue_forms._broken`)."""
@@ -477,7 +494,8 @@ def selftest() -> int:
         if commit in silent:
             return leg_forms.Ran(2, {}, {})
         why = {n: queue_forms._broken(tree, p) for n, p in names.items()}
-        rows = {n: {"name": n, "exit": 1 if w or commit in wordless else 0} for n, w in why.items()}
+        rows = {n: {"name": n, "exit": 1 if w or commit in wordless else 0, "note": "it read x" if n in noted else ""}
+                for n, w in why.items()}
         return leg_forms.Ran(1 if any(r["exit"] for r in rows.values()) else 0, rows,
                              {f"host-{n.replace(':', '_')}.log": f"FAIL\n{w}\n" for n, w in why.items() if w})
 
@@ -523,6 +541,11 @@ def selftest() -> int:
         doc = turn_at(note, doc)
         expect("a landing no form reads moves no form, and the tip is answered",
                asked == [] and answers(doc["tips"][note]) == 3 and doc["passed"][app]["commit"] == note, (asked, doc))
+        noted.add(extra)
+        wide = turn_at(note, turn_at(note, fresh()))
+        # Red if a verdict taken over the whole tree answers for the files the form was declared to read.
+        expect("a form whose run read past its inputs is compiled again", asked == [(note, [extra])], (asked, wide))
+        noted.clear()
         old = {**doc, "passed": {**doc["passed"], extra: {**doc["passed"][extra], "at": 1}}}
         turn_at(fx.commit({"w/engine/src/lib.rs": "//! one\n" + lib}), old, first=1, asks={})
         expect("the longest unanswered goes first", [names for _, names in asked] == [[extra]], asked)
@@ -567,14 +590,24 @@ def selftest() -> int:
         expect("a form a landing asks for goes first, and is compiled at its parent when it fails",
                owed["red"][app]["named"] and owed["red"][app]["tip"] == broken and asked[0] == (broken, [app])
                and owed["owed"] == {} and owed["read"] == broken, (owed, asked))
-        some = {**fresh(), "red": {app: {}}, "owed": {extra: "x"}, "passed": {plain: {"at": 5}}}
+        some = {**fresh(), "red": {app: {}}, "owed": {extra: {"by": "x", "rank": 1}}, "passed": {plain: {"at": 5}}}
         every = forms_at(broken)
         expect("the red come first, then the owed, then the rest", order(some, every) == [app, extra, plain], order(some, every))
+        many = {f"u{n}": None for n in range(12)}
+        waiting = {**fresh(), "owed": {f"u{n}": {"by": "x", "rank": 1} for n in range(9)}, "passed": {f"u{n}": {"at": 20 - n} for n in range(9, 12)}}
+        # Red if forms no landing asks for wait until none is asked for.
+        expect("one that waited longest goes after each few a landing asked for",
+               order(waiting, many) == ["u0", "u1", "u2", "u3", "u11", "u4", "u5", "u6", "u7", "u10", "u8", "u9"],
+               order(waiting, many))
+        ranked = {**fresh(), "owed": {"u0": {"by": "x", "rank": leg_forms.LAND_FIRST + 1}, "u1": {"by": "y", "rank": 1}}}
+        # Red if the many forms one landing asks for last go before the first of the next.
+        expect("what a landing ranks first goes before what another ranks past the cut",
+               order(ranked, {"u0": None, "u1": None}) == ["u1", "u0"], order(ranked, {"u0": None, "u1": None}))
         ticks = iter([0.0, 0.0, CHOOSE_SECS + 1])
         got_one = choose(fresh(), every, broken, 1.0, lambda f: f.package, 9, lambda: next(ticks))
         expect("choosing ends by the clock", len(got_one.run) == 1, got_one)
         gone = turn_at(fx.commit({row_table.LEGS_TABLE: row_table.legs_text([])}),
-                       {**doc, "red": {extra: got}, "owed": {extra: broken}, "read": broken}, asks={})
+                       {**doc, "red": {extra: got}, "owed": {extra: {"by": broken, "rank": 1}}, "read": broken}, asks={})
         expect("a form no leg names any more is neither red nor owed",
                extra not in {**gone["red"], **gone["owed"], **gone["passed"]} and gone["forms"] == sorted([plain, app]), gone)
 
@@ -584,7 +617,7 @@ def selftest() -> int:
         silent.add(dead)
         nothing = turn_at(dead, {**fresh(), "read": start_at}, asks={dead: [app]})
         expect("a turn no machine answered is no answer, and what a landing asked stays asked",
-               answers(nothing["tips"][dead]) == 0 and nothing["owed"] == {app: dead} and nothing["red"] == {}
+               answers(nothing["tips"][dead]) == 0 and nothing["owed"] == {app: {"by": dead, "rank": 1}} and nothing["red"] == {}
                and "the set ended 2" in nothing["tips"][dead]["why"], nothing)
         silent.clear()
         wordless.add(dead)

@@ -127,6 +127,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import types
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -1421,8 +1422,9 @@ def key_of(command: str, read: Reads, entries: Mapping[str, object]) -> str:
     | listed | the names in each directory a build script's package is listed from, and in the runner's |
     | looked | every name below each directory whose files are asked for their time or their being there |
 
-    A bx unit whose run read past them is unmeasured, so a verdict kept under the key read nothing else of
-    the tree. What it leaves out is the machine's: the C compiler, and a cargo configuration in the home."""
+    What it leaves out is the machine's: the C compiler, and a cargo configuration in the home. A run that
+    read past them is said so by bx, which then judges the unit over the whole tree: that verdict is of
+    `tree_key`, and of no key of these."""
     def below(d: str, deep: bool) -> list[str]:
         at = f"{d}/" if d else ""
         rest = (e[len(at):] for e in entries if e.startswith(at))
@@ -1443,7 +1445,19 @@ def read_key(form: Form, tree: GitTree) -> str:
     try:
         return key_of(form.command(), reads(form, tree), tree.entries)
     except Unread:
-        return hashlib.sha256(f"{form.command()}\0{tree.tree}".encode()).hexdigest()
+        return tree_key(form, tree)
+
+
+def tree_key(form: Form, tree: GitTree) -> str:
+    """The key of a verdict of the form that is of every file of `tree`."""
+    return hashlib.sha256(f"{form.command()}\0{tree.tree}".encode()).hexdigest()
+
+
+def judged_key(form: Form, key: str, row: dict, tree: GitTree) -> str:
+    """The key the verdict of a results line is of: `key`, the form's own, or the whole tree's where bx says
+    something of the verdict. It says so of one its unit gave over the whole tree, having read what its inputs do
+    not name (bx RFC 0020, 5.2), and of no ordinary pass; any other word is held against the key as well."""
+    return tree_key(form, tree) if row.get("note") else key
 
 
 def form_mem_gb(env: Mapping[str, str]) -> float | None:
@@ -2415,6 +2429,12 @@ def selftest() -> None:
         assert "w/tool/**" not in scripted, scripted
         # Red if what cargo only looks at is given as names alone: the copy would refuse the look.
         assert f"{LOOK}w/tool/**/" in scripted, scripted
+
+    # A verdict bx says something of is of the whole tree: red if it is kept by what the form was declared to read.
+    whole = types.SimpleNamespace(tree="t")
+    said_whole = {"exit": 0, "note": "it read w/tool/Cargo.toml, which its inputs do not name"}
+    assert judged_key(locked, "k", {"exit": 0, "note": ""}, whole) == judged_key(locked, "k", {"exit": 0}, whole) == "k"
+    assert judged_key(locked, "k", said_whole, whole) == tree_key(locked, whole) != "k"
 
     # Each part of a key is of what it says: red if one is dropped, or if the names of a listing hold more than
     # names or fewer than its own.

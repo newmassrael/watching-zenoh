@@ -98,8 +98,9 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   all where another gate refused. The forms past 30 are named in its
   output and compile after the landing, in the postsubmit tier
   (`scripts/lib/postsubmit_forms.py`): a turn compiles ten forms of main's
-  tip, the red ones first, then those a landing asked for, then the longest
-  unanswered, and keeps each answer by the digest of the command and of
+  tip, the red ones first, then those a landing asked for (each landing's
+  first 30 before the rest of any), one that has waited longest after each
+  four of them, and keeps each answer by the digest of the command and of
   every file it reads (`leg_forms.key_of`). `scripts/land.sh` starts a turn
   after each submission, one at a time in a clone and none while the queue
   makes a candidate, and prints what is known, as `--status` does: each red
