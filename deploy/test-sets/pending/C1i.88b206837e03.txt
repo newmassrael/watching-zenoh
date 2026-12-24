@@ -1,0 +1,29 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::a_hello_surfaces_its_version_role_and_zid" = ""
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::a_locator_less_hello_does_not_end_an_exit_on_first_window" = ""
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::a_locator_less_hello_is_still_a_discovered_peer" = ""
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::a_malformed_hello_neither_records_nor_ends_an_exit_on_first_window" = ""
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::a_multi_locator_hello_surfaces_every_locator" = ""
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::a_survey_window_records_every_responder_and_stays_awaiting" = ""
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::a_timed_out_window_records_no_hello" = ""
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::an_exit_on_first_window_stops_at_the_first_hello" = ""
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::every_observed_datagram_lands_in_exactly_one_accumulator" = ""
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::one_scout_carries_the_whole_survey_window" = ""
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::record_hello_extracts_first_locator" = ""
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::scout_emit_stages_framed_datagram" = ""
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::scout_timeout_leaves_no_locator" = ""
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::the_dial_target_is_the_first_captured_locator_and_a_later_peer_cannot_move_it" = ""
+"C1i :: wz-runtime-tokio|src/lib.rs|scouting_glue::tests::the_self_echo_verdict_follows_our_own_zid" = ""
+"C1i scout fan-out :: wz-runtime-tokio|src/lib.rs|scouting_fanout::tests::a_window_without_a_group_socket_is_a_window_when_something_can_ask" = ""
+"C1i scout fan-out :: wz-runtime-tokio|src/lib.rs|scouting_fanout::tests::an_address_that_cannot_be_a_pin_is_refused_by_name" = ""
+"C1i scout fan-out :: wz-runtime-tokio|src/lib.rs|scouting_fanout::tests::an_empty_offer_binds_one_unpinned_ask_socket_of_its_own" = ""
+"C1i scout fan-out :: wz-runtime-tokio|src/lib.rs|scouting_fanout::tests::an_empty_offer_binds_the_wildcard_only_where_the_window_asks_on_it" = ""
+"C1i scout fan-out :: wz-runtime-tokio|src/lib.rs|scouting_fanout::tests::each_ask_socket_leaves_by_the_interface_it_was_given" = ""
+"C1i scout fan-out :: wz-runtime-tokio|src/lib.rs|scouting_fanout::tests::each_ask_socket_loops_back_as_its_snapshot_says" = ""
+"C1i scout fan-out :: wz-runtime-tokio|src/lib.rs|scouting_fanout::tests::every_offered_address_becomes_one_ask_socket" = ""
+"C1i scout fan-out :: wz-runtime-tokio|src/lib.rs|scouting_fanout::tests::with_no_ask_socket_the_group_socket_asks_and_says_so" = ""
