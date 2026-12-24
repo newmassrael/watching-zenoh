@@ -5,6 +5,11 @@
 //! (`crate::sim_world`): what a token's coming and going tells a subscriber and answers a get, read
 //! once the world rests or the get ended, with no wait on the host's clock.
 
+#[cfg(feature = "interest-answer")]
+use super::pair::across;
+#[cfg(all(feature = "interest-answer", feature = "liveliness-get"))]
+use super::pair::{across_where, Acts};
+use super::pair::{on_key, undeclare_subscriber};
 use super::*;
 use crate::sim_world::World;
 
@@ -29,6 +34,134 @@ unsafe extern "C" fn count_tokens(
             _ => 0,
         };
     }
+}
+
+/// A token of `key` on `session`.
+fn token_of(session: &z_owned_session_t, key: &str) -> crate::abi::z_owned_liveliness_token_t {
+    on_key(key, |ke| {
+        // SAFETY: the token is a local handed on; the session and the key stand for the call.
+        unsafe {
+            let mut token: crate::abi::z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                crate::liveliness::z_liveliness_declare_token(
+                    z_session_loan(session),
+                    &mut token,
+                    ke,
+                    std::ptr::null()
+                ),
+                Z_OK
+            );
+            token
+        }
+    })
+}
+
+fn retract(mut token: crate::abi::z_owned_liveliness_token_t) {
+    // SAFETY: a token the test declared, moved in.
+    let undeclared = unsafe {
+        crate::liveliness::z_liveliness_undeclare_token(
+            (&mut token as *mut crate::abi::z_owned_liveliness_token_t)
+                .cast::<crate::abi::z_moved_liveliness_token_t>(),
+        )
+    };
+    assert_eq!(undeclared, Z_OK);
+}
+
+/// A liveliness subscriber of `key` on `session`, told of the tokens that stand where `history`
+/// asks for them, and what it was told.
+fn watcher_of(
+    session: &z_owned_session_t,
+    key: &str,
+    history: bool,
+) -> (crate::abi::z_owned_subscriber_t, &'static Tokens) {
+    let tokens: &'static Tokens = Box::leak(Box::default());
+    let watcher = on_key(key, |ke| {
+        // SAFETY: the closure, the options and the subscriber are locals handed on; the context is
+        // 'static, and the session and the key stand for the call.
+        unsafe {
+            let mut closure: crate::abi::z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(count_tokens),
+                None,
+                (tokens as *const Tokens).cast_mut().cast(),
+            );
+            let mut options = crate::liveliness::z_liveliness_subscriber_options_t { history };
+            let mut subscriber: crate::abi::z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::liveliness::z_liveliness_declare_subscriber(
+                    z_session_loan(session),
+                    &mut subscriber,
+                    ke,
+                    (&mut closure as *mut crate::abi::z_owned_closure_sample_t)
+                        .cast::<crate::abi::z_moved_closure_sample_t>(),
+                    &mut options,
+                ),
+                Z_OK
+            );
+            subscriber
+        }
+    });
+    (watcher, tokens)
+}
+
+/// A liveliness get is answered once with the token the other of two sessions that meet holds.
+/// Turned red by a session that answers no get of the other's.
+///
+/// A plain peer that asks for its client's token is left out. It asks a client nothing, as zenoh's
+/// does, but zenoh's answers with the token its client declared to it
+/// (`zenoh/src/net/routing/dispatcher/interests.rs` @ `hats[region].send_current_tokens(`) and this
+/// engine's `issue_get` answers with its own alone: the fix of that takes the condition out.
+#[cfg(all(feature = "interest-answer", feature = "liveliness-get"))]
+#[test]
+fn a_token_that_stands_answers_the_other_sessions_get() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    const ON: &str = "wz/coop/standing";
+    across_where(
+        |meeting, holds| {
+            meeting.gateway.is_some() || meeting.dialler != "client" || holds != Acts::Dialler
+        },
+        |world, holding, asking| {
+            let token = token_of(holding, ON);
+            world.turns_to_rest();
+            let asked: &'static Answered = Box::leak(Box::default());
+            let taken = on_key(ON, |ke| {
+                // SAFETY: the session and the key stand for the call; the context is 'static.
+                unsafe { get_tokens(asking, ke, asked) }
+            });
+            assert_eq!(taken, Z_OK);
+            world.turns_until("the get ends", || asked.ended.load(SeqCst) == 1);
+            assert_eq!(asked.replies.load(SeqCst), 1);
+            retract(token);
+        },
+    );
+}
+
+/// A subscriber that asks for the tokens that stand is told once of the one the other of two
+/// sessions that meet holds, and once of its retraction; one that does not ask is told of no token
+/// that stood before it. Turned red by a history that is not asked for, or one given unasked.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_token_that_stands_is_told_to_a_subscriber_that_asks_for_it() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    const ON: &str = "wz/coop/standing";
+    across(|world, holding, asking| {
+        let token = token_of(holding, ON);
+        world.turns_to_rest();
+        let (with_history, told) = watcher_of(asking, ON, true);
+        let (without, told_without) = watcher_of(asking, ON, false);
+        world.turns_to_rest();
+        assert_eq!(told.alive.load(SeqCst), 1, "what stands");
+        assert_eq!(told_without.alive.load(SeqCst), 0, "not asked for");
+        retract(token);
+        world.turns_to_rest();
+        assert_eq!(told.gone.load(SeqCst), 1);
+        for watcher in [with_history, without] {
+            undeclare_subscriber(watcher);
+        }
+    });
 }
 
 /// A token the peer declares is told to the client's liveliness subscriber as a PUT, and its
@@ -524,46 +657,8 @@ fn a_sessions_liveliness_subscriber_hears_its_own_token_come_and_go() {
 /// twice and go at the first retraction.
 #[test]
 fn a_key_two_peers_hold_goes_with_the_last_of_them() {
-    use crate::abi::{
-        z_moved_closure_sample_t, z_moved_liveliness_token_t, z_moved_subscriber_t,
-        z_owned_closure_sample_t, z_owned_liveliness_token_t, z_owned_subscriber_t,
-        z_view_keyexpr_t,
-    };
-    use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-    use crate::liveliness::{
-        z_liveliness_declare_subscriber, z_liveliness_declare_token, z_liveliness_undeclare_token,
-    };
     use std::sync::atomic::Ordering::SeqCst;
 
-    let token_of = |session: &z_owned_session_t, key: &str| {
-        let key = CString::new(key).unwrap();
-        // SAFETY: the token and the view are locals over a string that stands for the call.
-        unsafe {
-            let mut view: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
-            let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
-            assert_eq!(
-                z_liveliness_declare_token(
-                    z_session_loan(session),
-                    &mut token,
-                    z_view_keyexpr_loan(&view),
-                    std::ptr::null()
-                ),
-                Z_OK
-            );
-            token
-        }
-    };
-    let retract = |mut token: z_owned_liveliness_token_t| {
-        // SAFETY: a token declared above, moved in.
-        let undeclared = unsafe {
-            z_liveliness_undeclare_token(
-                (&mut token as *mut z_owned_liveliness_token_t)
-                    .cast::<z_moved_liveliness_token_t>(),
-            )
-        };
-        assert_eq!(undeclared, Z_OK);
-    };
     const KEY: &str = "wz/coop/two/holders";
     for two_ids in [false, true] {
         let world = World::new();
@@ -583,34 +678,7 @@ fn a_key_two_peers_hold_goes_with_the_last_of_them() {
         let first = world.opened(&peer(nowhere(), endpoint.clone()), "the first holder");
         let second = world.opened(&peer(nowhere(), endpoint), "the second holder");
         world.turns_to_rest();
-        let tokens: &'static Tokens = Box::leak(Box::default());
-        let key = CString::new(KEY).unwrap();
-        // SAFETY: the closure, the view and the subscriber are locals handed on; the context is
-        // 'static.
-        let mut subscriber = unsafe {
-            let mut view: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
-            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
-            crate::sub::z_closure_sample(
-                &mut closure,
-                Some(count_tokens),
-                None,
-                (tokens as *const Tokens).cast_mut().cast(),
-            );
-            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
-            assert_eq!(
-                z_liveliness_declare_subscriber(
-                    z_session_loan(&*listener),
-                    &mut subscriber,
-                    z_view_keyexpr_loan(&view),
-                    (&mut closure as *mut z_owned_closure_sample_t)
-                        .cast::<z_moved_closure_sample_t>(),
-                    std::ptr::null_mut(),
-                ),
-                Z_OK
-            );
-            subscriber
-        };
+        let (watcher, tokens) = watcher_of(&listener, KEY, false);
         // How often the key was told to have come and to have gone, once the world rests.
         let told = || {
             world.turns_to_rest();
@@ -631,13 +699,7 @@ fn a_key_two_peers_hold_goes_with_the_last_of_them() {
         retract(second_token);
         assert_eq!(told(), (1, 1), "two ids {two_ids}: nobody holds it");
         elsewhere.into_iter().for_each(retract);
-        // SAFETY: the subscriber declared above, moved in.
-        let undeclared = unsafe {
-            crate::sub::z_undeclare_subscriber(
-                (&mut subscriber as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>(),
-            )
-        };
-        assert_eq!(undeclared, Z_OK);
+        undeclare_subscriber(watcher);
         world.end([second, first, listener]);
     }
 }
