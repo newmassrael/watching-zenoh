@@ -74,6 +74,8 @@ mod wait;
 use ports::Ports;
 #[cfg(feature = "listen")]
 pub use wait::PortsFound;
+#[cfg(any(feature = "listen", feature = "group"))]
+pub use wait::{gather_faces, FacesNamed, QuietKept, RowRead, Stirred};
 pub use wait::{
     put_face_entries, wait_bound, wait_rows, FaceEntry, LentRows, NoRowsLent, RowsLent, WaitRows,
     WaitedFaces,
@@ -1407,6 +1409,13 @@ const READ_BUFFER_BACK: u32 = 1 << 6;
 const READ_CLOSE_SHIFT: u32 = 8;
 /// The byte of a read's word its link's Close is held in.
 const READ_CLOSE_MASK: u64 = 0xff;
+/// The bits of a read's word that owe its link a step, or a wait on more than its input.
+#[cfg(any(feature = "listen", feature = "group"))]
+const READ_UNREST: u32 = READ_HOLDS_INPUT
+    | READ_WAITS_FOR_BUFFER
+    | READ_WAITS_FOR_ROOM
+    | READ_STOPPED
+    | READ_BUFFER_BACK;
 
 impl ReadFacts {
     /// What the read tells of `link`, the link it steps, read as the type its pump reads it as,
@@ -1447,28 +1456,15 @@ impl ReadFacts {
 
     /// The facts as one word, written at once.
     fn word(self) -> u32 {
-        let mut word = 0;
-        if self.established {
-            word |= READ_ESTABLISHED;
-        }
-        if self.holds_input {
-            word |= READ_HOLDS_INPUT;
-        }
-        if self.waits_for_buffer {
-            word |= READ_WAITS_FOR_BUFFER;
-        }
-        if self.waits_for_room {
-            word |= READ_WAITS_FOR_ROOM;
-        }
-        if self.reads_stopped {
-            word |= READ_STOPPED;
-        }
-        if self.peer_closed {
-            word |= READ_PEER_CLOSED;
-        }
-        // The session's words of its reasons fit the byte; one that did not would read as none.
-        word |= u32::try_from(self.close_word & READ_CLOSE_MASK).unwrap_or(0) << READ_CLOSE_SHIFT;
-        word
+        // Each bit is a product, so no fact is a branch.
+        u32::from(self.established).wrapping_mul(READ_ESTABLISHED)
+            | u32::from(self.holds_input).wrapping_mul(READ_HOLDS_INPUT)
+            | u32::from(self.waits_for_buffer).wrapping_mul(READ_WAITS_FOR_BUFFER)
+            | u32::from(self.waits_for_room).wrapping_mul(READ_WAITS_FOR_ROOM)
+            | u32::from(self.reads_stopped).wrapping_mul(READ_STOPPED)
+            | u32::from(self.peer_closed).wrapping_mul(READ_PEER_CLOSED)
+            // The byte of the mask, so nothing is cut off: the session's words of its reasons fit it.
+            | ((self.close_word & READ_CLOSE_MASK) as u32) << READ_CLOSE_SHIFT
     }
 
     /// The facts `word` holds ([`Self::word`]): a wait for a buffer a buffer came back for since
@@ -1484,6 +1480,42 @@ impl ReadFacts {
             close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
             peer_closed: word & READ_PEER_CLOSED != 0,
         }
+    }
+}
+
+/// What a step of a link's receive changed in what its read tells ([`SiteFacts::tell_step`]): the
+/// read's word before and as told, compared as words, so a step that changed nothing, as most
+/// do, takes none of its facts apart. The turn of no link changes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadTurn {
+    was: u32,
+    now: u32,
+}
+
+impl ReadTurn {
+    /// Whether the step changed anything the read tells: nothing below holds of one that did not.
+    #[inline(always)]
+    pub fn is_change(self) -> bool {
+        self.was != self.now
+    }
+
+    /// Whether the link's session moved: it was established, or staged a Close, or its peer's
+    /// came, or one of them went.
+    pub fn moves_link(self) -> bool {
+        const LINK: u32 =
+            READ_ESTABLISHED | READ_PEER_CLOSED | (READ_CLOSE_MASK as u32) << READ_CLOSE_SHIFT;
+        (self.was ^ self.now) & LINK != 0
+    }
+
+    /// Whether the step established the link's session.
+    pub fn establishes(self) -> bool {
+        self.now & !self.was & READ_ESTABLISHED != 0
+    }
+
+    /// Whether the link waits for a buffer that it did not wait for before the step.
+    pub fn begins_buffer_wait(self) -> bool {
+        const WAIT: u32 = READ_WAITS_FOR_BUFFER | READ_BUFFER_BACK;
+        self.was & WAIT != READ_WAITS_FOR_BUFFER && self.now & WAIT == READ_WAITS_FOR_BUFFER
     }
 }
 
@@ -1519,6 +1551,21 @@ pub enum PlacedWait {
     OwnLoop,
     /// A link whose input is waited on by this.
     On(WaitOn),
+}
+
+/// What a read's wait reads of a row in one look at its words ([`SiteFacts::look_row`]).
+#[cfg(any(feature = "listen", feature = "group"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowLook {
+    /// Whether the row's link is established ([`ReadFacts::established`]).
+    pub established: bool,
+    /// Whether the row's link holds input its next step reads at once, so there is no wait
+    /// ([`FaceEntry::Holds`]).
+    pub holds: bool,
+    /// How often the row told what its link waits on, where that alone is its entry: the link is
+    /// waited on for its input or the row gives none, and neither its room, another's buffer nor a
+    /// timer of its stack is read for it. `None` where the entry is to be read ([`row_wait`]).
+    pub told: Option<u32>,
 }
 
 /// The wait's word of a link that waits in its own loop: the kind of the three top bits that no
@@ -1689,6 +1736,26 @@ impl SiteFacts {
         self.read.store(facts.word(), Ordering::Release);
     }
 
+    /// What telling `facts` changes in what the read last told ([`Self::tell_step`]).
+    #[inline(always)]
+    pub fn step(&self, facts: ReadFacts) -> ReadTurn {
+        ReadTurn {
+            was: self.read.load(Ordering::Acquire),
+            now: facts.word(),
+        }
+    }
+
+    /// Tell the facts of the turn `step` ([`Self::step`]), as [`Self::tell`] tells them: a turn
+    /// that changes nothing writes nothing. A buffer given back since the turn was read
+    /// ([`Self::buffer_back`]) stays marked then, on the word whose wait it answers.
+    #[inline(always)]
+    pub fn tell_step(&self, step: ReadTurn) {
+        if step.is_change() {
+            let _one = self.one_teller();
+            self.read.store(step.now, Ordering::Release);
+        }
+    }
+
     /// A receive buffer came back, given by another face's read or found by this one's after it
     /// told its link waits for one: where the word the read told waits for a buffer, it says the
     /// link's input is read at once from now on, until the read tells anew. Whether it was marked.
@@ -1764,6 +1831,85 @@ impl SiteFacts {
         match word {
             0 => PlacedWait::None,
             word => WaitOn::unpacked(word).map_or(PlacedWait::OwnLoop, PlacedWait::On),
+        }
+    }
+
+    /// What a read's wait reads of the row first: with the same count told twice, the row's
+    /// entry ([`row_wait`]) is the same. The count is read before the read's word and the writes, as
+    /// `row_wait` reads what the count guards before them.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    pub fn look_row(&self) -> RowLook {
+        let told = self.wait_seq.load(Ordering::Acquire);
+        let word = self.read.load(Ordering::Acquire);
+        let plain = self.rests_at(word);
+        // A stack's own timer moves with no tell.
+        let plain = plain && !cfg!(wz_link_steps) && told & 1 == 0;
+        RowLook {
+            established: word & READ_ESTABLISHED != 0,
+            holds: !plain && self.read().holds_input && self.placed_wait() != PlacedWait::None,
+            told: plain.then_some(told),
+        }
+    }
+
+    /// Whether the row, turned by the holder of the face's read with no look at its link's life,
+    /// leaves its link waited on for its input alone, as [`Self::look_row`] reads it: whether the
+    /// link is established then, and `None` where it owes a step or waits on more. What the wait
+    /// names is told by that holder alone, as it places a link or lets one go, so the entry the
+    /// row had before the turn is its entry still.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    pub fn turned_to_rest(&self) -> Option<bool> {
+        let word = self.read.load(Ordering::Acquire);
+        (self.rests_at(word) && !cfg!(wz_link_steps)).then_some(word & READ_ESTABLISHED != 0)
+    }
+
+    /// Whether the link is waited on for its input alone, the read's word being `word`: nothing
+    /// held, stopped or waited for beside it, no input sorted for it and no write owed.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn rests_at(&self, word: u32) -> bool {
+        let rests = word & READ_UNREST == 0;
+        #[cfg(feature = "udp-listen")]
+        let rests = rests && self.sorted.load(Ordering::Acquire) != SORT_TOLD;
+        #[cfg(wz_link_owes)]
+        let rests = rests && !self.owes_write();
+        rests
+    }
+
+    /// What a walk reads of the row at `at` in the face table while its face rests: no entry, and
+    /// the count it had told, which stays in what the rows told ([`FacesNamed`]), or a face that
+    /// comes to rest would take from the sum what another row adds.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    pub fn at_rest(&self, at: usize) -> RowRead {
+        let told = self.wait_seq.load(Ordering::Acquire);
+        RowRead {
+            at,
+            told: (told & 1 == 0).then_some(told),
+            entry: None,
+        }
+    }
+
+    /// The row's entry as `entry` reads it, at `at` in the face table, with the count the row had
+    /// told before: the same count told later says the same entry, as `Self::look_row` reads it. The
+    /// count is read first, so a link told anew while the entry is read leaves another count.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn read_counted(&self, at: usize, entry: impl FnOnce() -> Option<FaceEntry>) -> RowRead {
+        let told = self.wait_seq.load(Ordering::Acquire);
+        let entry = entry();
+        let plain = match &entry {
+            None => true,
+            Some(FaceEntry::Wait { on, .. }) => on.input && !on.room,
+            Some(_) => false,
+        };
+        // A stack's own timer moves with no tell.
+        let plain = plain && !cfg!(wz_link_steps);
+        RowRead {
+            at,
+            told: plain.then_some(told),
+            entry,
         }
     }
 
@@ -2542,6 +2688,14 @@ pub fn row_wait<R: SiteRow>(row: &R, at: usize) -> Option<FaceEntry> {
         #[cfg(wz_link_steps)]
         left_ms,
     ))
+}
+
+/// What a walk that puts the faces' entries reads of the row `row`, at `at` in the face table: its
+/// entry ([`row_wait`]), and the count it was read after.
+#[cfg(any(feature = "listen", feature = "group"))]
+#[inline(always)]
+pub fn read_row<R: SiteRow>(row: &R, at: usize) -> RowRead {
+    row.site().facts().read_counted(at, || row_wait(row, at))
 }
 
 /// A send reaches the session by a try of the place, which waits for nothing: inside a hold of
@@ -9940,6 +10094,90 @@ mod tests {
         assert_eq!(facts.read(), waits, "until its read tells anew");
     }
 
+    /// What a step tells is compared as words: a link's session moves with its establishment and with
+    /// each Close and with nothing else, a wait for a buffer begins where none stood, and a turn
+    /// that changes nothing leaves the word as it stands, a buffer given back since included.
+    /// CONTROL: a turn that changes the word takes the mark of that buffer with it, as a tell does.
+    /// Turned red by a fact left out of the bits compared, or by a tell of an unchanged word.
+    #[test]
+    fn a_step_tells_what_it_changed() {
+        let up = ReadFacts {
+            established: true,
+            ..ReadFacts::default()
+        };
+        let facts = SiteFacts::new();
+        let step = facts.step(up);
+        assert!(step.moves_link() && step.establishes());
+        facts.tell_step(step);
+        assert_eq!(facts.read(), up);
+        let same = facts.step(up);
+        assert!(!same.moves_link() && !same.establishes() && !same.begins_buffer_wait());
+        for (told, moves) in [
+            (
+                ReadFacts {
+                    holds_input: true,
+                    ..up
+                },
+                false,
+            ),
+            (
+                ReadFacts {
+                    waits_for_room: true,
+                    ..up
+                },
+                false,
+            ),
+            (
+                ReadFacts {
+                    reads_stopped: true,
+                    ..up
+                },
+                false,
+            ),
+            (
+                ReadFacts {
+                    waits_for_buffer: true,
+                    ..up
+                },
+                false,
+            ),
+            (
+                ReadFacts {
+                    close_word: 1,
+                    ..up
+                },
+                true,
+            ),
+            (
+                ReadFacts {
+                    peer_closed: true,
+                    ..up
+                },
+                true,
+            ),
+            (ReadFacts::default(), true),
+        ] {
+            let step = facts.step(told);
+            assert_eq!(step.moves_link(), moves, "{told:?}");
+            assert!(!step.establishes(), "{told:?}");
+            assert_eq!(step.begins_buffer_wait(), told.waits_for_buffer, "{told:?}");
+        }
+        let waits = ReadFacts {
+            waits_for_buffer: true,
+            ..up
+        };
+        facts.tell_step(facts.step(waits));
+        let again = facts.step(waits);
+        assert!(!again.begins_buffer_wait(), "it waited before");
+        assert!(facts.buffer_back(), "given back beside the step");
+        facts.tell_step(again);
+        assert!(facts.read().holds_input, "the buffer given back stays told");
+        assert!(facts.step(waits).begins_buffer_wait(), "a wait after it");
+        facts.tell_step(facts.step(waits));
+        assert_eq!(facts.read(), waits, "CONTROL: a word changed is told whole");
+        assert!(!ReadTurn::default().moves_link(), "no link");
+    }
+
     /// Every fact a read tells is read back as it was told, each Close by the session's own word
     /// of it and read as the reason that word names, and a word told over another replaces it
     /// whole. Turned red by a word that shares a bit between two facts, or a Close word cut or
@@ -10786,6 +11024,152 @@ mod tests {
         assert_eq!(facts.send_wait_ms(), None, "apart from the send wait");
         facts.clear();
         assert_eq!(facts.no_progress_us(), None, "a cleared place states none");
+    }
+
+    /// A row's one look tells its entry by its count while the link is waited on for its input alone
+    /// or gives no entry: each tell of what it waits on moves the count on. A link that holds input,
+    /// waits for a buffer or for room or owes a write has its entry read, and one that holds input
+    /// is held input only while the row names a wait. Turned red by a look that tells a count for a
+    /// link its facts say more of, or a tell that leaves the count as it was.
+    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+    #[test]
+    fn a_rows_look_tells_its_entry_while_its_input_alone_is_waited_on() {
+        let facts = SiteFacts::new();
+        let none = facts.look_row();
+        assert!(!none.holds && !none.established);
+        let none = none.told.expect("a row with no link names nothing");
+        facts.tell_wait(Some(WaitOn::Socket(3)));
+        facts.tell(ReadFacts {
+            established: true,
+            ..ReadFacts::default()
+        });
+        let placed = facts.look_row();
+        assert!(placed.established && !placed.holds);
+        let placed = placed.told.expect("its input alone is waited on");
+        assert!(placed > none, "a tell moves the count on");
+        for more in [
+            ReadFacts {
+                holds_input: true,
+                ..ReadFacts::default()
+            },
+            ReadFacts {
+                waits_for_buffer: true,
+                ..ReadFacts::default()
+            },
+            ReadFacts {
+                waits_for_room: true,
+                ..ReadFacts::default()
+            },
+            ReadFacts {
+                reads_stopped: true,
+                ..ReadFacts::default()
+            },
+        ] {
+            facts.tell(more);
+            let look = facts.look_row();
+            assert_eq!((look.told, look.holds), (None, more.holds_input));
+        }
+        facts.tell(ReadFacts::default());
+        #[cfg(wz_link_owes)]
+        {
+            facts.wrote(facts.write_mark(), true);
+            assert_eq!(facts.look_row().told, None, "a write owed: its room too");
+            facts.wrote(facts.write_mark(), false);
+        }
+        assert_eq!(facts.look_row().told, Some(placed));
+        facts.end_wait();
+        facts.tell(ReadFacts {
+            holds_input: true,
+            ..ReadFacts::default()
+        });
+        assert!(!facts.look_row().holds, "nothing reads that input");
+        facts.tell(ReadFacts::default());
+        assert!(facts.look_row().told.is_some_and(|told| told > placed));
+    }
+
+    /// A row's count only rises, over every link the row is given, one after another: what a read's
+    /// wait is kept by (`FacesNamed`) sums the rows' counts, and a count set back would let the
+    /// sum come to what it was with another link in the row. Turned red by a place cleared, a wait
+    /// ended or a link placed that writes the count anew.
+    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+    #[test]
+    fn a_rows_count_only_rises_over_the_links_it_is_given() {
+        let facts = SiteFacts::new();
+        let count = |facts: &SiteFacts| facts.look_row().told.expect("an entry its count tells");
+        let mut last = count(&facts);
+        for handle in [3, 4, 3] {
+            facts.tell_wait(Some(WaitOn::Socket(handle)));
+            let placed = count(&facts);
+            assert!(placed > last, "the link of {handle} moves the count on");
+            facts.end_wait();
+            let ended = count(&facts);
+            assert!(ended > placed, "so does its end");
+            facts.clear();
+            last = count(&facts);
+            assert!(last >= ended, "a place cleared for its next link keeps it");
+        }
+    }
+
+    /// Every word a read can tell reads back as it was told, and a row turned to rest is one a look
+    /// finds waited on for its input alone, its link established as told. CONTROL: both kinds are
+    /// met. Turned red by a fact left out of the word (`ReadFacts::word`) or out of what keeps a row
+    /// from its rest (`READ_UNREST`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[test]
+    fn a_row_turned_to_rest_is_one_a_look_finds_so() {
+        let facts = SiteFacts::new();
+        let mut rested = [0; 2];
+        for bits in 0..64_u8 {
+            for close_word in [0, 1, READ_CLOSE_MASK] {
+                let set = |at: u8| bits & (1 << at) != 0;
+                let told = ReadFacts {
+                    established: set(0),
+                    holds_input: set(1),
+                    waits_for_buffer: set(2),
+                    waits_for_room: set(3),
+                    reads_stopped: set(4),
+                    close_word,
+                    peer_closed: set(5),
+                };
+                facts.tell(told);
+                assert_eq!(facts.read(), told);
+                let look = facts.look_row();
+                assert_eq!(look.established, told.established, "{told:?}");
+                let rests = facts.turned_to_rest();
+                assert_eq!(
+                    rests,
+                    look.told.map(|_| told.established),
+                    "{told:?}: as a look reads it"
+                );
+                let owes = set(1) || set(2) || set(3) || set(4) || cfg!(wz_link_steps);
+                assert_eq!(rests.is_none(), owes, "{told:?}");
+                rested[usize::from(owes)] += 1;
+            }
+        }
+        assert!(
+            rested[1] > 0 && (rested[0] > 0 || cfg!(wz_link_steps)),
+            "CONTROL: {rested:?}"
+        );
+        facts.tell(ReadFacts::default());
+        #[cfg(wz_link_owes)]
+        {
+            let mark = facts.write_mark();
+            let _ = facts.wrote(mark, true);
+            assert_eq!(facts.turned_to_rest(), None, "a write is owed");
+            let _ = facts.wrote(facts.write_mark(), false);
+        }
+        #[cfg(feature = "udp-listen")]
+        {
+            facts.hear_sorted();
+            facts.tell_sorted();
+            assert_eq!(facts.turned_to_rest(), None, "input was sorted for it");
+            facts.take_sorted();
+        }
+        assert_eq!(
+            facts.turned_to_rest().is_none(),
+            cfg!(wz_link_steps),
+            "and it rests again"
+        );
     }
 
     /// A link's node told twice fails a debug build: it is told once for each link the place is
@@ -15606,8 +15990,285 @@ mod tests {
     #[cfg(all(feature = "model", any(unix, windows)))]
     mod searches {
         use super::*;
+        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+        use crate::atomic::AtomicUsize;
         use wz_host_sync::model::{check, check_with, scope, Search};
         use wz_host_sync::Parker;
+
+        /// What a reader keeps of its wait from one gather to the next.
+        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+        struct Gathered {
+            rows: WaitRows,
+            kept: FacesNamed,
+        }
+
+        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+        impl Gathered {
+            /// The wait over the first `reach` of `facts`, gathered as a read's is: one look at
+            /// each row, counted at the place `at` answers for it, then the entries where the looks
+            /// told others.
+            fn gather(&mut self, facts: &[SiteFacts], reach: &AtomicUsize, at: fn(usize) -> usize) {
+                let reached = || facts.iter().take(reach.load(Ordering::Acquire)).enumerate();
+                let named = reached().fold(FacesNamed::NO_ROW, |named, (row, facts)| {
+                    named.and(at(row), facts.look_row().told)
+                });
+                let put = gather_faces(&mut self.rows, &mut self.kept, Some(named), || {
+                    reached().map(|(row, facts)| {
+                        facts.read_counted(at(row), || {
+                            let on = match facts.placed_wait() {
+                                PlacedWait::None => return None,
+                                PlacedWait::OwnLoop => None,
+                                PlacedWait::On(on) => Some(on),
+                            };
+                            Some(FaceEntry::of(row, look_of(facts), on))
+                        })
+                    })
+                });
+                assert!(put.is_some(), "no face holds input");
+            }
+        }
+
+        /// A reader gathers its wait while another thread lets the link of the second row go, ends
+        /// the walk before that row and places another link in the first, then rings the reader's
+        /// wake: whatever the gather met, the one after the ring waits on the link placed, and the
+        /// session's own entry stays. `at` is the place a row's look is counted at.
+        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+        fn the_wait_after_a_ring_names_the_links_that_stand(at: fn(usize) -> usize) {
+            check(move || {
+                let facts = [SiteFacts::new(), SiteFacts::new()];
+                for (facts, handle) in facts.iter().zip([3, 4]) {
+                    facts.tell_wait(Some(WaitOn::Socket(handle)));
+                }
+                let reach = AtomicUsize::new(facts.len());
+                let rung = Parker::new();
+                let wake = crate::session_drive::LinkWait::input(WaitOn::Wake(1));
+                let mut reader = Gathered {
+                    rows: WaitRows::reserved(3).expect("the test's heap"),
+                    kept: FacesNamed::UNTOLD,
+                };
+                assert!(reader.rows.put(wake));
+                reader.gather(&facts, &reach, at);
+                scope(|threads| {
+                    threads.spawn(|| {
+                        facts[1].end_wait();
+                        reach.store(1, Ordering::Release);
+                        facts[0].tell_wait(Some(WaitOn::Socket(5)));
+                        rung.unpark();
+                    });
+                    reader.gather(&facts, &reach, at);
+                    rung.park();
+                    reader.gather(&facts, &reach, at);
+                });
+                let placed = crate::session_drive::LinkWait::input(WaitOn::Socket(5)).of_face(0);
+                assert_eq!(reader.rows, [wake, placed], "the links that stand");
+            });
+        }
+
+        /// No change of what the faces wait on is lost between a gather and the wait after it, in
+        /// every order of the two threads: the rows told more, or the walk reached less far, so the
+        /// gather after the ring reads the entries anew. Turned red by a gather that notes what the
+        /// rows told after it read their entries (`gather_faces`).
+        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+        #[test]
+        fn a_link_placed_beside_a_gather_is_waited_on_after_its_ring() {
+            the_wait_after_a_ring_names_the_links_that_stand(|row| row);
+        }
+
+        /// CONTROL of the test above: with the counts summed and how far the walk reached left out,
+        /// the row that went takes from the sum what the other's tell adds, and the search finds the
+        /// order in which the reader waits on the links that went.
+        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+        #[test]
+        #[should_panic(expected = "the links that stand")]
+        fn a_sum_of_the_counts_alone_loses_a_link_placed_as_another_went() {
+            the_wait_after_a_ring_names_the_links_that_stand(|_| 0);
+        }
+
+        /// A due is brought forward beside a look that clears the word and reads the due, then says so by
+        /// `stir`: the look read it, or the word stands for the next one.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        fn a_due_beside_a_look_is_not_lost(stir: fn(&Stirred)) {
+            use crate::atomic::AtomicU32;
+            check(move || {
+                let stirred = Stirred::new();
+                let due = AtomicU32::new(900);
+                let read = scope(|threads| {
+                    threads.spawn(|| {
+                        due.store(100, Ordering::Relaxed);
+                        stir(&stirred);
+                    });
+                    stirred.begin_look();
+                    due.load(Ordering::Relaxed)
+                });
+                assert!(
+                    read == 100 || stirred.is_stirred(),
+                    "a due neither read nor told"
+                );
+            });
+        }
+
+        /// No due brought forward beside a look is lost, in every order of the two threads. Turned red
+        /// by a writer that says so before its write, or by a look that clears the word after it read.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        #[test]
+        fn a_due_brought_forward_beside_a_look_is_read_by_it_or_the_next() {
+            a_due_beside_a_look_is_not_lost(Stirred::stir);
+        }
+
+        /// CONTROL of the test above: a writer that leaves a word it finds set alone may have read it
+        /// as it was before the look cleared it, and the search finds the due lost.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        #[test]
+        #[should_panic(expected = "a due neither read nor told")]
+        fn a_writer_that_leaves_a_set_word_alone_loses_its_due() {
+            a_due_beside_a_look_is_not_lost(|stirred| {
+                if !stirred.is_stirred() {
+                    stirred.stir();
+                }
+            });
+        }
+
+        /// A row at rest is woken beside a look that passes a resting row over: `wake` ends the rest,
+        /// makes the row due and says so. The look turned the row, or the next one does.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        fn a_row_woken_beside_a_look_is_turned(
+            wake: fn(&crate::atomic::AtomicBool, &crate::atomic::AtomicU32, &Stirred),
+        ) {
+            use crate::atomic::{AtomicBool, AtomicU32};
+            check(move || {
+                let (rests, due, stirred) = (
+                    AtomicBool::new(true),
+                    AtomicU32::new(u32::MAX),
+                    Stirred::new(),
+                );
+                let look = || {
+                    stirred.begin_look();
+                    !rests.load(Ordering::Acquire) && due.load(Ordering::Relaxed) == 0
+                };
+                let mut turned = scope(|threads| {
+                    threads.spawn(|| wake(&rests, &due, &stirred));
+                    let turned = look();
+                    turned || stirred.is_stirred() && look()
+                });
+                // The step after the wake ended: nothing says so to it but the word.
+                turned = turned || stirred.is_stirred() && look();
+                assert!(turned, "a row due with no look to come");
+            });
+        }
+
+        /// A row woken beside a look is turned by it or by the next, in every order of the two
+        /// threads, whether the look passed its rest over or not (`FaceMarks::turned`).
+        #[cfg(any(feature = "listen", feature = "group"))]
+        #[test]
+        fn a_row_woken_beside_a_look_is_turned_by_it_or_the_next() {
+            a_row_woken_beside_a_look_is_turned(|rests, due, stirred| {
+                rests.store(false, Ordering::Release);
+                due.store(0, Ordering::Relaxed);
+                stirred.stir();
+            });
+        }
+
+        /// CONTROL of the test above: a rest let go of after the word was set is read by no look
+        /// that comes for the word.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        #[test]
+        #[should_panic(expected = "a row due with no look to come")]
+        fn a_rest_let_go_of_after_the_word_loses_the_row() {
+            a_row_woken_beside_a_look_is_turned(|rests, due, stirred| {
+                due.store(0, Ordering::Relaxed);
+                stirred.stir();
+                rests.store(false, Ordering::Release);
+            });
+        }
+
+        /// A due that nothing but the word tells of is brought forward, and the step after it asks, with no
+        /// seat, whether the kept look stands, as `asks` does, while a reader in the seat looks
+        /// again, as `looks` does: the step does not answer the due that is over.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        fn a_step_beside_a_look_answers_no_due_that_is_over(
+            asks: fn(&QuietKept<crate::atomic::AtomicU64>, &Stirred) -> Option<u64>,
+            looks: fn(&QuietKept<crate::atomic::AtomicU64>, &Stirred, &crate::atomic::AtomicU32),
+        ) {
+            use crate::atomic::AtomicU32;
+            check(move || {
+                let (quiet, stirred) = (QuietKept::none(), Stirred::new());
+                let due = AtomicU32::new(900);
+                stirred.begin_look();
+                quiet.keep(900, 1);
+                assert_eq!(asks(&quiet, &stirred), Some(900), "CONTROL: it stands");
+                let answered = scope(|threads| {
+                    threads.spawn(|| looks(&quiet, &stirred, &due));
+                    due.store(100, Ordering::Relaxed);
+                    stirred.stir();
+                    asks(&quiet, &stirred)
+                });
+                assert!(
+                    answered.is_none_or(|due_us| due_us == 100),
+                    "a due that is over"
+                );
+            });
+        }
+
+        /// A step's own reads of a kept look, the word between the two reads of the due
+        /// (`QuietKept::kept`, `QuietKept::stands`).
+        #[cfg(any(feature = "listen", feature = "group"))]
+        fn asks_whether_it_stands(
+            quiet: &QuietKept<crate::atomic::AtomicU64>,
+            stirred: &Stirred,
+        ) -> Option<u64> {
+            let (due_us, _) = quiet.kept()?;
+            (!stirred.is_stirred() && quiet.stands(due_us)).then_some(due_us)
+        }
+
+        /// A look of the reader in the seat, the kept one let go of first.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        fn looks_again(
+            quiet: &QuietKept<crate::atomic::AtomicU64>,
+            stirred: &Stirred,
+            due: &crate::atomic::AtomicU32,
+        ) {
+            quiet.clear();
+            stirred.begin_look();
+            quiet.keep(u64::from(due.load(Ordering::Relaxed)), 1);
+        }
+
+        /// A step with no seat answers no due that was brought forward before it began, in every order
+        /// of it and of a look in the seat.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        #[test]
+        fn a_step_with_no_seat_answers_no_due_moved_before_it() {
+            a_step_beside_a_look_answers_no_due_that_is_over(asks_whether_it_stands, looks_again);
+        }
+
+        /// CONTROL of the test above: a step that reads the kept due once answers it after the look
+        /// took the word.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        #[test]
+        #[should_panic(expected = "a due that is over")]
+        fn a_step_that_reads_the_kept_due_once_answers_one_that_is_over() {
+            a_step_beside_a_look_answers_no_due_that_is_over(
+                |quiet, stirred| {
+                    let (due_us, _) = quiet.kept()?;
+                    (!stirred.is_stirred()).then_some(due_us)
+                },
+                looks_again,
+            );
+        }
+
+        /// CONTROL of the test above: a look that lets the kept one stand until it wrote its own
+        /// leaves the due that is over beside a word it took.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        #[test]
+        #[should_panic(expected = "a due that is over")]
+        fn a_look_that_clears_no_kept_one_has_a_step_answer_a_due_that_is_over() {
+            a_step_beside_a_look_answers_no_due_that_is_over(
+                asks_whether_it_stands,
+                |quiet, stirred, due| {
+                    stirred.begin_look();
+                    quiet.keep(u64::from(due.load(Ordering::Relaxed)), 1);
+                },
+            );
+        }
 
         /// Two threads: a send holds a face's place on one while the other, as a holder of the
         /// session's lock would, lets the link go, waiting for nothing, and finds the place held;

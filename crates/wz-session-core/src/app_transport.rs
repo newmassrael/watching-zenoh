@@ -923,6 +923,17 @@ impl AppTransport {
     pub fn marked(&self, handle: LinkHandle) -> bool {
         self.ready.marked(handle)
     }
+
+    /// The bit of [`Self::marks`] the link of `handle` is marked by, for as long as it is open
+    /// ([`Self::marked`]).
+    pub fn mark_of(&self, handle: LinkHandle) -> u32 {
+        ReadyWord::bit_of(handle)
+    }
+
+    /// The marks of every link of the transport ([`Self::marked`]), read once.
+    pub fn marks(&self) -> u32 {
+        self.ready.marks()
+    }
 }
 
 #[cfg(target_has_atomic = "ptr")]
