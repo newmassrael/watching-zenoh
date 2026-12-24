@@ -138,6 +138,7 @@ what its items hold is not known, or a gate, a merge or the size register did no
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -168,7 +169,7 @@ from git_tree import (  # noqa: E402
     scope_env,
     scratch_objects,
 )
-from derived_merge import bx_section, landing_actions, landing_writes  # noqa: E402
+from derived_merge import bx_section, import_closure, landing_actions, landing_writes  # noqa: E402
 from doc_rows import CLOSED as ROW_FILES  # noqa: E402
 from doc_rows import closed_ids, made_findings  # noqa: E402
 from merge_keeps_parents_gate import (  # noqa: E402
@@ -186,6 +187,7 @@ import hosted_artifacts  # noqa: E402
 import inventory_edits  # noqa: E402
 import opcount_lowered  # noqa: E402
 import opcount_ratchet  # noqa: E402
+import plan_store  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
@@ -239,6 +241,11 @@ SIZE_CHECK = "scripts/lib/size_register_gate.py"
 SIZE_PATHS = ("deploy/size_register.toml", "deploy/size-steps/", "docs/size/")
 #: Where the round descriptors an item carries are (`scripts/lib/round_descriptor.py`).
 ROUNDS_PENDING = "docs/rounds/pending/"
+#: The drivers of bx.toml whose answer is a function of the three copies, the path and the marker size git
+#: hands them, and their program: a derived file's is not, which reads the trees merged.
+BY_COPIES = frozenset({"row-table", "doc-rows"})
+#: The store of the machine's (plan_store.py) those answers are kept in.
+MERGES_STORE = "land-preflight/merges"
 #: git's empty tree, whose attributes name no merge driver.
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 #: The identity and dates of the trial commits that stack the queue's items: no host's identity,
@@ -648,6 +655,44 @@ def _touched(root: Path, base: str, commit: str, made: dict[tuple[str, ...], tup
                                       commit).split("\0") if p}
 
 
+def _program_id(root: Path, driver: str) -> str:
+    """What the answer of `driver` depends on beside what git hands it: the scripts of `root` it names, with
+    those they import, and the python and the git that run them; nothing where it names no such script."""
+    named = re.findall(r"scripts/lib/(\w+)\.py", driver)
+    inside, _ = import_closure(root, named)
+    if not named or not inside.issuperset(named):
+        return ""
+    said = hashlib.sha256(f"{driver}\0{sys.version}\0{_text(root, 'version')}".encode())
+    for name in sorted(inside):
+        said.update(f"\0{name}\0".encode() + (root / "scripts" / "lib" / f"{name}.py").read_bytes())
+    return said.hexdigest()[:32]
+
+
+def _keeping(root: Path, land: LandMerges, kept: Path) -> LandMerges:
+    """`land` with each driver of `BY_COPIES` asked once for one merge: its command first looks in `kept`
+    for what it wrote for the same three copies, path and marker size, and keeps there what it writes. A
+    merge it refuses is not kept, so its words are printed every time, and one kept that does not unpack is
+    made again. Each submission merges the items ahead of it, which others merged before: a table's three
+    copies stay the same when main moves by landing the first of them, where no merged tree does."""
+    out = dict(land)
+    for name in BY_COPIES & land.keys():
+        paths, driver = land[name]
+        program = _program_id(root, driver)
+        if not program:
+            continue
+        at = shlex.quote(str(kept / program)).replace("%", "%%")
+        out[name] = (paths, (
+            "h=$(git hash-object --no-filters %O %A %B) && "
+            "n=$(printf '%%s %%s %%s' \"$h\" %L %P | git hash-object --stdin) || n=; "
+            f"k={at}/$n; "
+            'if [ -n "$n" ] && [ -f "$k" ] && gzip -dc "$k" >%A.kept 2>/dev/null; then '
+            'touch -c "$k"; mv %A.kept %A; exit; fi; rm -f %A.kept; '
+            f"{driver} || exit; "
+            f'[ -z "$n" ] || {{ mkdir -p {at} && gzip -1c %A >"$k.$$.tmp" && mv "$k.$$.tmp" "$k"; }} '
+            '2>/dev/null || rm -f "$k.$$.tmp"; exit 0'))
+    return out
+
+
 def _changed(root: Path, before: str, after: str) -> list[str]:
     """The paths whose entries differ between a commit and a tree made on it, sorted, the round descriptors
     aside and the inventory edits the commit's history applied (`_applied`)."""
@@ -801,9 +846,12 @@ def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
         return report
     if land is None:
         land = checkout_land_merges(root)
-    merge = merging(root, base, land, stages.clock() + within, stages.clock, report.rows)
+    kept = plan_store.store(MERGES_STORE, checkout=root)
+    merge = merging(root, base, _keeping(root, land, kept), stages.clock() + within, stages.clock, report.rows)
     with scratch_objects(root):
         _preflight_merges(root, report, asked, queue, ledger_only, stages, within, merge)
+        if kept.is_dir():
+            plan_store.trim(kept, plan_store.limit_of(MERGES_STORE))
         if report.candidate and not (ledger_only or report.refused()):
             with stages.of("size register"):
                 _judge_size(root, report, sized or size_at)
@@ -1959,6 +2007,54 @@ def selftest() -> int:
             at(crossed)
             r = preflight(root, crossed, fx.commit(paths), [item(11, i11)], {})
             expect(what, not r.refused() and [i.seq for i in r.stacked] == stacked, (r.stacked, r.apart, r.lines()))
+        # A driver asked twice for one merge of a table. Red when it runs for a merge it made, when a merge
+        # other than the one kept is taken for it (another copy, path or program), when one it refused or
+        # one kept that does not unpack is taken for an answer, or when a driver not of its copies is kept.
+        ran, script = root / "ran", root / "scripts/lib/fx_table.py"
+        ran.write_text("", encoding="utf-8")
+        program = ("import sys\nran, a, b, path = sys.argv[1], *sys.argv[3:6]\nopen(ran, 'a').write(path + '\\n')\n"
+                   "one, two = open(a).read(), open(b).read()\nif 'no' in two:\n    sys.exit(1)\n"
+                   "open(a, 'w').write(one + two)\n")
+        script.parent.mkdir(parents=True)
+        script.write_text(program, encoding="utf-8")
+        at(start)
+        old = fx.commit({"t.txt": "0\n", "u.txt": "0\n", "scripts/lib/fx_table.py": program})
+        ours = fx.commit({"t.txt": "ours\n", "u.txt": "ours\n"})
+
+        def theirs(**texts: str) -> str:
+            at(old)
+            return fx.commit({f"{name}.txt": text for name, text in texts.items()})
+
+        table, tables, refused_one = theirs(t="one\n"), theirs(t="one\n", u="one\n"), theirs(t="no\n")
+        at(old)
+        run_it = f"{shlex.quote(sys.executable)} scripts/lib/fx_table.py {shlex.quote(str(ran))} %O %A %B %P"
+        with tempfile.TemporaryDirectory(prefix="wz-land-kept-") as where:
+            kept = Path(where, "50% kept")
+
+            def merged(other: str, name: str = "row-table") -> tuple[list[str], list[str], str]:
+                """The paths the driver ran for in the merge of `ours` and `other`, those left in conflict
+                and the merged t.txt."""
+                ran.write_text("", encoding="utf-8")
+                land = _keeping(root, {name: (("t.txt", "u.txt"), run_it)}, kept)
+                with scratch_objects(root):
+                    tree, conflicted = _merge(root, land, ours, other, 600.0)
+                    return ran.read_text(encoding="utf-8").split(), sorted(conflicted), _file_at(root, tree, "t.txt") or ""
+
+            whole = (["t.txt"], [], "ours\none\n")
+            expect("a merge of a table is made by its driver once", merged(table) == whole
+                   and merged(table) == ([], *whole[1:]), list(kept.rglob("*")))
+            expect("the same copies at another path are another merge", merged(tables)[0] == ["u.txt"])
+            expect("a merge its driver refuses is refused by it each time",
+                   [merged(refused_one)[:2] for _ in range(2)] == [(["t.txt"], ["t.txt"])] * 2)
+            for entry in (p for p in kept.rglob("*") if p.is_file()):
+                entry.write_bytes(entry.read_bytes()[:-9])
+            expect("a kept merge that does not unpack is made again", merged(table) == whole and merged(table)[0] == [])
+            script.write_text(program + "# another\n", encoding="utf-8")
+            expect("another program's merge is its own", merged(table) == whole)
+            expect("a driver that reads more than its copies is asked each time",
+                   [merged(table, "derived")[0] for _ in range(2)] == [["t.txt"]] * 2)
+            expect("no temporary file is left", not [p for p in kept.rglob("*.tmp")])
+        at(main)
         for what, commit in (("with main", mine), ("with main that conflicts", clash)):
             r = preflight(root, main, commit, queue, {}, within=0.0)
             # Red when a merge past its time refuses the item, or is taken for one without conflict.
