@@ -3086,9 +3086,11 @@
 "wz-capi-coop:tests::multilink_join:::47c847bd transport-multilink" = ""
 
 # The same with the band an endpoint states (`session-extqos`): a send at a priority rides
-# the link whose settled band holds it, both ways.
+# the link whose settled band holds it, both ways, and each link's row says what it lost
+# (`link-facts`).
 "wz-capi-coop:tests::multilink_join:::e962b14e" = "wz-capi-coop|hook|tests::multilink_join::|"
 "wz-capi-coop:tests::multilink_join:::e962b14e connectivity" = ""
+"wz-capi-coop:tests::multilink_join:::e962b14e link-facts" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e listen" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e session-extqos" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e transport-multilink" = ""

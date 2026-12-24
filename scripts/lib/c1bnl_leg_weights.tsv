@@ -307,7 +307,7 @@ wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed
 wz-capi-coop:tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer:b3ceb5d2 0  # wz-capi-coop --features <2> tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer
 wz-capi-coop:tests::multilink_join:::38d3bbf4 18  # wz-capi-coop --features <3> tests::multilink_join::
 wz-capi-coop:tests::multilink_join:::47c847bd 11  # wz-capi-coop --features <4> tests::multilink_join::
-wz-capi-coop:tests::multilink_join:::e962b14e 15  # wz-capi-coop --features <4> tests::multilink_join::
+wz-capi-coop:tests::multilink_join:::e962b14e 15  # wz-capi-coop --features <5> tests::multilink_join::
 wz-capi-coop:tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first:490f18f0 2  # wz-capi-coop --features <11> tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first
 wz-capi-coop:tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first:d20155fe 1  # WZ_COOP_VALUE_LOCKS=off wz-capi-coop --features <6> tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first
 wz-capi-coop:tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first:f0a313fa 3  # wz-capi-coop --features <5> tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first
