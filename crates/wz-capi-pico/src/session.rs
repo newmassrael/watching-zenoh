@@ -374,8 +374,16 @@ fn group_opened<'a>(
     None
 }
 
-/// [`group_opened`] of a listen locator read here, as the tests of that choice ask it.
-#[cfg(test)]
+/// [`group_opened`] of a listen locator read here, as the tests of that choice ask it, each in a
+/// build with the locators or the door it reads.
+#[cfg(all(
+    test,
+    any(
+        feature = "link-tcp",
+        feature = "device-requires",
+        all(feature = "link-settings", feature = "app-transport")
+    )
+))]
 pub(crate) fn opened_group<'a>(
     listen: Option<&'a str>,
     connect: crate::config::KeyValues<'a>,
