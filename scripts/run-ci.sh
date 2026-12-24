@@ -28582,6 +28582,14 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_refused_config_document_names_the_member_that_was_refused"
+    # The same binary's read-back: each path of upstream's default config, asked of a config that
+    # states nothing and of ones that state some, answers what the real library answers.
+    wz_test_args wz-integration-tests zenoh_c_config_document_oracle
+    _runci_leg a-config-get-answers-the-default-of-what-the-config-does-not-state --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_config_get_answers_the_default_of_what_the_config_does_not_state" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_config_get_answers_the_default_of_what_the_config_does_not_state"
     # R311y564 — the DROP-IN CENSUS, the question the corpus report cannot ask.
     # `capi_c_coverage.py` above counts upstream EXAMPLES that link (29 of 29);
     # this counts SYMBOLS the real library defines and wz does not (180 of 568 at

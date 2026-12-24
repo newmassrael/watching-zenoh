@@ -150,6 +150,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/cancellation.rs` | S8 | |
 | `crates/wz-capi-c/src/clock_source.rs` | S8 | |
 | `crates/wz-capi-c/src/config.rs` | S8 | |
+| `crates/wz-capi-c/src/config_defaults.rs` | S8 | |
 | `crates/wz-capi-c/src/config_surface.rs` | S8 | |
 | `crates/wz-capi-c/src/config_verdict.rs` | S8 | |
 | `crates/wz-capi-c/src/config_verdict_rows.rs` | S8 | |
