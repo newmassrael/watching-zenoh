@@ -327,11 +327,6 @@ pub enum DialRefused {
     /// with one dials. Decided by the reader of a dial's text before any dial
     /// (`wz_runtime_coop::locator_text::read_dial_target`).
     NoResolver,
-    /// The endpoint names a host for a link that names its peer by the address it dials: a `ws/`
-    /// request names that address as its host, so a dial of the name would name an address and
-    /// never the host written. Decided by the reader of a dial's text before the name is
-    /// resolved.
-    PeerNamedByAddress,
 }
 
 impl DialRefused {
@@ -343,7 +338,6 @@ impl DialRefused {
             DialRefused::MultiLinkGroup => "multi_link_group",
             DialRefused::SnResolution => "sn_resolution",
             DialRefused::NoResolver => "no_resolver",
-            DialRefused::PeerNamedByAddress => "peer_named_by_address",
         }
     }
 }
@@ -557,7 +551,6 @@ mod tests {
                 DialRefused::MultiLinkGroup,
                 DialRefused::SnResolution,
                 DialRefused::NoResolver,
-                DialRefused::PeerNamedByAddress,
             ]
             .map(Refusal::Locator),
         );

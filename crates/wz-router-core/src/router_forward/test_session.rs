@@ -57,11 +57,16 @@ impl Runtime for TestRuntime {
         f(&mut mutex.lock())
     }
 
-    fn try_with_mutex_mut<T, U>(mutex: &Mutex<T>, f: impl FnOnce(&mut T) -> U) -> Option<U>
+    fn take_mutex_mut<T, U>(mutex: &Mutex<T>, wait: bool, f: impl FnOnce(&mut T) -> U) -> Option<U>
     where
         T: Send + 'static,
     {
-        mutex.try_lock().map(|mut held| f(&mut held))
+        let mut held = if wait {
+            mutex.lock()
+        } else {
+            mutex.try_lock()?
+        };
+        Some(f(&mut held))
     }
 
     fn new_mutex<T>(value: T) -> Mutex<T>
