@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+On 2026-12-25 twenty-two static gates were red over main and nobody had been told. Layer C0 is judged by the hosted push run, which the next landing cancels: the last run that reached its end was at a385c360673, eleven of the gates were red there, and ten more came to main after it. Nothing on the way of a landing runs them.
+
+They are judged after each landing now, in the turn that compiles main's forms and runs zenoh on the cooperative engine. Layer C0 is already cut into a verdict for each gate, keyed by what that gate reads, so a landing runs the gates whose inputs it moved, and a new red is said beside an old one instead of behind it, with the landing that brought it.
+
+A red that main carries must not cost each turn what a new one does. A lane that a tip before confirmed red, with no pass since, is run once when what it reads moves; it is not confirmed, its landing is not searched for again, and it keeps the one it was charged to.
+'''
+changes = '''
+- scripts/lib/postsubmit_forms.py: LANES holds C0 and C0s beside E19; a lane red since a tip before is said with the landing named there
+- scripts/lib/postsubmit.py: confirmed_at reads from a lane's receipts on main's first parents the tip its red was confirmed at; plan, retry and close ask it, and close leaves a known red out of what the culprit search is given
+- scripts/lib/gate_ledger.py: measured_receipts gives the measured receipts of many parts from one walk of the lane's directory; line_verdict reads through it
+- scripts/postsubmit.sh and docs/agent-reference.md say both rules
+'''
+verification = '''
+- postsubmit.py --selftest, postsubmit_forms.py --selftest and gate_ledger.py --selftest: exit 0
+- Each new rule taken out in turn turned the postsubmit selftest red: the plan's carried red, the confirmation left out, the culprit search left out, and the receipts of main's first parents alone
+- 14 python gates and four wz-verify gates on the tip: exit 0
+- Counted from the declared paths alone: a landed item of 2026-12-24 moves 126 of the 175 wz-verify gates at the median, since 97 of them declare the whole tree
+- Not run: a turn itself, so what one costs with C0 in it, and which parts of C0 pass on the build machines, are not measured; land_preflight.py --check; the push hook
+'''
+carry = '''
+- 97 of the 175 wz-verify gates declare the whole tree as what they read, so nearly every landing runs them again; each could name less
+- The first turn confirms every gate red today and walks 40 landings back for each, once
+- A red gate that finds something new is still said as the red it was: only a gate's verdict is compared, not what it found
+- The tests of the tools/wz-verify workspace have no lane, the holds of each gate's declared reads among them
+'''
