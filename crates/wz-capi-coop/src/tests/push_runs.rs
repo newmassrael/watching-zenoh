@@ -128,7 +128,7 @@ fn heard_of_a_course(seed: u64, keeps: bool) -> (Vec<(u8, String, Vec<u8>)>, usi
 /// other keys and with times of their own come between. The CONTROL is that the read that keeps
 /// Pushes handed repeats and the other none. Turned red by a Push kept past a row written or
 /// withdrawn (`Session::rows_moves`), past a record that is no Push (`PushRepeats::forget`), or known
-/// by fewer bytes than those before its payload's length.
+/// by fewer bytes than those up to its Put's header.
 #[test]
 fn the_pushes_of_a_run_are_heard_as_each_read_apart() {
     each_seed(|seed| {
@@ -146,6 +146,55 @@ fn the_pushes_of_a_run_are_heard_as_each_read_apart() {
             2,
             "CONTROL: the last subscriber hears its own two"
         );
+    });
+}
+
+/// A Push stamped by its sender is known by the bytes before its time as one that says none is:
+/// each after the first is handed as a repeat with its own time and payload, as a read of it hands
+/// them, and one that says no time between them is another Push's repeat, handed with none. Turned
+/// red by a read that keeps no Push with a time, or that hands the time of the one it kept.
+#[test]
+fn each_stamped_push_after_the_first_is_handed_as_a_repeat_with_its_time() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        type Times = Vec<(Option<u64>, Vec<u8>)>;
+        let heard = Arc::new(Mutex::new(Times::new()));
+        let into = heard.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let time = sample.timestamp.map(|(time, _)| time);
+                        into.lock().unwrap().push((time, sample.payload.to_vec()));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        let time = Some(super::router_stamp(0).time);
+        let course: [(Command, Option<u64>, &[u8], usize); 6] = [
+            (Command::PushStamped("demo/x", b"one"), time, b"one", 0),
+            (Command::PushStamped("demo/x", b"two"), time, b"two", 1),
+            (Command::Push("demo/x", b"bare"), None, b"bare", 1),
+            (Command::PushStamped("demo/x", b"three"), time, b"three", 2),
+            (Command::Push("demo/x", b"again"), None, b"again", 3),
+            (Command::PushStamped("demo/x", b"four"), time, b"four", 4),
+        ];
+        let mut told = Times::new();
+        for (command, time, payload, handed) in course {
+            router.send(command);
+            told.push((time, payload.to_vec()));
+            sim.reads_until(&engine, "the sample", || {
+                heard.lock().unwrap().len() >= told.len()
+            });
+            assert_eq!(*heard.lock().unwrap(), told);
+            assert_eq!(repeats(&engine), handed, "{payload:?}");
+        }
     });
 }
 

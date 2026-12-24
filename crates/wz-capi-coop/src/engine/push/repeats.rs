@@ -41,7 +41,7 @@ use core::sync::atomic::Ordering;
 use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_session_core::driver_loop::InPlaceRecord;
-use wz_session_core::pubsub::{FrameRepeat, RepeatedPush};
+use wz_session_core::pubsub::{FrameRepeat, Repeat, RepeatedPush};
 use wz_session_core::qos::Priority;
 use wz_session_core::row_callback::{Listener, RowCall};
 
@@ -192,11 +192,11 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
     ) -> Option<Found<'_, 'f, Abi>> {
         self.kept.iter().find_map(|kept| {
             let frame = kept.push.on_frame(reliable, priority)?;
-            let (payload, after) = frame.read(rest)?;
+            let (read, after) = frame.read(rest)?;
             Some(Found {
                 kept,
                 frame,
-                payload,
+                read,
                 after,
             })
         })
@@ -209,8 +209,8 @@ struct Found<'k, 'f, Abi: EngineCallbacks> {
     kept: &'k Kept<Abi>,
     /// How the frame's records are known as repeats of that Push.
     frame: FrameRepeat<'k>,
-    /// The record's payload.
-    payload: &'f [u8],
+    /// What the record says of its own.
+    read: Repeat<'f>,
     /// The bytes after the record.
     after: &'f [u8],
 }
@@ -396,9 +396,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Found {
             kept,
             frame,
-            payload,
+            read,
             mut after,
         } = repeats.find(front, reliable, priority)?;
+        let payload = read.payload;
         let call = run.on(kept.row?, reached_at)?;
         // SAFETY: the call was begun on its row (`Self::begin_repeat`) and does not end before this
         // returns; nothing writes a row's record after it is declared.
@@ -416,7 +417,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|pool| super::payload_cell_in(pool, front));
         // A let-go owed already waits for this delivery's end, which a second Push would put off.
         let alone = self.deliveries.owes();
-        let mut sample = kept.push.sample(payload);
+        let mut sample = kept.push.sample(read);
         #[cfg(wz_links_lent)]
         {
             sample.payload_cell = cell.filter(|_| !payload.is_empty());
@@ -447,7 +448,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let next = stretch_step(|sample| {
                 *left = after;
-                if alone || self.runs_cut() != cut_at {
+                // The samples of one stretch differ in their payload alone
+                // (`SampleCallback::hand_each`): one that says a time of its own is a stretch.
+                if alone || !frame.says_payload_alone() || self.runs_cut() != cut_at {
                     return false;
                 }
                 // A machine taken up by the row since hands the rest by its walk.
@@ -455,10 +458,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !each_alone && row.column().is_some() {
                     return false;
                 }
-                let Some((payload, behind)) = frame.read(after) else {
+                let Some((read, behind)) = frame.read(after) else {
                     return false;
                 };
                 after = behind;
+                let payload = read.payload;
                 sample.payload = payload;
                 #[cfg(wz_links_lent)]
                 {
