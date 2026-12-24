@@ -339,7 +339,7 @@ impl KeyTree {
 
     /// Found by its text alone, with no walk.
     fn node_of(&self, keyexpr: &str) -> Option<(Place, &KeyNode)> {
-        let hash = self.path(keyexpr).hash();
+        let hash = self.hasher.hash_text(keyexpr) as u32;
         self.by_path
             .find(&self.nodes, hash, |node| node.key.is(keyexpr))
     }

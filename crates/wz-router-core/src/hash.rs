@@ -41,6 +41,13 @@ impl SipKeys {
     ) -> Result<Self, wz_session_core::entropy::EntropyUnavailable> {
         Ok(Self::new(entropy.try_next_u64()?, entropy.try_next_u64()?))
     }
+
+    /// The hash of a whole text: what a hasher built here answers once the text was written to it,
+    /// in however many parts, with no state kept for a part to come.
+    #[inline]
+    pub fn hash_text(&self, text: &str) -> u64 {
+        self.build_hasher().hash(text.as_bytes())
+    }
 }
 
 impl BuildHasher for SipKeys {
@@ -124,6 +131,24 @@ mod tests {
         let mut ours = SipKeys::new(0, 0).build_hasher();
         ours.write(b"demo/**");
         assert_eq!(ours.finish(), std_hasher.finish());
+    }
+
+    /// A text hashes alike whole and in parts, wherever it is cut and however its length lies
+    /// against the hash's words: a node is entered under the hash of its chunks and looked for
+    /// under that of its key. Turned red by a whole hash of other rounds, keys or length.
+    #[test]
+    fn a_text_hashes_whole_as_it_does_in_parts() {
+        let keys = SipKeys::new(0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210);
+        let text = "demo/a-chunk/of/more/than/two/words";
+        for end in 0..=text.len() {
+            let whole = keys.hash_text(&text[..end]);
+            for cut in 0..=end {
+                let mut parts = keys.build_hasher();
+                parts.write(text[..cut].as_bytes());
+                parts.write(text[cut..end].as_bytes());
+                assert_eq!(whole, parts.finish(), "{end} bytes cut at {cut}");
+            }
+        }
     }
 
     /// Two routers' keys hash one key apart, and one router's keys hash it alike every time: a
