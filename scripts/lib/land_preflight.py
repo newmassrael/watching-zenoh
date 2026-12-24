@@ -75,12 +75,13 @@ before submission: nothing of them has to wait for the integrator.
      that file before it looks at any item, and refuses a key its release does not know, so a file
      it cannot read returns every item after the one that landed it, the one that repairs it
      among them. The shell's `bx` passes such a key over with a warning;
-  7. where the item changes what the generator of out/** reads (`[actions.regen-codegen]`): that the
-     generator takes it. The integrator runs it on the candidate, so a document it refuses returns
-     the item, minutes after it was submitted. The evidence is a kept result of the action for the
-     item's inputs, on this machine or at the fleet's site (`kept_result`), or the generated files
-     in the item itself, none of them stale (`out_source_hash_gate.py`). With neither the item is
-     refused, with the one command that gives the first. A lookup that cannot be made refuses nothing.
+  7. where the item changes what a generator of `GENERATORS` reads (out/** by `[actions.regen-codegen]`,
+     the transport chart's modules by `[actions.formal-transport-models]`): that the generator takes it.
+     The integrator runs it on the candidate, so a document it refuses returns the item, minutes after
+     it was submitted. The evidence is a kept result of the action for the item's inputs, on this
+     machine or at the fleet's site (`kept_results`), or, of out/**, the generated files in the item
+     itself, none of them stale (`out_source_hash_gate.py`). With neither the item is refused, with the
+     one command that gives the first. A lookup that cannot be made refuses nothing.
   8. what the size register's check finds of the last merge of 1 and 2 that it does not find of the
      tip that merge is made onto (`size_register_gate.py --check-at`, `size_at`). A row of the register
      and the change it names can land in two items, so neither item's range (gate `size`) holds both
@@ -93,10 +94,10 @@ are ended `GATE_SECS` after they started, but those that end by themselves and a
 (`landing_checkout`; a merge it passed once is not made again: its `KEPT_MERGES`), is one, and gate
 `arms` another. That one refuses the item too where it was not asked or did not judge (`TipGate.must`):
 nothing asks it again before the landing, and a line that said so stood in 317 of 357 submissions
-unread while the arms of the gates they changed never ran (2026-12-24). The merges of 1 and 2 are ended `MERGE_SECS` after the first started. What was ended is
-said and refuses nothing, since the integrator judges it again (the lanes, after it, what no gate of the hook asks), so a
-time the gate's own work does not fit in lets past what holds the queue. A gate whose binary is not
-kept for its sources (`scripts/wz-verify.sh`) is said and not run (`no_binary`). The seconds of each
+unread while the arms of the gates they changed never ran (2026-12-24). The merges of 1 and 2 are
+ended `MERGE_SECS` after the first started. What was ended is said and refuses nothing, since the
+integrator judges it again (the lanes, after it, what no gate of the hook asks), so a time the gate's
+own work does not fit in lets past what holds the queue. A gate whose binary is not kept for its sources (`scripts/wz-verify.sh`) is said and not run (`no_binary`). The seconds of each
 part are printed.
 
 Every object these merges write goes to a directory of this process (`git_tree.scratch_objects`)
@@ -137,6 +138,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -210,6 +212,10 @@ WZ_VERIFY_ACTION = "[actions.wz-verify]"
 #: The action of bx.toml that writes out/** whole, and the gate that says which file there is stale.
 REGEN = "regen-codegen"
 OUT_STALE = "scripts/lib/out_source_hash_gate.py"
+#: The actions of `[land] derive` that can refuse a document an item writes by hand, each with the program
+#: that says of a commit that it holds what the action writes of it, where one can tell without running it.
+#: The feature model's generator is asked by gate `model`.
+GENERATORS = ((REGEN, OUT_STALE), ("formal-transport-models", ""))
 #: What `bx-fleet action lookup` ends with where it looked and nothing is kept.
 NOTHING_KEPT = 10
 #: The variable bx binds a call to one toolchain of the fleet by, and the line `bx --explain-toolchain`
@@ -415,6 +421,17 @@ class Conflict:
     commits: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class Ungenerated:
+    """A generator nothing shows to take what the item changes of what it reads: its action, those paths, the
+    patterns of what it writes, and whether those files in the item, none stale, would show it."""
+
+    action: str
+    reads: list[str]
+    writes: list[str]
+    held: bool
+
+
 @dataclass
 class Report:
     base: str
@@ -451,8 +468,8 @@ class Report:
     declares: str | None = None
     #: why the integrator cannot read it, where it cannot
     unread: str = ""
-    #: the paths the generator of out/** reads that the item changes, where nothing shows it takes them
-    ungenerated: list[str] = field(default_factory=list)
+    #: the generators nothing shows to take what the item changes
+    ungenerated: list[Ungenerated] = field(default_factory=list)
     #: what doc_rows finds of the row ids of each path a merge made here that its first parent does
     #: not hold (_rows_made), and why a manifest a merge made is not read (_manifests_made): conflicts
     #: git's merge cannot show
@@ -540,11 +557,12 @@ class Report:
             out.append("  to land it: repair the file in a commit. The integrator reads it before any item, so "
                        "landed as it is it returns every item after this one; a key a later release of bx "
                        "reads lands once the integrator runs that release")
-        if self.ungenerated:
-            out.append(f"  NOT GENERATED: it changes {_some(self.ungenerated)}, which {REGEN} reads, and no "
+        for gen in self.ungenerated:
+            out.append(f"  NOT GENERATED: it changes {_some(gen.reads)}, which {gen.action} reads, and no "
                        "result kept on this machine or at the fleet's site says the generator takes it")
-            out.append(f"  to land it: bx --action {REGEN}, once; where it passes, git restore -- out (the "
-                       "integrator writes it) or commit it, and land again")
+            out.append(f"  to land it: bx --action {gen.action}, once; where it passes, git restore -- "
+                       f"{shlex.join(gen.writes)} (the integrator writes it){' or commit it' if gen.held else ''}, "
+                       "and land again")
         for finding in self.sized:
             out.append(f"  SIZE REGISTER at the merge onto {self.onto[:12]}: {finding}")
         if self.sized:
@@ -1200,9 +1218,9 @@ def check_declaration(root: Path, rev: str, reader: str | None, index: str | Non
     return EXIT_FAIL if refused else EXIT_USAGE if unread else EXIT_OK
 
 
-def kept_result(root: Path, fleet: str, bx: str, within: float) -> tuple[bool, str]:
-    """Whether a result of the generator is kept for the inputs of the checkout at `root`, on this
-    machine or at the fleet's site, and why that was not found out, or nothing.
+def kept_results(root: Path, fleet: str, bx: str, within: float, actions: list[str]) -> tuple[list[str], str]:
+    """Those of `actions` a result is kept of for the inputs of the checkout at `root`, on this
+    machine or at the fleet's site, and why that was not found out of them all, or nothing.
 
     The lookup is the one `bx --action` makes before it runs an action, bound as bx binds it: an
     action's key names the fleet's toolchain, so a lookup that names none finds no result any run
@@ -1216,54 +1234,65 @@ def kept_result(root: Path, fleet: str, bx: str, within: float) -> tuple[bool, s
             chosen = CHOSEN.search(said.stdout.decode("utf-8", "replace"))
             if chosen is None:
                 last = (said.stderr or said.stdout).decode("utf-8", "replace").strip().splitlines()[-1:]
-                return False, f"bx --explain-toolchain chose none: {last[0] if last else 'no word'}"
+                return [], f"bx --explain-toolchain chose none: {last[0] if last else 'no word'}"
             env[TOOLCHAIN_VAR] = chosen.group(1)
-        # No recheck: a hit drawn to be run again says nothing of the item.
-        done = run_within([fleet, "action", "lookup", REGEN, "--dry-run", "--bx", bx, "--products-site"], within,
-                          str(root), {**env, "BX_ACTION_RECHECK": "0"})
+        kept = []
+        for action in actions:
+            # No recheck: a hit drawn to be run again says nothing of the item.
+            done = run_within([fleet, "action", "lookup", action, "--dry-run", "--bx", bx, "--products-site"], within,
+                              str(root), {**env, "BX_ACTION_RECHECK": "0"})
+            if done.returncode not in (0, NOTHING_KEPT):
+                last = (done.stderr or done.stdout).decode("utf-8", "replace").strip().splitlines()[-1:]
+                return [], f"bx-fleet action lookup {action} ended {done.returncode}: {last[0] if last else 'no word'}"
+            if done.returncode == 0:
+                kept.append(action)
     except (TookTooLong, OSError) as err:
-        return False, str(err)
-    if done.returncode in (0, NOTHING_KEPT):
-        return done.returncode == 0, ""
-    last = (done.stderr or done.stdout).decode("utf-8", "replace").strip().splitlines()[-1:]
-    return False, f"bx-fleet action lookup ended {done.returncode}: {last[0] if last else 'no word'}"
+        return [], str(err)
+    return kept, ""
 
 
 def ungenerated(root: Path, base: str, head: str, fleet: str | None, bx: str | None,
-                within: float = GATE_SECS) -> tuple[list[str], str]:
-    """The paths `head` changes since it left `base` that the generator of out/** reads, where nothing
-    shows that the generator takes them, and a note where `fleet` (bx-fleet) and `bx` could not be
-    asked it (`kept_result`, in `within` seconds a question); each empty where there is none."""
+                within: float = GATE_SECS) -> tuple[list[Ungenerated], str]:
+    """The generators of `GENERATORS` that read what `head` changes since it left `base`, where nothing
+    shows that they take it, and a note where `fleet` (bx-fleet) and `bx` could not be asked it
+    (`kept_results`, in `within` seconds a question); each empty where there is none."""
     if not _text(root, "ls-tree", "--name-only", head, "--", BX_TOML).strip():
         return [], ""
     text = _text(root, "cat-file", "blob", f"{head}:{BX_TOML}")
     try:
-        land = read_decl_toml(bx_section(text, "land")).get("land", {})
-        action = read_decl_toml(bx_section(text, f"actions.{REGEN}")).get("actions", {}).get(REGEN, {})
+        derive = read_decl_toml(bx_section(text, "land")).get("land", {}).get("derive", [])
+        declared = {name: read_decl_toml(bx_section(text, f"actions.{name}")).get("actions", {}).get(name, {})
+                    for name, _ in GENERATORS if name in derive}
     except ValueError:
-        return [], ""
-    if REGEN not in land.get("derive", []) or action.get("cache") is not True:
         return [], ""
     # Here and not above: it imports what every derive files with, which no other item needs.
     from derive_outputs_gate import may_overlap
 
     changed = sorted(_touched(root, base, head))
-    read = [p for p in changed if any(may_overlap(i, p) for i in action.get("inputs", []))]
-    if not read:
+    asks: list[Ungenerated] = []
+    for name, stale in GENERATORS:
+        action = declared.get(name, {})
+        if action.get("cache") is not True:
+            continue
+        writes = action.get("outputs", [])
+        read = [p for p in changed if any(may_overlap(i, p) for i in action.get("inputs", []))]
+        if not read or stale and any(may_overlap(o, p) for o in writes for p in changed) and subprocess.run(
+                [sys.executable, "-I", "-B", stale, "--check", head], cwd=root, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0:
+            continue
+        asks.append(Ungenerated(name, read, writes, bool(stale)))
+    if not asks:
         return [], ""
-    if any(may_overlap(o, p) for o in action.get("outputs", []) for p in changed) and subprocess.run(
-            [sys.executable, "-I", "-B", OUT_STALE, "--check", head], cwd=root, stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0:
-        return [], ""
-    unasked = f"whether {REGEN} takes what the item changes was not asked, and the integrator finds out: "
+    unasked = (f"whether {' and '.join(gen.action for gen in asks)} takes what the item changes was not asked, and "
+               "the integrator finds out: ")
     if fleet is None or bx is None:
         return [], unasked + f"no {'bx-fleet' if fleet is None else 'bx'} on PATH or at ~/.local/bin"
     if _text(root, "rev-parse", "HEAD").strip() != _text(root, "rev-parse", f"{head}^{{commit}}").strip():
         return [], unasked + f"the checkout is not {head[:12]}'s"
-    kept, why = kept_result(root, fleet, bx, within)
+    kept, why = kept_results(root, fleet, bx, within, [gen.action for gen in asks])
     if why:
         return [], unasked + why
-    return ([] if kept else read), ""
+    return [gen for gen in asks if gen.action not in kept], ""
 
 
 def cmd_ahead(root: Path, bx: str | None, head: str = "HEAD", base: str = BASE) -> int:
@@ -2312,6 +2341,10 @@ def selftest() -> int:
         # What the generator of out/** reads, changed by an item.
         regen = (f'[actions.{REGEN}]\nrun = "x"\ninputs = ["src/**"]\noutputs = ["out/**"]\ncache = true\n\n'
                  f'[land]\nderive = ["{REGEN}"]\n')
+        chart = "formal-transport-models"
+        two = regen.replace(f'["{REGEN}"]', f'["{REGEN}", "{chart}"]') + (
+            f'\n[actions.{chart}]\nrun = "y"\ninputs = ["chart/**", "src/shared/**"]\n'
+            'outputs = ["tla/A.tla", "tla/B C.tla"]\ncache = true\n')
         at(start)
         judged_by = "import sys\nsys.exit(0 if 'fresh' in open('out/a.rs').read() else 1)\n"
         gen = fx.commit({BX_TOML: regen, "src/a": "0\n", "out/a.rs": "0\n", OUT_STALE: judged_by})
@@ -2327,10 +2360,10 @@ def selftest() -> int:
         fleet = root / ".git" / "fx-fleet"
         # Keeps what it keeps under the fleet's toolchain, and answers a lookup that names none as bx-fleet does.
         binder = root / ".git" / "fx-bx"
-        fleet.write_text(f'#!/bin/sh\n[ "$*" = "action lookup {REGEN} --dry-run --bx {binder} --products-site" ] '
+        fleet.write_text(f'#!/bin/sh\n[ "$*" = "action lookup $3 --dry-run --bx {binder} --products-site" ] '
                          '&& [ "$BX_ACTION_RECHECK" = 0 ] || exit 9\necho said\n'
                          f'[ "${TOOLCHAIN_VAR}" = 0123456789abcdef ] || exit {NOTHING_KEPT}\n'
-                         'exit "$(cat "$0.end")"\n', encoding="utf-8")
+                         'exit "$(cat "$0.end.$3" 2>/dev/null || cat "$0.end")"\n', encoding="utf-8")
         binder.write_text('#!/bin/sh\n[ "$*" = --explain-toolchain ] || exit 9\ncat "$0.said"\n', encoding="utf-8")
         for program in (fleet, binder):
             program.chmod(0o755)
@@ -2344,7 +2377,8 @@ def selftest() -> int:
             at(commit)
             Path(f"{fleet}.end").write_text(f"{end}\n", encoding="utf-8")
             Path(f"{binder}.said").write_text(said, encoding="utf-8")
-            return ungenerated(root, gen, commit, program, by)
+            got, note = ungenerated(root, gen, commit, program, by)
+            return [path for one in got for path in one.reads], note
 
         # Red when an item whose documents no run of the generator took is submitted.
         expect("an item that changes what the generator reads, with no kept result, is not generated",
@@ -2377,6 +2411,32 @@ def selftest() -> int:
             rc = run_check(root, str(binder), False, False, sources, gen, (), str(fleet))
         expect("the check refuses it, and gives the command", rc == EXIT_FAIL and "NOT GENERATED: it changes src/a" in
                why.getvalue() and f"bx --action {REGEN}" in why.getvalue(), (rc, why.getvalue()))
+        # Two generators, each asked by its own name of what it reads. Red when the second is not asked, when one
+        # kept result speaks for both, or when the files of one that cannot be told stale are taken for evidence.
+        at(gen)
+        both = fx.commit({BX_TOML: two, "src/shared/x": "1\n", "tla/A.tla": "written\n"})
+        at(both)
+        Path(f"{fleet}.end.{REGEN}").write_text("0\n", encoding="utf-8")
+        got = ungenerated(root, gen, both, str(fleet), str(binder))
+        expect("each generator is asked by its own name, and the one with no kept result is named", got == (
+            [Ungenerated(chart, ["src/shared/x"], ["tla/A.tla", "tla/B C.tla"], False)], ""), got)
+        said_so = Report(gen, both, ungenerated=got[0]).lines()
+        expect("and what to do is said by its own files, which nobody commits", any(
+            ln == f"  to land it: bx --action {chart}, once; where it passes, git restore -- tla/A.tla 'tla/B C.tla' "
+                  "(the integrator writes it), and land again" for ln in said_so), said_so)
+        Path(f"{fleet}.end.{chart}").write_text("3\n", encoding="utf-8")
+        got = ungenerated(root, gen, both, str(fleet), str(binder))
+        expect("a lookup of one that fails refuses for neither, and says whose", got[0] == [] and f"lookup {chart} ended 3" in got[1]
+               and f"whether {REGEN} and {chart} takes" in got[1], got)
+        for name in (REGEN, chart):
+            Path(f"{fleet}.end.{name}").unlink()
+        declares = (REPO_ROOT / BX_TOML).read_text(encoding="utf-8")
+        for name, stale_by in GENERATORS:
+            action = read_decl_toml(bx_section(declares, f"actions.{name}"))["actions"][name]
+            # Red when the table names an action the landing no longer runs, or one no result is kept of.
+            expect(f"{name} is a derive of the landing whose results are kept",
+                   name in read_decl_toml(bx_section(declares, "land"))["land"]["derive"] and action["cache"] is True
+                   and (not stale_by or (REPO_ROOT / stale_by).is_file()), action)
         at(gen)
         mains = fx.commit({"src/b": "main\n", "out/a.rs": "main\n"})
         # Red when two branches that each carry a generated file conflict in it.

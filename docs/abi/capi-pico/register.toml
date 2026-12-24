@@ -2482,6 +2482,17 @@ A break, approved by the owner's delegate, 2026-12-23: Its `off` held the step t
 any more, and an `on` that answered `Z_OK` would choose nothing.
 '''
 
+[[revision]]
+revision = 137
+major = 1
+records = ["push-runs-in-one-thread"]
+summary = '''
+The single-threaded profiles that turn every extension on (host-peer-all-st, host-peer-ext-admin-st)
+carry `push-runs` too, as their multi-threaded ones do: in the program's own reads, a subscriber is
+handed the same samples in the same order as before, for less time per message. No function, type or
+value a program uses changes.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
