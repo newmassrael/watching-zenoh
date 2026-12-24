@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two nodes that dial each other at once end with one link when their admission settles the pair in the handshake. A second rule stands behind it: of two links that are up a node keeps the one that came up first there. The test of the crossing dials let the simulated world draw the order the links complete in, and under its seeds the same link came up first at both nodes, so an admission that refused nothing left the test green. The test now also carries the two handshakes one message at a time, so that each node brings up the link it took off its port before the one it dialled. Then the two nodes see different links first, and without the admission each ends the link the other kept.
+'''
+changes = '''
+- one_face: two_nodes_that_dial_each_other_at_once_keep_one_link runs each choice of the lower zid under a second completion order, where each node's taken link completes first.
+- The simulated world carries again what it held in flight for one stream end (Sim::carry_input_at), and the hold is built where that test is.
+'''
+verification = '''
+- With LinkBook::reserve refusing nothing, two_nodes_that_dial_each_other_at_once_keep_one_link fails under the first seed with no face left at the first node; the four other tests of the module pass.
+- With the admission as it stands, the five tests of one_face pass.
+- Among the tests the tokio rows left as the only proof of their facts, two_sessions_of_different_namespaces_hear_nothing_of_each_other fails when a foreign first chunk is stripped from a key, so it stands as it is.
+- Both runs and the clippy of the listening form lifted the row-front assertion that main fails to compile under; the default form's clippy ran on the commit itself.
+'''
+carry = '''
+- None.
+'''

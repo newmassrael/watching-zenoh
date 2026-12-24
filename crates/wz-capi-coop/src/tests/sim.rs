@@ -4252,12 +4252,22 @@ impl Sim {
 
     /// From now on hold in flight what the peer sends to the stream end bound at `at`, as a
     /// network whose path to that end is slower than the others: its reader finds neither bytes
-    /// nor the end of the stream for the rest of the test, so what the peer sends over its other
-    /// links reaches the session first. Writes from the end are carried as before.
-    #[cfg(all(
-        wz_face_joins,
-        feature = "connectivity",
-        not(feature = "close-scope-link")
+    /// nor the end of the stream until the network carries them ([`Self::carry_input_at`]), so
+    /// what the peer sends over its other links reaches the session first. Writes from the end
+    /// are carried as before.
+    #[cfg(any(
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            not(feature = "close-scope-link")
+        ),
+        all(
+            feature = "link-admission",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "push"
+        )
     ))]
     pub(super) fn hold_input_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
@@ -4268,6 +4278,27 @@ impl Sim {
             .map(|(&id, _)| id);
         if let Some(id) = held {
             net.in_flight.insert(id);
+        }
+    }
+
+    /// Carry again what the peer sends to the stream end bound at `at`
+    /// ([`Self::hold_input_at`]), first what was held in flight, in the order it was sent.
+    #[cfg(all(
+        feature = "link-admission",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "push"
+    ))]
+    pub(super) fn carry_input_at(&self, at: SocketAddr) {
+        let mut net = self.net.state();
+        let held = net
+            .streams
+            .iter()
+            .find(|(_, end)| end.local == at)
+            .map(|(&id, _)| id);
+        if held.is_some_and(|id| net.in_flight.remove(&id)) {
+            net.moves += 1;
         }
     }
 
