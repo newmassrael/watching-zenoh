@@ -271,8 +271,11 @@ that one returns before it is connected. Both calls open two sessions, and each 
 | the plan's first rows | 2,300 | RL-10p |
 | the clock's bound from no environment | 600 | on `open-clock-1224` |
 | the config's keys in one walk, the zid's text | 700 | RL-8's lane |
-| a table of no place, a used config's release, the holds let go, the declaration's doors | 1,500 | here |
-| **left** | **29,550** | about 2,400 over 27,132 |
+| a table of no place 200, the holds let go 700, a used config's release 50 | 950 | here |
+| **left** | **30,100** | about 3,000 over 27,132 |
+
+The declaration's doors are no row: their layers pass what the program stated by value and were
+found to give about 150 for a change of every door.
 
 What is left over is the text of the documents, about 6,600, which the reference is not handed:
 `z_open` itself reads only typed rows, and the text is read where the program hands it, by

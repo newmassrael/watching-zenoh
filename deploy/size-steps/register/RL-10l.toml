@@ -1,0 +1,14 @@
+title = "a table of no place is lent without laying one"
+design = "docs/size/steps/open-engine-driven.md"
+section = "7.1"
+status = "branch"
+branch = "open-frames-1224"
+change = "I8de57245d8ffcb4575bf96457f1f10b0d001c32a"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# This step does not win the open call. The tables the session's program holds places of are laid
+# at the open (PicoPlaces::laid, 632 instructions of the 37,597 that stay in session 2's returning
+# open at d2cae01c119), and a row of no place was laid out, checked and lent as one that has some.
+# Estimated 150 to 280 less; measured: not yet.
+deletes = ["the laying of a table that has no place"]
