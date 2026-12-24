@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Under a value limit a CDR, a CBOR and a described payload are read where their fragments lie, as text and a protobuf payload with a declared schema already are. Each states how long a value is before the value, so the decoder reads the first bytes the limit keeps and steps over the rest. The three share one reader that holds the piece it read last, so a run of small values asks for that piece once. Each decoder has one body, which reads a payload whose bytes stand together through the same reader; no second walk was added beside the first. A CDR string's terminator is read by itself. A CDR wide string and a CBOR map key are still read to their end, and so is a text chunk of an indefinite-length CBOR string, because its length in UTF-8, its place in a path and its validity need every byte.
+'''
+changes = '''
+- wz-capture payload_run: PayloadReader, which reads a payload from place to place and keeps the piece it read last
+- wz-capture payload_cdr, payload_cbor, payload_described: each decoder's one body reads through it; a value past the limit is stepped over
+- wz-capture payload_cbor: a tag 24 document is walked where it lies instead of being held whole first
+- wz-capi-dissect: the header names the rules that read a fragmented message where it lies; no symbol, struct or document revision changes
+'''
+verification = '''
+- by the allocator's count at the C doors, 3 messages of 34 fragments, limit 64, a 2 MB value against one a tenth as long: CDR values 739,207 against 743,383 and row facts 1,784,182 against 1,801,849; a described record 728,241 against 732,381 and 1,777,562 against 1,795,121; CBOR 737,595 against 741,789 and 1,783,563 against 1,801,284 (tests/value_copies.rs, 1 passed)
+- every payload of the CDR and CBOR decoders' own tests, cut at every byte, in pieces of five lengths, borrowed and copied, under four limits, reads in pieces as together
+- the capture fixtures by six rules, their rows read by fronts of three lengths against rows read whole: 83 passed with their neighbours
+- wz-capture, all features, named modules 402 passed, 1 ignored, and 458 passed; wz-capi-dissect 319 passed, 6 ignored
+- clippy with warnings denied and all targets, exit 0: wz-capture in two forms, wz-capi-dissect
+- the static gates and the four checks of wz-verify: exit 0
+- not run: the C consumer linked, the fuzz targets, the images' sizes (no image names wz-capture or wz-capi-dissect)
+'''
+carry = '''
+- JSON, protobuf without a schema and the check of a contradicting encoding go through every byte and still put a fragmented message together once each; the next step gives them one buffer the handle keeps, taken when first needed, counted in the memory document and given back with the handle's memory
+- A CDR wide string is scanned to its end and not copied; a CBOR map key and a text chunk of an indefinite-length CBOR string are copied when they stand in more than one fragment
+- The JSON scanner checks the whole document for UTF-8 before it reads it; whether that check can go on from piece to piece is not looked at
+'''
