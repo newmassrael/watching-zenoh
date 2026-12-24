@@ -5153,6 +5153,7 @@ dependencies = [
  "log",
  "socket2",
  "windows-sys 0.61.2",
+ "wz-codegen-build",
  "wz-dgram-dest",
 ]
 

@@ -4386,6 +4386,9 @@ layer_c0_test_discipline() {
     # What scripts/land.sh says before it submits: an item's conflict with main or with an item
     # ahead, and a merge gate 0m refuses, on fixture repositories with a queue of literals.
     _runci_leg land_preflight.selftest -- python3 scripts/lib/land_preflight.py --selftest
+    # The compile of the queue's open items at its tip (scripts/lib/queue_forms.py): merges git makes and
+    # a compiler refuses, over a fleet that stands in for the machines.
+    _runci_leg queue_forms.selftest -- python3 scripts/lib/queue_forms.py --selftest
     _runci_leg message_catalog.selftest -- python3 scripts/lib/message_catalog.py --selftest
     _runci_leg message_catalog_map.selftest -- python3 scripts/lib/message_catalog_map.py --selftest
     # What the pre-push hook's opt-in sweep ran and no lane did, until the owner decision of
@@ -7306,7 +7309,23 @@ layer_c0i_impact_ref_gate() {
         rm -f "$c0i_neg"
         return 1
     fi
-    rm -f "$c0i_neg"
+    # What scripts/land.sh asks before it submits: a descriptor whose bullets are wrapped is refused by
+    # the check the filing makes, by its shape.
+    local c0i_round
+    c0i_round="$(mktemp -d)"
+    printf 'A Layer C0i control: plain prose.\n' >"$c0i_round/plain"
+    printf 'The gate reads every line and\nrefuses the ones that continue a sentence.\n' >"$c0i_round/wrapped"
+    if ! python3 -I scripts/lib/round_descriptor.py write "$c0i_round/r.toml" --decision-file "$c0i_round/plain" \
+        --changes-file "$c0i_round/wrapped" --verification-file "$c0i_round/plain" --carry-file "$c0i_round/plain" \
+        --impact "$real" >"$c0i_neg" 2>&1 \
+        || bash scripts/file-round.sh --check "$c0i_round/r.toml" >>"$c0i_neg" 2>&1 \
+        || ! grep -q 'round-prose-shape: FAIL' "$c0i_neg"; then
+        echo "  Layer C0i FAIL: file-round --check did not refuse a wrapped bullet by its shape" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -rf "$c0i_neg" "$c0i_round"
+        return 1
+    fi
+    rm -rf "$c0i_neg" "$c0i_round"
     # THE KINDS OF REF A PUSH CARRIES (`scripts/lib/push-refs.sh`, read by the pre-push
     # hook). The branch is graded by every gate, a queue's item and its log by the public
     # gates over what they add, and a ref whose kind is read wrong is graded as the wrong
@@ -22936,9 +22955,8 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # closed after a call that returned) and prints its counts; a put is held to no allocation; a
     # build that takes its memory at open is held to a named error at every point and to traffic
     # that allocates nothing. One test at a time: each sweep runs its own processes in parallel.
-    # Run in two forms: the fewest capabilities the legs need, and the preset's default build,
-    # whose tables are taken at their first row (`tables-on-use`), so a link the heap has no room
-    # for meets the default's own allocations at the open. Both name the library's threads
+    # Run in two forms: the fewest capabilities the legs need, and the preset's default build, so a
+    # link the heap has no room for meets the default's own allocations at the open. Both name the library's threads
     # (`thread-names`): a sweep tells the allocations of a call apart by the thread that made each.
     wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults -- _runci_guarded_test "S allocation faults, cooperative engine" \

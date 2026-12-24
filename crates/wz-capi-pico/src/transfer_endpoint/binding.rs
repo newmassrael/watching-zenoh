@@ -47,7 +47,7 @@ use super::{
     behind, clear_refusal, guarded, locked, node_of, read_in, utf8_arg, write_refusal,
     z_owned_string_t, zid_of, Binding, SizedIn, State,
 };
-use crate::option_defaults::Defaults;
+use crate::option_defaults::{defaults, Defaults};
 
 /// How an endpoint is bound to its session, sized by the program: 16 bytes on every target, with
 /// no padding.
@@ -88,8 +88,7 @@ unsafe impl SizedIn for zext_transfer_binding_options_t {
 }
 
 /// The defaults [`super::zext_transfer_binding_options_default`] writes.
-pub(super) static BINDING_DEFAULTS: Defaults =
-    Defaults::sized::<zext_transfer_binding_options_t>(&[]);
+pub(super) const BINDING_DEFAULTS: Defaults = defaults!(sized zext_transfer_binding_options_t);
 
 /// The times a bound endpoint keeps, in milliseconds from its clock's origin.
 struct Times {

@@ -3760,6 +3760,16 @@ mod tests {
         ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have"
     )]
     fn a_laid_link_blocks_and_a_bound_link_does_not() {
+        // Both links join the group on no interface, which takes a multicast route the host need
+        // not have: the network made for them has one.
+        if wz_codegen_build::enter_network(
+            "multicast-loopback",
+            &wz_codegen_build::libtest_name!(a_laid_link_blocks_and_a_bound_link_does_not),
+            &[],
+        ) == wz_codegen_build::NetworkRun::RanInChild
+        {
+            return;
+        }
         let cfg = SocketConfig::default();
         let laid = lay_link::<PosixUdpSocket>(IpAddr::V4(GROUP), 0, &cfg)
             .expect("a link laid on the host's interface");

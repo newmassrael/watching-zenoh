@@ -1,0 +1,9 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"E13c storage plane coop_storage_del_stops_serving_a_real_pico_get :: wz-integration-tests|tests/it/main.rs|files::apfull_storage_plane_pico_interop::coop_storage_del_stops_serving_a_real_pico_get" = ""
+"E13c storage plane coop_storage_plane_is_volatile_across_a_restart_without_the_durable_volume :: wz-integration-tests|tests/it/main.rs|files::apfull_storage_plane_pico_interop::coop_storage_plane_is_volatile_across_a_restart_without_the_durable_volume" = ""
+"E13c storage plane coop_storage_plane_serves_a_pico_write_to_a_later_pico_read :: wz-integration-tests|tests/it/main.rs|files::apfull_storage_plane_pico_interop::coop_storage_plane_serves_a_pico_write_to_a_later_pico_read" = ""
+"E13c storage plane coop_storage_plane_survives_a_host_restart_on_a_durable_volume :: wz-integration-tests|tests/it/main.rs|files::apfull_storage_plane_pico_interop::coop_storage_plane_survives_a_host_restart_on_a_durable_volume" = ""

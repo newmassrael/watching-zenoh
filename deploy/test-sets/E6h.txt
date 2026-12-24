@@ -1,0 +1,17 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"E6h config-hotreload storage and volume lifecycles :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_config_hotreload_pico::wz_storage_host_config_hotreload_state_flip_via_pico" = ""
+"E6h config-hotreload storage and volume lifecycles :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_config_hotreload_pico::wz_storage_host_config_hotreload_volume_lifecycle_via_pico" = ""
+"E6h cooperative wz_storage_host_config_hotreload_state_flip_via_pico_coop_engine :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_config_hotreload_pico::wz_storage_host_config_hotreload_state_flip_via_pico_coop_engine" = ""
+"E6h cooperative wz_storage_host_config_hotreload_volume_lifecycle_via_pico_coop_engine :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_config_hotreload_pico::wz_storage_host_config_hotreload_volume_lifecycle_via_pico_coop_engine" = ""
+"E6h cooperative wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_listen_endpoint_coop_engine :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_from_config_alone::wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_listen_endpoint_coop_engine" = ""
+"E6h cooperative wz_storage_host_plugins_section_drives_the_storage_manager_via_pico_coop_engine :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_plugins_section_pico::wz_storage_host_plugins_section_drives_the_storage_manager_via_pico_coop_engine" = ""
+"E6h cooperative wz_storage_host_plugins_section_from_a_config_file_serves_via_pico_coop_engine :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_plugins_section_pico::wz_storage_host_plugins_section_from_a_config_file_serves_via_pico_coop_engine" = ""
+"E6h cooperative wz_storage_host_serves_its_config_metadata_as_zenohd_does_coop_engine :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_metadata_matches_zenohd::wz_storage_host_serves_its_config_metadata_as_zenohd_does_coop_engine" = ""
+"E6h wz-storage-host-from-config-alone :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_from_config_alone::wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_listen_endpoint" = ""
+"E6h wz-storage-host-metadata-matches-zenohd :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_metadata_matches_zenohd::wz_storage_host_serves_its_config_metadata_as_zenohd_does" = ""
+"E6h wz-storage-host-plugins-section-pico :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_plugins_section_pico::wz_storage_host_plugins_section_drives_the_storage_manager_via_pico" = ""
+"E6h wz-storage-host-plugins-section-pico :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_plugins_section_pico::wz_storage_host_plugins_section_from_a_config_file_serves_via_pico" = ""
