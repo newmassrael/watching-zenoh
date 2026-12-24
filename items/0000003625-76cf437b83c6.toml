@@ -1,9 +1,15 @@
 seq = 3625
 id = "76cf437b83c6"
-order = 3620
 
 [submit]
 commit = "889140cf4f8fea5b40743fc24a81a6453f11aab6"
 base = "9abbb2846805330751a21f71f1d94ce6db97b103"
 machine = "mf977c53d872e"
 at = 1798073915
+
+[return]
+reason = "violated-alone"
+detail = "judged alone on main@3d42cc1a496b before any candidate held it: its judge failed it (its account says how)"
+report = "m4ebcafa55b94:0000003625-76cf437b83c6/alone-3d42cc1a496b.log"
+at = 1798086017
+spared = 7
