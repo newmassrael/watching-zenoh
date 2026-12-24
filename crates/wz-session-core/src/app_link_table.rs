@@ -571,6 +571,11 @@ pub struct LentPlace {
     pub loan: u64,
 }
 
+/// What a commit that ended a loan answers ([`HeldTable::commit_place`]): the next place of the
+/// link or none, or why nothing was taken.
+#[cfg(feature = "app-link-lend")]
+pub type Committed = Result<Option<LentPlace>, InboundRefusal>;
+
 /// What a session that reads a stream's bytes where they lie found
 /// ([`HeldTable::hold_stream`]).
 #[cfg(feature = "app-link-lend")]
@@ -1144,6 +1149,18 @@ impl Link {
         true
     }
 
+    /// The half of a bound of `most` bytes that a link is read down to before the program it
+    /// refused is told. Of a stream's two places it is the larger, which may be full while the
+    /// other is free.
+    fn half_of(&self, most: usize) -> usize {
+        let half = most.checked_div(2).unwrap_or(0);
+        #[cfg(feature = "app-link-lend")]
+        if self.kind.is_stream() {
+            return most.saturating_sub(half);
+        }
+        half
+    }
+
     /// Whether a stream whose storage is places takes `len` bytes the program hands in
     /// ([`Self::admit`]): both places hold the bound between them, so an empty link takes any call
     /// within it.
@@ -1250,7 +1267,7 @@ impl Link {
     /// of its bound is one the program is told of. A link with no bound refuses nothing.
     fn note_read(&mut self, dues: &mut Dues<'_>) {
         let read_down = match self.queue.most() {
-            Some(most) => self.queued() <= most.max(1).checked_div(2).unwrap_or(0),
+            Some(most) => self.queued() <= self.half_of(most.max(1)),
             None => true,
         };
         if self.refused_full && read_down && self.has_room_again() {
@@ -2712,56 +2729,62 @@ impl HeldTable<'_> {
     }
 
     /// The stack wrote `taken` bytes from the start of the place lent of `handle` as `loan`, and
-    /// writes there no more: the loan ends, whatever this answers. The next place, or none where
-    /// neither has room, when the program is told once one has; `taken` 0 gives the place back and
-    /// lends none. Refused, with nothing taken, for a loan that is not out or is another link's
+    /// writes there no more: the loan ends, whatever the answer. `None`, with nothing changed, for a
+    /// loan that is not out. The next place, or none where neither has room, when the program is
+    /// told once one has; `taken` 0 gives the place back and lends none, on a link that ended as on
+    /// one that is up. Refused, with nothing taken, for another link's loan
     /// ([`InboundRefusal::Lent`]), for a link that ended, and for more than was lent
     /// ([`InboundRefusal::TooLarge`]), which fails the link: the stack wrote past the place.
+    ///
+    /// No call of the program's is left due by it, so its host makes none
+    /// (`AppTransport::commit_place`).
     #[cfg(feature = "app-link-lend")]
     pub fn commit_place(
         &mut self,
         handle: LinkHandle,
         loan: u64,
         taken: usize,
-    ) -> (Result<Option<LentPlace>, InboundRefusal>, Effects) {
+    ) -> (Option<Committed>, Effects) {
         let next = self.next_loan();
         let named = self
             .link_owed(handle)
             .filter(|(link, _)| link.places.lent_as(loan));
         let Some((link, mut dues)) = named else {
-            return (Err(InboundRefusal::Lent), self.end_misnamed(loan));
+            return match self.end_misnamed(loan) {
+                Some(effects) => (Some(Err(InboundRefusal::Lent)), effects),
+                None => (None, Effects::default()),
+            };
         };
+        if taken == 0 {
+            let _ = link.places.end_loan(0);
+            return (Some(Ok(None)), self.free_if_done(handle));
+        }
         if let Some(refusal) = link.refuses_bytes() {
             let _ = link.places.end_loan(0);
-            return (Err(refusal), self.free_if_done(handle));
+            return (Some(Err(refusal)), self.free_if_done(handle));
         }
         if !link.places.end_loan(taken) {
             let cause = crate::link::LinkCause::new(crate::link::LinkCauseKind::Other, 0);
             let effects = self.fail(handle, cause).unwrap_or_default();
-            return (Err(InboundRefusal::TooLarge), effects);
-        }
-        if taken == 0 {
-            return (Ok(None), Effects::default());
+            return (Some(Err(InboundRefusal::TooLarge)), effects);
         }
         link.queued = link.queued.saturating_add(taken);
         let reader = link.reader.take();
         let effects = link.wake(&mut dues, reader);
-        (Ok(link.lend_next(next)), effects)
+        (Some(Ok(link.lend_next(next))), effects)
     }
 
-    /// End the loan named `loan` of whichever link holds it: the program named another.
+    /// End the loan named `loan` of whichever link holds it, the program having named another;
+    /// `None` where none does.
     #[cfg(feature = "app-link-lend")]
-    fn end_misnamed(&mut self, loan: u64) -> Effects {
+    fn end_misnamed(&mut self, loan: u64) -> Option<Effects> {
         let row = self
             .rows
             .iter_mut()
-            .find(|row| row.link.places.lent_as(loan));
-        let Some(row) = row else {
-            return Effects::default();
-        };
+            .find(|row| row.link.places.lent_as(loan))?;
         let _ = row.link.places.end_loan(0);
         let handle = row.handle;
-        self.free_if_done(handle)
+        Some(self.free_if_done(handle))
     }
 
     /// The name of the loan that may follow: 0 names none.
@@ -4382,7 +4405,7 @@ mod tests {
         assert_eq!(perform(&mut table, effects).wakes, 1);
         assert_eq!(count.0.load(Ordering::SeqCst), 1);
         assert!(word.marked(link), "a step's look finds it");
-        let next = next.expect("taken").expect("the other place");
+        let next = next.expect("out").expect("taken").expect("the other");
         assert_ne!(next.loan, first.loan);
         assert_eq!(
             table.hold_stream(link, None),
@@ -4398,7 +4421,8 @@ mod tests {
         assert!(!word.marked(link));
         receive_into(next, b"de");
         let (again, _) = table.commit_place(link, next.loan, 2);
-        assert_eq!(again.unwrap().unwrap().at, first.at, "read, so free");
+        let again = again.expect("out").expect("taken").expect("free");
+        assert_eq!(again.at, first.at, "read, so free");
         assert_eq!(held(&mut table, link), b"de");
     }
 
@@ -4413,9 +4437,10 @@ mod tests {
         let link = open_stream_under(&mut table, Quota::at_most(16));
         let first = table.lend_place(link).unwrap();
         receive_into(first, b"abcdefgh");
-        let second = table.commit_place(link, first.loan, 8).0.unwrap().unwrap();
+        let (second, _) = table.commit_place(link, first.loan, 8);
+        let second = second.expect("out").expect("taken").expect("the other");
         receive_into(second, b"ijklmnop");
-        assert_eq!(table.commit_place(link, second.loan, 8).0, Ok(None));
+        assert_eq!(table.commit_place(link, second.loan, 8).0, Some(Ok(None)));
         assert_eq!(table.lend_place(link), Err(InboundRefusal::Full));
         assert_eq!(held(&mut table, link), b"abcdefgh");
         let effects = table.let_go_stream(link, 5);
@@ -4443,7 +4468,7 @@ mod tests {
             InboundRefusal::Lent
         );
         let (given_back, effects) = table.commit_place(link, place.loan, 0);
-        assert_eq!((given_back, effects.is_empty()), (Ok(None), true));
+        assert_eq!((given_back, effects.is_empty()), (Some(Ok(None)), true));
         assert!(table.take_drained().is_empty(), "given back, owed nothing");
         let _ = table.received(link, b"x", None).unwrap();
 
@@ -4464,9 +4489,10 @@ mod tests {
         assert_eq!(table.lend_place(link), Err(InboundRefusal::Closed));
     }
 
-    /// A commit of a loan that is not out, or for another link, takes nothing; the loan it names
-    /// ends, so its place is lent again. Turned red by bytes counted on either link, or a loan
-    /// left out for good.
+    /// A commit for another link takes nothing, and the loan it names ends, so its place is lent
+    /// again; one of a loan that is not out says so and changes nothing. Turned red by bytes
+    /// counted on either link, a loan left out for good, or a commit that names none answered as
+    /// one that ended a loan, whose hold its caller would let go of twice.
     #[cfg(feature = "app-link-lend")]
     #[test]
     fn a_commit_that_names_the_wrong_loan_or_link_takes_nothing() {
@@ -4476,8 +4502,8 @@ mod tests {
         let other = open_stream(&mut table);
         let place = table.lend_place(link).unwrap();
         assert_eq!(
-            table.commit_place(link, place.loan + 100, 1).0,
-            Err(InboundRefusal::Lent)
+            table.commit_place(link, place.loan + 100, 1),
+            (None, Effects::default())
         );
         assert_eq!(
             table.lend_place(link),
@@ -4486,11 +4512,11 @@ mod tests {
         );
         assert_eq!(
             table.commit_place(other, place.loan, 1).0,
-            Err(InboundRefusal::Lent)
+            Some(Err(InboundRefusal::Lent))
         );
         assert_eq!(
             table.commit_place(link, place.loan, 1).0,
-            Err(InboundRefusal::Lent),
+            None,
             "ended by the commit that named another link"
         );
         assert_eq!(
@@ -4510,7 +4536,7 @@ mod tests {
         let link = open_stream(&mut table);
         let place = table.lend_place(link).unwrap();
         let (answer, _) = table.commit_place(link, place.loan, place.len + 1);
-        assert_eq!(answer, Err(InboundRefusal::TooLarge));
+        assert_eq!(answer, Some(Err(InboundRefusal::TooLarge)));
         assert_eq!(table.queued_bytes(link), 0);
         assert_eq!(table.state(link), Some(AppLinkState::Closed));
         assert_eq!(
@@ -4523,33 +4549,66 @@ mod tests {
     }
 
     /// A loan outlives its link's close and its session's storage's withdrawal: the row and the
-    /// storage stay until its commit, which answers that the link is gone and gives them back.
-    /// Turned red by a row done with a loan out (`Link::is_done`), whose storage goes back under
-    /// the stack's receive.
+    /// storage stay until its commit, which gives them back. A place given back is answered as on a
+    /// link that is up, bytes for the link that is gone are not taken. Turned red by a row done with
+    /// a loan out (`Link::is_done`), whose storage goes back under the stack's receive, and by a
+    /// place given back that is refused.
     #[cfg(feature = "app-link-lend")]
     #[test]
     fn a_loan_keeps_its_row_and_the_storage_past_every_close() {
-        let queue = Quota::at_most(64);
-        let (mut storage, lent) = lent_storage(1, 0, queue);
+        for (taken, expected) in [(32, Err(InboundRefusal::NoSuchLink)), (0, Ok(None))] {
+            let queue = Quota::at_most(64);
+            let (mut storage, lent) = lent_storage(1, 0, queue);
+            let mut alone = Alone::new();
+            let mut table = alone.held();
+            let lender = table.lend_rows(lent, || None).expect("lent");
+            let link = table
+                .reserve_lent(AppLinkKind::StreamDial, queue, lender)
+                .expect("a row");
+            let _ = table.opened(link, ProgramOpen::Up);
+            let place = table.lend_place(link).unwrap();
+            let effects = table.release(link);
+            assert_eq!(perform(&mut table, effects).close, [link]);
+            let _ = table.close_done(link);
+            table.withdraw(lender);
+            assert_eq!(table.lent_rows(), 1, "the loan's");
+            receive_into(place, &[7; 32]);
+            let (answer, _) = table.commit_place(link, place.loan, taken);
+            assert_eq!(answer, Some(expected));
+            assert_eq!(table.lent_rows(), 0);
+            assert_eq!(table.state(link), None);
+            storage.fill(0);
+        }
+    }
+
+    /// The program is told once a place is free, whichever of the two: a bound of an odd count of
+    /// bytes makes one a byte longer, and that one is full while the other goes free. Turned red by
+    /// the lesser half taken for the count to read down to, which tells the program a place later.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn the_longer_place_full_does_not_hold_back_the_word_of_the_other_free() {
         let mut alone = Alone::new();
         let mut table = alone.held();
-        let lender = table.lend_rows(lent, || None).expect("lent");
-        let link = table
-            .reserve_lent(AppLinkKind::StreamDial, queue, lender)
-            .expect("a row");
-        let _ = table.opened(link, ProgramOpen::Up);
-        let place = table.lend_place(link).unwrap();
-        let effects = table.release(link);
-        assert_eq!(perform(&mut table, effects).close, [link]);
-        let _ = table.close_done(link);
-        table.withdraw(lender);
-        assert_eq!(table.lent_rows(), 1, "the loan's");
-        receive_into(place, &[7; 32]);
-        let (answer, _) = table.commit_place(link, place.loan, 32);
-        assert_eq!(answer, Err(InboundRefusal::NoSuchLink));
-        assert_eq!(table.lent_rows(), 0);
-        assert_eq!(table.state(link), None);
-        storage.fill(0);
+        let link = open_stream_under(&mut table, Quota::at_most(9));
+        let commit = |table: &mut HeldTable<'_>, place: LentPlace, n: usize| {
+            let (answer, _) = table.commit_place(link, place.loan, n);
+            answer.expect("out").expect("taken")
+        };
+        let longer = table.lend_place(link).unwrap();
+        assert_eq!(longer.len, 5);
+        let shorter = commit(&mut table, longer, 1).expect("the other");
+        assert_eq!(shorter.len, 4);
+        assert_eq!(commit(&mut table, shorter, 4), None);
+        assert_eq!(held(&mut table, link).len(), 1);
+        let effects = table.let_go_stream(link, 1);
+        assert_eq!(perform(&mut table, effects).drained, [link]);
+        let _ = table.drained_done(link);
+        let longer = table.lend_place(link).unwrap();
+        assert_eq!(commit(&mut table, longer, 5), None);
+        assert_eq!(held(&mut table, link).len(), 4);
+        let effects = table.let_go_stream(link, 4);
+        assert_eq!(table.queued_bytes(link), 5, "the longer one is full");
+        assert_eq!(perform(&mut table, effects).drained, [link]);
     }
 
     /// The bytes a session holds outlive the link it lets go of meanwhile, from the callback that
