@@ -70,7 +70,9 @@ use core::fmt;
 use core::ops::ControlFlow;
 
 use crate::keyexpr_canon::KeyexprRefusal;
-use crate::limit_binding::{write_outside, LimitEntry, LimitIds, LimitValue, Outside, UNBOUNDED};
+use crate::limit_binding::{
+    order_by_id, write_outside, LimitEntry, LimitIds, LimitValue, Outside, UNBOUNDED,
+};
 use crate::limits::{
     RuntimeLimits, SessionLimits, BUILD_CONSTANT_LIMITS, CAPACITY_LIMITS, RUNTIME_LIMITS,
     RUNTIME_LIMIT_COUNT, SESSION_LIMITS, SESSION_LIMIT_COUNT,
@@ -443,6 +445,14 @@ pub struct LimitSet {
     integers: [usize; SESSION_LIMIT_COUNT],
 }
 
+/// The places of [`SESSION_LIMITS`] in the order of their ids.
+static SESSION_LIMITS_BY_ID: [u8; SESSION_LIMIT_COUNT] = order_by_id(&SESSION_LIMITS);
+
+/// The place in [`SESSION_LIMITS`] of the limit whose id is `id`.
+fn session_limit(id: &str) -> Option<usize> {
+    LimitEntry::place_by(&SESSION_LIMITS_BY_ID, &SESSION_LIMITS, id)
+}
+
 /// How many words keep a bit for each limit of [`SESSION_LIMITS`].
 const LIMIT_SET_WORDS: usize = SESSION_LIMIT_COUNT.div_ceil(usize::BITS as usize);
 
@@ -508,7 +518,7 @@ impl LimitSet {
     /// slice.
     pub fn state<'a>(&mut self, statement: LimitStatement<'a>) -> Result<(), Reason<'a>> {
         let limit = statement.limit;
-        let Some(index) = LimitEntry::place_in(&SESSION_LIMITS, limit) else {
+        let Some(index) = session_limit(limit) else {
             return Err(Reason::UnknownLimit { limit });
         };
         let (Some(entry), Some((word, bit)), Some(integer)) = (
@@ -536,7 +546,7 @@ impl LimitSet {
 
     /// The value the set states for the limit whose id is `limit`; `None` when it states none.
     pub fn value_of(&self, limit: &str) -> Option<LimitValue> {
-        LimitEntry::place_in(&SESSION_LIMITS, limit).and_then(|index| self.held(index))
+        session_limit(limit).and_then(|index| self.held(index))
     }
 
     /// Whether the set states nothing.
@@ -1694,7 +1704,7 @@ enum FoundLimit {
 impl FoundLimit {
     /// Where the limit whose id is `id` is, or `None` for an id the build has no limit of.
     fn find(id: &str) -> Option<Self> {
-        if let Some(index) = LimitEntry::place_in(&SESSION_LIMITS, id) {
+        if let Some(index) = session_limit(id) {
             return Some(Self::Session(index, SESSION_LIMITS.get(index)?));
         }
         if let Some(index) = LimitEntry::place_in(&RUNTIME_LIMITS, id) {
@@ -3134,11 +3144,18 @@ mod tests {
     /// Turned red by a search that takes a limit by its length or by the start of its id.
     #[test]
     fn a_limit_is_found_by_its_whole_id_alone() {
-        fn finds<S: crate::limit_binding::LimitIds>(table: &[LimitEntry<S>]) {
+        fn finds<S: LimitIds>(table: &[LimitEntry<S>], found: fn(&str) -> Option<usize>) {
+            assert_eq!(found(""), None);
             for (at, entry) in table.iter().enumerate() {
                 let id = entry.id();
-                let found = |asked: &str| LimitEntry::place_in(table, asked);
                 assert_eq!(found(id), Some(at), "{id}");
+                // Before every id of its length, past every one, and past its own alone.
+                for first in ["\0", "\u{7f}"] {
+                    let other = alloc::format!("{first}{}", &id[1..]);
+                    assert_eq!(found(&other), None, "{id}");
+                }
+                let next = alloc::format!("{}\u{7f}", &id[..id.len() - 1]);
+                assert_eq!(found(&next), None, "{id}");
                 assert_eq!(found(&alloc::format!("{id}_")), None, "{id}");
                 // As long as the id by the byte a row counts in, and 256 longer.
                 let long = alloc::format!("{id}{}", "_".repeat(256));
@@ -3147,8 +3164,10 @@ mod tests {
                 assert!(!entry.is_named(""), "{id}");
             }
         }
-        finds(&SESSION_LIMITS);
-        finds(&RUNTIME_LIMITS);
+        finds(&SESSION_LIMITS, session_limit);
+        finds(&RUNTIME_LIMITS, |asked| {
+            LimitEntry::place_in(&RUNTIME_LIMITS, asked)
+        });
     }
 
     /// A set keeps each limit's value apart, `unbounded` and a whole number alike, the last limit
