@@ -33,7 +33,7 @@ use crate::api::sim_world::{Node, World};
 
 /// A peer listening on the world's first locator whose document states the admin space `enabled`
 /// under the permissions `read` and `write`, and a name in its metadata.
-fn admin_peer(world: &Arc<World>, enabled: bool, read: bool, write: bool) -> Node {
+pub(super) fn admin_peer(world: &Arc<World>, enabled: bool, read: bool, write: bool) -> Node {
     world.opened(
         &format!(
             r#"{{ mode: "peer", listen: {{ endpoints: ["{}"] }}, metadata: {{ name: "before" }},
@@ -59,7 +59,7 @@ fn dialling(world: &Arc<World>) -> Node {
 }
 
 /// The JSON `peer`'s configuration holds at `key`.
-fn held(peer: &Node, key: &str) -> Option<String> {
+pub(super) fn held(peer: &Node, key: &str) -> Option<String> {
     peer.0.config.lock().get_json(key).ok()
 }
 

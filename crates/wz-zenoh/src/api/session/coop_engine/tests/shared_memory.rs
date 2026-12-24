@@ -1,0 +1,313 @@
+//
+// Copyright (c) 2023 ZettaScale Technology
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
+// which is available at https://www.apache.org/licenses/LICENSE-2.0.
+//
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Contributors:
+//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+//
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+// Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
+// src/api/session.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
+// derivative and a modified one: what is here are this crate's own tests of
+// shared memory between two sessions of the cooperative engine;
+// upstream has no file of them, and none of them is upstream's.
+
+//! Shared memory between two sessions of the cooperative engine: what each end reads as a buffer of
+//! shared memory and what as its bytes. The sessions meet in the simulated world
+//! (`crate::api::sim_world`); the segments are the host's, and the watchdog that gives up on a buffer its
+//! holders stopped confirming, which counts on the host's clock, stands still.
+
+use std::sync::{mpsc, Arc, Mutex};
+
+use zenoh_core::Wait;
+use zenoh_shm::api::client_storage::ShmClientStorage;
+use zenoh_shm::api::provider::shm_provider::ShmProviderBuilder;
+
+use super::two_peers::told;
+use crate::api::bytes::ZBytes;
+use crate::api::config::Config;
+use crate::api::sim_world::{Node, World};
+use crate::net::runtime::ShmProviderState;
+
+/// A payload as a receiver tells it: its bytes, and whether it is shared memory.
+type Told = (Vec<u8>, bool);
+
+fn seen(payload: &ZBytes) -> Told {
+    (payload.to_bytes().into_owned(), payload.as_shm().is_some())
+}
+
+/// A listening session and one that dialled it, in a world at rest, both with shared memory
+/// `enabled` and copying a large message as `optimization`, the members of
+/// `transport/shared_memory/transport_optimization`, says, each with its provider made; the listener
+/// reads through clients the application gave it.
+struct Linked {
+    world: Arc<World>,
+    listener: Node,
+    dialler: Node,
+}
+
+impl Linked {
+    fn over(enabled: bool, optimization: &str) -> Self {
+        zenoh_shm::watchdog::stand_still();
+        let world = World::new();
+        let stated = |end: &str| {
+            Config::from_json5(&format!(
+                r#"{{ mode: "peer", {end}: {{ endpoints: ["{}"] }},
+                      transport: {{ shared_memory: {{ enabled: {enabled},
+                          transport_optimization: {{ {optimization} }} }} }} }}"#,
+                World::locator(0)
+            ))
+            .expect("a configuration zenoh reads")
+        };
+        let clients = Arc::new(
+            ShmClientStorage::builder()
+                .with_default_client_set()
+                .build(),
+        );
+        let listener = world
+            .open_by(stated("listen"), |open| open.with_shm_clients(clients))
+            .expect("the listening peer opens");
+        let dialler = world.open(stated("connect"));
+        let dialler = dialler.expect("the dialling peer opens");
+        for session in [&listener, &dialler] {
+            if let Some(provider) = &session.0.shm_provider {
+                let made = provider.made_here();
+                assert!(matches!(made, ShmProviderState::Ready(_)), "{made:?}");
+            }
+        }
+        world.turns_to_rest();
+        assert_eq!(world.streams(), (1, 1), "the two peers hold one stream");
+        Self {
+            world,
+            listener,
+            dialler,
+        }
+    }
+
+    /// Put `payload` on `key` from `from`, and what the one subscriber of `to`, and one of
+    /// `from` itself, is each handed.
+    fn put(&self, from: &Node, to: &Node, key: &str, payload: ZBytes) -> [Vec<Told>; 2] {
+        let [(_remote, heard), (_own, own_heard)] = [to, from].map(|of| telling(of, key));
+        self.world.turns_to_rest();
+        from.put(key, payload).wait().expect("puts");
+        self.world.turns_to_rest();
+        [told(&heard), told(&own_heard)]
+    }
+
+    /// Ask for `key` from `asker` with `value`, which a queryable of `answerer` answers with
+    /// `answer`: what the queryable was told, and what the asker was given.
+    fn get(
+        &self,
+        asker: &Node,
+        answerer: &Node,
+        key: &'static str,
+        value: ZBytes,
+        answer: ZBytes,
+    ) -> (Vec<Told>, Vec<Told>) {
+        let (teller, values) = mpsc::channel();
+        let teller = Mutex::new(teller);
+        let _queryable = answerer
+            .declare_queryable(key)
+            .callback(move |query| {
+                let value = query.payload().map_or((Vec::new(), false), seen);
+                let _ = teller.lock().unwrap().send(value);
+                query.reply(key, answer.clone()).wait().expect("replies");
+            })
+            .wait()
+            .expect("declares");
+        self.world.turns_to_rest();
+        let replies = asker.get(key).payload(value).wait().expect("asks");
+        self.world.turns_to_rest();
+        let given = replies
+            .try_iter()
+            .map(|reply| seen(reply.result().expect("a sample, not an error").payload()))
+            .collect();
+        (told(&values), given)
+    }
+}
+
+/// A subscriber of `session` on `key` that tells what it is handed, and the receiver it tells.
+fn telling(
+    session: &crate::Session,
+    key: &str,
+) -> (crate::pubsub::Subscriber<()>, mpsc::Receiver<Told>) {
+    let (teller, heard) = mpsc::channel();
+    let teller = Mutex::new(teller);
+    let subscriber = session
+        .declare_subscriber(key.to_owned())
+        .callback(move |sample| {
+            let _ = teller.lock().unwrap().send(seen(sample.payload()));
+        })
+        .wait()
+        .expect("declares");
+    (subscriber, heard)
+}
+
+/// `body` in a buffer of shared memory of a provider of the program's.
+fn in_shm(body: &[u8]) -> ZBytes {
+    let provider = ShmProviderBuilder::default_backend(1usize << 16).wait();
+    let provider = provider.expect("a provider");
+    let mut buffer = provider.alloc(body.len()).wait().expect("a buffer");
+    buffer.copy_from_slice(body);
+    ZBytes::from(buffer)
+}
+
+/// A plain payload of `size` bytes.
+fn plain(size: usize) -> Vec<u8> {
+    (0..size).map(|i| (i % 251) as u8).collect()
+}
+
+/// The document's threshold at which a large plain message is copied here.
+const THRESHOLD: &str = "message_size_threshold: 1024";
+
+/// A get whose value is a buffer of shared memory reaches the queryable of the other session as one,
+/// and the reply it answers with in a buffer reaches the getter as one, each way across the link, the
+/// listener reading through the clients it was opened with. Turned red by an open that refuses or drops
+/// shared memory, a value or a reply read back as bytes, or a reader over the application's clients that
+/// lists protocols it does not map.
+#[test]
+fn a_value_and_a_reply_in_shared_memory_cross_the_link_as_shared_memory() {
+    const VALUE: &[u8] = b"a value in shared memory";
+    const REPLY: &[u8] = b"a reply in shared memory";
+    let linked = Linked::over(true, "");
+    for (who, asker, answerer, key) in [
+        (
+            "the dialler",
+            &linked.dialler,
+            &linked.listener,
+            "lab/shm/in",
+        ),
+        (
+            "the listener",
+            &linked.listener,
+            &linked.dialler,
+            "lab/shm/out",
+        ),
+    ] {
+        let (value, reply) = linked.get(asker, answerer, key, in_shm(VALUE), in_shm(REPLY));
+        assert_eq!(
+            value,
+            [(VALUE.to_vec(), true)],
+            "the value {who} asked with"
+        );
+        assert_eq!(reply, [(REPLY.to_vec(), true)], "the reply {who} was given");
+    }
+}
+
+/// A put whose payload is a buffer of shared memory reaches the subscriber of the other session as one,
+/// each way across the link, and the putting session's own subscriber as one. Turned red by a put that
+/// is sent as its bytes (`CoopSession::publish` passing over `port_glue::put_buffer`), or a session's own
+/// subscriber handed a copy.
+#[test]
+fn a_put_in_shared_memory_reaches_each_subscriber_as_shared_memory() {
+    const BODY: &[u8] = b"a put in shared memory";
+    let linked = Linked::over(true, "");
+    for (who, from, to, key) in [
+        (
+            "the dialler",
+            &linked.dialler,
+            &linked.listener,
+            "lab/shm/put/in",
+        ),
+        (
+            "the listener",
+            &linked.listener,
+            &linked.dialler,
+            "lab/shm/put/out",
+        ),
+    ] {
+        let as_put = [(BODY.to_vec(), true)];
+        let [heard, own] = linked.put(from, to, key, in_shm(BODY));
+        assert_eq!(heard, as_put, "the put {who} sent, at its peer");
+        assert_eq!(own, as_put, "the put {who} sent, at itself");
+    }
+}
+
+/// A large plain put, a large plain value and a large plain reply, from the threshold the document
+/// states, reach the other session in shared memory: the sender copies each into its provider for the
+/// link that negotiated it. One below the threshold goes as its bytes. Turned red by a session that
+/// copies nothing, or that copies by another threshold than its document's.
+#[test]
+fn a_large_message_is_copied_into_shared_memory_from_the_threshold() {
+    let linked = Linked::over(true, THRESHOLD);
+    let (listener, dialler) = (&linked.listener, &linked.dialler);
+    for (size, copied) in [(2048, true), (512, false)] {
+        let body = plain(size);
+        let expected = [(body.clone(), copied)];
+        let [heard, _] = linked.put(dialler, listener, "lab/shm/put", ZBytes::from(&body[..]));
+        assert_eq!(heard, expected, "a put of {size} bytes");
+        let [value, answer] = [(); 2].map(|()| ZBytes::from(&body[..]));
+        let (value, reply) = linked.get(dialler, listener, "lab/shm/get", value, answer);
+        assert_eq!(value, expected, "a value of {size} bytes");
+        assert_eq!(reply, expected, "a reply of {size} bytes");
+    }
+}
+
+/// A declared publisher's put of a buffer of shared memory reaches the other session's subscriber as
+/// one, and its large plain put, from the threshold the document states, is copied into shared memory as
+/// a put of the session is: a publisher's data goes by the put path's door. Turned red by a publisher's
+/// put sent as its bytes, or one the session's copy passes over.
+#[test]
+fn a_publishers_put_reaches_the_subscriber_in_shared_memory() {
+    const BODY: &[u8] = b"a publisher's put in shared memory";
+    let linked = Linked::over(true, THRESHOLD);
+    let (_subscriber, heard) = telling(&linked.listener, "lab/shm/published");
+    let publisher = linked.dialler.declare_publisher("lab/shm/published").wait();
+    let publisher = publisher.expect("declares");
+    linked.world.turns_to_rest();
+    let large = plain(2048);
+    for (what, payload, expected) in [
+        ("a buffer", in_shm(BODY), BODY),
+        ("a large plain put", ZBytes::from(&large[..]), &large[..]),
+    ] {
+        publisher.put(payload).wait().expect("puts");
+        linked.world.turns_to_rest();
+        assert_eq!(told(&heard), [(expected.to_vec(), true)], "{what}");
+    }
+}
+
+/// With shared memory disabled the link negotiates none, and a put, a value and a reply that are
+/// buffers of shared memory reach the other session as their bytes. Turned red by a session that offers
+/// shared memory its document turned off.
+#[test]
+fn with_shared_memory_disabled_a_buffer_crosses_as_its_bytes() {
+    const BODY: &[u8] = b"a buffer over a plain link";
+    let linked = Linked::over(false, "");
+    let (listener, dialler) = (&linked.listener, &linked.dialler);
+    let as_bytes = [(BODY.to_vec(), false)];
+    let [put, _] = linked.put(dialler, listener, "lab/shm/off/put", in_shm(BODY));
+    assert_eq!(put, as_bytes, "the put");
+    let (value, reply) = linked.get(
+        dialler,
+        listener,
+        "lab/shm/off/get",
+        in_shm(BODY),
+        in_shm(BODY),
+    );
+    assert_eq!(value, as_bytes, "the value");
+    assert_eq!(reply, as_bytes, "the reply");
+}
+
+/// A document that lists the messages to copy has the session copy those alone: listing a put, a large
+/// put reaches the other session in shared memory, and a large query value and reply reach it as their
+/// bytes. Turned red by a refusal of the list (the session's reach naming fewer messages than it
+/// copies), or a copy of a message the list leaves out.
+#[test]
+fn a_list_of_messages_to_copy_is_what_the_session_copies() {
+    let linked = Linked::over(true, &format!(r#"{THRESHOLD}, messages: ["put"]"#));
+    let (listener, dialler) = (&linked.listener, &linked.dialler);
+    let body = plain(2048);
+    let [payload, value, answer] = [(); 3].map(|()| ZBytes::from(&body[..]));
+    let [put, _] = linked.put(dialler, listener, "lab/shm/listed/put", payload);
+    assert_eq!(put, [(body.clone(), true)], "a put the list names");
+    let (value, reply) = linked.get(dialler, listener, "lab/shm/listed/get", value, answer);
+    let as_bytes = [(body, false)];
+    assert_eq!(value, as_bytes, "a value the list leaves out");
+    assert_eq!(reply, as_bytes, "a reply the list leaves out");
+}

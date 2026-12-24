@@ -56,6 +56,54 @@ fn two_sessions_see_each_other_until_one_closes() {
     });
 }
 
+/// The keep-alives of a session opened for a driver are its driver's: of two that state a lease of one
+/// second, the one nobody turns is let go of once a lease of the world's time passed since it was last
+/// heard, and the one turned is held two leases after that. CONTROL: the node they dialled holds both
+/// while both are turned. Turned red by a driver that leaves the keep-alives to a task the open did not
+/// start (the first is lost too), or by an open for a driver that starts such a task (the second is
+/// kept).
+#[test]
+fn a_driven_session_keeps_its_lease_by_its_driver_and_one_nobody_turns_loses_it() {
+    const LEASE_NS: u64 = 1_000_000_000;
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let at = World::locator(0);
+        let node = world.opened(
+            &format!(r#"{{ mode: "peer", listen: {{ endpoints: ["{at}"] }} }}"#),
+            "the listening peer opens",
+        );
+        let [turned, idle] = [(); 2].map(|()| {
+            world.opened(
+                &format!(
+                    r#"{{ mode: "peer", connect: {{ endpoints: ["{at}"] }},
+                          transport: {{ link: {{ tx: {{ lease: 1000 }} }} }} }}"#
+                ),
+                "a peer of a short lease opens",
+            )
+        });
+        let holds = |session: &Node| {
+            node.info()
+                .peers_zid()
+                .wait()
+                .any(|zid| zid == session.zid())
+        };
+        // Asked of the world at rest alone: a question to a session is work of its next turn. The
+        // keep-alives of a short lease carry something more often than the world settles.
+        world.turns_until("the node to hold both", || {
+            world.rests() && holds(&turned) && holds(&idle)
+        });
+        let _driver = idle.turned_no_more();
+        world.turns_until("the node to let go of the one nobody turns", || {
+            world.rests() && !holds(&idle)
+        });
+        let lost_at = world.now_ns();
+        world.turns_until("two leases more", || {
+            world.now_ns() - lost_at >= 2 * LEASE_NS
+        });
+        assert!(holds(&turned), "the one its driver turns was lost");
+    });
+}
+
 /// A put a client sends just before it closes reaches the subscriber of the peer it dialled: the
 /// peer hands on what it read ahead of the client's `Close`, as upstream's receive task does. The
 /// world is not turned between the put and the close, so the peer reads both together. CONTROL: the
