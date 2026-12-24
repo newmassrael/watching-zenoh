@@ -1131,12 +1131,11 @@ impl PolicyEntry {
     }
 
     /// Whether the policy's id is `id`: the one comparison of a policy with an id, which reads no
-    /// cut of the names, and which a constant can make.
+    /// cut of the names, and none of them for an id of another length, and which a constant can
+    /// make.
     pub const fn is_named(&self, id: &str) -> bool {
-        matches!(
-            strip_name(self.field.names().as_bytes(), id.as_bytes()),
-            Some([] | [0, ..])
-        )
+        self.id_len as usize == id.len()
+            && strip_name(self.field.names().as_bytes(), id.as_bytes()).is_some()
     }
 
     /// The ids of the policy's values, in the declaration's order ([`PolicyValue::IDS`]).
