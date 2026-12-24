@@ -2787,6 +2787,17 @@
 "wz-capi-coop:tests::in_place:::f39242fc" = "wz-capi-coop|hook|tests::in_place::|"
 "wz-capi-coop:tests::in_place:::f39242fc query" = ""
 
+# A peer's Interest met while a send holds the face's place, in the build of the dial role's face
+# alone: no leg else answers a link's Interest in it.
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d" = "wz-capi-coop|hook|tests::interest_past_a_held_place::|"
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d -default" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d interest-answer" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d push" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d query" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d queryable" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d std" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d threads" = ""
+
 # The closed key set a session asks its declarations of (`key-set-closed`,
 # `Session::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
 "wz-capi-coop:tests::key_set:::86cab9f8" = "wz-capi-coop|hook|tests::key_set::|"
@@ -2860,6 +2871,18 @@
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 link-facts" = ""
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 listen" = ""
 
+# A peer's Interests in the send-lock form (`wz_send_lock`). No other leg answers a link's
+# Interest in a build with threads and without each face's own send place.
+"wz-capi-coop:tests::link_interest:::38295bd1" = "wz-capi-coop|hook|tests::link_interest::|"
+"wz-capi-coop:tests::link_interest:::38295bd1 -default" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 interest-answer" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 listen" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 push" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 query" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 queryable" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 std" = ""
+"wz-capi-coop:tests::link_interest:::38295bd1 threads" = ""
+
 # What the checker searches of a listener read as a team (`tests::listen::searches`) and of a
 # read that answers its client's Interest while another thread's send holds the face's place
 # (`tests::link_interest::searches`), both over links that keep what their stream did not take
@@ -2875,6 +2898,18 @@
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f queryable" = ""
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f read-team" = ""
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f reader-never-waits" = ""
+
+# The same search of a read that answers its client's Interest, in the send-lock form.
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203" = "wz-capi-coop|lane|tests::link_interest::searches::|"
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 -default" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 interest-answer" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 listen" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 model" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 push" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 query" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 queryable" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 std" = ""
+"wz-capi-coop:tests::link_interest::searches:::ec7f4203 threads" = ""
 
 # Each message names its link's peer (`link-peer`), in the listener's simulated world
 # (`tests::link_peer::`, with `local-queryable` as above).
@@ -3216,6 +3251,27 @@
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde queryable" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde shared-key-ids" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde std" = ""
+
+# What a peer sends while the answer to its Interest waits for the face's place, which another send
+# holds, in the build of the dial role's face alone and in the send-lock form. The leg of the wide
+# build runs them where each face keeps a send place of its own.
+"wz-capi-coop:tests::owed_interests:::1045350d" = "wz-capi-coop|hook|tests::owed_interests::|"
+"wz-capi-coop:tests::owed_interests:::1045350d -default" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d interest-answer" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d push" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d query" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d queryable" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d std" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d threads" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1" = "wz-capi-coop|hook|tests::owed_interests::|"
+"wz-capi-coop:tests::owed_interests:::38295bd1 -default" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 interest-answer" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 listen" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 push" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 query" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 queryable" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 std" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 threads" = ""
 
 # What the seat of a read team leaves to the pool's owners, and what each end of an owned face
 # makes them do, the team turned by the simulated world (`tests::owned_faces`), in the team's

@@ -14,25 +14,23 @@
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 use std::sync::Arc;
 
@@ -41,13 +39,12 @@ use wz_session_core::locality::Locality;
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 use wz_session_core::policy::RepeatedCurrentInterest;
 use wz_session_core::sink::SampleRef;
@@ -57,25 +54,23 @@ use wz_session_core::WhatAmI;
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 use super::current_only;
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 use super::sim::StandIn;
 #[cfg(feature = "interest-answer")]
@@ -89,20 +84,21 @@ use crate::CoopConfig;
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 use crate::EngineHold;
 
 /// The config of a peer session dialled to the stand-in, and its policies with its links answering
 /// their peers' Interests (the `interest-answer` policy on, which upstream leaves off).
 #[cfg(feature = "interest-answer")]
-fn answering(sim: &Sim) -> (crate::tests::Stated, wz_session_core::policy::SessionPolicy) {
+pub(super) fn answering(
+    sim: &Sim,
+) -> (crate::tests::Stated, wz_session_core::policy::SessionPolicy) {
     let config = sim.config().with(|config| CoopConfig {
         whatami: WhatAmI::Peer,
         ..config
@@ -134,13 +130,12 @@ fn quiet_subscriber(engine: &SimEngine, key: &str) {
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 fn open_answering_under(sim: &Sim, value: RepeatedCurrentInterest) -> EngineHold<SimEngine> {
     let (config, mut policy) = answering(sim);
@@ -155,15 +150,14 @@ fn open_answering_under(sim: &Sim, value: RepeatedCurrentInterest) -> EngineHold
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
-fn counted_subscriber(engine: &SimEngine, key: &'static str) -> Arc<AtomicUsize> {
+pub(super) fn counted_subscriber(engine: &SimEngine, key: &'static str) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine
@@ -186,15 +180,14 @@ fn counted_subscriber(engine: &SimEngine, key: &'static str) -> Arc<AtomicUsize>
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
-fn answers_to(peer: &StandIn, id: u64) -> (usize, usize) {
+pub(super) fn answers_to(peer: &StandIn, id: u64) -> (usize, usize) {
     peer.seen(|s| {
         let count = |of: &[u64]| of.iter().filter(|asked| **asked == id).count();
         (count(&s.subscriber_answers), count(&s.interest_finals))
@@ -205,15 +198,14 @@ fn answers_to(peer: &StandIn, id: u64) -> (usize, usize) {
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
-fn fenced(sim: &Sim, engine: &SimEngine, peer: &StandIn) {
+pub(super) fn fenced(sim: &Sim, engine: &SimEngine, peer: &StandIn) {
     const FENCE: u64 = 99;
     peer.send(current_only(FENCE, "demo/**"));
     sim.reads_until(engine, "the fence's Final", || {
@@ -230,13 +222,12 @@ fn fenced(sim: &Sim, engine: &SimEngine, peer: &StandIn) {
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
-    feature = "listen",
+    any(feature = "listen", wz_dial_alone),
     feature = "query",
     feature = "queryable",
     feature = "push",
     debug_assertions,
-    wz_plans,
-    wz_face_places
+    wz_place_waits
 ))]
 #[test]
 fn a_frame_of_more_current_interests_than_the_rows_keep_has_each_answered_once() {
