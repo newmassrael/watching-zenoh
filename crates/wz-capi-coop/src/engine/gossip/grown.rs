@@ -42,6 +42,12 @@ impl OwedSpace {
         !self.bytes.is_empty()
     }
 
+    /// Whether a carrier holds records it has not carried out yet.
+    #[cfg(feature = "open-plan")]
+    pub(super) fn carries(&self) -> bool {
+        self.carrying
+    }
+
     /// The records owed so far, handed to a carrier whole: none while another carrier holds its
     /// own, or when nothing is owed. What is owed meanwhile is owed after them.
     pub(super) fn begin_carry(&mut self) -> Option<Carried> {

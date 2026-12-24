@@ -621,7 +621,7 @@ fn start() -> Result<Running, i32> {
                 CoopLocalSet::new(&runtime),
                 &STORAGE.sessions,
                 &STORAGE.pumps,
-                stack,
+                stack.clone(),
             )
         })
         .ok_or_else(|| {
