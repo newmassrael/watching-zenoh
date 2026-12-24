@@ -1021,6 +1021,21 @@ def declaration_refusal(text: str, reader: str | None) -> tuple[str, str]:
     return "\n".join(said[start:][:GATE_LINES_SHOWN]) or "bx-fleet decl validate refused it and said nothing", ""
 
 
+def check_declaration(root: Path, rev: str, reader: str | None, index: str | None = None) -> int:
+    """`--declaration <rev>`: whether the integrator's reader takes the bx.toml of `rev`, or of the index
+    (`:`), the one at `index` where a hook names it: `git commit -- <paths>` builds one of its own, and
+    the repository's still holds the text before the commit. Where nothing read it, the end is 2 and
+    what was missing is said."""
+    held = git(root, "show", f"{'' if rev == ':' else rev}:{BX_TOML}",
+               env={"GIT_INDEX_FILE": os.path.abspath(index)} if index else None).decode("utf-8", "replace")
+    refused, unread = declaration_refusal(held, reader)
+    for line in refused.splitlines():
+        print(f"land-preflight: {line}", file=sys.stderr)
+    if unread:
+        print(f"land-preflight: {unread}", file=sys.stderr)
+    return EXIT_FAIL if refused else EXIT_USAGE if unread else EXIT_OK
+
+
 def kept_result(root: Path, fleet: str, bx: str, within: float) -> tuple[bool, str]:
     """Whether a result of the generator is kept for the inputs of the checkout at `root`, on this
     machine or at the fleet's site, and why that was not found out, or nothing.
@@ -1152,6 +1167,12 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         git(root, "remote", "add", REMOTE, str(root))
         # A copy: a state with a link out of the tree is one no validation is recorded of.
         shutil.copytree(REPO_ROOT / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        # The filing's own check reads a store and a gate binary (run-ci.sh, Layer C0i): here it says what it
+        # was asked of, and refuses a round of one word.
+        (root / "scripts/file-round.sh").write_text(
+            '[ "$*" = --check ] || exit 2\nfor f in docs/rounds/pending/*.toml; do\n    [ -f "$f" ] || continue\n'
+            '    echo "asked of $f"\n    ! grep -q unshaped "$f" || { echo "a bullet is wrapped" >&2; exit 1; }\ndone\n',
+            encoding="utf-8")
         start = fx.commit({"a.txt": "a\n", "b.txt": "b\n"})
         git(root, "checkout", "-q", "-b", "work")
         git(root, "branch", "-f", TARGET, start)
@@ -1215,12 +1236,24 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                  for name in ln.partition("(")[2].rstrip(")").split(", ")]
         # Red when a step runs untimed, or its time is not said.
         expect("land.sh: what each step took is said in one line",
-               steps == ["fetch", "descriptor", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
+               steps == ["fetch", "descriptor", "round", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
         rc, said, took, after = land(start, "--commit", start, "--ledger-only", *told)
         expect("land.sh: a round alone lands with --ledger-only",
                rc == 0 and took == [after] and _text(root, "rev-parse", f"{after}^").strip() == start, (rc, said))
         rc, said, took, _ = land(own, "--commit", own, "--ledger-only", *told)
         expect("land.sh: --ledger-only with a change beside the round is refused", rc == 1 and took == [], (rc, said))
+        (tools / "changes").write_text("unshaped\n", encoding="utf-8")
+        rc, said, took, after = land(own, "--commit", own, *told)
+        # Red when a round the integrator would refuse is submitted, or its descriptor is left behind.
+        expect("land.sh: a round its filing would refuse is not submitted, and leaves no descriptor",
+               rc == 1 and took == [] and after == own and "a bullet is wrapped" in said and "would not file" in said
+               and not _text(root, "status", "--porcelain", "--", "docs").strip(), (rc, said))
+        (tools / "changes").write_text("changes\n", encoding="utf-8")
+        git(root, "reset", "-q", "--hard", own)
+        carried = fx.commit({"docs/rounds/pending/20260101T000000Z-carried.toml": "unshaped\n"})
+        rc, said, took, _ = land(carried, "--commit", carried)
+        # Red when only a round written now is asked, and one the commit carries reaches the integrator unasked.
+        expect("land.sh: a round the commit carries is asked too", rc == 1 and took == [] and "carried.toml" in said, (rc, said))
         # Red when a folder another process moves under the call submits what it was moved to.
         (tools / "aside").write_text(f"git reset -q --hard {queued}\n", encoding="utf-8")
         rc, said, took, _ = land(own, "--commit", own)
@@ -1805,6 +1838,21 @@ def selftest() -> int:
                rc == EXIT_FAIL and "      bx.toml: TOML parse error at line 2\n      unknown field strange\n" in said_so
                and "not part of it" not in said_so and "warning" not in said_so and "every item after" in said_so,
                (rc, said_so))
+        # Red when a commit's bx.toml is not read as the integrator reads it before the commit is made.
+        with contextlib.redirect_stderr(io.StringIO()) as told:
+            of_commits = [check_declaration(root, rev, with_reader) for rev, with_reader in (
+                (strange, str(reader)), (fine, str(reader)), (blind, str(reader)), (fine, None))]
+        expect("a commit's bx.toml is asked of the same reader, and one nothing read is no pass",
+               of_commits == [EXIT_FAIL, EXIT_OK, EXIT_USAGE, EXIT_USAGE] and "unknown field strange" in told.getvalue(),
+               (of_commits, told.getvalue()))
+        of_hook = root / ".git" / "fx-index"
+        for tree in (fine, strange):
+            git(root, "read-tree", tree, env={"GIT_INDEX_FILE": str(of_hook)})
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc = check_declaration(root, ":", str(reader), str(of_hook))
+            # Red when the index a hook commits is not the one read, but the repository's.
+            expect(f"the index a commit is made from is the one asked ({'taken' if tree == fine else 'refused'})",
+                   rc == (EXIT_OK if tree == fine else EXIT_FAIL), rc)
         # Nothing read the queue, so a check that refuses nothing ends 2.
         for what, commit, onto in (("a bx.toml it reads", fine, held), ("an item that leaves bx.toml alone", aside, held),
                                    ("an item beside a bx.toml main itself cannot read", beside, strange),
@@ -2045,7 +2093,9 @@ def main(argv: list[str]) -> int:
         if not rest:
             return run_check(Path.cwd(), bx, new_round, ledger_only, head, base, reader=find_bx("bx-fleet"),
                              clock=time.monotonic)
-    print("usage: land_preflight.py --check [--bx <path>] [--commit <sha>] [--new-round] [--ledger-only] "
+    if argv[:1] == ["--declaration"] and len(argv) == 2:
+        return check_declaration(Path.cwd(), argv[1], find_bx("bx-fleet"), os.environ.get("GIT_INDEX_FILE"))
+    print("usage: land_preflight.py --declaration <rev>|: | --check [--bx <path>] [--commit <sha>] [--new-round] [--ledger-only] "
           "[--base <rev>] | --selftest", file=sys.stderr)
     return EXIT_USAGE
 

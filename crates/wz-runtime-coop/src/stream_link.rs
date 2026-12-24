@@ -646,6 +646,10 @@ impl<'a> DialPeer<'a> {
 pub fn endpoint_buffers(
     endpoint: &str,
 ) -> Result<wz_session_core::locator_grammar::StreamBuffers, LinkOpenError> {
+    // An endpoint with no config states none: its text is not read again to say so.
+    if wz_session_core::locator_grammar::endpoint_config(endpoint).is_empty() {
+        return Ok(wz_session_core::locator_grammar::StreamBuffers::NONE);
+    }
     crate::locator_text::link_config(endpoint)
         .map(|row| row.buffers)
         .map_err(|_| LinkOpenError::Unsupported)

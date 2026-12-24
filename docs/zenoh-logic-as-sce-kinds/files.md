@@ -918,6 +918,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-open-plan/src/zenoh_config_finding.rs` | S5 | |
 | `crates/wz-own/src/claim.rs` | S9 | |
 | `crates/wz-own/src/count.rs` | S9 | |
+| `crates/wz-own/src/fatal.rs` | S9 | |
 | `crates/wz-own/src/interleavings.rs` | excluded: test | loom's scenarios of the kernel's counts and claims, compiled only in a test build with `--cfg loom`. |
 | `crates/wz-own/src/lib.rs` | S9 | |
 | `crates/wz-own/src/owed.rs` | S9 | |
@@ -2170,7 +2171,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/listen_names.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/multilink.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/node_admin.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh/src/api/session/coop_engine/tests/peer_admin.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh/src/api/session/coop_engine/tests/queries.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/regions.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh/src/api/session/coop_engine/tests/router_clients.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/router_rules.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/router_rules_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/two_peers.rs` | excluded: test | Test-only file by its name. |

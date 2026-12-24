@@ -30,9 +30,9 @@ use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use wz_session_core::sample::SourceInfo;
 
 use super::get::{ask, ask_stepping, settle, Leg};
-use super::sim::{each_seed, IpEngine, Sim};
+use super::sim::{each_seed, IpEngine, Sim, SESSION_HOST};
 use super::{CatchAll, Command};
-use crate::EngineHold;
+use crate::{CoopConfig, EngineHold};
 
 /// What the queryable of `a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once`
 /// saw of the get it made from inside its callback: whether it was issued, whether the callback had
@@ -182,6 +182,65 @@ fn a_get_for_the_session_alone_is_answered_by_its_own_queryables_inside_the_call
             "CONTROL: a get for the session alone goes out on no link"
         );
     });
+}
+
+/// A get made while the session holds no transport asks the session's own queryables, whoever drives
+/// the session, as zenoh's does (`zenoh/src/api/session.rs` @
+/// `if destination != Locality::Remote {`) and zenoh-pico's
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (ret == _Z_RES_OK && allow_local) {`): one for any
+/// destination and one for the session alone are answered by them and end inside the call, and one
+/// for the peers alone ends there with nothing. Of the three a session its program drives counts the
+/// last alone among its writes not sent. The CONTROL is the session the library drives, whose one
+/// link was lost. Turned red by a driven session's get refused for want of a transport before what it
+/// asks is read (`Session::unlinked_under`), and by one that asked its own counted as not sent.
+#[test]
+fn a_get_with_no_transport_is_answered_by_the_sessions_own_queryables_whoever_drives_it() {
+    for driven in [false, true] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = if driven {
+                sim.open_delivering_begun(sim.config())
+            } else {
+                let engine = sim.open_delivering_on(
+                    SESSION_HOST,
+                    sim.config().with(|config| CoopConfig {
+                        redial_ms: core::num::NonZeroU64::new(50),
+                        ..config
+                    }),
+                );
+                router.send(Command::Close);
+                drop(router);
+                sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
+                engine
+            };
+            let at = format!("seed {seed:#x}, driven by its program: {driven}");
+            assert!(!engine.has_transport(), "CONTROL: {at}: no transport");
+            answering(&engine, "demo/lq/**", Locality::Any, b"own");
+
+            for (destination, asked) in [
+                (Locality::Any, 1),
+                (Locality::SessionLocal, 1),
+                (Locality::Remote, 0),
+            ] {
+                let (issued, leg) = ask(&engine, "demo/lq/a", &get_for(destination), None);
+                assert_eq!(issued, Ok(asked), "{at}, {destination:?}");
+                let leg = leg.lock().unwrap();
+                assert!(leg.ended, "{at}, {destination:?}: over inside the call");
+                let payloads: Vec<_> = leg.replies.iter().map(|r| r.2.clone()).collect();
+                assert_eq!(
+                    payloads,
+                    vec![b"own".to_vec(); asked],
+                    "{at}, {destination:?}"
+                );
+            }
+            assert_eq!(
+                engine.take_writes_not_sent(),
+                u32::from(driven),
+                "{at}: the get for the peers alone"
+            );
+        });
+    }
 }
 
 /// With the session's `local-queryable` policy off, as zenoh-pico's default build, a get asks

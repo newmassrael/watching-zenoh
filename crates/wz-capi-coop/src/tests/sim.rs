@@ -3332,9 +3332,34 @@ impl Sim {
     /// [`Self::open`] taken only as far as its first dial (`OpenUntil::DialBegun`): nothing is
     /// waited for and the world is not turned, so the handshake is left to the steps the test makes.
     pub(super) fn open_begun(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.begun_over(self.links(), config, policy)
+    }
+
+    /// [`Self::open_begun`] on links bound to the session's host, under
+    /// `tests::delivering_locally`: a session its program drives whose own get reaches its own
+    /// queryables.
+    #[cfg(feature = "local-queryable")]
+    pub(super) fn open_delivering_begun(
+        &self,
+        config: crate::tests::Stated,
+    ) -> EngineHold<IpEngine> {
+        let policy = super::delivering_locally(&config);
+        self.begun_over(self.ip_links(SESSION_HOST), config, policy)
+    }
+
+    /// The session [`Self::open_begun`] opens, over `links` and under `policy`.
+    fn begun_over<L>(
+        &self,
+        links: L,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<Session<L, SetClock>>
+    where
+        L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
+    {
         opening(&config);
         use crate::open_source::OpenSource;
-        let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
@@ -3342,7 +3367,7 @@ impl Sim {
         let engine = config
             .open_with(|input| {
                 Session::assemble(
-                    self.links(),
+                    links,
                     self.clock(),
                     self.entropy(),
                     input,
