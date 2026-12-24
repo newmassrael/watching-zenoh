@@ -12,6 +12,7 @@
 #![cfg(all(
     feature = "peer",
     feature = "app-transport-lend",
+    feature = "memory-provider",
     feature = "time-base",
     feature = "session-step",
     feature = "config-drive",
@@ -164,9 +165,8 @@ fn end(mut session: z_owned_session_t) {
 /// The last commit gives back a dropped session's memory and the transport, on the thread that makes
 /// it, while the library's own thread takes memory and gives it back: a config made and dropped, and
 /// a session's end. Wherever in those the commit falls, both sides are done and the transport went
-/// once. Turned red by the memory of the process or of its sessions behind the build's own lock
-/// (`process_pool`, `memory_provider`), a flag there, whose take fails while the other thread holds
-/// it.
+/// once. Turned red by the memory of the sessions behind the build's own lock (`memory_provider`), a
+/// flag there, whose take fails while the other thread holds it.
 #[test]
 fn a_last_commit_gives_back_beside_a_call_of_the_library() {
     let _program = crate::programs::admit();
