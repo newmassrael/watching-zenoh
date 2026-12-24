@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A build of the pico library that keeps no table of its links has no address to name an ended link by, and its log says only that a link ended and why. The test of the log waited for the address in that build as well, and so waited out its ten seconds. It now reads the words the build has: with the table, the link by its address; without it, a link closed by its peer.
+'''
+changes = '''
+- wz-capi-pico tests/log_sink.rs: the record waited for is chosen by the connectivity feature
+'''
+verification = '''
+- on c4d5833ff5d: the test passed in its leg's three features, which failed on the hosted run, and with connectivity beside them, 1 each; clippy in the leg's features with warnings denied and all targets, exit 0; the static gates and the ported gates a lane may run, exit 0
+- not run: the whole suites, Layer C1bnl, sizes
+'''
+carry = '''
+- the test still runs over the host's loopback and holds its waits to the host's clock; its row of the system layer stays
+'''
