@@ -14472,13 +14472,12 @@ layer_c1co_pico_client_dials_a_listener() {
             "${WZ_TEST_ARGS[@]}"
     done
     # A fifth leg: the cooperative client that scouts. A `z_open` that names no locator looks for
-    # one over the engine's own window, and finds nobody on a group nobody answers
-    # (`crates/wz-capi-pico/tests/open_scouts_for_a_locator.rs`).
-    wz_test_args wz-capi-pico open_scouts_for_a_locator
+    # one and finds nobody on a group nobody answers, on a time base of the test's
+    # (`crates/wz-capi-pico/src/scout_world.rs`).
     _runci_leg scout-os-host -- _runci_guarded_test "C1co scout os-host" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,link-udp,link-tcp,scout,object-pool" \
-        "${WZ_TEST_ARGS[@]}"
+        --features "os-host,link-udp,link-tcp,scout,time-base" \
+        --lib scout_world::
     # A sixth: the observation plane's instruments hosted by the cooperative engine with no task
     # (the supervision instrument). The supervisor and the event log are the node's and not a
     # session's (`wz-capi-port`'s `observation`), so the two door tests run here, one test each,
@@ -25133,13 +25132,12 @@ layer_z_zenohd_interop() {
     # A C session whose config names a usrpwd dictionary authenticates a REAL zenohd's credential.
     # `listener_auth` (a default lane) proves the config reaches the session with a peer wz wrote
     # itself; this is the other direction, a peer wz did not write computing its own HMAC from
-    # `transport/auth/usrpwd/{user,password}`, read where a C program reads it
-    # (`z_info_routers_zid`). 2 legs on one listener configuration: the right password becomes a
-    # router of the listener, and a zenohd whose ONLY difference is the password never does (after
-    # the right one proved it connects at all). In this crate for the reason the legs above give.
-    # A differential leg: the same dictionary file handed to a zenohd listener first (it must
-    # admit the right password and refuse the wrong one) and then to the C listener, held to the
-    # same two answers.
+    # `transport/auth/usrpwd/{user,password}`. A differential leg: the same dictionary file handed
+    # to a zenohd listener first and then to a C listener, which must admit and refuse the same
+    # three zenohds, the admitted read where a C program reads it (`z_info_routers_zid`). A leg for
+    # the client's credential, and the same two for a pubkey identity. Each answer is read off the
+    # link by a relay, so none waits for something not to come. In this crate for the reason the
+    # legs above give.
     # Run on the default build, then on the default's features as `wz_config.py
     # --default-on-engine c coop` words them, the form the drop-in's oracle builds are made from.
     wz_test_args wz-capi-c listener_auth_zenohd_interop
@@ -29569,15 +29567,11 @@ layer_c1ce_api_compat_c_unstable_oracle() {
 # in the default's features as `wz_config.py --default-on-engine c coop` words them, the form the
 # oracle builds are made from. Its ignored legs that need zenohd are Layer Z's.
 #
-# Then the build without `peer`: it cannot listen, so the node it dials is the `hold_a_listener`
-# example of the cooperative build, run as a process
-# (`crates/wz-capi-c/tests/it/files/client_only_dials_a_listener.rs`). A feature set is one per
-# build, so the example and the test are two invocations.
+# Then the build without `peer`: it cannot listen, so its client dials the test, in the simulated
+# world (`crates/wz-capi-c/src/session/coop_engine/tests/client_alone.rs`). The features beside
+# `os-host` are the world's: a transport the program supplies, and a session it steps.
 layer_c1cq_capi_c_on_the_coop_engine() {
     local coop
-    _c1cq_cargo() {
-        (cd crates && cargo "$@")
-    }
     _c1cq_coop() {
         coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
         echo "  Layer C1cq: wz-capi-c on the cooperative engine ($coop)"
@@ -29587,14 +29581,10 @@ layer_c1cq_capi_c_on_the_coop_engine() {
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
     _runci_leg wz-capi-c-on-the-coop-engine --after coop-features -- _runci_guarded_test "C1cq wz-capi-c on the coop engine" \
         cargo test -p wz-capi-c $coop --no-fail-fast --quiet
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    _runci_leg build-capi-c-hold-a-listener --after coop-features -- _c1cq_cargo build -p wz-capi-c $coop --example hold_a_listener
-    local listener="$WZ_ARTIFACTS/target/debug/examples/hold_a_listener"
-    wz_test_args wz-capi-c client_only_dials_a_listener
-    _runci_leg client-only-build-on-a-listener --after build-capi-c-hold-a-listener -- _runci_guarded_test "C1cq client-only build on a listener" \
-        env WZ_CAPI_C_LISTENER_BIN="$listener" \
-        cargo test -p wz-capi-c --no-default-features --features os-host \
-        "${WZ_TEST_ARGS[@]}"
+    _runci_leg client-only-build-on-a-listener -- _runci_guarded_test "C1cq client-only build on a listener" \
+        cargo test -p wz-capi-c --no-default-features \
+        --features os-host,app-transport,config-drive,session-step --lib \
+        session::coop_engine::tests::client_alone::
     _runci_legs_close
 }
 

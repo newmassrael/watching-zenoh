@@ -1808,6 +1808,13 @@ mod tests {
         feature = "session-step"
     ))]
     mod advanced;
+    // A client that dials the test, in the builds that cannot listen for it as in those that can.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod client_alone;
     #[cfg(all(
         feature = "peer",
         feature = "app-transport",
