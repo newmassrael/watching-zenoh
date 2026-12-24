@@ -25,7 +25,8 @@
 //!    units, the pinned reproducers, the `.proto` files, the synthetic catalog) are derived here
 //!    as the script derives them. The seeds the script writes out of its own literals (texts,
 //!    profiles, operations, the base64 reproducers) are counted, not built: the selftest reads
-//!    only how many there are, and their bytes are the generator's.
+//!    only how many there are, and their bytes are the generator's. The reproducers are counted in
+//!    the script's own table, which grows with every defect a target finds.
 //! 3. A file the script reads and cannot (a pinned capture, the catalog, a capture, a manifest)
 //!    ends with `fuzz_seeds: FAIL -- cannot read <path>: <why>` on stderr, exit 1, where the
 //!    script ends with a traceback; so does a table the reader refuses where the selftest
@@ -35,10 +36,12 @@
 
 use std::collections::HashSet;
 
+use wz_corpus::ast::K;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::{py, Corpus};
+use wz_corpus::{py, pyparse, Corpus};
 
 use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::gates::retired_script_gate::{assigned, string_items};
 use crate::text::{py_str, py_str_list};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -143,16 +146,12 @@ const PINNED: [(&str, &[&str]); 1] = [(
     ],
 )];
 
-/// How many of `LITERAL`'s base64 reproducers each target has.
-const LITERAL: [(&str, usize); 7] = [
-    ("replay", 3),
-    ("text", 1),
-    ("pico_node", 1),
-    ("pico_links", 2),
-    ("pico_session", 1),
-    ("pico_statements", 1),
-    ("selector_term", 1),
-];
+/// The seed generator, whose module-level [`LITERAL`] holds the inputs that once failed: one table,
+/// which this port counts and the generator writes, and `retired_script_gate` declares as the
+/// script's data, so a reproducer is added in one place.
+const SCRIPT: &str = "scripts/lib/fuzz_seeds.py";
+/// The script's table of base64 reproducers by target.
+const LITERAL: &str = "LITERAL";
 
 /// How many seeds `derived` writes out of the script's own literals for each target that reads
 /// nothing of the tree: `TEXTS`, the e2e profiles, the replay mutations, `CONFIGS`,
@@ -177,6 +176,28 @@ const WRITTEN: [(&str, usize); 18] = [
     ("pico_links", 4),
     ("pico_transfer", 9),
 ];
+
+/// How many base64 reproducers the script's `LITERAL` has for each target.
+fn literals(tree: &dyn Tree) -> Result<Vec<(String, usize)>, String> {
+    let source = String::from_utf8_lossy(must_read(tree, SCRIPT)?);
+    let script = pyparse::parse(&source).map_err(|e| format!("{SCRIPT} does not parse ({e})"))?;
+    let unread = || format!("{SCRIPT}: {LITERAL} is no module-level dict of tuples of strings");
+    let K::Dict { keys, values } = script.kind(assigned(&script, LITERAL).ok_or_else(unread)?)
+    else {
+        return Err(unread());
+    };
+    keys.iter()
+        .zip(values)
+        .map(|(key, value)| {
+            let target = key.and_then(|key| script.const_str(key));
+            let inputs = string_items(&script, *value);
+            target
+                .zip(inputs)
+                .map(|(target, inputs)| (target.to_string(), inputs.len()))
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(unread)
+}
 
 fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
     table.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
@@ -416,14 +437,22 @@ fn derived(target: &str, captures: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
     None
 }
 
-/// `len(seeds(target))`.
-fn seed_count(tree: &dyn Tree, target: &str, captures: &[&[u8]]) -> Result<usize, String> {
+/// `len(seeds(target))`, `literals` the script's reproducers by target.
+fn seed_count(
+    tree: &dyn Tree,
+    target: &str,
+    captures: &[&[u8]],
+    literals: &[(String, usize)],
+) -> Result<usize, String> {
     let mut count = 0;
     for path in lookup(&PINNED, target).unwrap_or(&[]) {
         must_read(tree, &format!("{CAPTURES}{path}"))?;
         count += 1;
     }
-    count += lookup(&LITERAL, target).unwrap_or(0);
+    count += literals
+        .iter()
+        .find(|(of, _)| of == target)
+        .map_or(0, |(_, inputs)| *inputs);
     if let Some(seeds) = derived(target, captures) {
         return Ok(count + seeds.len());
     }
@@ -660,8 +689,9 @@ fn selftest_into(tree: &dyn Tree, report: &mut Report) -> Result<(), String> {
             return Ok(());
         }
     }
+    let literals = literals(tree)?;
     for target in &targets {
-        let count = seed_count(tree, target, &captures)?;
+        let count = seed_count(tree, target, &captures, &literals)?;
         if count == 0 {
             fail(report, format!("target `{target}` has no seed"));
             return Ok(());
@@ -784,7 +814,7 @@ pub const GATE: &dyn Gate = &FuzzSeeds;
 
 impl Gate for FuzzSeeds {
     fn origin(&self) -> Origin {
-        Origin::Script("scripts/lib/fuzz_seeds.py")
+        Origin::Script(SCRIPT)
     }
 
     fn wired(&self) -> bool {
@@ -918,6 +948,15 @@ mod tests {
             ),
             (SYNTHETIC_CATALOG, b"{}".to_vec()),
             (
+                SCRIPT,
+                b"LITERAL: dict[str, tuple[str, ...]] = {\n    \"replay\": (\"AA==\", \"AQ==\", \"Ag==\"),\n\
+                  \x20   \"text\": (\"AA==\",),\n    \"pico_node\": (\"AA==\",),\n\
+                  \x20   \"pico_links\": (\"AA==\", \"AQ==\"),\n    \"pico_session\": (\"AA==\",),\n\
+                  \x20   # A note between two rows.\n    \"pico_statements\": (\n        \"AA==\",\n    ),\n\
+                  \x20   \"selector_term\": (\"AA==\",),\n}\n"
+                    .to_vec(),
+            ),
+            (
                 RESOLVED_PACKAGES[0].1,
                 manifest(
                     "default = [\"feat\"]\nfeat = [\"wz-capi-pico/feat\"]\n",
@@ -1033,6 +1072,37 @@ mod tests {
             resolved_findings(&tree).unwrap(),
             vec!["wz-fuzz-pico-ext: crates/wz-fuzz/pico-ext/Cargo.toml does not exist".to_string()]
         );
+    }
+
+    #[test]
+    fn fuzz_seeds_counts_the_reproducers_of_the_script_and_refuses_a_table_it_cannot_read() {
+        let mut tree = tree();
+        let mut counted = |text: &str| {
+            tree.insert(SCRIPT.to_string(), text.as_bytes().to_vec());
+            literals(&tree)
+        };
+        assert_eq!(
+            counted("LITERAL: dict = {\"text\": (\"AA==\", \"AQ==\"), \"live\": ()}\n"),
+            Ok(vec![("text".to_string(), 2), ("live".to_string(), 0)])
+        );
+        let unread = "scripts/lib/fuzz_seeds.py: LITERAL is no module-level dict of tuples of \
+                      strings";
+        for text in [
+            "OTHER = {}\n",
+            "LITERAL = (\"AA==\",)\n",
+            "LITERAL = {\"text\": 1}\n",
+            "LITERAL = {\"text\": (1,)}\n",
+            "LITERAL = {**OTHER}\n",
+        ] {
+            assert_eq!(counted(text), Err(unread.to_string()), "{text}");
+        }
+        assert!(counted("LITERAL = {\n")
+            .unwrap_err()
+            .contains("does not parse"));
+        tree.remove(SCRIPT);
+        assert!(selftest(&tree)
+            .stderr
+            .starts_with("fuzz_seeds: FAIL -- cannot read scripts/lib/fuzz_seeds.py: "));
     }
 
     #[test]
