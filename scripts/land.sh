@@ -495,6 +495,11 @@ step_begin
 preflight_args=(--commit "$named" --base "$main_tip")
 [[ ${#ledger_args[@]} -eq 0 ]] || preflight_args+=(--new-round)
 [[ $ledger_only -eq 0 ]] || preflight_args+=(--ledger-only)
+# What this call wrote is its next commit's. Unnamed, it made the folder another than the commit named to
+# every gate that reads the whole of it, and none of them ran beside a round.
+for one in ${descriptor:+"$descriptor"} ${readings[@]+"${readings[@]}"}; do
+    preflight_args+=(--wrote "$one")
+done
 python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
 step_end preflight "$preflight_rc"
 [[ $preflight_rc -eq 0 ]] || steps_took
