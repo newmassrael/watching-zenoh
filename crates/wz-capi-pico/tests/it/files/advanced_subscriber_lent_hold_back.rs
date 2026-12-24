@@ -40,7 +40,7 @@
     feature = "multi-thread"
 ))]
 
-use std::ffi::{c_void, CStr};
+use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -68,14 +68,19 @@ use wz_capi_pico::{
 use crate::streams::Streams;
 use crate::world::{Node, World};
 
-/// What the subscriber was delivered, each payload as text.
+/// What the subscriber was delivered, the word of each payload.
 type Delivered = Arc<Mutex<Vec<String>>>;
 
 /// The four samples the publisher's cache keeps before the subscriber asks.
-const HISTORY: [&CStr; 4] = [c"one", c"two", c"three", c"four"];
+const HISTORY: [&str; 4] = ["one", "two", "three", "four"];
+
+/// The bytes of every payload put here: its word, then dots. The library sizes lent bytes for a
+/// sample that has every part one may have, and these have few, so only a payload longer than all
+/// a record keeps beside it is sure to find no room next to another in bytes sized for one.
+const PAYLOAD_BYTES: usize = 480;
 
 /// The longest sample any test here puts: its key and payload together, with room to spare.
-const SAMPLE_BYTES: usize = 64;
+const SAMPLE_BYTES: usize = PAYLOAD_BYTES + 32;
 
 /// World time past a publisher's declaration by which the dialler holds it: a few turns.
 const CACHE_DECLARED_MS: u64 = 100;
@@ -90,10 +95,11 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
     let (data, len) = (z_slice_data(loaned), z_slice_len(loaned));
     if !data.is_null() {
         let bytes = std::slice::from_raw_parts(data, len);
-        delivered
-            .lock()
-            .unwrap()
-            .push(String::from_utf8_lossy(bytes).into_owned());
+        delivered.lock().unwrap().push(
+            String::from_utf8_lossy(bytes)
+                .trim_end_matches('.')
+                .to_owned(),
+        );
     }
     z_slice_drop(z_slice_move(&mut slice));
 }
@@ -147,13 +153,15 @@ unsafe fn publisher_with_history(
         ),
         Z_OK
     );
-    for payload in HISTORY {
-        put(&publisher, payload);
+    for word in HISTORY {
+        put(&publisher, word);
     }
     publisher
 }
 
-unsafe fn put(publisher: &ze_owned_advanced_publisher_t, payload: &CStr) {
+/// Put `word`, filled to [`PAYLOAD_BYTES`].
+unsafe fn put(publisher: &ze_owned_advanced_publisher_t, word: &str) {
+    let payload = CString::new(format!("{word:.<PAYLOAD_BYTES$}")).expect("a word has no nul");
     let mut bytes = std::mem::zeroed();
     assert_eq!(z_bytes_copy_from_str(&mut bytes, payload.as_ptr()), Z_OK);
     assert_eq!(
@@ -315,7 +323,7 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
             ["one"],
             "the bytes held the first sample and refused the rest"
         );
-        put(&publisher, c"five");
+        put(&publisher, "five");
         world.until("the live put to arrive", || {
             delivered.lock().unwrap().len() >= 2
         });

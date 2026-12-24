@@ -1235,12 +1235,14 @@ mod tests {
             let keyed = parts.with_err_form(ErrForm {
                 key: ReplyErrKey::QueryKey,
                 qos,
+                ..ErrForm::default()
             });
             assert_eq!(keyed.keyexpr, key);
             assert!(!keyed.is_keyless_err());
             let keyless = parts.with_err_form(ErrForm {
                 key: ReplyErrKey::Empty,
                 qos,
+                ..ErrForm::default()
             });
             assert!(keyless.is_keyless_err());
             let with_key = lent_bytes(keyed);
@@ -1296,6 +1298,7 @@ mod tests {
                 .with_err_form(ErrForm {
                     key: ReplyErrKey::Empty,
                     qos: ReplyErrQos::Query,
+                    ..ErrForm::default()
                 })
                 .keyexpr,
             key

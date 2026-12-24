@@ -38,8 +38,8 @@ pub enum LinkOutcome {
 /// code the operation answers for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkRefusal {
-    /// The message is larger than the bounded codec of the build or the reassembly cap of the
-    /// profile: no link of the session could carry it.
+    /// The message is larger than the bounded codec of the build: no link of the session could
+    /// carry it.
     TooLarge,
     /// The link's egress gate refused it.
     Gate,
@@ -66,8 +66,8 @@ pub enum LinkReason {
 /// only later (written after the decision) is noted as decided and settled once its end is known,
 /// so the entry holds the last outcome. Both take `&self`: the report is filled while the
 /// operation's own state is borrowed. `Sync`, as the options that lend it are sent and shared by
-/// the engines that run a call apart from its caller's thread.
-pub trait LinkReport: core::fmt::Debug + Sync {
+/// the engines that run a call apart from its caller's thread. Options lend it as a [`ReportRef`].
+pub trait LinkReport: Sync {
     /// Note the send decided for the link in `slot` (`None` for a link no slot names) to `node`
     /// (`None` for a group, or a peer that announced no identity), as `outcome`: the entry's
     /// index, or `None` once the report has no room left, which the report counts.
@@ -95,10 +95,85 @@ pub trait LinkReport: core::fmt::Debug + Sync {
     }
 }
 
+/// One call of a [`LinkReport`]'s methods.
+enum ReportAsk<'a> {
+    Note(Option<LinkSlot>, Option<&'a SessionZid>, LinkOutcome),
+    Settle(usize, LinkOutcome),
+    ByMember,
+    TellReason(usize, LinkReason),
+}
+
+crate::thin_fn! {
+    /// A report called by one function: the entry a note answers, or an entry where it is asked
+    /// whether it notes a group by its members and does; nothing for the others.
+    struct ReportCall: Fn(ask: ReportAsk<'_>) -> Option<usize>;
+}
+
+/// A [`LinkReport`] as an operation's options lend it: the report's address and one function, with
+/// the report's methods.
+#[derive(Clone, Copy)]
+pub struct ReportRef<'a>(ReportCall<'a>);
+
+// SAFETY: what it holds is a shared borrow of a report, which is `Sync` (`ReportRef::of` takes no
+// other), and the address of a function.
+unsafe impl Send for ReportRef<'_> {}
+// SAFETY: as above.
+unsafe impl Sync for ReportRef<'_> {}
+
+impl core::fmt::Debug for ReportRef<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("ReportRef")
+    }
+}
+
+impl<'a> ReportRef<'a> {
+    /// `report`, lent for as long as the answer lives.
+    pub fn of<R: LinkReport>(report: &'a R) -> Self {
+        Self(ReportCall::over(report, |report, ask| match ask {
+            ReportAsk::Note(slot, node, outcome) => report.note(slot, node, outcome),
+            ReportAsk::Settle(entry, outcome) => {
+                report.settle(entry, outcome);
+                None
+            }
+            ReportAsk::ByMember => report.by_member().then_some(0),
+            ReportAsk::TellReason(entry, reason) => {
+                report.tell_reason(entry, reason);
+                None
+            }
+        }))
+    }
+
+    /// [`LinkReport::note`].
+    pub fn note(
+        &self,
+        slot: Option<LinkSlot>,
+        node: Option<&SessionZid>,
+        outcome: LinkOutcome,
+    ) -> Option<usize> {
+        self.0.call(ReportAsk::Note(slot, node, outcome))
+    }
+
+    /// [`LinkReport::settle`].
+    pub fn settle(&self, entry: usize, outcome: LinkOutcome) {
+        let _ = self.0.call(ReportAsk::Settle(entry, outcome));
+    }
+
+    /// [`LinkReport::by_member`].
+    pub fn by_member(&self) -> bool {
+        self.0.call(ReportAsk::ByMember).is_some()
+    }
+
+    /// [`LinkReport::tell_reason`].
+    pub fn tell_reason(&self, entry: usize, reason: LinkReason) {
+        let _ = self.0.call(ReportAsk::TellReason(entry, reason));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
+    use std::vec::Vec;
 
     type Entry = (Option<LinkSlot>, Option<SessionZid>, LinkOutcome);
 
@@ -134,14 +209,14 @@ mod tests {
         }
     }
 
-    /// A report is reached through the trait alone, as an engine holds it: an entry noted then
+    /// A report is reached as an engine holds it (`ReportRef`): an entry noted then
     /// settled holds the settled outcome, the other entry keeps its own, and a note past the room
-    /// is counted and given no index. Turned red by a trait whose settle cannot reach the entry
-    /// its note answered.
+    /// is counted and given no index. Turned red by a call handed to another method than its own
+    /// (`ReportRef::of`), or a settle that cannot reach the entry its note answered.
     #[test]
     fn a_noted_entry_holds_the_outcome_it_was_last_settled_with() {
         let two = Two::default();
-        let report: &dyn LinkReport = &two;
+        let report = ReportRef::of(&two);
         let node = SessionZid::from_array([0xc1]);
         assert!(!report.by_member(), "a group once unless the report asks");
         // A report that keeps no reason is told one through the provided method, which changes
@@ -167,5 +242,36 @@ mod tests {
             Some((LinkSlot::new(32), None, LinkOutcome::Sent))
         );
         assert_eq!(*past, 1, "the note past the room is counted");
+    }
+
+    /// A report that notes a group by its members and keeps reasons is asked and told both through
+    /// its `ReportRef`. Turned red by a `ReportRef` that answers the trait's provided methods for
+    /// the report's own.
+    #[test]
+    fn a_reports_own_answers_are_reached_through_its_reference() {
+        #[derive(Default)]
+        struct Reasons(Mutex<Vec<(usize, LinkReason)>>);
+        impl LinkReport for Reasons {
+            fn note(
+                &self,
+                _: Option<LinkSlot>,
+                _: Option<&SessionZid>,
+                _: LinkOutcome,
+            ) -> Option<usize> {
+                None
+            }
+            fn settle(&self, _: usize, _: LinkOutcome) {}
+            fn by_member(&self) -> bool {
+                true
+            }
+            fn tell_reason(&self, entry: usize, reason: LinkReason) {
+                self.0.lock().unwrap().push((entry, reason));
+            }
+        }
+        let reasons = Reasons::default();
+        let report = ReportRef::of(&reasons);
+        assert!(report.by_member());
+        report.tell_reason(3, LinkReason::NoPeer);
+        assert_eq!(*reasons.0.lock().unwrap(), [(3, LinkReason::NoPeer)]);
     }
 }

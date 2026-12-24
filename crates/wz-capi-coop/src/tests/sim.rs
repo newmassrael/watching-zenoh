@@ -9,7 +9,7 @@
 //! world. A wait takes no time: it turns the world when the seed's schedule says, and then finds
 //! ready exactly the links whose ends hold a datagram, as the host's poll would have. The seed
 //! decides that schedule, which stand-in turns first, and on a network the test has disorder the
-//! order and the loss of datagrams; a test runs a fixed list of seeds (`each_seed`). Nothing here reads the host's clock, binds
+//! order and the loss of datagrams; a test runs a fixed list of seeds (`wz_host_test_support::seeds`). Nothing here reads the host's clock, binds
 //! a socket or starts a thread, so a test is a function of its script and its seed, and a failure
 //! is the same failure on every run.
 //!
@@ -54,7 +54,7 @@ use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::panic::AssertUnwindSafe;
 use std::rc::{Rc, Weak};
-#[cfg(any(feature = "push", feature = "dial-in-flight"))]
+#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "link-times"))]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -88,12 +88,19 @@ use wz_capi_port::SessionDrive;
     wz_initial_final
 ))]
 use wz_capi_port::StepRefused;
-#[cfg(any(feature = "push", feature = "dial-in-flight"))]
+#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "link-times"))]
 use wz_capi_port::SubscriberSink;
-#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "queryable"))]
+#[cfg(any(
+    feature = "push",
+    feature = "dial-in-flight",
+    feature = "link-times",
+    feature = "queryable"
+))]
 use wz_capi_port::WireKey;
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 use wz_capi_port::{DriveHandle, DrivenOwner, DrivenTurn};
+pub(super) use wz_host_test_support::seeds::each_seed;
+use wz_host_test_support::seeds::{run_seeds, splitmix};
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
@@ -123,11 +130,16 @@ use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LinkSubject, RoomAnswer,
     RoomWait, TxLent, TxSlot, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
 };
-#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "queryable"))]
+#[cfg(any(
+    feature = "push",
+    feature = "dial-in-flight",
+    feature = "link-times",
+    feature = "queryable"
+))]
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
-#[cfg(any(feature = "push", feature = "dial-in-flight"))]
+#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "link-times"))]
 use wz_session_core::sink::SampleRef;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
@@ -192,79 +204,6 @@ const MOST_OVERTAKEN: u64 = 2;
 /// One datagram in this many is lost on a network that disorders.
 const LOSS_IN: u64 = 16;
 
-/// The seeds a test of the world runs under ([`each_seed`]): each decides the entropy, when the
-/// world turns, which stand-in turns first, and on a network that disorders the order and the loss
-/// of the datagrams.
-pub(super) const SEEDS: [u64; 8] = [
-    0x5eed_0001,
-    0x5eed_0002,
-    0x5eed_0003,
-    0x5eed_0004,
-    0x0bad_5eed,
-    0xdead_beef,
-    0x1234_5678_9abc_def0,
-    u64::MAX,
-];
-
-/// The variable that names seeds a run takes beside [`SEEDS`] (`docs/design/flake-zero.md`,
-/// 5.2): the nightly lane names seeds drawn from the tree, and the value a red prints replays it.
-pub(super) const SEEDS_VARIABLE: &str = "WZ_SIM_SEEDS";
-
-/// The seeds a test of the world runs under: [`SEEDS`], then each seed `named` lists (decimal,
-/// or hexadecimal after `0x`, separated by commas or white space) in its order. A list that does
-/// not read is refused, not run as [`SEEDS`] alone: a lane that named seeds would otherwise pass on
-/// the fixed ones and report seeds it never ran.
-fn seeds_of(named: Option<&str>) -> Result<Vec<u64>, String> {
-    let mut seeds = SEEDS.to_vec();
-    let words = named
-        .unwrap_or_default()
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .filter(|word| !word.is_empty());
-    for word in words {
-        let read = match word.strip_prefix("0x").or_else(|| word.strip_prefix("0X")) {
-            Some(hex) => u64::from_str_radix(hex, 16),
-            None => word.parse::<u64>(),
-        };
-        seeds.push(read.map_err(|why| format!("`{word}` is not a seed ({why})"))?);
-    }
-    Ok(seeds)
-}
-
-/// The seeds of this run: [`seeds_of`] what [`SEEDS_VARIABLE`] holds, read once for the process
-/// and handed to every world as a value, so no test reads the environment. A value that does not
-/// read fails each test that asks, naming the variable.
-fn run_seeds() -> &'static [u64] {
-    static RUN: std::sync::OnceLock<Result<Vec<u64>, String>> = std::sync::OnceLock::new();
-    let read = RUN.get_or_init(|| {
-        let named = std::env::var_os(SEEDS_VARIABLE);
-        match named.as_deref().map(std::ffi::OsStr::to_str) {
-            None => seeds_of(None),
-            Some(Some(text)) => seeds_of(Some(text)),
-            Some(None) => Err("the value is not UTF-8".to_string()),
-        }
-    });
-    match read {
-        Ok(seeds) => seeds,
-        Err(why) => panic!("{SEEDS_VARIABLE}: {why}"),
-    }
-}
-
-/// Run `test` under each seed of the run ([`run_seeds`]) in order. The first seed it fails under
-/// fails the test, that seed named in the message: a run of one seed is a function of it, so the
-/// seed is all a failure needs to be had again.
-pub(super) fn each_seed(test: impl Fn(u64)) {
-    for &seed in run_seeds() {
-        if let Err(failure) = std::panic::catch_unwind(AssertUnwindSafe(|| test(seed))) {
-            let said = failure
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| failure.downcast_ref::<&str>().copied())
-                .unwrap_or("a panic that said nothing");
-            panic!("under seed {seed:#x}: {said}");
-        }
-    }
-}
-
 /// Search the schedules of `test`, a test of a world whose threads call a session beside one
 /// another: every schedule of one preemption, then a drawn sample of those of three orderings
 /// (`wz_host_sync::model::Sampled`). A call of a session passes some hundred points of the model,
@@ -279,6 +218,7 @@ pub(super) fn each_seed(test: impl Fn(u64)) {
 #[cfg(all(feature = "threads", feature = "model"))]
 pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
     use wz_host_sync::model::{check_with, Sampled, Search};
+    use wz_host_test_support::seeds::SEEDS;
 
     let search = Search {
         preemptions: 1,
@@ -338,15 +278,6 @@ impl ClockSource for SetClock {
     fn now_us(&self) -> u64 {
         self.0.load(Ordering::SeqCst)
     }
-}
-
-/// The next word of the splitmix64 stream `state` holds, the state moved on.
-fn splitmix(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut word = *state;
-    word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    word = (word ^ (word >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    word ^ (word >> 31)
 }
 
 /// Entropy drawn from a seed (splitmix64): the cookies and nonces of a run are the seed's.
@@ -529,6 +460,10 @@ struct NetState {
     /// those (`Sim::rewrite_next`).
     #[cfg(feature = "query")]
     rewrites: Vec<(Vec<u8>, Vec<u8>)>,
+    /// What is to befall one `Fragment` a datagram end sends (`Sim::fault_fragment`); `None`
+    /// once it befell.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    fragment_fault: Option<FaultedFragment>,
     /// How often a link waited on its own stream for its peer's input, which an engine's waits,
     /// made by its owner over every link, never do (`Sim::waits_on_one_stream`).
     stream_waits: usize,
@@ -601,6 +536,30 @@ struct NetState {
         feature = "connectivity"
     ))]
     tapped: Option<StreamTap>,
+}
+
+/// What befalls one datagram on its way, as UDP may deliver it (`Sim::fault_fragment`).
+#[cfg(all(feature = "push", feature = "listen"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FragmentFault {
+    /// It reaches nothing.
+    Lost,
+    /// It arrives twice, the second right after the first.
+    Twice,
+    /// It arrives right after the next datagram to the same end.
+    AfterTheNext,
+}
+
+/// The `Fragment` a fault is to befall (`Sim::fault_fragment`).
+#[cfg(all(feature = "push", feature = "listen"))]
+struct FaultedFragment {
+    /// The address of the end that sends it.
+    from: SocketAddr,
+    /// How many `Fragment`s that end sends before it.
+    before: usize,
+    fault: FragmentFault,
+    /// It, once sent, while it waits for the datagram it arrives after.
+    held: Option<Vec<u8>>,
 }
 
 /// What the streams of one stream address carried since the test tapped it ([`Sim::tap_streams_at`]):
@@ -913,6 +872,66 @@ impl NetState {
         Some(bytes)
     }
 
+    /// Queue `bytes` from `from` at the end bound at `to`, ahead of at most `ahead` datagrams
+    /// queued there. A datagram for an end nobody bound is lost.
+    fn arrive(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8], ahead: u64) {
+        if let Some(queue) = self.queues.get_mut(&to) {
+            let at = queue
+                .len()
+                .saturating_sub(usize::try_from(ahead).unwrap_or(usize::MAX));
+            queue.insert(
+                at,
+                Datagram {
+                    from,
+                    bytes: bytes.to_vec(),
+                },
+            );
+        }
+    }
+
+    /// Deliver `bytes` as the fault set for its sender's fragments has it (`Sim::fault_fragment`):
+    /// whether the fault took it, which is then not delivered otherwise.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    fn faulted(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) -> bool {
+        use wz_session_core::wire_const::T_MID_FRAGMENT;
+        let Some(faulted) = self
+            .fragment_fault
+            .as_mut()
+            .filter(|faulted| faulted.from == from)
+        else {
+            return false;
+        };
+        if let Some(held) = faulted.held.take() {
+            self.fragment_fault = None;
+            self.arrive(from, to, bytes, 0);
+            self.arrive(from, to, &held, 0);
+            return true;
+        }
+        if bytes
+            .first()
+            .is_none_or(|head| head & 0x1f != T_MID_FRAGMENT)
+        {
+            return false;
+        }
+        if faulted.before > 0 {
+            faulted.before -= 1;
+            return false;
+        }
+        match faulted.fault {
+            FragmentFault::AfterTheNext => {
+                faulted.held = Some(bytes.to_vec());
+                return true;
+            }
+            FragmentFault::Lost => {}
+            FragmentFault::Twice => {
+                self.arrive(from, to, bytes, 0);
+                self.arrive(from, to, bytes, 0);
+            }
+        }
+        self.fragment_fault = None;
+        true
+    }
+
     /// The connection first in line at the listener `listener`: its end's handle and its two
     /// addresses. `None` when none waits.
     fn accept(&mut self, listener: usize) -> Option<(usize, SocketAddr, SocketAddr)> {
@@ -1201,18 +1220,11 @@ impl Net {
         let rewritten = state.rewritten(bytes);
         #[cfg(feature = "query")]
         let bytes = rewritten.as_deref().unwrap_or(bytes);
-        if let Some(queue) = state.queues.get_mut(&to) {
-            let at = queue
-                .len()
-                .saturating_sub(usize::try_from(ahead).unwrap_or(usize::MAX));
-            queue.insert(
-                at,
-                Datagram {
-                    from,
-                    bytes: bytes.to_vec(),
-                },
-            );
+        #[cfg(all(feature = "push", feature = "listen"))]
+        if state.faulted(from, to, bytes) {
+            return;
         }
+        state.arrive(from, to, bytes, ahead);
     }
 
     /// The datagram first in line at `at`, written into the front of `buf` (cut to it, as a
@@ -3285,9 +3297,34 @@ impl Sim {
     /// [`Self::open`] taken only as far as its first dial (`OpenUntil::DialBegun`): nothing is
     /// waited for and the world is not turned, so the handshake is left to the steps the test makes.
     pub(super) fn open_begun(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.begun_over(self.links(), config, policy)
+    }
+
+    /// [`Self::open_begun`] on links bound to the session's host, under
+    /// `tests::delivering_locally`: a session its program drives whose own get reaches its own
+    /// queryables.
+    #[cfg(feature = "local-queryable")]
+    pub(super) fn open_delivering_begun(
+        &self,
+        config: crate::tests::Stated,
+    ) -> EngineHold<IpEngine> {
+        let policy = super::delivering_locally(&config);
+        self.begun_over(self.ip_links(SESSION_HOST), config, policy)
+    }
+
+    /// The session [`Self::open_begun`] opens, over `links` and under `policy`.
+    fn begun_over<L>(
+        &self,
+        links: L,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<Session<L, SetClock>>
+    where
+        L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
+    {
         opening(&config);
         use crate::open_source::OpenSource;
-        let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
@@ -3295,7 +3332,7 @@ impl Sim {
         let engine = config
             .open_with(|input| {
                 Session::assemble(
-                    self.links(),
+                    links,
                     self.clock(),
                     self.entropy(),
                     input,
@@ -4416,6 +4453,24 @@ impl Sim {
     pub(super) fn rewrite_next(&self, of: &[u8], into: &[u8]) {
         assert_eq!(of.len(), into.len(), "a message's length is kept");
         self.net.state().rewrites.push((of.to_vec(), into.to_vec()));
+    }
+
+    /// Have `fault` befall one `Fragment` the datagram end at `from` sends: the one it sends after
+    /// `before` others from now on.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn fault_fragment(&self, from: SocketAddr, before: usize, fault: FragmentFault) {
+        self.net.state().fragment_fault = Some(FaultedFragment {
+            from,
+            before,
+            fault,
+            held: None,
+        });
+    }
+
+    /// Whether the fault of [`Self::fault_fragment`] befell its fragment.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn fragment_faulted(&self) -> bool {
+        self.net.state().fragment_fault.is_none()
     }
 
     /// From now on every write of a datagram end to `peer` is dropped as one whose writer is gone
@@ -6337,6 +6392,47 @@ fn an_open_waits_for_its_first_link_as_long_as_its_endpoint_states() {
     });
 }
 
+/// A session that dials behind its open (`OpenRetry::Behind`) opens with its first dial refused, at
+/// no time of its own, and dials on until the link comes up. The CONTROL is the same session tried
+/// once, whose open fails. Turned red by an open that waits for the first walk of its endpoints
+/// (`Session::settle_first_open`).
+#[cfg(feature = "link-times")]
+#[test]
+fn a_session_that_dials_behind_its_open_opens_with_no_link() {
+    use wz_session_core::link_settings::LinkStatements;
+
+    let opened = |connect| {
+        let sim = Sim::new(0x5eed_d1a8);
+        let router = sim.stand_in(CatchAll::None);
+        let dials = Dials::new();
+        dials.plan(DialPlan::HeldThenRefused(0));
+        let config = sim.config().with(|config| CoopConfig {
+            persistence: crate::OpenPersistence {
+                connect,
+                ..config.persistence
+            },
+            ..config
+        });
+        sim.spend_idle_waits();
+        let began = sim.clock.now_us();
+        let opened = sim.open_dialling_stating(config, LinkStatements::new(), &dials);
+        let took_ms = (sim.clock.now_us() - began) / 1_000;
+        (sim, router, dials, opened, took_ms)
+    };
+    let (.., once, _) = opened(crate::OpenRetry::Once);
+    assert!(once.is_err(), "CONTROL: an endpoint tried once");
+
+    let (sim, router, dials, behind, took_ms) = opened(crate::OpenRetry::Behind);
+    let engine = behind.expect("an open that waits for no link");
+    assert_eq!(took_ms, 0);
+    assert_eq!(router.seen(|s| s.declares), 0, "CONTROL: no link yet");
+    dials.plan(DialPlan::Made);
+    let _received = counting_subscriber(&engine);
+    sim.steps_with_time(&engine, 20, "the link behind the open", || {
+        router.seen(|s| s.declares >= 1)
+    });
+}
+
 /// A dialled link whose peer answers nothing is given up at the bound its endpoint states for the
 /// exchange under way: the Init's where the InitSyn is not answered, the Open's, counted from the
 /// InitAck, where the OpenSyn is not; a read asked with no bound of its own wakes for it. The
@@ -6586,7 +6682,7 @@ fn a_face_dialled_beside_after_the_open_comes_up_on_its_dials_answer() {
 }
 
 /// A subscriber on `demo/**` of `engine` that counts what it is handed.
-#[cfg(any(feature = "dial-in-flight", feature = "push"))]
+#[cfg(any(feature = "dial-in-flight", feature = "link-times", feature = "push"))]
 fn counting_subscriber<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
@@ -7803,44 +7899,6 @@ fn schedule_of(seed: u64) -> (Vec<bool>, Vec<u8>) {
     let mut arrived = Vec::new();
     while end.recv_with(&mut |datagram: &[u8]| arrived.push(datagram[0])) {}
     (turns, arrived)
-}
-
-/// A run takes [`SEEDS`] and then the seeds its variable names, in their order, decimal or
-/// hexadecimal, between commas or white space; a value with no seed adds none. Turned red by a
-/// list that drops a named seed, reads one in another base or reorders them.
-#[test]
-fn a_run_takes_the_fixed_seeds_and_then_the_ones_it_names() {
-    assert_eq!(seeds_of(None), Ok(SEEDS.to_vec()), "CONTROL: none named");
-    assert_eq!(
-        seeds_of(Some("")),
-        Ok(SEEDS.to_vec()),
-        "CONTROL: an empty value"
-    );
-    let mut named = SEEDS.to_vec();
-    named.extend([0x10, 7, 0xff, u64::MAX]);
-    assert_eq!(
-        seeds_of(Some("0x10, 7\n0XfF 18446744073709551615")),
-        Ok(named)
-    );
-}
-
-/// A named seed that does not read refuses the whole list, naming the word: a lane that asked for
-/// seeds is not run on the fixed ones alone. Turned red by a word skipped, or a seed past 64 bits
-/// cut to fit.
-#[test]
-fn a_named_seed_that_does_not_read_refuses_the_list() {
-    for (value, word) in [
-        ("0x10,seven", "seven"),
-        ("18446744073709551616", "18446744073709551616"),
-        ("0x", "0x"),
-        ("-1", "-1"),
-    ] {
-        let refused = seeds_of(Some(value)).expect_err(value);
-        assert!(
-            refused.contains(&format!("`{word}`")),
-            "{value}: the refusal names the word: {refused}"
-        );
-    }
 }
 
 /// The seed decides the schedule, and the same seed the same schedule: which waits turn the world,

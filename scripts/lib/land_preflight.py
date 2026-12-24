@@ -281,6 +281,8 @@ TIP_GATES = (
     TipGate("1k", "scripts/lib/feature_gate_diagnostic.py",
             ("python3", "-I", "-B", "scripts/lib/feature_gate_diagnostic.py", "--check"),
             clean=("crates", "scripts/lib"), reads=("crates", "scripts/lib/feature_gate_diagnostic.py")),
+    TipGate("1m", "scripts/lib/neutral_basis_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/neutral_basis_gate.py", "--range", "{range}")),
     # No gate of the hook: what the lanes declare held to the workspaces and the dispatch table. An item
     # that moved a workspace left every package 42 lanes declared naming none, each of them then keyed by
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.
@@ -1165,6 +1167,12 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         git(root, "remote", "add", REMOTE, str(root))
         # A copy: a state with a link out of the tree is one no validation is recorded of.
         shutil.copytree(REPO_ROOT / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        # The filing's own check reads a store and a gate binary (run-ci.sh, Layer C0i): here it says what it
+        # was asked of, and refuses a round of one word.
+        (root / "scripts/file-round.sh").write_text(
+            '[ "$*" = --check ] || exit 2\nfor f in docs/rounds/pending/*.toml; do\n    [ -f "$f" ] || continue\n'
+            '    echo "asked of $f"\n    ! grep -q unshaped "$f" || { echo "a bullet is wrapped" >&2; exit 1; }\ndone\n',
+            encoding="utf-8")
         start = fx.commit({"a.txt": "a\n", "b.txt": "b\n"})
         git(root, "checkout", "-q", "-b", "work")
         git(root, "branch", "-f", TARGET, start)
@@ -1228,12 +1236,24 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                  for name in ln.partition("(")[2].rstrip(")").split(", ")]
         # Red when a step runs untimed, or its time is not said.
         expect("land.sh: what each step took is said in one line",
-               steps == ["fetch", "descriptor", "readings", "preflight", "descriptor-commit", "submit"], said)
+               steps == ["fetch", "descriptor", "round", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
         rc, said, took, after = land(start, "--commit", start, "--ledger-only", *told)
         expect("land.sh: a round alone lands with --ledger-only",
                rc == 0 and took == [after] and _text(root, "rev-parse", f"{after}^").strip() == start, (rc, said))
         rc, said, took, _ = land(own, "--commit", own, "--ledger-only", *told)
         expect("land.sh: --ledger-only with a change beside the round is refused", rc == 1 and took == [], (rc, said))
+        (tools / "changes").write_text("unshaped\n", encoding="utf-8")
+        rc, said, took, after = land(own, "--commit", own, *told)
+        # Red when a round the integrator would refuse is submitted, or its descriptor is left behind.
+        expect("land.sh: a round its filing would refuse is not submitted, and leaves no descriptor",
+               rc == 1 and took == [] and after == own and "a bullet is wrapped" in said and "would not file" in said
+               and not _text(root, "status", "--porcelain", "--", "docs").strip(), (rc, said))
+        (tools / "changes").write_text("changes\n", encoding="utf-8")
+        git(root, "reset", "-q", "--hard", own)
+        carried = fx.commit({"docs/rounds/pending/20260101T000000Z-carried.toml": "unshaped\n"})
+        rc, said, took, _ = land(carried, "--commit", carried)
+        # Red when only a round written now is asked, and one the commit carries reaches the integrator unasked.
+        expect("land.sh: a round the commit carries is asked too", rc == 1 and took == [] and "carried.toml" in said, (rc, said))
         # Red when a folder another process moves under the call submits what it was moved to.
         (tools / "aside").write_text(f"git reset -q --hard {queued}\n", encoding="utf-8")
         rc, said, took, _ = land(own, "--commit", own)
@@ -1295,7 +1315,19 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             "id": 5, "name": opcount_lowered.ARTIFACT, "expired": False, "size_in_bytes": 400,
             "workflow_run": {"head_branch": "main", "repository_id": 1, "head_repository_id": 1}}]}), encoding="utf-8")
         hub = tools / "gh"
-        hub.write_text('#!/bin/sh\nhere="$(dirname "$0")"\ncase "$2" in\n*name=*) cat "$here/artifacts.json" ;;\n'
+        # And what main's runs kept of the tests they ran, under a name and a number of its own.
+        import test_sets  # noqa: PLC0415 -- the fixture's alone; no landing's preflight reads the records
+
+        ran_there = {"C1z": {test_sets.row_key("leg one", "p|src/lib.rs|t")}}
+        with zipfile.ZipFile(tools / "tests.zip", "w") as into:
+            into.writestr(test_sets.pending_name("C1z", ran_there["C1z"]), test_sets.render_record(ran_there["C1z"]))
+        (tools / "tests.json").write_text(json.dumps({"artifacts": [{
+            "id": 6, "name": test_sets.HOSTED_NAME, "expired": False, "size_in_bytes": 400,
+            "workflow_run": {"head_branch": "main", "repository_id": 1, "head_repository_id": 1}}]}), encoding="utf-8")
+        # It knows no flag for escape bytes, as an older gh does not (`commit_verdict.gh_api_flags`).
+        hub.write_text('#!/bin/sh\nhere="$(dirname "$0")"\ncase "$2" in\n--*) exit 1 ;;\n'
+                       f'*name={test_sets.HOSTED_NAME}*) cat "$here/tests.json" ;;\n'
+                       '*name=*) cat "$here/artifacts.json" ;;\n*/6/zip) cat "$here/tests.zip" ;;\n'
                        '*) cat "$here/lowered.zip" ;;\nesac\n', encoding="utf-8")
         hub.chmod(0o755)
 
@@ -1306,6 +1338,9 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: the round's commit carries what a lane of main read below its row",
                rc == 0 and took == [after] and len(receipts_in(after)) == 1
                and _text(root, "rev-parse", f"{after}^").strip() == theirs, (rc, said))
+        names = _text(root, "ls-tree", "-r", "--name-only", after, "--", "deploy/test-sets/pending").split()
+        expect("land.sh: the same commit carries the tests main's runs ran that its records lack",
+               names == [f"deploy/test-sets/pending/{test_sets.pending_name('C1z', ran_there['C1z'])}"], (names, said))
         rc, said, took, after = land(theirs, "--commit", theirs)
         expect("land.sh: a landing with no round is submitted as it was named", rc == 0 and took == [theirs], (rc, said))
         hub.write_text("#!/bin/sh\necho 'no network' >&2\nexit 1\n", encoding="utf-8")

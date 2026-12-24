@@ -1356,70 +1356,39 @@ mod tests {
         }
     }
 
-    /// R2701 — a configured chain, held in SHARED state, giving its verdicts on
-    /// a thread that is not the one that built it.
-    ///
-    /// This is the property the §5.16 client-transport residual needs and did
-    /// not have. wz installs the chain at exactly two seams, both of them
-    /// forwarders, and a forwarder may keep it in a `RefCell` because it is
-    /// task-local. A client-mode session has no forwarder, and the thing that
-    /// would hold the chain instead — the session handle the application
-    /// publishes through — is shared. Until this round the trait object was
-    /// unbounded, so `Arc<InterceptorChain>` was not `Sync` and this test would
-    /// not COMPILE. That is the control, and it is a type-level one because the
-    /// defect is type-level: nothing about any verdict was wrong, the verdicts
-    /// were simply unreachable from where the next atom has to ask for them.
-    ///
-    /// ANTI-VACUITY: two messages, not one. A chain that denied everything —
-    /// and an empty chain, which admits everything — both fail this, so the
-    /// assertion is that the POLICY crossed the boundary, not merely that some
-    /// verdict did.
+    /// A configured chain is state threads share: a session that publishes from any of its
+    /// program's threads holds one, so the chain with the enforcer in it is `Send + Sync`, which
+    /// the bound of `shared` asks of the compiler. Its verdicts, read through the shared hold, are
+    /// the policy's: the deny rule governs one key and leaves the other, which an empty chain and
+    /// one that denies everything each fail. Does not compile where an enforcer keeps state one
+    /// thread alone may touch.
     #[test]
-    fn a_configured_chain_gives_its_verdicts_from_another_thread() {
-        use crate::interceptor::{InterceptorConfig, InterceptorFlow};
+    fn a_configured_chain_is_shared_state_that_gives_the_policys_verdicts() {
+        use crate::interceptor::{InterceptorChain, InterceptorConfig, InterceptorFlow};
         use std::sync::Arc;
 
+        fn shared<T: Send + Sync>(value: T) -> Arc<T> {
+            Arc::new(value)
+        }
+
         let subject = Zid::try_from([7u8; 16].as_slice()).expect("conformant zid");
-        let chain = Arc::new(
+        let chain: Arc<InterceptorChain> = shared(
             InterceptorConfig::default()
                 .with_acl(deny_admin_policy())
                 .build_chain(InterceptorFlow::Ingress),
         );
-        assert!(
-            !chain.is_empty(),
-            "the fixture must install an enforcer, or the thread proves nothing"
-        );
+        assert!(!chain.is_empty(), "the policy installs an enforcer");
 
-        let worker = {
-            let chain = Arc::clone(&chain);
-            std::thread::spawn(move || {
-                let ctx = MockCtx::with_subject(Some(subject));
-                let governed = NetworkMessage::Push(Box::new(
-                    build_push_literal("admin/secret", b"x").expect("build governed push"),
-                ));
-                let ungoverned = NetworkMessage::Push(Box::new(
-                    build_push_literal("demo/data", b"x").expect("build ungoverned push"),
-                ));
-                (
-                    chain
-                        .admit(&ctx, &JudgedFacts::of_message(&governed, true))
-                        .is_admitted(),
-                    chain
-                        .admit(&ctx, &JudgedFacts::of_message(&ungoverned, true))
-                        .is_admitted(),
-                )
-            })
+        let ctx = MockCtx::with_subject(Some(subject));
+        let admitted = |key: &str| {
+            let put = NetworkMessage::Push(Box::new(
+                build_push_literal(key, b"x").expect("build a push"),
+            ));
+            chain
+                .admit(&ctx, &JudgedFacts::of_message(&put, true))
+                .is_admitted()
         };
-
-        let (governed_admitted, ungoverned_admitted) =
-            worker.join().expect("the verdict thread panicked");
-        assert!(
-            !governed_admitted,
-            "the deny rule governs admin/** on the other thread too"
-        );
-        assert!(
-            ungoverned_admitted,
-            "a keyexpr no rule names is still admitted -- the chain crossed, not a blanket deny"
-        );
+        assert!(!admitted("admin/secret"), "the deny rule governs admin/**");
+        assert!(admitted("demo/data"), "a key no rule names is admitted");
     }
 }

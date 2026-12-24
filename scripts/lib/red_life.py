@@ -609,8 +609,9 @@ def read_runs(root: Path, repo: str, since: dt.date, order: list[str]) -> tuple[
 
     def log_of(job_id: int) -> str | None:
         try:
-            return commit_verdict.gh_fetch(f"repos/{repo}/actions/jobs/{job_id}/logs").decode("utf-8", "replace")
-        except commit_verdict.Unreadable:
+            return commit_verdict.job_log(repo, job_id)
+        except commit_verdict.Unreadable as why:
+            print(f"red-life: the log of job {job_id} is not read: {why}", file=sys.stderr)
             return None
 
     split = part_reader(log_of, show)
@@ -693,10 +694,11 @@ def job_evidence(repo: str) -> Callable[[Seen], dict]:
             pass
         if not s.unit.startswith(f"{red_lanes.JOB}:"):
             try:
-                log = commit_verdict.gh_fetch(f"repos/{repo}/actions/jobs/{s.job_id}/logs")
-                out["tests"] = failed_tests(log.decode("utf-8", "replace"), red_lanes.lane_of(s.unit))
-            except commit_verdict.Unreadable:
-                pass
+                log = commit_verdict.job_log(repo, s.job_id)
+                if log is not None:
+                    out["tests"] = failed_tests(log, red_lanes.lane_of(s.unit))
+            except commit_verdict.Unreadable as why:
+                print(f"red-life: the log of job {s.job_id} is not read: {why}", file=sys.stderr)
         return out
 
     return evidence
