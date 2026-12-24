@@ -83,6 +83,8 @@ use serde_json::{json, Value};
 use wz_plan::digest::Digester;
 use wz_plan::runci_plan::Env;
 
+#[cfg(test)]
+use crate::gate::LaneRun;
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -522,6 +524,12 @@ fn members(sources: &[(String, String)]) -> (Vec<String>, Vec<(String, String)>)
     (member, unread)
 }
 
+/// The members of the tree, and its files no shape reads: what every form of the gate goes by, so
+/// the listing names what the check runs.
+fn population(corpus: &Corpus) -> Result<(Vec<String>, Vec<(String, String)>), String> {
+    Ok(members(&tracked_sources(corpus)?))
+}
+
 /// Every tracked `.py` file below `scripts/`, with its text.
 fn tracked_sources(corpus: &Corpus) -> Result<Vec<(String, String)>, String> {
     let prefix = format!("{SCOPE}/");
@@ -553,11 +561,10 @@ fn unread_findings(unread: &[(String, String)]) -> Vec<String> {
 }
 
 fn list_population(corpus: &Corpus) -> Report {
-    let sources = match tracked_sources(corpus) {
-        Ok(sources) => sources,
+    let (paths, unread) = match population(corpus) {
+        Ok(population) => population,
         Err(e) => return Report::refused(format!("python-selftest-determinism: FAIL -- {e}")),
     };
-    let (paths, unread) = members(&sources);
     let mut report = Report::default();
     for path in &paths {
         report.out(path);
@@ -1425,8 +1432,8 @@ fn check(cx: &Context, guard: f64, python: &str) -> Report {
         Ok(None) => return fail(&format!("{TABLE} is missing")),
         Err(e) => return fail(&e),
     };
-    let (paths, unread) = match tracked_sources(corpus) {
-        Ok(sources) => members(&sources),
+    let (paths, unread) = match population(corpus) {
+        Ok(population) => population,
         Err(e) => return fail(&e),
     };
     let given = host_given(cx);
@@ -1585,8 +1592,8 @@ fn table_check(cx: &Context) -> Report {
         Ok(None) => return fail(&format!("{TABLE} is missing")),
         Err(e) => return fail(&e),
     };
-    let (paths, unread) = match tracked_sources(corpus) {
-        Ok(sources) => members(&sources),
+    let (paths, unread) = match population(corpus) {
+        Ok(population) => population,
         Err(e) => return fail(&e),
     };
     let (tabled, rows) = table_findings(table_text, &paths);
@@ -1684,8 +1691,8 @@ fn units_check(cx: &Context) -> Report {
         Ok(None) => return fail(&format!("{PYTHON_PIN} is missing")),
         Err(e) => return fail(&e),
     };
-    let paths = match tracked_sources(corpus) {
-        Ok(sources) => members(&sources).0,
+    let paths = match population(corpus) {
+        Ok((paths, _)) => paths,
         Err(e) => return fail(&e),
     };
     let given: Env = host_given(cx).into_iter().collect();
@@ -2149,6 +2156,31 @@ const CLI: Cli = Cli::new(&[
     required: true,
 }]);
 
+/// The member the hold runs: any will do whose selftest is quick and needs no tool.
+#[cfg(test)]
+const HELD_MEMBER: &str = "scripts/formal/unit_memory.py";
+
+/// Whether `runner`, the text of scripts/run-ci.sh, runs the whole check in the lane [`LANE`].
+#[cfg(test)]
+fn lane_runs_the_check(runner: &str) -> Result<(), String> {
+    let name = runner
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("run_layer {LANE} ")))
+        .and_then(|rest| rest.split_whitespace().next())
+        .ok_or_else(|| format!("no run_layer {LANE} in the runner"))?;
+    runner
+        .split_once(&format!("\n{name}() {{\n"))
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .filter(|(body, _)| {
+            body.lines().map(str::trim).any(|line| {
+                !line.starts_with('#')
+                    && line.ends_with(&format!("scripts/wz-verify.sh {GATE_NAME} --check"))
+            })
+        })
+        .map(|_| ())
+        .ok_or_else(|| format!("{name} does not run {GATE_NAME} --check"))
+}
+
 struct PythonSelftestDeterminism;
 
 pub const GATE: &dyn Gate = &PythonSelftestDeterminism;
@@ -2164,6 +2196,30 @@ impl Gate for PythonSelftestDeterminism {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    /// The table's form. The check runs every member twice, which Layer C0det does at each commit
+    /// that moves one.
+    #[cfg(test)]
+    fn hold_args(&self) -> &'static [&'static str] {
+        &["--table"]
+    }
+
+    /// One member, by the form a check unit runs, once this repository is seen to hold what lets
+    /// the hold leave the check to its lane: the lane runs it, over a population that has members.
+    #[cfg(test)]
+    fn lane_runs(&self, _scratch: &std::path::Path) -> Vec<LaneRun> {
+        let tree = Context::new(crate::gate::this_repository());
+        let corpus = tree.corpus().expect("the tree reads");
+        let runner = corpus.text("scripts/run-ci.sh").expect("the runner reads");
+        assert_eq!(lane_runs_the_check(runner.unwrap_or_default()), Ok(()));
+        let listed = list_population(corpus);
+        assert!(
+            listed.stdout.lines().any(|path| path == HELD_MEMBER),
+            "{HELD_MEMBER} is no member the listing names: name another\n{}",
+            listed.stdout
+        );
+        vec![LaneRun::of(&["--member", HELD_MEMBER])]
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -2356,6 +2412,66 @@ mod tests {
              the shape it uses, or take the constant out\n"
         );
         assert_eq!(report.code, 1);
+    }
+
+    #[test]
+    fn python_selftest_determinism_runs_the_members_it_lists() {
+        let steady = "import sys\nif \"--selftest\" in sys.argv:\n    print(\"ok\")\n";
+        let fixture = wz_corpus::scratch::Fixture::new();
+        fixture.commit(
+            &[
+                (TABLE, Some(&format!("{}\n", HEADER.join("\t")))),
+                ("scripts/lib/a.py", Some(steady)),
+                ("scripts/b.py", Some(steady)),
+                ("scripts/lib/no_member.py", Some("print(1)\n")),
+                ("tools/c.py", Some(steady)),
+            ],
+            &[],
+        );
+        let cx = Context::new(fixture.root().to_path_buf());
+        let ran = GATE.main(&cx, &["--check".to_string()]);
+        assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+        let of = |verdict: &str| -> Vec<String> {
+            let line = |line: &str| {
+                Some(
+                    line.trim()
+                        .strip_prefix(verdict)?
+                        .split("s ")
+                        .last()?
+                        .trim()
+                        .to_string(),
+                )
+            };
+            ran.stdout.lines().filter_map(line).collect()
+        };
+        let listed = GATE.main(&cx, &["--list".to_string()]);
+        assert_eq!(listed.stdout, "scripts/b.py\nscripts/lib/a.py\n");
+        assert_eq!(
+            of(Verdict::Same.name()),
+            listed.stdout.lines().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn python_selftest_determinism_leaves_its_check_to_a_lane_that_runs_it() {
+        let runner = |leg: &str| {
+            format!("layer_x() {{\n    y\n}}\n\nlayer_z() {{\n    {leg}\n}}\nrun_layer C0det layer_z || overall=1\n")
+        };
+        let leg = "_runci_leg a --after b -- bash scripts/wz-verify.sh python_selftest_determinism";
+        assert_eq!(
+            lane_runs_the_check(&runner(&format!("{leg} --check"))),
+            Ok(())
+        );
+        for other in [format!("{leg} --table"), format!("# {leg} --check")] {
+            assert_eq!(
+                lane_runs_the_check(&runner(&other)),
+                Err("layer_z does not run python_selftest_determinism --check".to_string())
+            );
+        }
+        assert_eq!(
+            lane_runs_the_check("layer_z() {\n}\n"),
+            Err("no run_layer C0det in the runner".to_string())
+        );
     }
 
     #[test]

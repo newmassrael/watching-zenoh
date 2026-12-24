@@ -112,6 +112,16 @@ pub trait Gate: Sync {
         &["--check"]
     }
 
+    /// The form of the check a hold over this repository runs. Another than
+    /// [`Gate::check_args`] only where that check starts the tree's programs for minutes and a
+    /// lane runs it over every commit that moves them: the hold asks what the gate itself reads,
+    /// which this form and the lane's others ([`Gate::lane_runs`]) read too, and what those
+    /// programs read is the declaration's `outside`.
+    #[cfg(test)]
+    fn hold_args(&self) -> &'static [&'static str] {
+        self.check_args()
+    }
+
     /// Whether it takes `--list`.
     fn lists(&self) -> bool {
         false
@@ -658,7 +668,7 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
         }
     }
     let words = |form: &[&str]| form.iter().map(|arg| arg.to_string()).collect();
-    let mut forms: Vec<Vec<String>> = vec![words(gate.check_args())];
+    let mut forms: Vec<Vec<String>> = vec![words(gate.hold_args())];
     if gate.takes_selftest() {
         forms.push(words(&[SELFTEST]));
     }
