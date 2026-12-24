@@ -8,7 +8,7 @@
 //! QoS and every extension it carries; what they do not say, and whoever keeps one answers for, is
 //! what the peer names by an id, which its declarations alone change, and who hears the key.
 
-use crate::bounded::{BoundedString, Static};
+use crate::bounded::{BoundedString, BoundedVec, Static};
 use crate::driver_loop::InPlaceRecord;
 use crate::qos::Priority;
 use crate::reliability::Reliability;
@@ -25,9 +25,8 @@ const KEPT_BYTES: usize = 80;
 /// payload's length, and what the sample it was handed as said beside its key and its payload. Kept in two steps, as its
 /// sample is made before its reader knows where its bytes end: [`Self::note`], then [`Self::keep`].
 pub struct RepeatedPush {
-    /// The bytes before the payload's length, `0` of them where nothing is kept.
-    front: [u8; KEPT_BYTES],
-    front_len: usize,
+    /// The bytes before the payload's length, none of them where nothing is kept.
+    front: BoundedVec<u8, KEPT_BYTES, Static>,
     /// The payload's length of the Push noted, whose bytes are not kept yet.
     noted: Option<usize>,
     /// The channel and the priority of the frame, which its sample says of it.
@@ -53,11 +52,11 @@ impl Default for RepeatedPush {
 }
 
 impl RepeatedPush {
-    /// Nothing kept.
+    /// Nothing kept: no byte of the room of what would be is written.
+    #[inline(always)]
     pub const fn new() -> Self {
         Self {
-            front: [0; KEPT_BYTES],
-            front_len: 0,
+            front: BoundedVec::new_static(),
             noted: None,
             reliable: false,
             priority: Priority::DEFAULT,
@@ -75,7 +74,7 @@ impl RepeatedPush {
 
     /// Keep nothing.
     pub fn forget(&mut self) {
-        self.front_len = 0;
+        self.front.clear();
         self.noted = None;
     }
 
@@ -132,12 +131,7 @@ impl RepeatedPush {
         let Some(front) = front_of(wire, payload) else {
             return false;
         };
-        let Some(room) = self.front.get_mut(..front.len()) else {
-            return false;
-        };
-        room.copy_from_slice(front);
-        self.front_len = front.len();
-        self.front_len != 0
+        self.front.extend_from_slice(front).is_ok() && !self.front.is_empty()
     }
 
     /// The Push kept as the records of one frame, of `reliable` and `priority`, are known by: `None`
@@ -145,12 +139,10 @@ impl RepeatedPush {
     /// Asked once for a frame's records, which all share them.
     #[inline]
     pub fn on_frame(&self, reliable: bool, priority: Priority) -> Option<FrameRepeat<'_>> {
-        if self.front_len == 0 || self.reliable != reliable || self.priority != priority {
+        if self.front.is_empty() || self.reliable != reliable || self.priority != priority {
             return None;
         }
-        Some(FrameRepeat {
-            front: self.front.get(..self.front_len)?,
-        })
+        Some(FrameRepeat { front: &self.front })
     }
 
     /// The sample of the Push kept, its payload `payload`.

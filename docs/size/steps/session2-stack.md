@@ -463,6 +463,11 @@ session placed (`place_link_session` under `begin_handshake`, below the same
   -2,600): the recovery about 7,700 and the open's dial about 7,900 **E**, the address's text
   still in them. It shortens the open's chain of a link's session as well, by the same frame. The
   params value itself, read where it lies, is the ST lane's (ST-8d); S2Q-4 moves bodies only.
+  Written so, three bodies: the join, the dial's bound, the bring-up. Read at `b33b5335f45` **M**
+  from `1d1e719dd69`: `SessionState::look` 3,120 to 688, the open 8,928 to 6,496, the recovery
+  8,736 to 6,344, the close 4,104 to 3,400, and no line of instructions grew. The query is the peak
+  alone, 8,968. Flash over S2Q-1g: nostd +16, pdef -288, api -32, ship +388. The rest of the
+  effects stay where they are: the chains they lie in are 2,400 B under the target.
 - **S2Q-5: a dial hands the program its endpoint's own text.** Why the dial writes an address,
   read by line: the program's transport opens a link it is handed by its locator's text
   (`AppTransport::begin_open`, `app_transport.rs`, the port's `open` call); `AppLinks::begin`
@@ -497,7 +502,7 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 | S2Q-2a | ST-8g: the pin's room a chunk of 8, no more than the most rows of a kind; a walk that fills it fenced at the last entity id handed out then, so its later pins reach the rows its first pin saw, as zenoh-pico's list taken under its lock; an aggregate's holders pinned a room at a time | the room of every row of a kind in each delivery's frame (808 to 80 B); `hand_routed_sample`'s one room for every holder | stack about -726 **E**, images +16 to +64 **E** |
 | S2Q-2b | the key read where the lent record holds it | the key's room in `DirectSink::request` | stack about -210 **E** |
 | S2Q-3 | ST-8h: each kind's call by its own body; the queryable's record lent | the kinds' arms inlined in `call_pinned`; `run_peer_queryable`'s copy of the record with its link's peer | -600 |
-| S2Q-4 | the look holds its loop: each effect of the engine's I/O a body of its own (section 4.1) | the effects of `DirectIo` inlined in `SessionState::look`'s carry | recovery and open about -2,300 |
+| S2Q-4 | the look holds its loop: each effect of the engine's I/O a body of its own (section 4.1) | the effects of `DirectIo` inlined in `SessionState::look`'s carry: the join, the dial's bound, the bring-up | open -2,432, recovery -2,392 **M** |
 | S2Q-5 | a dial hands the program its endpoint's own text, as zenoh-pico's open takes its locator's | the address written again under the dial (`begin_at`'s text for a dial, with the host library's `inet_ntop` under it) | about -2,328 |
 
 Each step lands as it is ready and is read by the measuring session at its tip; its deltas go in

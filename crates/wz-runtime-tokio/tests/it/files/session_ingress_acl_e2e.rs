@@ -203,7 +203,7 @@ async fn arrivals_and_hits(wire: Vec<u8>, config: Option<InterceptorConfig>) -> 
 
 /// The claim: a governed message that really arrived does NOT reach the
 /// subscriber, because the loop consulted the session's ingress chain.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_ingress_deny_withholds_a_message_the_loop_delivered() {
     let wire = frame_carrying_put(GOVERNED);
     let (arrivals, hits) = arrivals_and_hits(wire, Some(ingress_deny_admin())).await;
@@ -219,7 +219,7 @@ async fn an_ingress_deny_withholds_a_message_the_loop_delivered() {
 /// subscriber fires. Without this the test above would pass just as convincingly
 /// if the rx-SN gate, the alias resolver, or the fixture itself had eaten the
 /// frame before any policy saw it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_same_frame_reaches_the_subscriber_with_no_policy_installed() {
     let wire = frame_carrying_put(GOVERNED);
     let (arrivals, hits) = arrivals_and_hits(wire, None).await;
