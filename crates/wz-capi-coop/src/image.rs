@@ -228,6 +228,21 @@ pub(crate) fn take_with_arena<S: ZeroEmpty, E: RetiresFirst>(
     Ok((unsafe { taken(base.cast()) }, rows, tail))
 }
 
+/// How far into the block of an image of `S` and `E` its arena starts ([`take_with_arena`]).
+#[cfg(all(
+    test,
+    feature = "listen",
+    wz_links_lent,
+    any(target_os = "linux", target_os = "android")
+))]
+pub(crate) const fn arena_at<S, E>() -> usize {
+    match Arena::span(core::mem::size_of::<ImageHead<S, E>>()) {
+        Some(at) => at,
+        // No layout is as long as the address space, whose block no memory gives.
+        None => 0,
+    }
+}
+
 /// The layout of the block [`take_with_arena`] takes for an image of `S` and `E` with `rows` bytes
 /// of rows after an arena of `bytes`, laid as `take_block` lays it: what a memory that lays its
 /// blocks out when the build is compiled (`crate::arena::StaticBlocks`) sizes a block by. `None`

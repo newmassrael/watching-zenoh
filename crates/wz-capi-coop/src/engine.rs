@@ -16548,6 +16548,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.router.get().is_some()
     }
 
+    /// How far into the session's block its arena starts, past the state and the engine.
+    #[cfg(all(
+        test,
+        feature = "listen",
+        wz_links_lent,
+        any(target_os = "linux", target_os = "android")
+    ))]
+    pub(crate) const fn arena_at() -> usize {
+        crate::image::arena_at::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>()
+    }
+
     /// Whether `at` is a byte of the state the places of the session's own values lie in: the
     /// region the build fixes the session's shape in, the head of the block its arena is the tail
     /// of, or the session's own state where its tables take their memory on use.
