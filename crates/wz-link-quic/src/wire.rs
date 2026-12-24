@@ -125,6 +125,10 @@ struct Conn {
     cursor: Cursor,
     /// Whether something came for the reader since its last read found nothing.
     input: bool,
+    /// Whether the session over the connection is established. Until then the bidirectional stream
+    /// alone is read, which carries the handshake: what the peer sent on another stream waits under
+    /// its flow control, and a datagram in quinn's queue, which lets the oldest go when it is full.
+    established: bool,
     /// Whether a [`QuicConnection`] holds it.
     held: bool,
     /// When the chain the peer presented expires, in seconds since the Unix epoch, and the wall
@@ -150,6 +154,7 @@ impl Conn {
             heads: HashMap::new(),
             cursor: Cursor::Idle,
             input: false,
+            established: false,
             held,
             expiry: None,
         }
@@ -296,10 +301,24 @@ impl Conn {
         }
     }
 
-    /// The streams read, in the order a frame is looked for on them: `Control` first, then each
-    /// priority from the highest.
+    /// The streams read, in the order a frame is looked for on them: `Control` first, then, once
+    /// the session is established, each priority from the highest.
     fn read_order(&self) -> impl Iterator<Item = StreamId> + '_ {
-        self.bi.into_iter().chain(self.peer_uni.iter().copied())
+        let beside: &[StreamId] = if self.established {
+            &self.peer_uni
+        } else {
+            &[]
+        };
+        self.bi.into_iter().chain(beside.iter().copied())
+    }
+
+    /// The session over the connection is established: whether something the reads passed over
+    /// until now may be there for them.
+    fn establish(&mut self) -> bool {
+        let beside = !self.established && (!self.peer_uni.is_empty() || self.mixed_rel);
+        self.established = true;
+        self.input |= beside;
+        beside
     }
 
     /// Up to `out.len()` bytes of `stream` into `out`: how many, and whether the stream ended.
@@ -442,8 +461,12 @@ impl Conn {
     }
 
     /// The next datagram the peer sent apart, read as a batch: one with no bytes or more than a
-    /// length can say is no batch, and is passed over.
+    /// length can say is no batch, and is passed over. A companion's are read once the session is
+    /// established; a connection of datagrams alone carries its handshake on them.
     fn next_datagram(&mut self) -> Option<Bytes> {
+        if !(self.established || self.datagrams) {
+            return None;
+        }
         let mut datagrams = self.conn.datagrams();
         loop {
             let frame = datagrams.recv()?;
@@ -909,6 +932,17 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
         let now = Instant::now();
         self.with(|conn| conn.send_apart(frame, now))
             .unwrap_or(Err(QuicError::Closed))
+    }
+
+    // What waited beside the handshake is on no wait of the socket's, so its reader is told of it.
+    fn session_established(&self) {
+        let mut wire = self.shared.wire();
+        let beside = wire
+            .conns
+            .get_mut(&self.handle)
+            .is_some_and(Conn::establish);
+        wire.woke |= beside;
+        wire.wake_owner();
     }
 
     // The host's socket, which every connection over it shares with its listener: a wait on it

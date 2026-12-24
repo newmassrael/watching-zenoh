@@ -566,6 +566,10 @@ path = "docs/size/steps/face-site-lends.md"
 about = "the key's naming and the site's lends read by line, the waker's take in one body, a step's row handed to its sink"
 
 [[document]]
+path = "docs/size/steps/fixed-answer-stack.md"
+about = "The stack of a reply on the client without a heap (replacement QF): zenoh-pico's receive, the four steps and what is left"
+
+[[document]]
 path = "docs/size/steps/fixed-socket-calls.md"
 about = "a socket read as its one type where the place names one, with no table between"
 

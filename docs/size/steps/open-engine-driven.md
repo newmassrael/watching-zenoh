@@ -129,6 +129,13 @@ transition returns to `Connecting`. A lost link moves the link's chart alone; th
   the link's do, so **nothing is asked of SCE**: no region, no invoke, no new kind. What must hold is
   what holds for `unicast_link`: one event at a time, a transition out of a state that asks nothing
   costs a table's row.
+- **The deadline of a dialled handshake has one owner, the link's chart**: `Handshaking` is given up
+  at the deadline its dial was given (`LinkTimes::open_timeout_ms`), which zenoh-pico's one deadline
+  over its four messages is. The session machine's own (`SessionTimeouts::opening_ms`) bounded the
+  same wait a second time, and a reading that woke late found the machine's first and answered
+  another failure; the engine leaves it unbounded. The opening's chart holds no such deadline either:
+  it hears `dial.ended`. An accepted link's bound and the bounds of one exchange are other waits and
+  stay where they are.
 
 ### 4.3 The start, and one wait over it
 
@@ -251,6 +258,37 @@ cell is lost by about 6,000 in the returning form and 45,000 in the default.** W
 takes them. In the multi-threaded form s2's call is 41,780 **M** against 40,616; without its
 `open_links` it is about 33,800 **E**.
 
+### 7.1 The completion proof: what stays in the call
+
+**Not won yet by any design named here.** The figures below are of the returning open, the 37,597
+that stay at `d2cae01c119`; the default open is another figure (91,606 on main, 80,767 there and
+77,038 with RL-10w, all **M**) and its handshake is a promise the reference's call does not keep, as
+that one returns before it is connected. Both calls open two sessions, and each figure is of both.
+
+| what stays | ours **M** | the reference in the same call **M** |
+|---|---:|---|
+| the config read as text: its documents, its keys, `read_open` | 15,417 | about 300: a typed structure checked |
+| memory, tables and the engine's making (the rest of `place_session`) and the rest | 14,744 | about 14,000: its pools, its transport, its executor |
+| the two declarations | 7,436 | about 6,700, a toggle and a key among them |
+| a dial begun | moves | about 4,500, which it does in the call all the same |
+
+| step | less **E** | owner |
+|---|---:|---|
+| the documents' names, blanks, limits and place, composed once | 2,950 | RL-8's lane, RL-10q3 |
+| the plan's first rows | 2,300 | RL-10p |
+| the clock's bound from no environment | 600 | on `open-clock-1224` |
+| the config's keys in one walk, the zid's text | 700 | RL-8's lane |
+| a table of no place 200, the holds let go 700, a used config's release 50 | 950 | here |
+| **left** | **30,100** | about 3,000 over 27,132 |
+
+The declaration's doors are no row: their layers pass what the program stated by value and were
+found to give about 150 for a change of every door.
+
+What is left over is the text of the documents, about 6,600, which the reference is not handed:
+`z_open` itself reads only typed rows, and the text is read where the program hands it, by
+`zext_config_apply_document`, which this scene calls inside the counted open. No step moves it, and
+the scene is not changed for it.
+
 ## 8. The steps
 
 Each is one landing with its tests; the deltas of the images go to the step's file.
@@ -272,11 +310,12 @@ section 3 left beside the new ones; the open of a session, its start, its held l
 open through one `start` and one wait; the call of section 7 measured in both forms and written here
 whatever it reads.
 
-## 10. Questions for the coordinator
+## 10. Decided (2026-12-24)
 
-1. `at-first-run` widened (4.5), or a third value beside it. Widened is proposed: one axis, no
-   second word for the same thing.
-2. The failure's code in a reserved byte (section 5), an ABI revision: to be recorded, no size moves.
-3. The connect persistence counted from the first step (section 5): the header now says "counted from
-   the open" for a session its program drives, which `Stepped` keeps, as its open makes the first
-   step.
+1. `at-first-run` is widened to every session (4.5). The default open's promise stays, connected or
+   an error when it returns, and a test holds it.
+2. The failure's code lies in a reserved byte (section 5), 0 for no failure; every place that makes
+   the structure is checked to write that byte 0 first. An ABI record, no size moves.
+3. The connect persistence is counted from the first step: it bounds the time of trying, and a
+   program that starts a session long before it steps it would otherwise fail without one try. For
+   the open that waits the two moments are one, which a test holds.

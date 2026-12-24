@@ -172,6 +172,119 @@ pub enum PartsKind<'a> {
     },
 }
 
+impl PartsKind<'_> {
+    /// What stands in the place of a reply of this kind whose own bytes cannot be written, in a
+    /// session of `form` ([`ReplyParts::err_in_place`]).
+    fn err_in_place(&self, form: crate::policy::ErrForm) -> Option<&'static PartsKind<'static>> {
+        #[cfg(not(feature = "query-reply-err"))]
+        let _ = form;
+        #[cfg(feature = "query-reply-err")]
+        if form.answers_unwritable() && matches!(self, PartsKind::Reply { .. }) {
+            return Some(
+                const {
+                    &PartsKind::Err {
+                        encoding: None,
+                        payload: ReplyParts::UNWRITABLE_PAYLOAD,
+                    }
+                },
+            );
+        }
+        None
+    }
+
+    /// The key and the QoS a reply of this kind, made under `keyexpr` at `qos`, goes with under
+    /// `form` ([`ReplyParts::with_err_form`]).
+    fn named_under<'k>(
+        &self,
+        keyexpr: &'k str,
+        qos: QosLevel,
+        form: crate::policy::ErrForm,
+    ) -> (&'k str, QosLevel) {
+        #[cfg(feature = "query-reply-err")]
+        if matches!(self, PartsKind::Err { .. }) {
+            let keyless =
+                crate::policy_binding::in_build(form.key) == crate::policy::ReplyErrKey::Empty;
+            let data_block =
+                crate::policy_binding::in_build(form.qos) == crate::policy::ReplyErrQos::DataBlock;
+            return (
+                if keyless { "" } else { keyexpr },
+                if data_block {
+                    ReplyParts::DATA_BLOCK_ERR_QOS
+                } else {
+                    qos
+                },
+            );
+        }
+        #[cfg(not(feature = "query-reply-err"))]
+        let _ = form;
+        (keyexpr, qos)
+    }
+}
+
+/// A reply as the wire carries it, over the parts its queryable described, which stay where they
+/// lie: what the wire's form or an Err in the reply's place states of its own (the key, the QoS,
+/// what the reply is) beside the parts that hold the rest.
+#[derive(Clone, Copy)]
+pub struct WireReply<'a> {
+    /// The request, the responder and the timestamp stack are read here; the three below in place
+    /// of the parts' own.
+    pub parts: &'a ReplyParts<'a>,
+    /// The key the reply names, empty for an Err that names none.
+    pub keyexpr: &'a str,
+    /// The `ext_qos` the reply goes out with.
+    pub qos: QosLevel,
+    /// What the reply is.
+    pub kind: &'a PartsKind<'a>,
+}
+
+impl<'a> WireReply<'a> {
+    /// The reply of `parts`, as they are.
+    pub const fn of(parts: &'a ReplyParts<'a>) -> Self {
+        Self {
+            parts,
+            keyexpr: parts.keyexpr,
+            qos: parts.qos,
+            kind: &parts.kind,
+        }
+    }
+
+    /// The reply of `parts` made one of `kind`, as the wire carries it under `form`.
+    fn of_kind(
+        parts: &'a ReplyParts<'a>,
+        kind: &'a PartsKind<'a>,
+        form: crate::policy::ErrForm,
+    ) -> Self {
+        let (keyexpr, qos) = kind.named_under(parts.keyexpr, parts.qos, form);
+        Self {
+            parts,
+            keyexpr,
+            qos,
+            kind,
+        }
+    }
+
+    /// Whether the reply is an Err that names no key ([`ReplyParts::with_err_form`]): the one reply
+    /// a writer writes with no key.
+    pub fn is_keyless_err(&self) -> bool {
+        #[cfg(feature = "query-reply-err")]
+        if matches!(self.kind, PartsKind::Err { .. }) {
+            return self.keyexpr.is_empty();
+        }
+        false
+    }
+
+    /// The parts of the reply as the wire carries it, for a sender that builds the owned record.
+    #[cfg(feature = "alloc")]
+    pub fn whole(&self) -> ReplyParts<'a> {
+        ReplyParts {
+            keyexpr: self.keyexpr,
+            qos: self.qos,
+            kind: *self.kind,
+            ..*self.parts
+        }
+    }
+}
+
 /// One reply as the queryable describes it, every field BORROWED: the one shape
 /// every `send_*` arm of the responder builds and every writer of replies takes
 /// ([`StagesReplies`]), so there is one place that turns a described reply into
@@ -222,22 +335,25 @@ impl<'a> ReplyParts<'a> {
     /// `reply-err-key` = `empty` (an empty `keyexpr`, which every writer of a reply writes as id 0
     /// and no text), and goes at [`Self::DATA_BLOCK_ERR_QOS`] under `reply-err-qos` = `data-block`;
     /// every other reply, and an Err under `query-key` and `query`, is as it is.
-    // The fields are set where the parts lie, so the parts are moved once, not once for each arm.
-    pub fn with_err_form(self, form: crate::policy::ErrForm) -> Self {
-        #[cfg(feature = "query-reply-err")]
-        let mut parts = self;
-        #[cfg(feature = "query-reply-err")]
-        if matches!(parts.kind, PartsKind::Err { .. }) {
-            if crate::policy_binding::in_build(form.key) == crate::policy::ReplyErrKey::Empty {
-                parts.keyexpr = "";
-            }
-            if crate::policy_binding::in_build(form.qos) == crate::policy::ReplyErrQos::DataBlock {
-                parts.qos = Self::DATA_BLOCK_ERR_QOS;
-            }
-        }
-        #[cfg(not(feature = "query-reply-err"))]
-        let (parts, _) = (self, form);
-        parts
+    pub fn with_err_form(mut self, form: crate::policy::ErrForm) -> Self {
+        (self.keyexpr, self.qos) = self.kind.named_under(self.keyexpr, self.qos, form);
+        self
+    }
+
+    /// The reply as the wire carries it under `form` ([`Self::with_err_form`]), read where these
+    /// parts lie.
+    pub fn on_wire(&self, form: crate::policy::ErrForm) -> WireReply<'_> {
+        WireReply::of_kind(self, &self.kind, form)
+    }
+
+    /// The Err in the place of this reply ([`Self::err_in_place`]) as the wire carries it under
+    /// `form`, read where these parts lie.
+    pub fn err_on_wire(&self, form: crate::policy::ErrForm) -> Option<WireReply<'_>> {
+        Some(WireReply::of_kind(
+            self,
+            self.kind.err_in_place(form)?,
+            form,
+        ))
     }
 
     /// The QoS every Err goes at under `reply-err-qos` = `data-block`: the data priority,
@@ -257,34 +373,11 @@ impl<'a> ReplyParts<'a> {
     /// the same envelope (request, key, responder, QoS), its payload
     /// `Self::UNWRITABLE_PAYLOAD`, so the query's requester reads a failure rather than a reply
     /// that never comes. `None` where the session refuses such a reply to its replier instead
-    /// (`unwritable`, its `unwritable-reply`), for an Err, in whose place nothing stands, and in a
+    /// (`form`, by its `unwritable-reply`), for an Err, in whose place nothing stands, and in a
     /// build that writes no Err (`query-reply-err`).
-    pub fn err_in_place(self, unwritable: crate::policy::UnwritableReply) -> Option<Self> {
-        #[cfg(feature = "query-reply-err")]
-        if crate::policy_binding::in_build(unwritable) == crate::policy::UnwritableReply::AnswerErr
-            && matches!(self.kind, PartsKind::Reply { .. })
-        {
-            return Some(Self {
-                kind: PartsKind::Err {
-                    encoding: None,
-                    payload: Self::UNWRITABLE_PAYLOAD,
-                },
-                ..self
-            });
-        }
-        #[cfg(not(feature = "query-reply-err"))]
-        let _ = (self, unwritable);
-        None
-    }
-
-    /// Whether the parts are an Err that names no key ([`Self::with_err_form`]): the one reply a
-    /// writer writes with no key.
-    pub fn is_keyless_err(&self) -> bool {
-        #[cfg(feature = "query-reply-err")]
-        if matches!(self.kind, PartsKind::Err { .. }) {
-            return self.keyexpr.is_empty();
-        }
-        false
+    pub fn err_in_place(self, form: crate::policy::ErrForm) -> Option<Self> {
+        let kind = *self.kind.err_in_place(form)?;
+        Some(Self { kind, ..self })
     }
 
     /// The lengths a reply's payload bound (`MAX_REPLY_PAYLOAD_BYTES`) is read on: its payload's,
@@ -551,8 +644,9 @@ pub trait StagesReplies {
     /// Write one reply, or refuse it: a payload past the bound
     /// ([`ReplyError::PayloadTooLarge`]), or a reply with no route from where it was made.
     /// Asked with the reply still BORROWED, so a refusal costs nothing, not even a record that
-    /// is then dropped.
-    fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError>;
+    /// is then dropped, and by reference, so no writer on the way to the link holds a copy of the
+    /// parts in its frame.
+    fn stage_reply(&mut self, parts: &ReplyParts<'_>) -> Result<(), ReplyError>;
 }
 
 #[cfg(test)]
@@ -618,6 +712,89 @@ mod tests {
             ..put(b"ok", None)
         };
         assert_eq!(reply.with_err_form(form(ReplyErrQos::DataBlock)).qos, asked);
+    }
+
+    /// The wire's form read where the parts lie is the one `with_err_form` copies them into, and an
+    /// Err in a reply's place is the one `err_in_place` makes: the same key, QoS and kind, over the
+    /// request the parts state. An Err has none in its place, nor has a reply where the session
+    /// refuses the one it cannot write. Turned red by an `on_wire` or an `err_on_wire` that reads the
+    /// key or the QoS of the parts, or the reply's kind for its Err's, or by an Err under `refuse`.
+    #[cfg(feature = "query-reply-err")]
+    #[test]
+    fn the_wire_form_read_in_place_is_the_copied_one() {
+        use crate::policy::{ErrForm, ReplyErrKey, ReplyErrQos, UnwritableReply};
+        use crate::policy_binding::PolicyValue as _;
+        use crate::qos::{CongestionControl, Priority};
+        let same = |read: WireReply<'_>, copied: ReplyParts<'_>| {
+            assert_eq!(read.parts.rid, copied.rid);
+            assert_eq!(read.keyexpr, copied.keyexpr);
+            assert_eq!(read.qos, copied.qos);
+            match (read.kind, &copied.kind) {
+                (
+                    PartsKind::Err { encoding, payload },
+                    PartsKind::Err {
+                        encoding: copied_encoding,
+                        payload: copied_payload,
+                    },
+                ) => {
+                    assert_eq!(encoding.is_some(), copied_encoding.is_some());
+                    assert_eq!(payload, copied_payload);
+                }
+                (PartsKind::Reply { .. }, PartsKind::Reply { .. }) => {}
+                _ => panic!("one is an Err and the other is not"),
+            }
+        };
+        let reply = ReplyParts {
+            qos: QosLevel::from_parts(Priority::RealTime, CongestionControl::Drop, true),
+            ..put(b"ok", None)
+        };
+        let err = ReplyParts {
+            kind: PartsKind::Err {
+                encoding: None,
+                payload: b"no",
+            },
+            ..reply
+        };
+        for key in [ReplyErrKey::QueryKey, ReplyErrKey::Empty] {
+            for qos in [ReplyErrQos::DataBlock, ReplyErrQos::Query] {
+                for unwritable in UnwritableReply::ALL.iter().copied() {
+                    if !UnwritableReply::DOMAIN.contains(unwritable) {
+                        continue;
+                    }
+                    let form = ErrForm {
+                        key,
+                        qos,
+                        unwritable,
+                    };
+                    same(reply.on_wire(form), reply.with_err_form(form));
+                    same(err.on_wire(form), err.with_err_form(form));
+                    let in_place = reply.err_in_place(form);
+                    assert_eq!(
+                        in_place.is_some(),
+                        unwritable == UnwritableReply::AnswerErr,
+                        "{unwritable:?}"
+                    );
+                    assert_eq!(reply.err_on_wire(form).is_some(), in_place.is_some());
+                    if let (Some(read), Some(copied)) = (reply.err_on_wire(form), in_place) {
+                        same(read, copied.with_err_form(form));
+                    }
+                    assert!(err.err_on_wire(form).is_none(), "an Err has none");
+                }
+            }
+        }
+    }
+
+    /// A build that writes no Err has none to stand in a reply's place. Turned red by an
+    /// `err_on_wire` that answers the reply itself.
+    #[cfg(not(feature = "query-reply-err"))]
+    #[test]
+    fn a_build_without_errs_has_none_in_a_replys_place() {
+        use crate::policy::{ErrForm, UnwritableReply};
+        let form = ErrForm {
+            unwritable: UnwritableReply::AnswerErr,
+            ..ErrForm::default()
+        };
+        assert!(put(b"ok", None).err_on_wire(form).is_none());
     }
 
     /// What a keeper of Finals was told of each Request, in order.
