@@ -1787,6 +1787,15 @@ impl<'a, 'f> Publication<'a, 'f> {
         }
     }
 
+    /// The Push it was read off, `None` for one a Request carries.
+    pub(crate) fn push(self) -> Option<&'a PushRead<'f>> {
+        match self {
+            Self::Push(push) => Some(push),
+            #[cfg(wz_request_publication)]
+            Self::Request(_) => None,
+        }
+    }
+
     /// Its Put or its Del.
     pub(crate) fn body(self) -> PublicationBody<'a, 'f> {
         match self {
