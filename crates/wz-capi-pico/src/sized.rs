@@ -64,6 +64,24 @@ impl<T: SizedOut> Out<T> {
         self.room
     }
 
+    /// [`Self::put`] with the copy made in line where the program's struct is this build's: for a
+    /// door asked so often that the copy's own call is worth taking out.
+    // Its one caller counts a session's links; not gated by its feature, as `Self::room` is not.
+    #[allow(dead_code)]
+    #[inline(always)]
+    pub(crate) fn put_in_line(&self, value: &T) {
+        if self.room == size_of::<T>() {
+            // SAFETY: as in `Self::put`: `room`, a whole `T` here, is writable at `at`, which is
+            // written as unaligned as it may be.
+            unsafe {
+                self.at.write_unaligned(*value);
+                self.at.cast::<usize>().write_unaligned(self.room);
+            }
+        } else {
+            self.put(value);
+        }
+    }
+
     /// Write `value` as far as the program's struct holds, `struct_size` set to the bytes written.
     pub(crate) fn put(&self, value: &T) {
         // SAFETY: `Self::of`'s caller promised `struct_size` writable bytes at `at`, and `room` is
@@ -136,26 +154,31 @@ mod tests {
         added: 9,
     };
 
+    /// The two writes of a struct, which differ in how they copy alone.
+    const WRITES: [fn(&Out<Grown>, &Grown); 2] = [Out::put, Out::put_in_line];
+
     /// A program compiled before `added` has its `first` written and not a byte past its size,
     /// and is told the bytes written. Turned red by a write of the whole of this build's struct.
     #[test]
     fn an_older_struct_has_only_its_own_fields_written() {
-        let mut held = Grown {
-            struct_size: Grown::BASE,
-            first: 0,
-            added: 0xA5A5,
-        };
-        // SAFETY: `held` is a live struct of more bytes than its `struct_size`.
-        let out = unsafe { Out::of(&mut held) }.expect("a struct of the base is written");
-        out.put(&VALUE);
-        assert_eq!(
-            held,
-            Grown {
+        for write in WRITES {
+            let mut held = Grown {
                 struct_size: Grown::BASE,
-                first: 7,
+                first: 0,
                 added: 0xA5A5,
-            }
-        );
+            };
+            // SAFETY: `held` is a live struct of more bytes than its `struct_size`.
+            let out = unsafe { Out::of(&mut held) }.expect("a struct of the base is written");
+            write(&out, &VALUE);
+            assert_eq!(
+                held,
+                Grown {
+                    struct_size: Grown::BASE,
+                    first: 7,
+                    added: 0xA5A5,
+                }
+            );
+        }
     }
 
     /// A struct of this build's size, or a later build's larger one, has every field this build
@@ -167,29 +190,31 @@ mod tests {
             grown: Grown,
             later: u64,
         }
-        let mut held = Later {
-            grown: Grown {
-                struct_size: size_of::<Later>(),
-                first: 0,
-                added: 0,
-            },
-            later: 0xA5A5,
-        };
-        // SAFETY: `held` holds `struct_size` bytes from its first field on.
-        let out = unsafe { Out::of(ptr::addr_of_mut!(held).cast::<Grown>()) }.expect("written");
-        out.put(&VALUE);
-        assert_eq!(held.grown.struct_size, size_of::<Grown>());
-        assert_eq!(
-            held.grown,
-            Grown {
-                struct_size: size_of::<Grown>(),
-                ..VALUE
-            }
-        );
-        assert_eq!(
-            held.later, 0xA5A5,
-            "past this build's struct is the program's"
-        );
+        for write in WRITES {
+            let mut held = Later {
+                grown: Grown {
+                    struct_size: size_of::<Later>(),
+                    first: 0,
+                    added: 0,
+                },
+                later: 0xA5A5,
+            };
+            // SAFETY: `held` holds `struct_size` bytes from its first field on.
+            let out = unsafe { Out::of(ptr::addr_of_mut!(held).cast::<Grown>()) }.expect("written");
+            write(&out, &VALUE);
+            assert_eq!(held.grown.struct_size, size_of::<Grown>());
+            assert_eq!(
+                held.grown,
+                Grown {
+                    struct_size: size_of::<Grown>(),
+                    ..VALUE
+                }
+            );
+            assert_eq!(
+                held.later, 0xA5A5,
+                "past this build's struct is the program's"
+            );
+        }
     }
 
     /// A struct short of the base, by a byte or entirely, is refused untouched; a null one is

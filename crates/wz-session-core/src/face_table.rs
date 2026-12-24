@@ -434,6 +434,24 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
         }
     }
 
+    /// `read` each value of a held place, in place order, with its place: [`Self::held_places`]
+    /// whole, its step in the caller's own loop and no call made for it.
+    #[inline(always)]
+    pub fn each_held<'a>(&'a self, mut read: impl FnMut(usize, &'a Pl))
+    where
+        Pl: 'a,
+    {
+        for (at, kind) in self.kinds.iter().enumerate() {
+            if kind.is_none() {
+                continue;
+            }
+            if let Some(place) = self.store.made(at) {
+                // SAFETY: a held place holds a whole value (`Self::take`), borrowed as the table is.
+                read(at, unsafe { &*place.as_ptr() });
+            }
+        }
+    }
+
     /// The values of every held place, to write, in place order, each with its place: what a walk
     /// that changes each face writes ([`HeldMut`]).
     pub fn held_places_mut(&mut self) -> HeldMut<'_, Pl, S> {

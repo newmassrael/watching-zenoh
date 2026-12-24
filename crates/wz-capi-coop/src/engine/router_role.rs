@@ -2455,10 +2455,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let mut from = 0;
-        while let Some(face) = self.live().and_then(|core| {
-            let next = core.0.counted_faces(&self.direct, from).next();
-            next
-        }) {
+        while let Some(face) = self
+            .live()
+            .and_then(|core| core.0.counted_face_from(&self.direct, from))
+        {
             from = face.at.saturating_add(1);
             let (facts, side) = face.said;
             counts.count(&self.synced_where_routed(facts, side), face.links);

@@ -5011,6 +5011,33 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.0.keys.owner_lock_released();
     }
 
+    /// Let the lock go at the end of a hold that changed nothing of the state: the verdicts and the
+    /// session's due stand as the hold before it left them, so neither is compared or written.
+    #[cfg(feature = "link-facts")]
+    #[inline(always)]
+    fn let_go_read(self) {
+        // Before the hold is taken apart, so that a hold that fails here is let go of by its drop.
+        #[cfg(all(test, feature = "std"))]
+        {
+            assert!(
+                Self::let_go_unmoved(&self.0),
+                "a hold let go of as a read moved what the let-go writes"
+            );
+            Self::check_let_go_skipped(&self.0, self.lock);
+        }
+        let this = core::mem::ManuallyDrop::new(self);
+        this.0.keys.owner_lock_released();
+        // SAFETY: `this` is never dropped, so each field is read out of it once and owned here
+        // alone; they are let go of in the order the guard's own drop lets them go.
+        drop(unsafe {
+            (
+                core::mem::ManuallyDrop::into_inner(core::ptr::read(&this.guard)),
+                core::ptr::read(&this._held),
+                core::ptr::read(&this._rank),
+            )
+        });
+    }
+
     /// Whether what the verdicts and the session's own due are read off stands as the last let-go
     /// that wrote them read it (`EngineHalf::let_go_at`): `false` where none wrote them since
     /// they were asked to be written again.
@@ -7539,7 +7566,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// The hold as a step keeps one between two records ([`Self::of`]): made by [`Session::live`] or
     /// by `of`, so it took no send lock.
-    #[cfg(any(feature = "threads", feature = "query"))]
+    #[cfg(any(feature = "threads", feature = "query", feature = "link-facts"))]
     #[inline(always)]
     fn into_guard(self) -> CoreGuard<'a, L, C, Abi> {
         let mut this = core::mem::ManuallyDrop::new(self);
@@ -17811,6 +17838,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         stood
     }
 
+    /// A hold let go of as a read that asked the next let-go to publish (`EngineHalf::republish`):
+    /// what `CoreGuard::let_go_read` must refuse.
+    #[cfg(all(test, feature = "std", feature = "link-facts", feature = "listen"))]
+    pub(crate) fn republish_in_a_read(&self) {
+        self.read_live(|core| core.engine.republish());
+    }
+
     /// Whether the second of two let-goes under one hold, with `between` done between them, wrote
     /// the verdicts and the due (`CoreGuard::letting_go`): `1` where it did, `0` where it found
     /// what they are read off as the first left it. The key arena is marked held again after each,
@@ -18414,6 +18448,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let ended = self.unreleased()?;
         Some(tables(&ended.0.app).row_of_entity_word(row.bits()))
+    }
+
+    /// What `read` reads of the session's state in a hold that changes none of it, let go of as such
+    /// (`CoreGuard::let_go_read`). `None` once the session is closed.
+    #[cfg(feature = "link-facts")]
+    #[inline(always)]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
+    fn read_live<R>(&self, read: impl FnOnce(&EngineState<L, C, Abi>) -> R) -> Option<R> {
+        let held = self.live()?.into_guard();
+        let said = read(&held.0);
+        held.let_go_read();
+        Some(said)
     }
 
     /// What [`Self::live`] and [`Self::live_to_send`] each are one body of.
@@ -26233,16 +26279,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let routed = self.count_routed(&mut counts);
         #[cfg(not(feature = "router"))]
         let routed = false;
-        {
-            let Some(core) = self.live() else {
-                return wz_capi_port::SessionLinkCounts::default();
-            };
+        let stands = self.read_live(|core| {
             if !routed {
-                for face in core.0.counted_faces(&self.direct, 0) {
-                    counts.count(&face.said.0, face.links);
-                }
+                core.count_faces(&self.direct, &mut counts);
             }
-            core.0.count_session(&mut counts);
+            core.count_session(&mut counts);
+        });
+        if stands.is_none() {
+            return wz_capi_port::SessionLinkCounts::default();
         }
         // The paths' dispatch lanes, read past the engine's lock as every task of a path is.
         #[cfg(feature = "link-dispatch")]

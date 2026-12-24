@@ -245,7 +245,7 @@ pub(super) type SyncSide = Option<(usize, bool, Option<bool>)>;
 #[cfg(all(feature = "link-facts", not(feature = "router")))]
 pub(super) type SyncSide = ();
 
-/// A face of a link that stands, as the session counts its links (`Telling::counted_faces`).
+/// A face of a link that stands, as the session counts its links ([`counted`]).
 #[cfg(feature = "link-facts")]
 pub(super) struct CountedFace {
     /// The face's place, past which the next is read once the session was let go of.
@@ -258,14 +258,44 @@ pub(super) struct CountedFace {
     pub(super) said: (wz_capi_port::LinkFacts, SyncSide),
 }
 
-/// What the face `face`, which stands at place `at`, says of a link of its that lost `loss`.
+/// The links of the face `face`, which stands at place `at`, as the session counts them: `None` for
+/// a face that stands by no row.
+#[cfg(feature = "link-facts")]
+#[inline(always)]
+fn counted<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    direct: &direct::DirectRows<L, C, Abi>,
+    at: usize,
+    face: &FaceLocked<C, L, Abi>,
+) -> Option<CountedFace> {
+    let facts = FaceRec::facts(face)?;
+    facts.standing_row()?;
+    #[cfg(wz_face_joins)]
+    let (links, loss) = match joined_losses(direct, at) {
+        Some((links, loss)) => (links, Some(loss)),
+        None => (1, own_loss(face)),
+    };
+    #[cfg(not(wz_face_joins))]
+    let (links, loss) = {
+        let _ = direct;
+        (1, own_loss(face))
+    };
+    Some(CountedFace {
+        #[cfg(feature = "router")]
+        at,
+        links,
+        said: face_facts(at, face, facts, loss),
+    })
+}
+
+/// What the face `face`, which stands at place `at` by `facts`, says of a link of its that lost
+/// `loss`.
 #[cfg(feature = "link-facts")]
 fn face_facts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     at: usize,
     face: &FaceLocked<C, L, Abi>,
+    facts: &UpFacts,
     loss: Option<LinkLoss>,
-) -> Option<(wz_capi_port::LinkFacts, SyncSide)> {
-    let facts = FaceRec::facts(face)?;
+) -> (wz_capi_port::LinkFacts, SyncSide) {
     let ours = face.replay.finished();
     let said = wz_capi_port::LinkFacts {
         role: facts.role(),
@@ -289,12 +319,12 @@ fn face_facts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Eng
     };
     #[cfg(feature = "router")]
     {
-        Some((said, Some((at, ours, facts.peer_hat))))
+        (said, Some((at, ours, facts.peer_hat)))
     }
     #[cfg(not(feature = "router"))]
     {
         let _ = at;
-        Some((said, ()))
+        (said, ())
     }
 }
 
@@ -356,16 +386,24 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         SyncSide,
     )>;
 
-    /// The faces of a link that stand at place `from` and past it, each with how many links it has
-    /// and what it says of them, for the session to count
+    /// Count the links of the faces that stand into `counts`
     /// (`wz_capi_port::SessionApi::session_link_counts`): the links the rows of
     /// [`Self::face_link_facts_at`] are of, with no row read.
     #[cfg(feature = "link-facts")]
-    fn counted_faces<'a>(
-        &'a self,
-        direct: &'a direct::DirectRows<L, C, Abi>,
+    fn count_faces(
+        &self,
+        direct: &direct::DirectRows<L, C, Abi>,
+        counts: &mut wz_capi_port::SessionLinkCounts,
+    );
+
+    /// The first face of a link that stands at place `from` or past it, as [`Self::count_faces`]
+    /// counts it: for a session that routes, which counts one to a hold.
+    #[cfg(all(feature = "link-facts", feature = "router"))]
+    fn counted_face_from(
+        &self,
+        direct: &direct::DirectRows<L, C, Abi>,
         from: usize,
-    ) -> impl Iterator<Item = CountedFace> + 'a;
+    ) -> Option<CountedFace>;
 
     /// Add to `counts` what the session counts beside its faces: the unicast links that went since
     /// the open, and what each group's link lost in its join's life, each group once, however many
@@ -602,7 +640,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let loss = joined_loss_at(direct, at, told.row.link).or_else(|| own_loss(face));
                 #[cfg(not(wz_face_joins))]
                 let loss = own_loss(face);
-                face_facts(at, face, loss)?
+                face_facts(at, face, FaceRec::facts(face)?, loss)
             }
             // A standing row is a face's or a member's: the change of one link of a face is untold.
             #[cfg(wz_face_joins)]
@@ -629,32 +667,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "link-facts")]
-    fn counted_faces<'a>(
-        &'a self,
-        direct: &'a direct::DirectRows<L, C, Abi>,
+    #[inline(always)]
+    fn count_faces(
+        &self,
+        direct: &direct::DirectRows<L, C, Abi>,
+        counts: &mut wz_capi_port::SessionLinkCounts,
+    ) {
+        self.faces.each_placed(|at, face| {
+            if let Some(face) = counted(direct, at, face) {
+                counts.count(&face.said.0, face.links);
+            }
+        });
+    }
+
+    #[cfg(all(feature = "link-facts", feature = "router"))]
+    fn counted_face_from(
+        &self,
+        direct: &direct::DirectRows<L, C, Abi>,
         from: usize,
-    ) -> impl Iterator<Item = CountedFace> + 'a {
-        #[cfg(not(wz_face_joins))]
-        let _ = direct;
+    ) -> Option<CountedFace> {
         self.faces
             .placed()
-            .filter(move |(at, _)| *at >= from)
-            .filter_map(move |(at, face)| {
-                face_row(face, false)?;
-                #[cfg(wz_face_joins)]
-                let (links, loss) = match joined_losses(direct, at) {
-                    Some((links, loss)) => (links, Some(loss)),
-                    None => (1, own_loss(face)),
-                };
-                #[cfg(not(wz_face_joins))]
-                let (links, loss) = (1, own_loss(face));
-                Some(CountedFace {
-                    #[cfg(feature = "router")]
-                    at,
-                    links,
-                    said: face_facts(at, face, loss)?,
-                })
-            })
+            .filter(|(at, _)| *at >= from)
+            .find_map(|(at, face)| counted(direct, at, face))
     }
 
     #[cfg(feature = "link-facts")]

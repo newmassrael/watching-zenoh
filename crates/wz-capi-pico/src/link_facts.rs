@@ -243,7 +243,17 @@ impl zext_session_links_t {
     /// mark, and one that keeps no count of a loss's detail refuses both of them, whatever its
     /// links lost.
     fn of(counts: &SessionLinkCounts) -> Self {
-        let told = Self {
+        #[cfg(feature = "link-loss-detail")]
+        let detail = counts
+            .declared_links_lost
+            .map(|declared| (counts.framed_data_lost_this_life, declared));
+        #[cfg(not(feature = "link-loss-detail"))]
+        let detail = None;
+        let (framed_data_lost_this_life, declared_links_lost, loss_detail_result) = match detail {
+            Some((framed, declared)) => (framed, declared, Z_OK),
+            None => (0, 0, ZEXT_ERR_UNSUPPORTED),
+        };
+        Self {
             dialled: counts.dialled,
             accepted: counts.accepted,
             dialled_synced: counts.dialled_synced,
@@ -251,19 +261,12 @@ impl zext_session_links_t {
             lost_frames: counts.lost_frames,
             messages_lost_this_life: counts.messages_lost_this_life,
             links_lost: counts.links_lost.unwrap_or(ZEXT_LINKS_LOST_UNREAD),
+            framed_data_lost_this_life,
+            declared_links_lost,
+            loss_detail_result,
             dispatch_lost: counts.dispatch_lost.unwrap_or(ZEXT_DISPATCH_LOST_UNREAD),
             ..Self::default()
-        };
-        #[cfg(feature = "link-loss-detail")]
-        if let Some(declared_links_lost) = counts.declared_links_lost {
-            return Self {
-                framed_data_lost_this_life: counts.framed_data_lost_this_life,
-                declared_links_lost,
-                loss_detail_result: Z_OK,
-                ..told
-            };
         }
-        told
     }
 }
 
@@ -362,7 +365,7 @@ pub unsafe extern "C" fn zext_session_get_links(
             Err(code) => return code,
         };
         let counts = wz_capi_port::SessionApi::session_link_counts(engine_ref(handle));
-        out.put(&zext_session_links_t::of(&counts));
+        out.put_in_line(&zext_session_links_t::of(&counts));
         Z_OK
     })
 }

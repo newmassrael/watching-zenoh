@@ -3697,6 +3697,12 @@ pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
     where
         K: 'a;
 
+    /// `read` each row that holds a face, with its place, in the order of their places:
+    /// [`Self::placed`] whole, for a walk whose step is worth no call.
+    fn each_placed<'a>(&'a self, read: impl FnMut(usize, &'a PeerLocked<K>))
+    where
+        K: 'a;
+
     /// The rows that hold a face in the order of their places, the dial role's first.
     fn faces<'a>(&'a self) -> impl Iterator<Item = &'a PeerLocked<K>>
     where
@@ -3853,6 +3859,18 @@ where
         Placed {
             held: self.held_places(),
         }
+    }
+
+    #[inline(always)]
+    fn each_placed<'a>(&'a self, mut read: impl FnMut(usize, &'a PeerLocked<K>))
+    where
+        K: 'a,
+    {
+        self.each_held(|at, row| {
+            if row.held {
+                read(at, row);
+            }
+        });
     }
 
     fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut PeerLocked<K>)>
@@ -14014,6 +14032,9 @@ mod tests {
         assert!(faces.place_face(1, face(3)).is_ok());
         let placed: Vec<(usize, FaceId)> = faces.placed().map(|(at, face)| (at, face.id)).collect();
         assert_eq!(placed, [(0, 100), (1, 3), (2, 2)]);
+        let mut each = Vec::new();
+        FacePlaces::each_placed(&faces.table, |at, face| each.push((at, face.id)));
+        assert_eq!(each, placed, "the walk read whole");
         assert_eq!(faces.places(), 4);
     }
 
