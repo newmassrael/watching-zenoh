@@ -327,13 +327,14 @@ fn a_query_that_ends_its_datagram_has_it_taken_once() {
     each_seed(|seed| {
         let (lent, received) = taken_of_three_queries(seed, false);
         let (lent_again, received_again) = taken_of_three_queries(seed, true);
-        assert_eq!((lent, lent_again), (3, 6), "lends");
+        assert_eq!((lent, lent_again), (3 + 6, 6 + 6), "lends");
         assert_eq!(received_again - received, 3, "receives");
     });
 }
 
-/// How many datagrams the links lent and how often they were asked to receive for three queries,
-/// each a datagram of its own, over links that lend a datagram they passed over again
+/// How many datagrams the links of the world lent and how often they were asked to receive for three
+/// queries, each a datagram of its own; the router's own end lends it the six of the replies and
+/// their finals. Over links that lend a datagram they passed over again
 /// (`lend_again`) or not. A sample after them is still delivered.
 #[cfg(all(feature = "push", feature = "queryable"))]
 fn taken_of_three_queries(seed: u64, lend_again: bool) -> (usize, usize) {
