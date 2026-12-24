@@ -1707,7 +1707,6 @@
 "feature wz-session-core transport-shm" = "unclassified"
 "feature wz-session-core transport-stats" = "unclassified"
 "feature wz-session-core transport-tx-lend" = "unclassified"
-"feature wz-session-core tx-conduit-lock" = "unclassified"
 "feature wz-session-core tx-expiry-run" = "unclassified"
 "feature wz-session-core tx-fragment-credit" = "unclassified"
 "feature wz-session-core tx-held-wait" = "unclassified"

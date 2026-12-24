@@ -4445,31 +4445,17 @@ pub(crate) const TX_CONDUITS: usize = crate::link::SESSION_TX_CONDUITS;
 #[cfg(not(feature = "transport-qos"))]
 const _: () = assert!(TX_CONDUITS == 1);
 
-/// A transmit conduit as the session holds it. Where every send on a link, the read's own among
-/// them, is made under the session's transmit lock, as zenoh-pico makes each under `_mutex_tx`
+/// A transmit conduit as the session holds it. Every send on a link, the read's own among them,
+/// is made under one lock of the link's, as zenoh-pico makes each under `_mutex_tx`
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `z_result_t _z_transport_tx_send_t_msg(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg,`),
-/// the conduit is a value that lock keeps, held as the rest of the session's.
-#[cfg(not(feature = "tx-conduit-lock"))]
+/// so the conduit is a value that lock keeps, held as the rest of the session's, with no lock of
+/// its own.
 type HeldConduit<R> = <R as wz_runtime_core::Runtime>::Mutex<BatchTx>;
-
-/// A transmit conduit as the session holds it, in a build whose read waits for no send
-/// (`tx-conduit-lock`): the read writes on its link beside a send that may hold the link while it
-/// waits, so the two share no lock but one the conduit keeps of its own.
-#[cfg(feature = "tx-conduit-lock")]
-type HeldConduit<R> = <R as SessionRuntime>::OwnLock<BatchTx>;
 
 /// An empty conduit whose channels' first frames are numbered `initial_sn`.
 fn new_conduit<R: SessionRuntime>(initial_sn: u64) -> HeldConduit<R> {
-    let batch = BatchTx::numbered_from(initial_sn);
-    #[cfg(feature = "tx-conduit-lock")]
-    {
-        R::own_lock(batch)
-    }
-    #[cfg(not(feature = "tx-conduit-lock"))]
-    {
-        R::new_mutex_held_across_waits(batch)
-    }
+    R::new_mutex_held_across_waits(BatchTx::numbered_from(initial_sn))
 }
 
 /// Run `f` on the batch of `conduit`, waiting for its holder.
@@ -4478,14 +4464,7 @@ fn hold_conduit<R: SessionRuntime, U>(
     conduit: &HeldConduit<R>,
     f: impl FnOnce(&mut BatchTx) -> U,
 ) -> U {
-    #[cfg(feature = "tx-conduit-lock")]
-    {
-        R::with_own_lock(conduit, f)
-    }
-    #[cfg(not(feature = "tx-conduit-lock"))]
-    {
-        R::with_mutex_mut(conduit, f)
-    }
+    R::with_mutex_mut(conduit, f)
 }
 
 /// [`hold_conduit`] that waits for no holder: `None`, and `f` not run, where another has it.
@@ -4508,19 +4487,11 @@ fn try_conduit<R: SessionRuntime, U>(
     conduit: &HeldConduit<R>,
     f: impl FnOnce(&mut BatchTx) -> U,
 ) -> Option<U> {
-    #[cfg(feature = "tx-conduit-lock")]
-    {
-        R::try_with_own_lock(conduit, f)
-    }
-    #[cfg(not(feature = "tx-conduit-lock"))]
-    {
-        R::try_with_mutex_mut(conduit, f)
-    }
+    R::try_with_mutex_mut(conduit, f)
 }
 
-/// [`hold_conduit`] where `wait`, [`try_conduit`] otherwise, with `f` run in one place: a send's
-/// take (`TxRoute::push`), which chooses at run time whether it waits, has its write compiled
-/// once where the conduit's own lock is taken and tried through one guard.
+/// [`hold_conduit`] where `wait`, [`try_conduit`] otherwise: a send's take (`TxRoute::push`),
+/// which chooses at run time whether it waits.
 #[cfg(wz_data_send)]
 #[inline(always)]
 fn take_conduit<R: SessionRuntime, U>(
@@ -4528,17 +4499,10 @@ fn take_conduit<R: SessionRuntime, U>(
     wait: bool,
     f: impl FnOnce(&mut BatchTx) -> U,
 ) -> Option<U> {
-    #[cfg(feature = "tx-conduit-lock")]
-    {
-        R::take_own_lock(conduit, wait, f)
-    }
-    #[cfg(not(feature = "tx-conduit-lock"))]
-    {
-        if wait {
-            Some(R::with_mutex_mut(conduit, f))
-        } else {
-            R::try_with_mutex_mut(conduit, f)
-        }
+    if wait {
+        Some(R::with_mutex_mut(conduit, f))
+    } else {
+        R::try_with_mutex_mut(conduit, f)
     }
 }
 
