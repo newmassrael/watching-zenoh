@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+One tree of keys heads the rows of every table of the router (replacement node-on-first-client, step 2 of 4, part d). A key has one node, which heads the declarations of the clients, the interests, the tokens told to a mesh and the declarations of a mesh's nodes. The aliases pass to step 3, where a row holds the route beside the text and is looked up once; the pools and the key arena pass to step 4, as nothing is reserved for a router before it.
+'''
+changes = '''
+- wz-router-core: KeyTree heads rows of several stores
+- ClientStore, DeclaredRows and the future interests stand on the router's one tree
+- KeySet marks the tokens told to a mesh
+- MemberRows holds the members of a key with a value each, for KeyexprIndex and LinkstatepeerInterest
+- the interest broker reads the brokered interests from the stores' rows
+- whether a key is declared is one lookup of the tree
+- The design note, the step register and the logic census name them
+'''
+verification = '''
+- At 9abe42d5fa4 on main 9f1f351be6c: wz-router-core --all-features --lib by name 772 passed, 0 failed, 7 ignored
+- declaration_cost 1 passed
+- wz-capi-coop --lib router in the narrow model form (gossip,threads,push,model,face-send-places,router,liveliness,query,queryable) 63 passed, 0 failed, 1 ignored
+- clippy of wz-router-core default and --all-features exit 0
+- check of router alone, router with adminspace-introspection-handlers, and wz-runtime-tokio --all-features exit 0. Heap past the 64th of a kind, bytes: a token 344 to 228, a future interest 272 to 159, a subscriber of a mesh 261 to 151
+'''
+carry = '''
+- The instructions of a key found or missed by its text (20 to 25 above the map before step 2) are owed before the replacement is finished
+- The text of capic-router-node is not read at this tip
+'''
