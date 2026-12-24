@@ -156,6 +156,69 @@ A row one side wrote, changed or removed is that side's. A row one side removed 
 changed is removed, since a removed row is a red that a run saw go. A field both sides changed
 differently refuses, and the item returns as a conflict.
 
+## 5a. A reading runs because main moved, not because a machine was set up
+
+Status: proposed, 2026-12-24. It replaces the timer of section 5 once bx has the step below.
+
+**What is wrong.** The sheriff's program landed with a timer that a person installs on a machine a
+person chooses, and no reading of it has landed: `deploy/red-lanes.json` last changed on 2026-12-15,
+by hand. So for nine days no hosted red got a row and no form past a landing's cut was read, and
+nothing said so. A step that needs a machine of its own is one nobody misses when it is not there.
+
+**The step.** The queue's integrator runs one command after main moved (`[land] after`,
+bx-request-postsubmit.md 1). It has no machine: whichever integrator pushed runs it. The command
+does the readings of main in this order, writes all they changed as one commit and submits it as
+one item. A run that changed nothing submits nothing.
+
+1. `red_life.py --sheriff`: the rows of the reds the hosted runs saw.
+2. `test_sets.py --carry` and `opcount_lowered.py --pend`: the records main's runs left. An item
+   then carries none of them, so `land.sh` loses its two calls and `--ahead` in the same change. On
+   2026-12-24 every submission read between 11:10 and 11:49 carried the same 110 files, 49,320
+   lines. Until this step lands, `--ahead` leaves out what an open item already holds.
+3. `red_life.py --forms`: the forms past the cut, last because it compiles and the others read.
+
+**Why it is no derive action.** Section 5 says why a reading of GitHub is not one: its output is no
+function of declared inputs. This step runs after the push, no landing waits for it, and what it
+found is judged by the hook as every item's is.
+
+**What must hold.**
+
+- *A landing never waits for it and never fails by it.* Its end changes no item.
+- *One at a time, and only at the newest tip.* Landings that arrive while it runs are one next run.
+- *It ends.* Its own item moves main and so runs it again. That run reads the same hosted runs and
+  records and changes nothing, since each writer is a function of the runs and the tree. A selftest
+  runs each writer twice, and the second run must write nothing.
+- *One open item.* While its last item is open the step takes that item's commit as `--ahead`, so a
+  record is never submitted twice.
+- *Its silence is seen.* `land.sh --status` and the end of a submission print when the last run was,
+  its exit code and the tip it read. A run that failed, or none for the last three landings, is
+  printed as a red of the step itself. The timer never had this check.
+
+**What it does not cover.** With no landing there is no reading, so a red of a quiet night is read
+at the first landing of the morning. The hosted runs of a landing end hours after it, so a landing
+reads the runs of earlier ones. Both can be later than an hourly timer, and neither loses a red.
+
+**An owner for each red.** The row keeps `tip`, `line` and `owner`, and gets two fields:
+
+- `cause`: a hash of the first failing line with its numbers, times, hashes and paths taken out.
+  Rows of one cause are one red to a reader, and `--own <cause>` names the owner of all of them. On
+  2026-12-17 three lanes repaired one red at once.
+- `suspect`: the item whose landing moved the unit's digest, when exactly one did between the
+  unit's last pass and `tip`. It is a hint and never an owner: an owner is a session that said yes.
+
+`land.sh --status` and the end of a submission print how many rows have no owner, and the first
+three of them. Refusing a submission for an old red is a second step, by this rule:
+
+| value | proposed | why |
+|---|---|---|
+| age | 24 h since the row first stood on main with no owner | a day has a coordinator's morning in it |
+| refused | an item with a `feat` commit and no `Repays:` | a fix, a test, a document and a repay always pass |
+| exempt | an item that moves the unit's digest | it may be the repair, whatever its type says |
+| way out | `--own` on the row | the queue asks for a name, not for the repair |
+
+The refusal is switched on after the step has run for a week with the count printed: the first
+reading writes a row for every red that stood unread, and all of them would turn a day old at once.
+
 ## 6. A claim must move what it claims to repay (gate 0t, UNMOVED)
 
 A landing whose commits say `Repays: u` but move nothing u reads is refused. Such a change cannot
@@ -313,13 +376,13 @@ lane's test key (section 10).
   `Repays:` once the sheriff has written its row.
 - **bx**: the landing queue runs pre-push gate 0t as it runs every gate, and lands the sheriff's
   items as it lands every item. No derivation of it reads the network.
-- **The machine of the sheriff**: the coordinator's to choose and install
-  (`deploy/red-sheriff/install.sh`), one with a clone the sheriff alone moves and `gh` logged in.
+- **The machine of the sheriff**: none. Section 5a gives its readings to the integrator, and
+  `deploy/red-sheriff/` is deleted in the change that declares the step.
 
 ## 13. What is left
 
 - Rows per test case, on the testenv lane's test key (section 10, step 9).
-- Until the sheriff's timer is installed on a machine, no row of a hosted red is written.
+- Until bx has the step of section 5a, no row of a hosted red is written.
 - The test-case pass that confirms a repair (section 10, the last bullet) is the plan's to run.
   The testenv lane owns its filter.
 - The fleet's postsubmit tier and hosted CI write the same rows. While no clone is the fleet's
