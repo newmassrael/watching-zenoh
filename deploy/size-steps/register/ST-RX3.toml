@@ -22,6 +22,7 @@ owner = "st-rx"
 # At 8e10bcc96cf, with ST-RX3-6 and ST-RX3-9, against main 90f597359c7: nostd +48, RAM +0.
 # At 9a18decbd59, with every arm of ST-RX3-9, against main d930f3885dd: nostd +128, RAM +0. It is owed with nostd's 80.
 # The same code against the same main: api -180, pdef -228, RAM +0 in both. The ship image is not measured.
+# At cef7f9f5385, against main e898d61c586: nostd +160, api -372, pdef -420, RAM +0 in all three. nostd's 160 is owed.
 # Read at aafb05f6a10 by the measuring lane: about 105 instructions less a receive with threads; a gathered receive in the
 # one-thread form 182.5 L1 misses, 198.3 before, against 188.1; the stack of a received put 3,720 to 3,640.
 # The stack of a sample taken in a dial: `hand_lent_push_held` is 1,024 B as painted by the measuring lane. It holds the
